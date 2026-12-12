@@ -694,6 +694,8 @@ signature TwiceLaws
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
     assert!(iface.prim_proofs.is_empty());
+    assert!(iface.sealed.iter().any(|f| f.kind == "prim" && f.name == "text/util.twice"
+        && !f.sealed && f.receipt.tier == "assumed"));
     assert!(iface.assumptions.declared.iter().any(|law| law == "text/util.TwiceLaws.twice-law"));
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -906,6 +908,8 @@ main = case gate/advance False of
     assert!(iface.contracts.iter().any(|c| c.kind == "machine/Invariant" && c.name == "valid-state"
         && c.formula == "text/util.Gate: always (valid-state)"));
     assert!(iface.sealed.iter().any(|f| f.name == "text/util.valid-state" && f.kind == "contract" && f.sealed));
+    assert!(iface.sealed.iter().any(|f| f.name == "text/util.Gate" && f.kind == "machine"
+        && f.sealed && f.receipt.tier == "explored"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");

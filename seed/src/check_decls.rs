@@ -38601,6 +38601,18 @@ fn check_program_multi_full_prepared_core(
     report.data_imports = std::mem::take(&mut c.data_imports);
     report.temporal = std::mem::take(&mut c.temporal_rows);
     report.machines = std::mem::take(&mut c.machine_reports);
+    // The interface consumer has just explored the same declaration.
+    // A capped graph must not acquire a complete receipt, even when
+    // none of its predicates happen to distinguish the two searches.
+    for machine in &report.machines {
+        if let Some(iface) = scx.imported.get(&machine.module) {
+            let id = format!("{}.{}", machine.module, machine.name);
+            if !iface.sealed.iter().any(|fact| fact.kind == "machine" && fact.name == id
+                && fact.sealed == !machine.capped) {
+                return Err(Error::plain(format!("{id}: machine exploration disagrees with package receipt")));
+            }
+        }
+    }
     report.machine_trace_result = c.machine_trace_result.take();
     if modules.is_empty() {
         return Err(Error::plain("no modules to check"));
@@ -38911,10 +38923,14 @@ fn check_program_multi_full_prepared_core(
             if let Some(evidence) = c.prim_evidence.borrow_mut().remove(module) {
                 iface.exports.extra.insert("prim_evidence".into(), crate::interface::JsonValue::Obj(evidence));
             }
-            iface.seal_items(|symbol, proof| {
+            iface.seal_items(|symbol, kind| {
                 let Some(name) = symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.')) else { return false };
+                if kind == "machine" {
+                    return report.machines.iter().any(|m| m.module == module && m.name == name && !m.capped);
+                }
                 let key = (module.to_string(), name.to_string());
-                !c.assumed_proofs.contains(&key) && (!proof || c.checked_proofs.contains(&key))
+                !c.assumed_proofs.contains(&key)
+                    && (!matches!(kind, "proof" | "corec proof") || c.checked_proofs.contains(&key))
             }).map_err(Error::plain)?;
             iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {

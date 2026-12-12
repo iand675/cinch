@@ -88,18 +88,41 @@ impl Iface {
     /// Produce the inventory from the declaration statements and the
     /// checker's actual verdicts. A proof may have no runtime value or
     /// public name, so enumerating only exports would lose private lemmas.
-    pub(crate) fn seal_items(&mut self, checked: impl Fn(&str, bool) -> bool) -> Result<(), String> {
+    pub(crate) fn seal_items(&mut self, checked: impl Fn(&str, &str) -> bool) -> Result<(), String> {
         self.sealed = self.item_facts(checked)?;
         Ok(())
     }
 
-    fn item_facts(&self, checked: impl Fn(&str, bool) -> bool) -> Result<Vec<SealedFact>, String> {
+    fn item_facts(&self, checked: impl Fn(&str, &str) -> bool) -> Result<Vec<SealedFact>, String> {
         let mut facts = Vec::new();
         let table = self.exports.extra.get("native_module").ok_or_else(|| format!("{}: missing declarations", self.module))?;
         let mut statements = BTreeMap::new();
         crate::native_wire::logical_statements(table, |id, kind, statement| {
-            let proof = matches!(kind, "proof" | "corec proof");
-            let sealed = checked(&id, proof);
+            if kind == "prim" {
+                // Verified and proof-cited plans get their own receipt
+                // below. A law citation or an assumed fragment is never
+                // independent evidence of the primitive's correctness.
+                statements.insert(id.clone(), hash(statement));
+                if !self.prim_proofs.iter().any(|p| id == format!("{}.{}", self.module, p.name)) {
+                    let mut assumptions = self.assumptions.declared.clone();
+                    assumptions.extend(self.assumptions.primitives.iter().filter(|a|
+                        a.strip_prefix("prim:").and_then(|s| s.split_once('#')).is_some_and(|(unit, _)| unit == id)
+                    ).cloned());
+                    assumptions.sort();
+                    assumptions.dedup();
+                    facts.push(SealedFact::new(id, kind, statement, false, "assumed", assumptions, LOGIC));
+                }
+                return;
+            }
+            let sealed = checked(&id, kind);
+            if kind == "machine" {
+                // This receipt is for complete exploration, not for
+                // any individual predicate over the graph.
+                let tier = if sealed { "explored" } else { "incomplete" };
+                facts.push(SealedFact::new(id, kind, statement, sealed, tier,
+                    vec!["cinch-model-checker".to_string()], "cinch-machine-1"));
+                return;
+            }
             let tier = if sealed { "checked" } else { "assumed" };
             let mut tcb = vec!["cinch-checker".to_string()];
             if !sealed {
@@ -148,8 +171,8 @@ impl Iface {
                 && fact.sealed && matches!(fact.kind.as_str(), "proof" | "corec proof")) {
                 return Err(format!("{}: primitive justification requires a sealed proof `{}`", prim.name, prim.spec));
             }
-            let statement = J::Arr(vec![name(&prim.name).into(), (&prim.spec).into(),
-                statements.get(&prim.spec).cloned().into()]);
+            let statement = J::Arr(vec![name(&prim.name).into(), statements.get(&name(&prim.name)).cloned().into(),
+                (&prim.spec).into(), statements.get(&prim.spec).cloned().into()]);
             facts.push(SealedFact::new(name(&prim.name), "prim", &statement, prim.tier != "assumed",
                 &prim.tier, prim.tcb.clone(), &prim.semantics_id));
         }
@@ -164,15 +187,18 @@ impl Iface {
     pub(crate) fn admit_seals(&self) -> Result<(), String> {
         let mut proofs = BTreeSet::new();
         for fact in &self.sealed {
+            if fact.kind == "machine" && fact.sealed {
+                proofs.insert((fact.name.as_str(), fact.kind.as_str()));
+            }
             if matches!(fact.kind.as_str(), "proof" | "corec proof" | "spec" | "corec") {
                 if !fact.sealed { return Err(format!("{}: proof is not sealed", fact.name)); }
-                proofs.insert(fact.name.as_str());
+                proofs.insert((fact.name.as_str(), fact.kind.as_str()));
             }
         }
         if let Some(todo) = self.assumptions.declared.iter().find(|a| a.starts_with("proof-todo ")) {
             return Err(format!("{}: unsealed assumption {todo}", self.module));
         }
-        let expected = self.item_facts(|id, _| proofs.contains(id))?;
+        let expected = self.item_facts(|id, kind| proofs.contains(&(id, kind)))?;
         if expected != self.sealed {
             let first = expected.iter().zip(&self.sealed).position(|(a, b)| a != b)
                 .unwrap_or(expected.len().min(self.sealed.len()));

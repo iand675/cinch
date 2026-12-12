@@ -1262,14 +1262,18 @@ pub(crate) fn logical_statements(table: &J, mut visit: impl FnMut(String, &str, 
     };
     let fields = object(table, &TABLE_KEYS)?;
     for row in array(&fields["declarations"])? {
-        let inner = match parts(row)? {
-            ("DAttributed", [_, inner]) => inner,
-            _ => row,
-        };
-        if let ("DSig", [def, J::Str(kind), _]) = parts(inner)? {
-            if matches!(kind.as_str(), "proof" | "corec proof" | "spec" | "corec") {
-                visit(raw(text(def)?)?, kind, row);
+        let mut inner = row;
+        while let ("DAttributed", [_, next]) = parts(inner)? { inner = next; }
+        match parts(inner)? {
+            ("DSig", [def, J::Str(kind), _]) if matches!(kind.as_str(), "proof" | "corec proof" | "spec" | "corec") =>
+                visit(raw(text(def)?)?, kind, row),
+            ("DMachine", [def, ..]) => visit(raw(text(def)?)?, "machine", row),
+            ("DPrim", [def, ..]) => {
+                let mut contract = row.clone();
+                project_primitive(&mut contract);
+                visit(raw(text(def)?)?, "prim", &contract);
             }
+            _ => {}
         }
     }
     Ok(())
