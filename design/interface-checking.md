@@ -401,6 +401,8 @@ Machine claims belong to the module declaring the predicate or refinement view. 
 
 The checker loads sealed safety assertions before reading consumer headers. An uncancellable function stays opaque through wrappers and renamed imports, even in an index on a proof signature. A re-export follows the original definition and cannot add assertions to it. A cancellation point does not override an uncancellable path through a callee.
 
+An exploration receipt distinguishes `explored` from `incomplete` independently of whether the machine declares any properties. A primitive receipt binds the primitive declaration as well as its specification. An unverified implementation or a law assumption produces an unsealed record, not a checked proof.
+
 ### 6.5 Reflection and executable rules
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.
