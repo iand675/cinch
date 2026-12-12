@@ -426,6 +426,14 @@ binding-name-identity origin = case origin of
   ParameterSpelling param -> JArr (JStr "parameter") (JArr (JStr param) JArrEnd)
   LiteralSpelling name -> JArr (JStr "literal") (JArr (JStr name) JArrEnd)
 
+-- One segment of a first-class optic path: a field name, a constructor,
+-- `[]` (every element), or `[k]` (the element at index `k`).
+data OpticSeg
+  | OpticField: String -> OpticSeg
+  | OpticCtor: String -> OpticSeg
+  | OpticEach: OpticSeg
+  | OpticIx: Expr -> OpticSeg
+
 data Expr
   | EVar: Span -> String -> Expr
   | ECon: Span -> String -> Expr -> Expr
@@ -482,17 +490,10 @@ data Expr
   -- a `TypeExpr`, so the checker reads the instantiation without parsing
   -- the term again.
   | ETypeApp: Span -> Expr -> TypeExpr -> Expr
-  -- One segment of a first-class optic path: a field name, a constructor,
-  -- `[]` (every element), or `[k]` (the element at index `k`).
-  | OpticField: String -> OpticSeg
-  | OpticCtor: String -> OpticSeg
-  | OpticEach: OpticSeg
-  | OpticIx: Expr -> OpticSeg
   -- `.a.b.[0]`: a first-class optic literal. The spine ends in
   -- `EOpticEnd`.
-  | EOptic: Span -> OpticSeg -> Expr
+  | EOptic: Span -> OpticSeg -> Expr -> Expr
   | EOpticEnd: Span -> Expr
-  | ETypeApp: Span -> Expr -> TypeExpr -> Expr
   | EArg: Span -> Expr -> Expr -> Expr
   | EArgsEnd: Span -> Expr
   | EBinding: Span -> String -> Expr -> Expr -> Expr
@@ -612,7 +613,7 @@ expr-span e = case e of
   EWith s bs body -> s
   EWithRepr s ty inst body -> s
   ETypeApp s fn ty -> s
-  EOptic s segs -> s
+  EOptic s seg rest -> s
   EOpticEnd s -> s
   EArg s x rest -> s
   EArgsEnd s -> s

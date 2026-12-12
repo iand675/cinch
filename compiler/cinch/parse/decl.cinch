@@ -28,7 +28,7 @@ import cinch/parse/pattern (parse-value-name, stage-word-t)
 import cinch/parse/expr (at-boundary, parse-atom, parse-ctor-name, parse-do-statement, parse-expr, parse-prim, parse-splice)
 import cinch/parse/expr (prim-word)
 import cinch/parse/pragma (derive-marker-owner, hiding-items, import-alias, import-hiding-tail, import-items, import-mods)
-import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
+import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open-data
   , parse-refinement-decl, parse-type-alias)
 import cinch/parse/meta (parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta)
 import cinch/parse/retired (refuse-retired, retired-message, retired-span)
@@ -981,10 +981,6 @@ instance-class sp name params toks src fix is-impl = case parse-type toks src of
       POk members rest6 -> POk (DInstance sp is-impl name params cls (decl-spine sp members)) rest6
       PBad -> PBad
   PBad -> PBad
-          PBad -> PBad
-        PBad -> PBad
-    else PBad
-  [] -> PBad
 
 parse-repr-block: List LToken -> Bytes -> List (String, Fix) -> Ps (List Decl)
 parse-repr-block toks src fix = case toks of

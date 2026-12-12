@@ -5,8 +5,7 @@ import cinch/document (Json, JArr, JArrEnd, JStr, JBool, JNull)
 import data/bytes (bytes-get, bytes-len)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import data/machine (u32-to-u64)
-import data/string (string-from-bytes, string-from-u64, string-to-bytes, empty-string)
-import text/show (nat-to-string)
+import data/string (string-from-u64, string-to-bytes, empty-string)
 import algebra/semigroup
 import cinch/ast
 
@@ -19,6 +18,7 @@ params-unmodeled ps = case ps of
 
 -- ---------------------------------------------------------------- patterns
 
+#[decreases(t)]
 type-unmodeled-count: TypeExpr -> Nat
 type-unmodeled-count t = case t of
   TName s n -> 0
@@ -28,13 +28,13 @@ type-unmodeled-count t = case t of
   TProj s base field -> type-unmodeled-count base
   TInfix s op a b -> type-unmodeled-count a + type-unmodeled-count b
   TRefined s predicate carrier -> type-unmodeled-count predicate + type-unmodeled-count carrier
-  TApp s h args -> type-unmodeled-count h + type-unmodeleds (type-args-of args)
+  TApp s h args -> type-unmodeled-count h + type-unmodeleds args
   TFun s a b -> type-unmodeled-count a + type-unmodeled-count b
   TFunEff s a row b -> type-unmodeled-count a + type-unmodeled-count row + type-unmodeled-count b
   TUsageArrow s usage arrow -> type-unmodeled-count arrow
   TRow s labels tail -> type-unmodeled-count labels
-  TTuple s xs -> type-unmodeleds (type-args-of xs)
-  TList s xs -> type-unmodeleds (type-args-of xs)
+  TTuple s xs -> type-unmodeleds xs
+  TList s xs -> type-unmodeleds xs
   TStrLit s text -> 0
   TSigma s name dom body -> type-unmodeled-count dom + type-unmodeled-count body
   TExists s name dom body -> type-unmodeled-count dom + type-unmodeled-count body
@@ -42,7 +42,7 @@ type-unmodeled-count t = case t of
   TQuantifier s name is-implicit kind rest -> type-unmodeled-count kind + type-unmodeled-count rest
   TQuantifiersEnd s -> 0
   TNoKind s -> 0
-  TUsing s bounds body -> bounds-unmodeled (type-bounds-of bounds) + type-unmodeled-count body
+  TUsing s bounds body -> bounds-unmodeled bounds + type-unmodeled-count body
   TArg s x rest -> type-unmodeled-count x + type-unmodeled-count rest
   TArgsEnd s -> 0
   TBound s name ty rest -> type-unmodeled-count ty + type-unmodeled-count rest
@@ -53,34 +53,40 @@ type-unmodeled-count t = case t of
   TVia s base inst -> type-unmodeled-count base
   TMultishotOp s ty -> type-unmodeled-count ty
 
-type-unmodeleds: List TypeExpr -> Nat
+-- The argument spine is walked as its own `TypeExpr` (`TArg`), not by
+-- projecting to a `List`: a list element is not a structural subterm of the
+-- value that held it, so a projection would break the checker's descent.
+#[decreases(ts)]
+type-unmodeleds: TypeExpr -> Nat
 type-unmodeleds ts = case ts of
-  [] -> 0
-  t : rest -> type-unmodeled-count t + type-unmodeleds rest
+  TArgsEnd s -> 0
+  TArg s t rest -> type-unmodeled-count t + type-unmodeleds rest
+  other -> 0
 
-bounds-unmodeled: List (String, TypeExpr) -> Nat
+-- The bound spine is walked as its own `TypeExpr` (`TBound`), for the same
+-- descent reason as the other spines.
+#[decreases(bs)]
+bounds-unmodeled: TypeExpr -> Nat
 bounds-unmodeled bs = case bs of
-  [] -> 0
-  b : rest -> bound-unmodeled b + bounds-unmodeled rest
+  TBoundsEnd s -> 0
+  TBound s name t rest -> type-unmodeled-count t + bounds-unmodeled rest
+  other -> 0
 
-bound-unmodeled: (String, TypeExpr) -> Nat
-bound-unmodeled b = case b of
-  (name, t) -> type-unmodeled-count t
-
+#[decreases(p)]
 pat-unmodeled-count: Pat -> Nat
 pat-unmodeled-count p = case p of
   PWild s -> 0
   PVar s n -> 0
-  PCon s n args -> pats-unmodeled (pats-of args)
-  PFamilyCon s fallback candidate args -> pats-unmodeled (pats-of args)
+  PCon s n args -> pats-unmodeled args
+  PFamilyCon s fallback candidate args -> pats-unmodeled args
   PRecord s name fields -> pat-unmodeled-count fields
   PRecordField s name value rest -> pat-unmodeled-count value + pat-unmodeled-count rest
   PLitInt s text -> 0
   PLitStr s text -> 0
   PLitChar s text -> 0
   PLitSym s text -> 0
-  PTuple s xs -> pats-unmodeled (pats-of xs)
-  PList s xs -> pats-unmodeled (pats-of xs)
+  PTuple s xs -> pats-unmodeled xs
+  PList s xs -> pats-unmodeled xs
   PCons s h t -> pat-unmodeled-count h + pat-unmodeled-count t
   PAs s n inner -> pat-unmodeled-count inner
   PAnn s inner t -> pat-unmodeled-count inner + type-unmodeled-count t
@@ -88,17 +94,27 @@ pat-unmodeled-count p = case p of
   PArgsEnd s -> 0
   PUnmodeled s text -> 1
 
-pats-unmodeled: List Pat -> Nat
+#[decreases(ps)]
+pats-unmodeled: Pat -> Nat
 pats-unmodeled ps = case ps of
-  [] -> 0
-  p : rest -> pat-unmodeled-count p + pats-unmodeled rest
+  PArgsEnd s -> 0
+  PArg s p rest -> pat-unmodeled-count p + pats-unmodeled rest
+  other -> 0
 
+-- The lambda, clause and repr positions hold a real `List Pat`, not a
+-- spine. A list walk descends structurally on its own tail.
+pat-list-unmodeled: List Pat -> Nat
+pat-list-unmodeled ps = case ps of
+  [] -> 0
+  p : rest -> pat-unmodeled-count p + pat-list-unmodeled rest
+
+#[decreases(e)]
 expr-unmodeled-count: Expr -> Nat
 expr-unmodeled-count e = case e of
   EVar s n -> 0
   EClosedMutationQuote s owner original operand -> expr-unmodeled-count operand
-  ECon s n args -> exprs-unmodeled (exprs-of args)
-  EFamilyCon s fallback candidate args -> exprs-unmodeled (exprs-of args)
+  ECon s n args -> exprs-unmodeled args
+  EFamilyCon s fallback candidate args -> exprs-unmodeled args
   ERecord s name fields -> expr-unmodeled-count fields
   ERecordField s name value rest -> expr-unmodeled-count value + expr-unmodeled-count rest
   ERecordInit s path value rest -> case value of
@@ -112,15 +128,15 @@ expr-unmodeled-count e = case e of
   ELitChar s text -> 0
   ELitSym s text -> 0
   EUnit s -> 0
-  ETuple s xs -> exprs-unmodeled (exprs-of xs)
-  EList s xs -> exprs-unmodeled (exprs-of xs)
-  ERange s xs -> exprs-unmodeled (exprs-of xs)
-  EMap s xs -> exprs-unmodeled (exprs-of xs)
+  ETuple s xs -> exprs-unmodeled xs
+  EList s xs -> exprs-unmodeled xs
+  ERange s xs -> exprs-unmodeled xs
+  EMap s xs -> exprs-unmodeled xs
   EApp s f a -> expr-unmodeled-count f + expr-unmodeled-count a
   EBin s op l r -> expr-unmodeled-count l + expr-unmodeled-count r
   ENeg s x -> expr-unmodeled-count x
-  ELam s ps body -> pats-unmodeled ps + expr-unmodeled-count body
-  ELet s bs body -> bindings-unmodeled (bindings-of bs) + expr-unmodeled-count body
+  ELam s ps body -> pat-list-unmodeled ps + expr-unmodeled-count body
+  ELet s bs body -> bindings-unmodeled bs + expr-unmodeled-count body
   ELetScope s body -> expr-unmodeled-count body
   ELocalGroup s bs body -> expr-unmodeled-count bs + expr-unmodeled-count body
   ELetRec s bs body -> expr-unmodeled-count bs + expr-unmodeled-count body
@@ -129,21 +145,21 @@ expr-unmodeled-count e = case e of
   ELocalMemo s name value rest -> expr-unmodeled-count value + expr-unmodeled-count rest
   ELocalEnd s -> 0
   EIf s c t f -> expr-unmodeled-count c + expr-unmodeled-count t + expr-unmodeled-count f
-  ECase s scrut alts -> expr-unmodeled-count scrut + alts-unmodeled (alts-of alts)
+  ECase s scrut alts -> expr-unmodeled-count scrut + alts-unmodeled alts
   EGuarded s guard body -> expr-unmodeled-count guard + expr-unmodeled-count body
   EForget s atoms x -> type-unmodeled-count atoms + expr-unmodeled-count x
   EAnn s x t -> expr-unmodeled-count x + type-unmodeled-count t
   EForall s vs body -> expr-unmodeled-count body
-  EUsing s bounds body -> bounds-unmodeled (type-bounds-of bounds) + expr-unmodeled-count body
+  EUsing s bounds body -> bounds-unmodeled bounds + expr-unmodeled-count body
   EBind s n rhs -> expr-unmodeled-count rhs
   EDoLet s simple group -> expr-unmodeled-count group
-  EDo s stmts -> exprs-unmodeled (exprs-of stmts)
+  EDo s stmts -> exprs-unmodeled stmts
   EHandle s body h -> expr-unmodeled-count body + expr-unmodeled-count h
   EHandler s label clauses -> type-unmodeled-count label + expr-unmodeled-count clauses
-  EHandlerClause s name pats continuation body rest -> pats-unmodeled pats + expr-unmodeled-count body + expr-unmodeled-count rest
+  EHandlerClause s name pats continuation body rest -> pat-list-unmodeled pats + expr-unmodeled-count body + expr-unmodeled-count rest
   EHandlerEnd s -> 0
   ESupplied s bs body -> expr-unmodeled-count bs + expr-unmodeled-count body
-  EWith s bs body -> bindings-unmodeled (bindings-of bs) + expr-unmodeled-count body
+  EWith s bs body -> bindings-unmodeled bs + expr-unmodeled-count body
   EWithRepr s ty inst body -> type-unmodeled-count ty + expr-unmodeled-count body
   EArg s x rest -> expr-unmodeled-count x + expr-unmodeled-count rest
   ETypeApp s fn ty -> expr-unmodeled-count fn
@@ -168,37 +184,41 @@ expr-unmodeled-count e = case e of
   EArgumentScope s body -> expr-unmodeled-count body
   EMacroCall s path tokens -> 0
 
-exprs-unmodeled: List Expr -> Nat
+#[decreases(es)]
+exprs-unmodeled: Expr -> Nat
 exprs-unmodeled es = case es of
-  [] -> 0
-  e : rest -> expr-unmodeled-count e + exprs-unmodeled rest
+  EArgsEnd s -> 0
+  EArg s e rest -> expr-unmodeled-count e + exprs-unmodeled rest
+  other -> 0
 
-bindings-unmodeled: List (String, Expr) -> Nat
+-- A real `List Expr` (a rewrite law's argument list, `DConditional`'s
+-- clause list). The walk descends structurally on its own tail.
+expr-list-unmodeled: List Expr -> Nat
+expr-list-unmodeled es = case es of
+  [] -> 0
+  e : rest -> expr-unmodeled-count e + expr-list-unmodeled rest
+
+-- The binding spine is walked as its own `Expr` (`EBind`), not by
+-- projecting to a list, for the same descent reason as the other spines.
+#[decreases(bs)]
+bindings-unmodeled: Expr -> Nat
 bindings-unmodeled bs = case bs of
-  [] -> 0
-  b : rest -> binding-unmodeled b + bindings-unmodeled rest
+  EBindingsEnd s -> 0
+  EBinding s name e rest -> expr-unmodeled-count e + bindings-unmodeled rest
+  other -> 0
 
-binding-unmodeled: (String, Expr) -> Nat
-binding-unmodeled b = case b of
-  (name, e) -> expr-unmodeled-count e
-
-alts-unmodeled: List (Pat, Expr) -> Nat
+-- The alternative spine is walked as its own `Expr` (`EAlt`).
+#[decreases(alts)]
+alts-unmodeled: Expr -> Nat
 alts-unmodeled alts = case alts of
-  [] -> 0
-  a : rest -> alt-unmodeled a + alts-unmodeled rest
-
-alt-unmodeled: (Pat, Expr) -> Nat
-alt-unmodeled a = case a of
-  (p, e) -> pat-unmodeled-count p + expr-unmodeled-count e
+  EAltsEnd s -> 0
+  EAlt s p e rest -> pat-unmodeled-count p + expr-unmodeled-count e + alts-unmodeled rest
+  other -> 0
 
 clauses-unmodeled: List (List Pat, Expr) -> Nat
 clauses-unmodeled cs = case cs of
   [] -> 0
-  c : rest -> clause-unmodeled c + clauses-unmodeled rest
-
-clause-unmodeled: (List Pat, Expr) -> Nat
-clause-unmodeled c = case c of
-  (pats, body) -> pats-unmodeled pats + expr-unmodeled-count body
+  (pats, body) : rest -> pat-list-unmodeled pats + expr-unmodeled-count body + clauses-unmodeled rest
 
 ctors-unmodeled: List (String, TypeExpr) -> Nat
 ctors-unmodeled cs = case cs of
@@ -209,6 +229,7 @@ ctor-unmodeled: (String, TypeExpr) -> Nat
 ctor-unmodeled c = case c of
   (name, t) -> type-unmodeled-count t
 
+#[decreases(d)]
 decl-unmodeled-count: Decl -> Nat
 decl-unmodeled-count d = case d of
   DSource s name metadata -> 0
@@ -220,7 +241,7 @@ decl-unmodeled-count d = case d of
   DRewrite s name (RewriteSyntax targeted params bounds pattern replacement guard evidence) ->
     params-unmodeled params + type-unmodeled-count bounds + expr-unmodeled-count pattern + expr-unmodeled-count replacement
     + (case guard of Some condition -> expr-unmodeled-count condition; None -> 0)
-    + (case evidence of RewriteTerm expression -> expr-unmodeled-count expression; RewriteLaw sp owner member args -> exprs-unmodeled args)
+    + (case evidence of RewriteTerm expression -> expr-unmodeled-count expression; RewriteLaw sp owner member args -> expr-list-unmodeled args)
   DFun s n clauses -> clauses-unmodeled clauses
   DData s n params ctors -> params-unmodeled params + ctors-unmodeled ctors
   DTypeFamily s n params rk closed eqs -> params-unmodeled params + (case rk of None -> 0; Some k -> type-unmodeled-count k) + type-family-eqs-unmodeled eqs
@@ -233,10 +254,10 @@ decl-unmodeled-count d = case d of
   DOpaque s n params kind -> params-unmodeled params + type-unmodeled-count kind
   DRefine s n params binder predicate -> params-unmodeled (binder : params) + type-unmodeled-count predicate
   DProp s n params body -> params-unmodeled params + type-unmodeled-count body
-  DClass s n params members -> params-unmodeled params + decls-unmodeled (decls-of members)
-  DInstance s is-implicit name params class-app members -> params-unmodeled params + type-unmodeled-count class-app + decls-unmodeled (decls-of members)
+  DClass s n params members -> params-unmodeled params + decls-unmodeled members
+  DInstance s is-implicit name params class-app members -> params-unmodeled params + type-unmodeled-count class-app + decls-unmodeled members
   DFixity s assoc prec ops -> 0
-  DImport s path mods alias members hidden args -> exprs-unmodeled args
+  DImport s path mods alias members hidden args -> expr-list-unmodeled args
   DExport s text items -> 0
   DRecord s n params fields -> params-unmodeled params + ctors-unmodeled fields
   DCodata s n params observations -> params-unmodeled params + ctors-unmodeled observations
@@ -254,16 +275,16 @@ decl-unmodeled-count d = case d of
   DUnrollHint s name hint -> 0
   DTestAttr s name tspec -> 0
   DBenchAttr s name bspec -> 0
-  DReprBuilder s ctor pats rhs -> pats-unmodeled pats + expr-unmodeled-count rhs
-  DReprJustify s tgt pats pf -> pats-unmodeled pats + expr-unmodeled-count pf
-  DReprSpecialize s tgt pats rhs jopt -> pats-unmodeled pats + expr-unmodeled-count rhs + (case jopt of Some pf -> expr-unmodeled-count pf; None -> 0)
+  DReprBuilder s ctor pats rhs -> pat-list-unmodeled pats + expr-unmodeled-count rhs
+  DReprJustify s tgt pats pf -> pat-list-unmodeled pats + expr-unmodeled-count pf
+  DReprSpecialize s tgt pats rhs jopt -> pat-list-unmodeled pats + expr-unmodeled-count rhs + (case jopt of Some pf -> expr-unmodeled-count pf; None -> 0)
   DCompileFailAttr s name cfspec -> 0
   DMutateAttr s name mspec -> 0
   DUnmodeled s text -> 1
   DProof s body -> decl-unmodeled-count body
   DSpec s body -> decl-unmodeled-count body
   DCorec s body -> decl-unmodeled-count body
-  DConditional s clauses inner -> exprs-unmodeled clauses + decl-unmodeled-count inner
+  DConditional s clauses inner -> expr-list-unmodeled clauses + decl-unmodeled-count inner
   DMacroBinding s name -> 0
   DMacro s body -> decl-unmodeled-count body
   DNamedDeclaration s hole body -> expr-unmodeled-count hole + decl-unmodeled-count body
@@ -312,8 +333,8 @@ prim-bodies-unmodeled: List PrimBody -> Nat
 prim-bodies-unmodeled bodies = case bodies of
   [] -> 0
   (PrimBody sp family fragment unverified condition selected justification uses immediates) : rest ->
-    exprs-unmodeled condition
-      + (case justification of Some (RewriteTerm value) -> expr-unmodeled-count value; Some (RewriteLaw site owner member args) -> exprs-unmodeled args; None -> 0)
+    expr-list-unmodeled condition
+      + (case justification of Some (RewriteTerm value) -> expr-unmodeled-count value; Some (RewriteLaw site owner member args) -> expr-list-unmodeled args; None -> 0)
       + ctors-unmodeled uses + prim-bodies-unmodeled rest
 
 law-unmodeled-count: LawSyntax -> Nat
@@ -324,10 +345,12 @@ law-unmodeled-count syntax = case syntax of
   LawEquation left right -> expr-unmodeled-count left + expr-unmodeled-count right
   LawProposition ty -> type-unmodeled-count ty
 
-decls-unmodeled: List Decl -> Nat
+#[decreases(ds)]
+decls-unmodeled: Decl -> Nat
 decls-unmodeled ds = case ds of
-  [] -> 0
-  d : rest -> decl-unmodeled-count d + decls-unmodeled rest
+  DDeclsEnd s -> 0
+  DDecl s d rest -> decl-unmodeled-count d + decls-unmodeled rest
+  other -> 0
 
 module-unmodeled-count: Module -> Nat
 module-unmodeled-count m = case m of
@@ -406,51 +429,61 @@ source-identity-pat-list value = case value of
   PArg sp first rest -> JArr (source-identity-pat first) (source-identity-pat-list rest)
   other -> source-identity-pat other
 
-source-identity-arg-list: Expr -> Json
-source-identity-arg-list value = case value of
-  EArgsEnd sp -> JArrEnd
-  EArg sp first rest -> JArr (source-identity-expr first) (source-identity-arg-list rest)
-  other -> source-identity-expr other
+-- A first-class optic literal's identity is its segment spine. Each segment
+-- is a subterm of the `EOptic` node that holds it, and a `.[k]` index is a
+-- subterm of its segment, so the walk is strict structural descent; both
+-- members state the measure. (Identity must distinguish `.a.b` from `.c.d`:
+-- incremental reuse keys on this document.)
+#[decreases(seg)]
+source-identity-optic-seg: OpticSeg -> Json
+source-identity-optic-seg seg = case seg of
+  OpticField name -> JArr (JStr "field") (JArr (JStr name) JArrEnd)
+  OpticCtor name -> JArr (JStr "ctor") (JArr (JStr name) JArrEnd)
+  OpticEach -> JArr (JStr "each") JArrEnd
+  OpticIx index -> JArr (JStr "ix") (JArr (source-identity-expr index) JArrEnd)
 
-source-identity-alt-list: Expr -> Json
-source-identity-alt-list value = case value of
-  EAltsEnd sp -> JArrEnd
-  EAlt sp pat body rest ->
-    JArr (JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) JArrEnd))) (source-identity-alt-list rest)
-  other -> source-identity-expr other
+#[decreases(path)]
+source-identity-optic-path: Expr -> Json
+source-identity-optic-path path = case path of
+  EOpticEnd sp -> JArrEnd
+  EOptic sp seg rest -> JArr (source-identity-optic-seg seg) (source-identity-optic-path rest)
+  other -> JArrEnd
 
-source-identity-record-fields: Expr -> Json
-source-identity-record-fields value = case value of
-  EArgsEnd sp -> JArrEnd
-  ERecordField sp label val rest ->
-    JArr (JArr (JStr "ERecordField") (JArr (JStr label) (JArr (source-identity-expr val) JArrEnd))) (source-identity-record-fields rest)
-  other -> source-identity-expr other
 
-source-identity-local-list: Expr -> Json
-source-identity-local-list value = case value of
-  ELocalEnd sp -> JArrEnd
-  ELocalStrict sp pattern rhs rest ->
-    JArr (JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
-  ELocalSignature sp name ty rest ->
-    JArr (JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd))) (source-identity-local-list rest)
-  ELocalMemo sp name rhs rest ->
-    JArr (JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
-  other -> source-identity-expr other
+-- The optional value of a record initializer. `None` is a field pun; the
+-- `Some` case is the initializer's value, whose identity the caller passes
+-- in so this helper has no recursive edge of its own.
+source-identity-init-value: Option Json -> Json
+source-identity-init-value value = case value of
+  None -> JNull
+  Some inner -> JArr (JStr "ERecordInitValue") (JArr inner JArrEnd)
 
-source-identity-binding-list: Expr -> Json
-source-identity-binding-list value = case value of
-  EBindingsEnd sp -> JArrEnd
-  EBinding sp name rhs rest ->
-    JArr (JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-binding-list rest)
-  other -> source-identity-expr other
+#[decreases(value)]
+option-identity: Option Expr -> Option Json
+option-identity value = case value of
+  None -> None
+  Some inner -> Some (source-identity-expr inner)
 
+#[decreases(value)]
 source-identity-expr: Expr -> Json
 source-identity-expr value = case value of
   EVar part0 part1 -> JArr (JStr "EVar") (JArr (JStr part1) (JArrEnd))
   EFamilyCon sp fallback candidate args -> JArr (JStr "EFamilyCon") (JArr (JStr fallback) (JArr (JStr candidate) (JArr (source-identity-expr args) JArrEnd)))
   ECon part0 part1 part2 -> JArr (JStr "ECon") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-record-fields part2) (JArrEnd)))
+  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-expr part2) JArrEnd))
   ERecordField part0 part1 part2 part3 -> JArr (JStr "ERecordField") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
+  ERecordInit part0 part1 part2 part3 -> JArr (JStr "ERecordInit") (JArr (source-identity-names part1) (JArr (source-identity-init-value (option-identity part2)) (JArr (source-identity-expr part3) JArrEnd)))
+  ERecordSpread part0 part1 part2 -> JArr (JStr "ERecordSpread") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) JArrEnd))
+  EArgsEnd sp -> JArr (JStr "EArgsEnd") JArrEnd
+  EArg sp first rest -> JArr (JStr "EArg") (JArr (source-identity-expr first) (JArr (source-identity-expr rest) JArrEnd))
+  EBindingsEnd sp -> JArr (JStr "EBindingsEnd") JArrEnd
+  EBinding sp name rhs rest -> JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) (JArr (source-identity-expr rest) JArrEnd)))
+  EAltsEnd sp -> JArr (JStr "EAltsEnd") JArrEnd
+  EAlt sp pat body rest -> JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) (JArr (source-identity-expr rest) JArrEnd)))
+  ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
+  EOptic part0 part1 part2 -> JArr (JStr "EOptic") (JArr (source-identity-optic-path part2) (JArr (source-identity-optic-seg part1) JArrEnd))
+  EOpticEnd part0 -> JArr (JStr "EOpticEnd") JArrEnd
+  ETypeApp part0 part1 part2 -> JArr (JStr "ETypeApp") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) JArrEnd))
   EProject part0 part1 part2 -> JArr (JStr "EProject") (JArr (source-identity-expr part1) (JArr (JStr part2) (JArrEnd)))
   ELitInt part0 part1 -> JArr (JStr "ELitInt") (JArr (JStr part1) (JArrEnd))
   ELitFloat part0 part1 -> JArr (JStr "ELitFloat") (JArr (JStr part1) (JArrEnd))
@@ -458,24 +491,24 @@ source-identity-expr value = case value of
   ELitChar part0 part1 -> JArr (JStr "ELitChar") (JArr (JStr part1) (JArrEnd))
   ELitSym part0 part1 -> JArr (JStr "ELitSym") (JArr (JStr part1) (JArrEnd))
   EUnit part0 -> JArr (JStr "EUnit") (JArrEnd)
-  ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-arg-list part1) (JArrEnd))
-  EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-arg-list part1) (JArrEnd))
-  ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-arg-list part1) (JArrEnd))
-  EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-arg-list part1) (JArrEnd))
+  ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-expr part1) (JArrEnd))
+  EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-expr part1) (JArrEnd))
+  ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-expr part1) (JArrEnd))
+  EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-expr part1) (JArrEnd))
   EApp part0 part1 part2 -> JArr (JStr "EApp") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EBin part0 part1 part2 part3 -> JArr (JStr "EBin") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
   ENeg part0 part1 -> JArr (JStr "ENeg") (JArr (source-identity-expr part1) (JArrEnd))
   ELam part0 part1 part2 -> JArr (JStr "ELam") (JArr (source-identity-pats part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-binding-list part1) (JArr (source-identity-expr part2) (JArrEnd)))
+  ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   ELetScope sp body -> source-identity-expr body
-  ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
-  ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
+  ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
+  ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
   ELocalStrict sp pattern value rest -> JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalSignature sp name ty rest -> JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalMemo sp name value rest -> JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
   EIf part0 part1 part2 part3 -> JArr (JStr "EIf") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-  ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-alt-list part2) (JArrEnd)))
+  ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EGuarded part0 part1 part2 -> JArr (JStr "EGuarded") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EForget s atoms x -> JArr (JStr "EForget") (JArr (source-identity-type atoms) (JArr (source-identity-expr x) JArrEnd))
   EAnn part0 part1 part2 -> JArr (JStr "EAnn") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) (JArrEnd)))
@@ -538,6 +571,12 @@ macro-token-identity-spelling t = case t of
   MWord s -> s
   MPunct s -> s
   MAttr s -> s
+  MInnerAttr s -> s
+  MColon -> ":"
+  MQualSlash -> "/"
+  MProjDot -> "."
+  MOpticDot -> "."
+  MLArrowOpt -> "->"
   MPrimFrag s -> s
   MTickName s -> s
   MTickType s -> s
@@ -1147,6 +1186,9 @@ source-expression-children expression = case expression of
   -- Closed mutation quotations carry a citation, not a source child.
   other -> []
 
+-- `.[k]` holds a term, so the segment's count recurses into the expression
+-- counter; both members state the measure.
+#[decreases(seg)]
 optic-seg-unmodeled: OpticSeg -> Nat
 optic-seg-unmodeled seg = case seg of
   OpticField name -> 0
@@ -1178,8 +1220,15 @@ meta-unmodeled d = case d of
 
 fact-payload-unmodeled: FactPayload -> Nat
 fact-payload-unmodeled p = case p of
-  FactRow fields -> fields-unmodeled fields
+  FactRow fields -> fact-row-unmodeled fields
   FactCell keys value -> expr-unmodeled-count value
+
+-- A fact row is `name = expression` initializers, so its payload is the
+-- expressions, not type expressions.
+fact-row-unmodeled: List (String, Expr) -> Nat
+fact-row-unmodeled fields = case fields of
+  [] -> 0
+  (name, value) : rest -> expr-unmodeled-count value + fact-row-unmodeled rest
 
 fields-unmodeled: List (String, TypeExpr) -> Nat
 fields-unmodeled fields = case fields of

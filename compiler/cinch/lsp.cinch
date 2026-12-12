@@ -249,7 +249,7 @@ uri-of-key st key =
 
 -- ----------------------------------------------------------- stdio framing
 
-read-header-line: forall r. (io: Io r) => Bytes -> Bytes -> List String -> [IO r, Diverge] Option String
+read-header-line: forall r. Bytes -> Bytes -> List String -> [IO r, Diverge] Option String
 read-header-line nl cr acc = case ioRead 1 of
   None -> case acc of
     [] -> None
@@ -282,7 +282,7 @@ copy-chunks-into chunks offset buf = case chunks of
       copy-chunks-into rest (offset + n) buf
     else buf
 
-read-exact-bytes: forall r. (io: Io r) => Nat -> List Bytes -> [IO r, Diverge] Option Bytes
+read-exact-bytes: forall r. Nat -> List Bytes -> [IO r, Diverge] Option Bytes
 read-exact-bytes remaining acc =
   if remaining == 0 then Some (concat-byte-chunks (reverse acc))
   else case ioRead remaining of
@@ -293,7 +293,7 @@ read-exact-bytes remaining acc =
       else if got >= remaining then Some (concat-byte-chunks (reverse (chunk : acc)))
       else read-exact-bytes (saturating-sub remaining got) (chunk : acc)
 
-read-headers: forall r. (io: Io r) => Bytes -> Bytes -> Option Nat -> [IO r, Diverge] Option (Option Nat)
+read-headers: forall r. Bytes -> Bytes -> Option Nat -> [IO r, Diverge] Option (Option Nat)
 read-headers nl cr len-opt = case read-header-line nl cr [] of
   None -> None
   Some line ->
@@ -305,20 +305,20 @@ read-headers nl cr len-opt = case read-header-line nl cr [] of
         read-headers nl cr (parse-nat-word val-str)
       else read-headers nl cr len-opt
 
-read-lsp-frame: forall r. (io: Io r) => Bytes -> Bytes -> [IO r, Diverge] Option Bytes
+read-lsp-frame: forall r. Bytes -> Bytes -> [IO r, Diverge] Option Bytes
 read-lsp-frame nl cr = case read-headers nl cr None of
   None -> None
   Some None -> None
   Some (Some len) -> read-exact-bytes len []
 
-write-lsp-frame: forall r. (io: Io r) => Json -> [IO r] Unit
+write-lsp-frame: forall r. Json -> [IO r] Unit
 write-lsp-frame payload =
   let body = canonical-bytes payload in
   let header = string-to-bytes (string-concat-all ["Content-Length: ", nat-to-string (bytes-len body), "\r\n\r\n"]) in
   let frame = concat-byte-chunks [header, body] in
   case ioWrite frame of _ -> ()
 
-write-lsp-frames: forall r. (io: Io r) => List Json -> [IO r] Unit
+write-lsp-frames: forall r. List Json -> [IO r] Unit
 write-lsp-frames frames = case frames of
   [] -> ()
   f : rest ->
@@ -1316,7 +1316,7 @@ extract-doc-pos params =
         None -> (1, 1) in
   (uri, line, col)
 
-try-load-first-interfaces: forall r. (io: Io r) => List String -> [IO r] List LoadedInterface
+try-load-first-interfaces: forall r. List String -> [IO r] List LoadedInterface
 try-load-first-interfaces candidates = case candidates of
   [] -> []
   p : rest -> case read-interfaces p of
@@ -1342,7 +1342,7 @@ update-fingerprint key fp-opt fps = case fp-opt of
   Some fp -> hash-map-insert key fp fps
   None -> hash-map-delete key fps
 
-handle-message: forall r. (io: Io r) => LspState -> Bytes -> [IO r] (LspState, List Json, Bool)
+handle-message: forall r. LspState -> Bytes -> [IO r] (LspState, List Json, Bool)
 handle-message st body = case parse-json "<lsp>" body of
   Failed _ -> (st, [error-response None (-32700) "parse error"], False)
   Parsed req _ ->
@@ -1445,7 +1445,7 @@ handle-message st body = case parse-json "<lsp>" body of
 
 -- ------------------------------------------------------------- main loop
 
-lsp-loop: forall r. (io: Io r) => Bytes -> Bytes -> LspState -> [IO r, Diverge] Int
+lsp-loop: forall r. Bytes -> Bytes -> LspState -> [IO r, Diverge] Int
 lsp-loop nl cr st = case read-lsp-frame nl cr of
   None -> 0
   Some body ->
@@ -1459,7 +1459,7 @@ parse-lsp-interfaces-arg current words = case words of
   "--interfaces" : path : rest -> parse-lsp-interfaces-arg (Some path) rest
   _ : rest -> parse-lsp-interfaces-arg current rest
 
-run-lsp: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+run-lsp: forall r. Option String -> List String -> [IO r, Diverge] Int
 run-lsp manifest-opt extra-args =
   let effective = parse-lsp-interfaces-arg manifest-opt extra-args in
   let (ifaces, explicit) = case effective of
@@ -1507,7 +1507,7 @@ render-goals-text gs = case gs of
       [] -> header
       _ : _ -> string-concat-all [header, "---\n", render-goals-text rest]
 
-run-proof-state-cli: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+run-proof-state-cli: forall r. Option String -> List String -> [IO r, Diverge] Int
 run-proof-state-cli manifest-opt extra-args =
   let parsed = parse-ps-args extra-args (ProofStateArgs None None False manifest-opt) in
   case parsed.ps-file of

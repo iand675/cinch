@@ -27,7 +27,7 @@ import algebra/semigroup
 import cinch/parse/type (PBad, POk, Ps, is-colon-t, is-punct-t, sp-of)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src, take-bal)
 
-export refuse-retired, retired-refusal
+export refuse-retired, retired-message, retired-span
 
 -- A refusal: the retired form's span and the message naming it and its
 -- replacement.

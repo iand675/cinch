@@ -124,13 +124,22 @@ origin-label prefix source offset end =
       if origin-prefix prefix source offset 0 then string-from-bytes (bytes-slice source (report-nat-to-u64 start) (report-nat-to-u64 end)) else None
     else None
   else None
+-- The scan advances `offset` to a line end and then past it, so it always
+-- grows and stops at the source's end: the bytes left to read are the
+-- measure. `origin-line-end` never reports a position before the one it
+-- was given (it stops there or at the source's end), so the `end < offset`
+-- arm is unreachable for a real source; it exists so the checker can see
+-- the step strictly decreases, and it answers what the end of the source
+-- answers.
+#[decreases(bytes-len source - offset)]
 origin-at: Nat -> Bytes -> Bytes -> Nat -> Nat -> String -> Nat -> Option (String, Nat)
 origin-at wanted-line prefix source offset line label start =
   if line == wanted-line then
     if string-length label > 0 && wanted-line > start then Some (label, wanted-line - start) else None
   else if offset >= bytes-len source then None
   else let end = origin-line-end source offset in
-    case origin-label prefix source offset end of
+    if end < offset then None
+    else case origin-label prefix source offset end of
       Some path -> origin-at wanted-line prefix source (end + 1) (line + 1) path line
       None -> origin-at wanted-line prefix source (end + 1) (line + 1) label start
 push-source-diagnostic: Bytes -> Bytes -> Diagnostic -> StringBuilder %1 -> StringBuilder

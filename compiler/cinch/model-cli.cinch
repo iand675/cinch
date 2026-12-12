@@ -59,10 +59,10 @@ zero-span = Span 0 0 0 0
 
 -- ------------------------------------------------------------- stdio & env
 
-write-stdout: forall r. (io: Io r) => String -> [IO r] Unit
+write-stdout: forall r. String -> [IO r] Unit
 write-stdout text = case ioWrite (string-to-bytes text) of _ -> ()
 
-write-fd-loop: forall r. (io: Io r) => I64 -> Bytes -> I64 -> [IO r] Unit
+write-fd-loop: forall r. I64 -> Bytes -> I64 -> [IO r] Unit
 write-fd-loop fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
   case i < len of
@@ -72,10 +72,10 @@ write-fd-loop fd buf i =
       Ok 0 -> ()
       Ok n -> write-fd-loop fd buf (wrapping-add-i64 i n)
 
-write-stderr: forall r. (io: Io r) => String -> [IO r] Unit
+write-stderr: forall r. String -> [IO r] Unit
 write-stderr text = write-fd-loop 2 (string-to-bytes text) 0
 
-env-model-fail-on-capped: forall r. (io: Io r) => [IO r, Diverge] Bool
+env-model-fail-on-capped: forall r. [IO r, Diverge] Bool
 env-model-fail-on-capped u =
   case process-run (command (path-from-string "printenv") ["CINCH_MODEL_FAIL_ON_CAPPED"]) "" of
     Ok (0, out-bytes) -> case string-from-bytes out-bytes of
@@ -116,7 +116,7 @@ replace-dots-with-slashes: String -> String
 replace-dots-with-slashes s =
   pack (replace-dot-chars (unpack s))
 
-find-pkg-root: forall r. (io: Io r) => String -> Nat -> [IO r] Option String
+find-pkg-root: forall r. String -> Nat -> [IO r] Option String
 find-pkg-root dir depth =
   if depth == 0 then None
   else
@@ -136,7 +136,7 @@ find-pkg-root dir depth =
 
 -- -------------------------------------------------- base.cpk auto-discovery
 
-try-load-first-interfaces: forall r. (io: Io r) => List String -> [IO r] List LoadedInterface
+try-load-first-interfaces: forall r. List String -> [IO r] List LoadedInterface
 try-load-first-interfaces candidates = case candidates of
   [] -> []
   p : rest -> case read-interfaces p of
@@ -156,7 +156,7 @@ ancestor-base-candidates dir depth acc =
       if up == dir then reverse next-acc
       else ancestor-base-candidates up (saturating-sub depth 1) next-acc
 
-load-model-interfaces: forall r. (io: Io r) => Option String -> String -> [IO r] Result String (List LoadedInterface)
+load-model-interfaces: forall r. Option String -> String -> [IO r] Result String (List LoadedInterface)
 load-model-interfaces manifest-opt entry-file = case manifest-opt of
   Some path -> case read-interfaces path of
     Ok loaded -> Ok loaded
@@ -200,7 +200,7 @@ extract-import-names lines acc = case lines of
       else extract-import-names rest (mod-name : acc)
     else extract-import-names rest acc
 
-first-existing-file: forall r. (io: Io r) => List String -> [IO r] Option (String, String)
+first-existing-file: forall r. List String -> [IO r] Option (String, String)
 first-existing-file candidates = case candidates of
   [] -> None
   p : rest -> case fs-read (path-from-string p) of
@@ -209,7 +209,7 @@ first-existing-file candidates = case candidates of
       None -> first-existing-file rest
     Err _ -> first-existing-file rest
 
-resolve-imported-paths: forall r. (io: Io r) => String -> Option String -> List LoadedInterface -> List String -> List String -> [IO r] List String
+resolve-imported-paths: forall r. String -> Option String -> List LoadedInterface -> List String -> List String -> [IO r] List String
 resolve-imported-paths root pkg-root ifaces mods acc = case mods of
   [] -> reverse acc
   m : rest ->
@@ -225,7 +225,7 @@ resolve-imported-paths root pkg-root ifaces mods acc = case mods of
         Some (found, _) -> resolve-imported-paths root pkg-root ifaces rest (found : acc)
         None -> resolve-imported-paths root pkg-root ifaces rest acc
 
-load-file-closure: forall r. (io: Io r) => String -> Option String -> List LoadedInterface
+load-file-closure: forall r. String -> Option String -> List LoadedInterface
   -> List String -> HashMap String Bool -> List (String, String) -> [IO r] Result String (List (String, String))
 load-file-closure root pkg-root ifaces queue visited ordered = case queue of
   [] -> Ok ordered
@@ -305,7 +305,7 @@ extract-trace-pred ds = case ds of
   _ : rest -> extract-trace-pred rest
   [] -> Err "could not parse --where predicate"
 
-load-and-inspect: forall r. (io: Io r) => Option String -> String -> Option (String, String)
+load-and-inspect: forall r. Option String -> String -> Option (String, String)
   -> [IO r] Result String (List McMachineReport, Option (Nat, String))
 load-and-inspect manifest-opt file where-opt =
   case load-model-interfaces manifest-opt file of
@@ -658,7 +658,7 @@ extract-interfaces-opt cur args acc = case args of
       extract-interfaces-opt (Some (string-drop 13 w)) rest acc
     else extract-interfaces-opt cur rest (w : acc)
 
-print-capped-errors: forall r. (io: Io r) => List McMachineReport -> [IO r] Unit
+print-capped-errors: forall r. List McMachineReport -> [IO r] Unit
 print-capped-errors ms = case ms of
   [] -> ()
   m : rest ->
@@ -668,7 +668,7 @@ print-capped-errors ms = case ms of
            <> "`, explored " <> nat-to-string (list-length (m.rep-states)) <> " states)\n") in
     print-capped-errors rest
 
-print-summaries: forall r. (io: Io r) => List McMachineReport -> Bool -> [IO r] Unit
+print-summaries: forall r. List McMachineReport -> Bool -> [IO r] Unit
 print-summaries reps first = case reps of
   [] -> ()
   r : rest ->
@@ -690,7 +690,7 @@ parse-inspect-args args file filter as-json fail-cap help = case args of
       (Some _, None) -> parse-inspect-args rest file (Some w) as-json fail-cap help
       (Some _, Some _) -> Err (2, "cinch model inspect: unexpected argument `" <> w <> "`")
 
-cli-inspect: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+cli-inspect: forall r. Option String -> List String -> [IO r, Diverge] Int
 cli-inspect manifest-opt args =
   case parse-inspect-args args None None False False False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -750,7 +750,7 @@ parse-trace-args args file mname state-id want-dead pred-src help = case args of
       (Some _, None) -> parse-trace-args rest file (Some w) state-id want-dead pred-src help
       (Some _, Some _) -> Err (2, "cinch model trace: unexpected argument `" <> w <> "`")
 
-cli-trace: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+cli-trace: forall r. Option String -> List String -> [IO r, Diverge] Int
 cli-trace manifest-opt args =
   case parse-trace-args args None None None False None False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -783,7 +783,7 @@ cli-trace manifest-opt args =
               print-trace-to-goal report goal
     other -> let _ = write-stderr "cinch model trace: expected <file.cinch> <MachineName>\n" in 2
 
-print-trace-to-goal: forall r. (io: Io r) => McMachineReport -> Nat -> [IO r] Int
+print-trace-to-goal: forall r. McMachineReport -> Nat -> [IO r] Int
 print-trace-to-goal report goal = case format-trace-to report goal of
   Some trace ->
     let _ = write-stdout ("Shortest trace in `" <> report.rep-name <> "` to state #" <> nat-to-string goal <> ":\n" <> trace <> "\n") in
@@ -807,7 +807,7 @@ parse-dot-args args file mname out-path help = case args of
       (Some _, None) -> parse-dot-args rest file (Some w) out-path help
       (Some _, Some _) -> Err (2, "cinch model dot: unexpected argument `" <> w <> "`")
 
-cli-dot: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+cli-dot: forall r. Option String -> List String -> [IO r, Diverge] Int
 cli-dot manifest-opt args =
   case parse-dot-args args None None None False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -828,7 +828,7 @@ cli-dot manifest-opt args =
 
 -- ------------------------------------------------------------- entry point
 
-run-model-cli: forall r. (io: Io r) => Option String -> List String -> [IO r, Diverge] Int
+run-model-cli: forall r. Option String -> List String -> [IO r, Diverge] Int
 run-model-cli manifest-opt raw-args =
   case extract-interfaces-opt manifest-opt raw-args [] of
     Err msg -> let _ = write-stderr (msg <> "\n") in 2

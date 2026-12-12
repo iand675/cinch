@@ -91,20 +91,20 @@ export test-source-with-object-tuned, try-read-first, verify-codegen-all-verifie
 export verify-codegen-monomorphic, verify-codegen-reports-failed, verify-codegen-roots
 export verify-codegen-source-tuned, write-build-artifacts, write-library-object, write-native-ir
 
-after-object-client: forall r. (io: Io r) => TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path -> [IO r, Diverge] Int
+after-object-client: forall r. TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path -> [IO r, Diverge] Int
 after-object-client profile inlining debug reclaim publish admitted provider checked entry exported ir =
   after-object-client-tuned default-tuning profile inlining debug reclaim publish admitted provider checked entry exported ir
-run-source-with-object: forall r. (io: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> String -> String -> List String -> [IO r, MVar, Diverge] Int
+run-source-with-object: forall r. Bool -> Bool -> Bool -> String -> String -> String -> String -> String -> List String -> [IO r, MVar, Diverge] Int
 run-source-with-object inlining debug reclaim manifest config runtime prefix source words = run-source-with-object-at inlining debug reclaim host-profile manifest config runtime prefix source words
 
-run-source-with-object-at: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> List String -> [IO r, MVar, Diverge] Int
+run-source-with-object-at: forall r. Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> List String -> [IO r, MVar, Diverge] Int
 run-source-with-object-at inlining debug reclaim profile manifest config runtime prefix source words =
   link-source-with-object inlining debug reclaim profile manifest config runtime prefix source "clang" (Some words)
 
-link-source-with-object: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
+link-source-with-object: forall r. Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
 link-source-with-object inlining debug reclaim profile manifest config runtime prefix source clang run =
   link-source-with-object-tuned default-tuning inlining debug reclaim profile manifest config runtime prefix source clang run
-link-source-with-object-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
+link-source-with-object-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
 link-source-with-object-tuned tuning inlining debug reclaim profile manifest config runtime prefix source clang run =
   let use-inline = effective-inlining tuning inlining in
   let ir = path-from-string (prefix <> ".ll") in
@@ -130,10 +130,10 @@ link-source-with-object-tuned tuning inlining debug reclaim profile manifest con
         other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run)
       other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
 
-link-uncached-client: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
+link-uncached-client: forall r. Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
 link-uncached-client inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
   link-uncached-client-tuned default-tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
-link-uncached-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
+link-uncached-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) -> [IO r, MVar, Diverge] Int
 link-uncached-client-tuned tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
   case load-object-client reclaim references configuration of
     Err message -> write-failure ir message pipeline-interface-failed
@@ -150,10 +150,10 @@ link-uncached-client-tuned tuning inlining debug reclaim profile references conf
             0 -> finish-native-build-tuned tuning ir executable object-copy runtime (profile.triple) object-bytes clang run
             code -> code
 
-prepare-packed-build: forall r. (io: Io r) => PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path -> [IO r, MVar, Diverge] Int
+prepare-packed-build: forall r. PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path -> [IO r, MVar, Diverge] Int
 prepare-packed-build packed profile inlining debug reclaim source ir receipt =
   prepare-packed-build-tuned default-tuning packed profile inlining debug reclaim source ir receipt
-prepare-packed-build-tuned: forall r. (io: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path -> [IO r, MVar, Diverge] Int
+prepare-packed-build-tuned: forall r. CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path -> [IO r, MVar, Diverge] Int
 prepare-packed-build-tuned tuning packed profile inlining debug reclaim source ir receipt =
   let arena = arena-new phase-arena-first-chunk in
   let status = (case packed-client-key packed of
@@ -182,7 +182,7 @@ prepare-packed-build-tuned tuning packed profile inlining debug reclaim source i
                 write-native-ir ir receipt key output) in
   case arena-leave arena of _ -> status
 
-write-native-ir: forall r. (io: Io r) => Path -> Path -> String -> RuntimeOutput -> [IO r] Int
+write-native-ir: forall r. Path -> Path -> String -> RuntimeOutput -> [IO r] Int
 write-native-ir ir receipt key output = case output of
   RuntimeOutput code diagnostics status -> case write-runtime-output ir output of
     0 -> (case replace-object-package receipt (native-ir-receipt key code) of
@@ -192,7 +192,7 @@ write-native-ir ir receipt key output = case output of
 native-ir-receipt: String -> Bytes -> Bytes
 native-ir-receipt key code = string-to-bytes (key <> "\n" <> sha256-hex code <> "\n")
 
-cached-native-ir: forall r. (io: Io r) => Path -> String -> Path -> [IO r] Bool
+cached-native-ir: forall r. Path -> String -> Path -> [IO r] Bool
 cached-native-ir receipt key ir = case fs-metadata receipt of
   Ok metadata | eq-u64 (file-meta-size metadata) 130 -> (case fs-read receipt of
     Ok recorded | bytes-len recorded == 130 && bytes-compare (bytes-slice recorded 0 65) (string-to-bytes (key <> "\n")) == 0 ->
@@ -202,10 +202,10 @@ cached-native-ir receipt key ir = case fs-metadata receipt of
     other -> False)
   other -> False
 
-finish-native-build: forall r. (io: Io r) => Path -> String -> String -> String -> String -> Bytes -> String -> Option (List String) -> [IO r, Diverge] Int
+finish-native-build: forall r. Path -> String -> String -> String -> String -> Bytes -> String -> Option (List String) -> [IO r, Diverge] Int
 finish-native-build ir executable object-copy runtime triple code clang run =
   finish-native-build-tuned default-tuning ir executable object-copy runtime triple code clang run
-finish-native-build-tuned: forall r. (io: Io r) => CompileTuning -> Path -> String -> String -> String -> String -> Bytes -> String -> Option (List String) -> [IO r, Diverge] Int
+finish-native-build-tuned: forall r. CompileTuning -> Path -> String -> String -> String -> String -> Bytes -> String -> Option (List String) -> [IO r, Diverge] Int
 finish-native-build-tuned tuning ir executable object-copy runtime triple code clang run =
   case refresh-resident-file (path-from-string object-copy) code code of
     Err error -> pipeline-write-failed
@@ -218,10 +218,10 @@ dead-strip-flags tuning triple =
   else if string-contains "-linux" triple then ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
   else []
 
-link-object-client: forall r. (io: Io r) => Path -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, Diverge] Int
+link-object-client: forall r. Path -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, Diverge] Int
 link-object-client ir executable object-copy runtime triple clang run =
   link-object-client-tuned default-tuning ir executable object-copy runtime triple clang run
-link-object-client-tuned: forall r. (io: Io r) => CompileTuning -> Path -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, Diverge] Int
+link-object-client-tuned: forall r. CompileTuning -> Path -> String -> String -> String -> String -> String -> Option (List String) -> [IO r, Diverge] Int
 link-object-client-tuned tuning ir executable object-copy runtime triple clang run =
   let opt-flag = if tuning-is-latency tuning then "-O0" else "-O2" in
   let arguments = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, object-copy, runtime, "-o", executable] in
@@ -249,26 +249,26 @@ checked-prepared-source profile interfaces check resolve overlays program =
 check-object-client: TargetProfile -> Bytes -> Program -> ValidatedInterfaces -> Result String CheckedProgram
 check-object-client profile source program checked =
   check-object-client-tuned default-tuning profile source program checked
-compile-source-interfaces: forall r. (io: Io r) => TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
+compile-source-interfaces: forall r. TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
 compile-source-interfaces profile interfaces source prefix =
   compile-source-interfaces-tuned default-tuning profile interfaces source prefix
-emit-source-interfaces: forall r. (io: Io r) => TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
+emit-source-interfaces: forall r. TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
 emit-source-interfaces profile interfaces source prefix =
   emit-source-interfaces-tuned default-tuning profile interfaces source prefix
-after-parse: forall r. (io: Io r) => Bool -> Bool -> TargetProfile -> PipelineMode -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-parse: forall r. Bool -> Bool -> TargetProfile -> PipelineMode -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-parse inlining reclaim profile mode name src outcome ir exe report =
   after-parse-tuned default-tuning inlining reclaim profile mode name src outcome ir exe report
-after-parse-with: forall r. (io: Io r) => Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-parse-with: forall r. Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-parse-with inlining reclaim profile mode admitted name src outcome ir exe report =
   after-parse-with-tuned default-tuning inlining reclaim profile mode admitted name src outcome ir exe report
-after-check-artifacts: forall r. (io: Io r) => TargetProfile -> Bool -> Bool -> PipelineMode -> String -> Bytes -> List LoadedInterface -> List (String, Json) -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-check-artifacts: forall r. TargetProfile -> Bool -> Bool -> PipelineMode -> String -> Bytes -> List LoadedInterface -> List (String, Json) -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-check-artifacts profile inlining reclaim mode name src interfaces replaced result ir exe report =
   after-check-artifacts-tuned default-tuning profile inlining reclaim mode name src interfaces replaced result ir exe report
-serialize-exported: forall r. (io: Io r) => CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> Result String (List (String, Json)) -> [IO r, Diverge] Unit
+serialize-exported: forall r. CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> Result String (List (String, Json)) -> [IO r, Diverge] Unit
 serialize-exported checked profile entry admitted replaced exported =
   let hashed = case exported of Err msg -> Err msg; Ok rows -> Ok (map object-package-row rows) in
   serialize-exported-hashed checked profile entry admitted (map object-package-row replaced) hashed
-write-build-artifacts: forall r. (io: Io r) => List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r, Diverge] Result String Unit
+write-build-artifacts: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r, Diverge] Result String Unit
 write-build-artifacts generated primitives temporal repr-sites profile entry interfaces rows =
   write-build-artifacts-hashed generated primitives temporal repr-sites profile entry interfaces (map object-package-row rows)
 complete-build-interfaces: List LoadedInterface -> List (String, Json) -> List (String, String, Json)
@@ -281,10 +281,10 @@ overlay-build-interface-names rows names = case rows of
 emit-target-program: TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) String
 emit-target-program profile inlining debug reclaim checked provider =
   emit-target-program-tuned default-tuning profile inlining debug reclaim checked provider
-after-resolve: forall r. (io: Io r) => TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-resolve: forall r. TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-resolve profile inlining reclaim mode src prog ir exe report =
   after-resolve-tuned default-tuning profile inlining reclaim mode src prog ir exe report
-after-check: forall r. (io: Io r) => TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-check: forall r. TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-check profile inlining reclaim mode src result ir exe report =
   after-check-tuned default-tuning profile inlining reclaim mode src result ir exe report
 runtime-module-output: Result (List Diagnostic) String -> RuntimeOutput
@@ -468,31 +468,31 @@ object-manifest provider interfaces units facts ir code =
     (object-set "units" (object-append (object-field "units" provider) units)
       (object-set "ir_content_hash" (JStr (fnv-source-hash (string-to-bytes ir)))
         (object-set "object_content_hash" (JStr (fnv-source-hash code)) actual))))
-compile-source-library-object: forall r. (io: Io r) => Bool -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-library-object: forall r. Bool -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-library-object inlining manifest configuration source ir object abi =
   compile-source-library-object-at inlining host-profile manifest configuration source ir object abi
 
-compile-source-library-object-at: forall r. (io: Io r) => Bool -> TargetProfile -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-library-object-at: forall r. Bool -> TargetProfile -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-library-object-at inlining profile manifest configuration source ir object abi =
   compile-source-library-object-at-tuned default-tuning inlining profile manifest configuration source ir object abi
-compile-source-library-object-at-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> TargetProfile -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-library-object-at-tuned: forall r. CompileTuning -> Bool -> TargetProfile -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-library-object-at-tuned tuning inlining profile manifest configuration source ir object abi =
   compile-source-library-object-roots-tuned tuning (effective-inlining tuning inlining) profile [] manifest configuration source ir object abi
 
-compile-requested-library-object: forall r. (io: Io r) => Bool -> TargetProfile -> String -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-requested-library-object: forall r. Bool -> TargetProfile -> String -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-requested-library-object inlining profile roots manifest configuration source ir object abi =
   compile-requested-library-object-tuned default-tuning inlining profile roots manifest configuration source ir object abi
-compile-requested-library-object-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> TargetProfile -> String -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-requested-library-object-tuned: forall r. CompileTuning -> Bool -> TargetProfile -> String -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-requested-library-object-tuned tuning inlining profile roots manifest configuration source ir object abi =
   if object-path-member roots [source, manifest, configuration, path-to-string ir, path-to-string object, path-to-string abi, path-to-string object <> ".new.o", path-to-string object <> ".provider.o"] then pipeline-bad-args else
     case read-object-unit-roots roots of
       Err message -> write-failure ir ("bootstrap.object: " <> message) pipeline-emit-refused
       Ok requested -> compile-source-library-object-roots-tuned tuning (effective-inlining tuning inlining) profile requested manifest configuration source ir object abi
 
-compile-source-library-object-roots: forall r. (io: Io r) => Bool -> TargetProfile -> List (String, List Nat) -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-library-object-roots: forall r. Bool -> TargetProfile -> List (String, List Nat) -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-library-object-roots inlining profile requested manifest configuration source ir object abi =
   compile-source-library-object-roots-tuned default-tuning inlining profile requested manifest configuration source ir object abi
-compile-source-library-object-roots-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> TargetProfile -> List (String, List Nat) -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-library-object-roots-tuned: forall r. CompileTuning -> Bool -> TargetProfile -> List (String, List Nat) -> String -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-library-object-roots-tuned tuning inlining profile requested manifest configuration source ir object abi =
   let ir-name = path-to-string ir in let object-name = path-to-string object in let abi-name = path-to-string abi in
   if not (object-paths-distinct [manifest, configuration, source, ir-name, object-name, abi-name, object-name <> ".new.o", object-name <> ".provider.o"]) then pipeline-bad-args else
@@ -518,10 +518,10 @@ compile-source-library-object-roots-tuned tuning inlining profile requested mani
                       Err message -> write-failure ir message pipeline-check-refused
                       Ok checked -> prepare-library-object-tuned tuning profile inlining requested checked interfaces bytes provider document provider-code ir object abi)
                   Parsed program errors -> write-failure ir (render-bundle (Bundle source bytes errors)) pipeline-parse-failed
-prepare-library-object: forall r. (io: Io r) => TargetProfile -> Bool -> List (String, List Nat) -> CheckedProgram -> List LoadedInterface -> Bytes -> RuntimeObject -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
+prepare-library-object: forall r. TargetProfile -> Bool -> List (String, List Nat) -> CheckedProgram -> List LoadedInterface -> Bytes -> RuntimeObject -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
 prepare-library-object profile inlining requested checked interfaces source provider document provider-code ir object abi =
   prepare-library-object-tuned default-tuning profile inlining requested checked interfaces source provider document provider-code ir object abi
-prepare-library-object-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> List (String, List Nat) -> CheckedProgram -> List LoadedInterface -> Bytes -> RuntimeObject -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
+prepare-library-object-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> List (String, List Nat) -> CheckedProgram -> List LoadedInterface -> Bytes -> RuntimeObject -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
 prepare-library-object-tuned tuning profile inlining requested checked interfaces source provider document provider-code ir object abi = case runtime-library-unit-roots checked requested of
   Err message -> write-failure ir ("bootstrap.object: " <> message) pipeline-emit-refused
   Ok roots -> case export-object-interfaces checked interfaces source of
@@ -538,7 +538,7 @@ prepare-library-object-tuned tuning profile inlining requested checked interface
             Some indexed -> case object-conditional-methods exported indexed JObjEnd of
               Err message -> write-failure ir ("bootstrap.object: " <> message) pipeline-emit-refused
               Ok rows -> write-library-object profile document closure exported text units (object-set "dictionaries" rows facts) provider-code ir object abi
-write-library-object: forall r. (io: Io r) => TargetProfile -> Json -> Json -> List (String, Json) -> String -> Json -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
+write-library-object: forall r. TargetProfile -> Json -> Json -> List (String, Json) -> String -> Json -> Json -> Bytes -> Path -> Path -> Path -> [IO r, Diverge] Int
 write-library-object profile document closure exported text units facts provider-code ir object abi =
   case fs-write ir (string-to-bytes text) of
     Err error -> pipeline-write-failed
@@ -556,7 +556,7 @@ write-library-object profile document closure exported text units facts provider
 -- written out again with the module merged in either: it assembles
 -- providers itself. So the manifest path receives the module's units and
 -- its facts alone, the two things `object-manifest` would have merged.
-publish-library-package: forall r. (io: Io r) => List (String, String, Json) -> Json -> Path -> Path -> [IO r, Diverge] Int
+publish-library-package: forall r. List (String, String, Json) -> Json -> Path -> Path -> [IO r, Diverge] Int
 publish-library-package rows metadata ir abi =
   case encode-object-package rows metadata of
     Err message -> write-failure ir ("bootstrap.object: " <> message) pipeline-write-failed
@@ -565,7 +565,7 @@ publish-library-package rows metadata ir abi =
       Ok done -> case replace-object-package abi bytes of
         Err message -> write-failure ir ("bootstrap.object: " <> message) pipeline-write-failed
         Ok done -> pipeline-ok
-assemble-library-object: forall r. (io: Io r) => String -> Json -> Json -> String -> Json -> Json -> Path -> Path -> Path -> [IO r, Diverge] Int
+assemble-library-object: forall r. String -> Json -> Json -> String -> Json -> Json -> Path -> Path -> Path -> [IO r, Diverge] Int
 assemble-library-object triple document closure text units facts ir object abi =
   let object-name = path-to-string object in
   let combine = (if string-contains "apple-darwin" triple
@@ -587,12 +587,12 @@ assemble-library-object triple document closure text units facts ir object abi =
 -- Built-in nextest-style `cinch test` pipeline driver
 -- ------------------------------------------------------------------
 
-report-test-failure: forall r. (io: Io r) => Path -> String -> Int -> [IO r] Int
+report-test-failure: forall r. Path -> String -> Int -> [IO r] Int
 report-test-failure ir message status =
   case ioWrite (string-to-bytes (message <> "\n")) of
     _ -> write-failure ir message status
 
-run-checked-test-harness: forall r. (io: Io r) => CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option RuntimeObject -> Option Bytes -> String -> Path -> String -> String -> Bytes -> CheckedProgram -> [IO r, Diverge] Int
+run-checked-test-harness: forall r. CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option RuntimeObject -> Option Bytes -> String -> Path -> String -> String -> Bytes -> CheckedProgram -> [IO r, Diverge] Int
 run-checked-test-harness tuning cfg inlining debug reclaim profile provider object-code runtime ir executable object-copy src checked =
   case discover-tests checked of
     Err errors -> report-test-failure ir (render-source-diagnostics src errors) pipeline-check-refused
@@ -638,7 +638,7 @@ run-checked-test-harness tuning cfg inlining debug reclaim profile provider obje
                             case ioWrite (string-to-bytes ("Compiled test binary: " <> executable <> "\n")) of _ -> pipeline-ok
                           else run-test-suite cfg executable compile-ms discovered
 
-test-source-with-object-tuned: forall r. (io: Io r) => CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> [IO r, Diverge] Int
+test-source-with-object-tuned: forall r. CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> [IO r, Diverge] Int
 test-source-with-object-tuned tuning cfg inlining debug reclaim profile manifest config runtime prefix source =
   let ir = path-from-string (prefix <> ".test.ll") in
   let executable = prefix <> ".test.exe" in
@@ -699,7 +699,7 @@ test-source-with-object-tuned tuning cfg inlining debug reclaim profile manifest
                   Ok (view, checked) ->
                     run-checked-test-harness test-tuning cfg inlining debug reclaim profile (Some provider) (Some object-bytes) runtime ir executable object-copy src checked
 
-test-source-standalone-tuned: forall r. (io: Io r) => CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> String -> String -> [IO r, Diverge] Int
+test-source-standalone-tuned: forall r. CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> String -> String -> [IO r, Diverge] Int
 test-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-opt runtime prefix source =
   let ir = path-from-string (prefix <> ".test.ll") in
   let executable = prefix <> ".test.exe" in
@@ -733,7 +733,7 @@ test-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-
 -- Built-in Criterion-style `cinch bench` pipeline driver
 -- ------------------------------------------------------------------
 
-report-bench-failure: forall r. (io: Io r) => Path -> String -> Int -> [IO r] Int
+report-bench-failure: forall r. Path -> String -> Int -> [IO r] Int
 report-bench-failure ir message status =
   case ioWrite (string-to-bytes (message <> "\n")) of
     _ -> write-failure ir message status
@@ -742,14 +742,14 @@ report-bench-failure ir message status =
 -- embedding `module Effect.Benchmark where`, auto-discover `Effect/Benchmark.cinch`
 -- beside the file or in `seed/prelude/Effect/Benchmark.cinch` so standalone
 -- benchmark files work out of the box.
-try-read-first: forall r. (io: Io r) => List Path -> [IO r] Option Bytes
+try-read-first: forall r. List Path -> [IO r] Option Bytes
 try-read-first ps = case ps of
   [] -> None
   p : rest -> case fs-read p of
     Ok bs -> Some bs
     Err _ -> try-read-first rest
 
-maybe-bundle-benchmark-lib: forall r. (io: Io r) => String -> Bytes -> [IO r] Bytes
+maybe-bundle-benchmark-lib: forall r. String -> Bytes -> [IO r] Bytes
 maybe-bundle-benchmark-lib source src =
   case string-from-bytes src of
     None -> src
@@ -768,7 +768,7 @@ maybe-bundle-benchmark-lib source src =
           None -> src
       else src
 
-run-checked-bench-harness: forall r. (io: Io r) => CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option RuntimeObject -> Option Bytes -> String -> Path -> String -> String -> Bytes -> CheckedProgram -> [IO r, Diverge] Int
+run-checked-bench-harness: forall r. CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option RuntimeObject -> Option Bytes -> String -> Path -> String -> String -> Bytes -> CheckedProgram -> [IO r, Diverge] Int
 run-checked-bench-harness tuning cfg inlining debug reclaim profile provider object-code runtime ir executable object-copy src checked =
   case discover-benchmarks profile checked of
     Err errors -> report-bench-failure ir (render-source-diagnostics src errors) pipeline-check-refused
@@ -814,7 +814,7 @@ run-checked-bench-harness tuning cfg inlining debug reclaim profile provider obj
                             case ioWrite (string-to-bytes ("Compiled benchmark binary: " <> executable <> "\n")) of _ -> pipeline-ok
                           else run-benchmark-suite cfg executable compile-ms discovered
 
-bench-source-with-object-tuned: forall r. (io: Io r) => CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> [IO r, Diverge] Int
+bench-source-with-object-tuned: forall r. CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> [IO r, Diverge] Int
 bench-source-with-object-tuned tuning cfg inlining debug reclaim profile manifest config runtime prefix source =
   let ir = path-from-string (prefix <> ".bench.ll") in
   let executable = prefix <> ".bench.exe" in
@@ -876,7 +876,7 @@ bench-source-with-object-tuned tuning cfg inlining debug reclaim profile manifes
                   Ok (view, checked) ->
                     run-checked-bench-harness bench-tuning cfg inlining debug reclaim profile (Some provider) (Some object-bytes) runtime ir executable object-copy src checked
 
-bench-source-standalone-tuned: forall r. (io: Io r) => CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> String -> String -> [IO r, Diverge] Int
+bench-source-standalone-tuned: forall r. CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> String -> String -> [IO r, Diverge] Int
 bench-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-opt runtime prefix source =
   let ir = path-from-string (prefix <> ".bench.ll") in
   let executable = prefix <> ".bench.exe" in
@@ -934,7 +934,7 @@ verify-codegen-all-verified reports = case reports of
   [] -> True
   report : rest -> tv-report-status report == "verified" && verify-codegen-all-verified rest
 
-run-verify-codegen-checked: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Option RuntimeObject -> Option SelectedRuntimeArtifact -> String -> Option String -> CheckedProgram -> [IO r, Diverge] Int
+run-verify-codegen-checked: forall r. CompileTuning -> TargetProfile -> Option RuntimeObject -> Option SelectedRuntimeArtifact -> String -> Option String -> CheckedProgram -> [IO r, Diverge] Int
 run-verify-codegen-checked tuning profile provider runtime-artifact module-name llvm-opt checked =
   let emitted = case llvm-opt of
         None ->
@@ -973,7 +973,7 @@ run-verify-codegen-checked tuning profile provider runtime-artifact module-name 
               _ <- ioWrite (string-to-bytes rendered)
               if verify-codegen-reports-failed reports then 1 else 0
 
-verify-codegen-source-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> String -> Option String -> String -> [IO r, Diverge] Int
+verify-codegen-source-tuned: forall r. CompileTuning -> TargetProfile -> Option String -> Option String -> String -> Option String -> String -> [IO r, Diverge] Int
 verify-codegen-source-tuned tuning profile manifest-opt object-opt module-name llvm-opt source =
   case fs-read (path-from-string source) of
     Err _ -> do
@@ -1036,14 +1036,14 @@ verify-codegen-source-tuned tuning profile manifest-opt object-opt module-name l
 -- Built-in `cinch mutate` pipeline driver (--verify & --tests schemata)
 -- ------------------------------------------------------------------
 
-find-first-existing-file: forall r. (io: Io r) => List String -> [IO r] Option String
+find-first-existing-file: forall r. List String -> [IO r] Option String
 find-first-existing-file paths = case paths of
   [] -> None
   p : rest -> case fs-metadata (path-from-string p) of
     Ok _ -> Some p
     Err _ -> find-first-existing-file rest
 
-resolve-mutate-runtime: forall r. (io: Io r) => Option String -> [IO r] Option String
+resolve-mutate-runtime: forall r. Option String -> [IO r] Option String
 resolve-mutate-runtime explicit = case explicit of
   Some p -> Some p
   None -> find-first-existing-file
@@ -1106,12 +1106,12 @@ apply-mutation-results verdicts results = case verdicts of
     MkMutantVerdict (verdict-id verdict) (verdict-module verdict) (verdict-fn verdict) (verdict-mutator verdict) (verdict-desc verdict) status (if status == "timed_out" then "runtime mutation deadline exceeded" else verdict-detail verdict)
     : apply-mutation-results rest results
 
-cleanup-mutation-files: forall r. (io: Io r) => String -> String -> Int -> [IO r, Diverge] Int
+cleanup-mutation-files: forall r. String -> String -> Int -> [IO r, Diverge] Int
 cleanup-mutation-files ir executable status =
   case process-run (command (path-from-string "/bin/rm") ["-f", ir, executable]) "" of
     _ -> status
 
-run-mutation-artifact: forall r. (io: Io r) => Path -> List DiscoveredTest -> List MutantVerdict -> Bool -> [IO r, Diverge] Int
+run-mutation-artifact: forall r. Path -> List DiscoveredTest -> List MutantVerdict -> Bool -> [IO r, Diverge] Int
 run-mutation-artifact executable tests verdicts json-out =
   case parse-test-cli-args 2 ["--timeout", "5000", "runtime", "mutations", "mutations.cinch"] of
     Err message -> do
@@ -1146,7 +1146,7 @@ initial-verdicts-for-mutants mode-verify bare-prog check-raw ms = case ms of
             else MkMutantVerdict (mutant-id m) (mutant-module m) (mutant-fn m) (mutant-mutator m) (mutant-desc m) "survived" "" in
     v : initial-verdicts-for-mutants mode-verify bare-prog check-raw rest
 
-run-mutate-parsed: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> Bytes -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) -> [IO r, Diverge] Int
+run-mutate-parsed: forall r. CompileTuning -> TargetProfile -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> Bytes -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) -> [IO r, Diverge] Int
 run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw =
   case extract-compile-fail-program view of
     Err errs -> do
@@ -1211,7 +1211,7 @@ run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests
                       _ <- ioWrite (string-to-bytes out)
                       if mutation-unresolved phase1 == 0 then 0 else 1
 
-mutate-source-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String -> [IO r, Diverge] Int
+mutate-source-tuned: forall r. CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String -> [IO r, Diverge] Int
 mutate-source-tuned tuning profile manifest-opt object-config mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
   case (manifest-opt, object-config) of
     (Some manifest, Some file) -> case load-object-client True (read-interface-inputs manifest) (read-runtime-object-config file) of
@@ -1228,7 +1228,7 @@ mutate-source-tuned tuning profile manifest-opt object-config mode-verify mode-t
         mutate-source-with-library tuning profile manifest-opt None (Some configuration.object-file) mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
     (_, None) -> mutate-source-with-library tuning profile manifest-opt None None mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
 
-mutate-source-with-library: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Option String -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String -> [IO r, Diverge] Int
+mutate-source-with-library: forall r. CompileTuning -> TargetProfile -> Option String -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String -> [IO r, Diverge] Int
 mutate-source-with-library tuning profile manifest-opt provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
   case fs-read (path-from-string source) of
     Err _ -> do
