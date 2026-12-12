@@ -609,7 +609,7 @@ main = 0
 #[test]
 fn a_proof_relayed_through_a_writing_call_is_stale() {
     expect_refused("relayed-across-write", &RELAY.replace("{write}", BUFFER_WRITE),
-        &["stale evidence", "derived at 11:7", "invalidated by the write at 11:18"]);
+        &["stale evidence", "derived at 10:16", "invalidated by the write at 11:18"]);
     expect_checks("relayed-without-write", &RELAY.replace("{write}", "()"));
 }
 
@@ -1119,4 +1119,227 @@ main = 0
             &["stale evidence", "`$byte-content`"]);
         expect_checks(&format!("{name}-package-without-write"), &source("()"));
     }
+}
+
+/// `probe b` and its helpers over the buffer reader and the record that
+/// can hold a decision, with `{write}` in `body` replaced.
+fn probe_source(body: &str, write: &str) -> String {
+    format!("module Main\n{BUFFER_PROOF}{HELD}\n{}\n\nmain: Int\nmain = 0\n", body.replace("{write}", write))
+}
+
+fn expect_stale_only_across_the_write(name: &str, body: &str) {
+    expect_refused(&format!("{name}-across-write"), &probe_source(body, BUFFER_WRITE),
+        &["stale evidence", "`$byte-content`"]);
+    expect_checks(&format!("{name}-without-write"), &probe_source(body, "()"));
+}
+
+/// A handler answers an operation only when its whole label is the
+/// operation's, type argument included: a `Put Nat` operation inside an
+/// inner `Put Bool` handler that writes nothing goes to the outer `Put Nat`
+/// handler, whose write ends the decision. An operation the inner handler
+/// does answer keeps it, whatever the outer one writes.
+#[test]
+fn a_perform_is_cleared_only_by_the_handler_of_its_whole_label() {
+    let body = |performed: &str| format!("effect Put a
+  put: a -> [Put a] Unit
+
+f: Unit -> Nat
+f u = 0
+
+probe: Bytes -> Nat
+probe b = handle (handle (case decide (rd0 b <= 3) of
+        Yes w -> (let y = f ({performed}) in need-rd-proof b w)
+        No _ -> 0)
+      with (handler Put Bool
+        return x -> x
+        put v resume k -> k ()))
+    with (handler Put Nat
+      return x -> x
+      put v resume k -> k {{write}})");
+    expect_stale_only_across_the_write("outer-label-answers", &body("put (bytes-len b)"));
+    expect_checks("inner-label-answers", &probe_source(&body("put True"), BUFFER_WRITE));
+}
+
+/// A closure is as old as the evidence it captures, whatever its type
+/// says: a decision it returns or a proof its body uses, `case`-bound or
+/// a parameter. Called after a write or returned past one, it is stale.
+/// A callee that writes before running a closure it was given makes what
+/// the closure captured stale too; a closure that captured nothing is
+/// unaffected.
+#[test]
+fn a_closure_is_as_old_as_the_evidence_it_captures() {
+    expect_stale_only_across_the_write("returning-a-decision", "probe: Bytes -> Nat
+probe b = let d = decide (rd0 b <= 3) in
+  let g = (\\u -> d) in
+  let u = {write} in
+  case g () of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0");
+    expect_stale_only_across_the_write("using-a-case-bound-proof", "poke: Bytes -> Unit
+poke b = {write}
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let g = (\\v -> need-rd-proof b w) in
+    let u = poke b in
+    g ())
+  No _ -> 0");
+    expect_stale_only_across_the_write("returned-past-a-write", "mk: (b: Bytes) -> Unit -> Dec (rd0 b <= 3)
+mk b = let d = decide (rd0 b <= 3) in
+  let g = (\\u -> d) in
+  let u = {write} in
+  g
+
+probe: Bytes -> Nat
+probe b = case (mk b) () of
+  Yes w2 -> need-rd-proof b w2
+  No _ -> 0");
+    let handed = |closure: &str| probe_source(&format!("run-later: (Unit -> Nat) -> Bytes -> Nat
+run-later g b = let u = {BUFFER_WRITE} in g ()
+
+go: (b: Bytes) -> (w: rd0 b <= 3) -> Nat
+go b w = run-later ({closure}) b
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> go b w
+  No _ -> 0"), "");
+    expect_refused("run-by-a-writing-callee", &handed("\\v -> need-rd-proof b w"), &["stale evidence", "`$byte-content`"]);
+    expect_checks("capturing-nothing-run-by-a-writing-callee", &handed("\\v -> 0"));
+}
+
+/// An argument at a rank-n type is a closure like any other: one returning
+/// a field of a record made before a write hands over a stale decision.
+#[test]
+fn a_polymorphic_argument_is_as_old_as_what_it_captures() {
+    let source = |closure: &str| probe_source(&format!("use-poly: (b: Bytes) -> (forall a. a -> Dec (rd0 b <= 3)) -> Nat
+use-poly b f = case f (0: Nat) of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let r: Held (rd0 b <= 3); r = Held {{ n = 0, d = Yes w }} in
+    let u = {{write}} in
+    use-poly b ({closure}))
+  No _ -> 0"), BUFFER_WRITE);
+    expect_refused("rank-n-captured-field", &source("\\x -> r.d"), &["stale evidence", "`$byte-content`"]);
+    expect_checks("rank-n-fresh-decision", &source("\\x -> decide (rd0 b <= 3)"));
+}
+
+/// A constructor field is handed into the value: a fresh proof field
+/// beside it does not make a stale decision field fresh. Deciding that
+/// fresh proof reads the buffer, which already ends older facts, so the
+/// shape without a write proves it from the one decision instead.
+#[test]
+fn a_fresh_field_does_not_hide_a_stale_one() {
+    let two = "data Two (n: Nat)
+  | Two: (h: n <= 255) -> Dec (n <= 3) -> Two n
+";
+    expect_checks("constructor-fields-without-write", &probe_source(&format!("{two}
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let r: Held (rd0 b <= 3); r = Held {{ n = 0, d = Yes w }} in
+    let t: Two (rd0 b); t = Two (by grind) r.d in
+    case t of
+      Two h2 d2 -> (case d2 of
+        Yes w2 -> need-rd-proof b w2
+        No _ -> 0))
+  No _ -> 0"), ""));
+    expect_refused("constructor-shadow-across-write", &probe_source("data Two (n: Nat)
+  | Two: (h: n <= 255) -> Dec (n <= 3) -> Two n
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let r: Held (rd0 b <= 3); r = Held { n = 0, d = Yes w } in
+    let u = {write} in
+    case decide (rd0 b <= 255) of
+      Yes h -> (let t: Two (rd0 b); t = Two h r.d in
+        case t of
+          Two h2 d2 -> (case d2 of
+            Yes w2 -> need-rd-proof b w2
+            No _ -> 0))
+      No _ -> 0)
+  No _ -> 0", BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+}
+
+/// A memo cell hands over what its body holds when it is forced, however
+/// late: a decision or a field of a record made before a write.
+#[test]
+fn a_memo_cell_is_as_old_as_its_body() {
+    expect_stale_only_across_the_write("memo-of-a-decision", "probe: Bytes -> Nat
+probe b = let d = decide (rd0 b <= 3) in
+  let ~m = d in
+  let u = {write} in
+  case m of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0");
+    expect_stale_only_across_the_write("memo-of-a-field", "probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let r: Held (rd0 b <= 3); r = Held { n = 0, d = Yes w } in
+    let ~m = r.d in
+    let u = {write} in
+    case m of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)
+  No _ -> 0");
+}
+
+/// A list literal's elements are handed into the list: a decision, or a
+/// field of a record, made before a write is stale there.
+#[test]
+fn a_list_element_is_as_old_as_its_evidence() {
+    expect_stale_only_across_the_write("listed-decision", "probe: Bytes -> Nat
+probe b = let d = decide (rd0 b <= 3) in
+  let u = {write} in
+  let xs = [d] in
+  case xs of
+    Cons (Yes w2) _ -> need-rd-proof b w2
+    _ -> 0");
+    expect_stale_only_across_the_write("listed-field", "probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let r: Held (rd0 b <= 3); r = Held { n = 0, d = Yes w } in
+    let u = {write} in
+    let xs = [r.d] in
+    case xs of
+      Cons (Yes w2) _ -> need-rd-proof b w2
+      _ -> 0)
+  No _ -> 0");
+}
+
+/// A meta lint that reads the checked Core, and a `#[materialize]` rule,
+/// wrap terms in source positions; neither changes which evidence is
+/// stale.
+#[test]
+fn a_meta_lint_changes_no_staleness_verdict() {
+    expect_stale_only_across_the_write("materialized-relay", "relay: forall (p: Prop). (b: Bytes) -> (h: p) -> Dec p
+relay b h = let u = {write} in Yes h
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (case relay b w of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0)
+  No _ -> 0
+
+#[materialize]
+meta lint touch-elab = do
+  e <- meta/elab-info
+  guard (map-option type-expr-text e.expected_ty == Some \"never\")
+  warn-at (1, 1) \"W-ELAB-NEVER\" \"never\"");
+    expect_stale_only_across_the_write("dominance-lint-identity", "ident: forall a. a -> a
+ident x = x
+
+probe: Bytes -> Nat
+probe b = let d = decide (rd0 b <= 3) in let u = {write} in case ident d of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+check-flag: Int -> Bool
+check-flag _ = True
+
+meta lint verify-dom = do
+  d <- meta/core-dominates { fn = 'Main/check-flag }
+  guard (d.dom_block == d.block)
+  warn-at (1, 1) \"W-DOM-SEEN\" \"euler dom seen\"");
 }
