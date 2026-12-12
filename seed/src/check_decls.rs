@@ -35568,6 +35568,14 @@ impl Checker {
                 .qualified_type_aliases
                 .get(&(d.module.clone(), d.name.clone()))
             {
+                if let Some(contract) = self.alias_refinement_contract(ta) {
+                    iface.exports.types.push(TypeExport {
+                        name: local.clone(), identity: contract.identity, params: ta.params.clone(),
+                        parameters: contract.parameters, kind: contract.kind, refinement: contract.refinement,
+                        ctors: Vec::new(), fields: Vec::new(), ownership: None,
+                        capability: false, share: false, open_scope: None,
+                    });
+                }
                 let expanded = self
                     .expanded_type_aliases
                     .borrow()
@@ -36749,6 +36757,11 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
         let Some(mine) = types.get(ty.name.as_str()) else {
             return Err(disagree(&ty.name, &ty.identity, "no such type"));
         };
+        if mine.refinement != ty.refinement || mine.kind != ty.kind || mine.parameters != ty.parameters {
+            return Err(disagree(&format!("type {}", ty.name),
+                &format!("{} {:?} {:?}", ty.kind, ty.parameters, ty.refinement),
+                &format!("{} {:?} {:?}", mine.kind, mine.parameters, mine.refinement)));
+        }
         if mine.open_scope != ty.open_scope {
             return Err(disagree(&ty.name, &format!("{:?}", ty.open_scope), &format!("{:?}", mine.open_scope)));
         }

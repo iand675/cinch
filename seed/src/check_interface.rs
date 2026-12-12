@@ -1084,6 +1084,26 @@ impl Checker {
         scheme: &Scheme, vars: &[String], references: &mut std::collections::BTreeSet<(String, String)>,
         arguments: &[(Option<String>, Ty)], display: bool,
     ) -> Option<String> {
+        // Keep the defining template in the contract even when a concrete
+        // scalar use can also be printed in expanded form. In particular,
+        // an IEEE range is an application of a checked alias, not a licence
+        // to use floating-point arithmetic as mathematical index arithmetic.
+        let alias = match head {
+            ast::Type::Con(path, _) => self.lookup_type_alias_path(path),
+            _ => None,
+        };
+        if let Some(alias) = alias {
+            if let Some(template) = self.alias_refinement_contract(&alias) {
+                if source_args.len() != template.parameters.len() { return None }
+                references.insert((alias.module, alias.name));
+                let mut application = template.identity;
+                for arg in source_args {
+                    let arg = self.resolved_source_type(arg, scheme, vars, references, display)?;
+                    application = format!("({application} {arg})");
+                }
+                return Some(application);
+            }
+        }
         let [Ty::Prp(original), carrier] = checked else { return None };
         // An alias like InRange lo hi a has three source arguments. Its
         // checked pair is the substituted predicate and a, not lo and hi.
@@ -1186,16 +1206,55 @@ impl Checker {
 
     // A closed numeric template has only its actual declared parameters
     // and binder. Calls require a separate defining measure contract.
+    /// Alias checking stores the expanded RHS, not a TypeKind. Rebind
+    /// only the checked refinement variable, never an index parameter.
+    fn alias_refinement_contract(&self, alias: &TypeAliasInfo) -> Option<crate::interface::NominalContract> {
+        let ast::Type::Refine { binder, .. } = &alias.rhs_ast else { return None };
+        if binder.text == "_" || alias.params.contains(&binder.text) { return None }
+        let expanded = self.expanded_type_aliases.borrow();
+        let (rhs, kinds) = expanded.get(&(alias.module.clone(), alias.name.clone()))?;
+        let Ty::Adt(head, args) = rhs else { return None };
+        let [Ty::Prp(predicate), carrier] = args.as_slice() else { return None };
+        if head != "refined" || !predicate.mentions("$it") || kinds.len() != alias.params.len()
+            || kinds.iter().any(|k| !matches!(k, ParamKind::Type | ParamKind::Val(Ty::Int | Ty::Nat))) {
+            return None;
+        }
+        let r = RefineInfo {
+            base: carrier.clone(), params: alias.params.clone(), binder: binder.text.clone(),
+            pred: predicate.subst("$it", &ITerm::Var(binder.text.clone().into())),
+        };
+        let refinement = self.refinement_template(&r, kinds)?;
+        Some(crate::interface::NominalContract {
+            identity: alias.identity.clone(), kind: "refinement".into(),
+            parameters: self.interface_parameters(&alias.module, &alias.name, &alias.params, kinds),
+            constructors: None, usage: None, refinement: Some(refinement),
+        })
+    }
+
     fn resolved_refinement_template(&self, info: &TypeKind) -> Option<crate::interface::RefinementExport> {
-        if let Some(template) = self.resolved_list_refinement(info) { return Some(template) }
-        let r = info.refine.as_ref()?;
+        self.refinement_template(info.refine.as_ref()?, &info.param_kinds)
+    }
+
+    fn refinement_template(&self, r: &RefineInfo, kinds: &[ParamKind]) -> Option<crate::interface::RefinementExport> {
+        if let Some(template) = self.list_refinement_template(r) { return Some(template) }
+        if let PTerm::Pred(PredFn::Ascii, value) = &r.pred {
+            if !matches!(&**value, ITerm::Var(name) if name == &r.binder) { return None }
+            let carrier = match &r.base {
+                Ty::Bytes => "Bytes",
+                Ty::Adt(id, args) if id == crate::known::STRING && args.is_empty() => crate::known::STRING,
+                _ => return None,
+            };
+            return Some(crate::interface::RefinementExport {
+                binder: r.binder.clone(), carrier: carrier.into(), predicate: r.pred.to_string(),
+            });
+        }
         let carrier = match &r.base {
             Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) => r.base.to_string(),
             Ty::Param(name) if r.params.iter().any(|p| p.as_str() == name.as_str()) => name.to_string(),
             _ => return None,
         };
         let mut scope = InterfaceIndexScope::default();
-        for (name, kind) in r.params.iter().zip(&info.param_kinds) {
+        for (name, kind) in r.params.iter().zip(kinds) {
             if let ParamKind::Val(ty) = kind {
                 self.bind_interface_index(&mut scope, name, ty);
             }
@@ -1213,7 +1272,10 @@ impl Checker {
     }
 
     fn resolved_list_refinement(&self, info: &TypeKind) -> Option<crate::interface::RefinementExport> {
-        let refinement = info.refine.as_ref()?;
+        self.list_refinement_template(info.refine.as_ref()?)
+    }
+
+    fn list_refinement_template(&self, refinement: &RefineInfo) -> Option<crate::interface::RefinementExport> {
         let Ty::Adt(identity, arguments) = &refinement.base else { return None };
         let list = self.known_type(identity)?;
         if list.identity != crate::known::LIST || !self.list_shaped(identity) {
@@ -1405,6 +1467,23 @@ impl Checker {
             let (module, name) = queue[idx].clone();
             idx += 1;
             let Some(info) = self.types.get(&name).and_then(|ts| ts.iter().find(|t| t.module == module)) else {
+                if let Some(alias) = self.qualified_type_aliases.get(&(module.clone(), name.clone())) {
+                    let contract = self.alias_refinement_contract(alias)?;
+                    let carrier = match self.expanded_type_aliases.borrow().get(&(module, name)) {
+                        Some((Ty::Adt(_, args), _)) => match args.get(1)? {
+                            Ty::Adt(id, _) => Some(*id),
+                            _ => None,
+                        },
+                        _ => return None,
+                    };
+                    if let Some(id) = carrier {
+                        let info = self.known_type(&id)?;
+                        let dep = (info.module.clone(), info.name.clone());
+                        if visited.insert(dep.clone()) { queue.push(dep); }
+                    }
+                    nominals.push(contract);
+                    continue;
+                }
                 let eff = self.effects.values().find(|e| e.module == module && e.name == name)?;
                 let mut parameters = Vec::new();
                 if let Some(p) = &eff.type_param {

@@ -62,11 +62,11 @@ fn list_refinement_contracts_keep_the_checked_carrier_and_predicate() {
     let owner = read("A");
     let facade = read("Facade");
     let template = owner.exports.types.iter().find(|row| row.name == "NonEmpty").unwrap().refinement.as_ref().unwrap();
-    assert_eq!(template.carrier, "Data.Core.List a");
+    assert_eq!(template.carrier, "data/core.List a");
     assert_eq!(template.predicate, "NotNull xs");
     let contract = facade.exports.values.iter().find(|row| row.name == "contents").unwrap().resolved.as_ref().unwrap();
     assert!(facade.exports.types.is_empty());
-    assert!(contract.nominals.iter().any(|row| row.identity == "Data.Core.List" && row.kind == "data"));
+    assert!(contract.nominals.iter().any(|row| row.identity == "data/core.List" && row.kind == "data"));
     let refinement = contract.nominals.iter().find(|row| row.identity == "A.NonEmpty").unwrap();
     assert_eq!(refinement.refinement.as_ref(), Some(template));
     common::cleanup(&dir);

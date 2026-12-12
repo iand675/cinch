@@ -1699,9 +1699,19 @@ mod tests {
             value.resolved.as_ref().unwrap_or_else(|| panic!("{module}.{name}: {}", value.scheme)).scheme.as_str()
         };
         let rem = scheme("data/nat", "nat-rem");
-        assert!(rem.contains("NonZero cinch-result") && rem.contains("cinch-result < d"), "{rem}");
+        assert!(rem.contains("algebra/arithmetic.NonZero Nat") && rem.contains("cinch-result < d"), "{rem}");
         let get = scheme("data/bytes", "bytes-get");
-        assert!(get.contains("b.bytesLen b") && get.contains("cinch-result <= 255"), "{get}");
+        assert!(get.contains("b.bytesLen b") && get.contains("algebra/arithmetic.InRange 0) 255) Nat"), "{get}");
+        for (name, carrier, limit) in [
+            ("f32-to-i32", "F32", "2147483520"),
+            ("f64-to-i32", "F64", "2147483647"),
+            ("f64-to-i64", "F64", "9223372036854774784"),
+            ("f64-to-u32", "F64", "4294967295"),
+        ] {
+            let range = scheme("data/machine", name);
+            assert!(range.contains("algebra/arithmetic.InRange") && range.contains(carrier)
+                && range.contains(limit), "{name}: {range}");
+        }
         let div = scheme("prim/machine", "raw-sdiv-i16");
         assert!(div.contains("Not") && div.contains("-32768") && div.contains("-1") && div.contains("/= 0"), "{div}");
         let stream = scheme("data/producer", "vec-stream");
