@@ -1201,8 +1201,7 @@ emit-human-results col rs = case rs of
     case ioWrite (string-to-bytes (render-human-entry col r)) of
       _ -> emit-human-results col rest
 
-run-benches-seq: forall r. ()
-  => Path -> BenchCliConfig -> Option (HashMap String (List BenchSample)) -> List DiscoveredBench -> List BenchEntryResult -> Nat
+run-benches-seq: forall r. Path -> BenchCliConfig -> Option (HashMap String (List BenchSample)) -> List DiscoveredBench -> List BenchEntryResult -> Nat
   -> [IO r, Diverge] (List BenchEntryResult, Nat)
 run-benches-seq exe-path cfg base-opt remaining acc errors = case remaining of
   Nil -> (acc, errors)

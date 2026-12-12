@@ -1337,8 +1337,7 @@ object-package-row (name, doc) = (name, interface-hash doc, doc)
 -- Hydrates `CompilerDb` from `<ir>.query-cache.json`, verifies dependencies
 -- with span-free `ItemTree` early cutoff under `tuning-lowering-scope`,
 -- writes the resulting IR to `ir`, and persists the updated `CompilerDb`.
-compile-source-with-query-cache: forall r. ()
-  => CompileTuning
+compile-source-with-query-cache: forall r. CompileTuning
   -> String
   -> List String
   -> Path
@@ -1384,8 +1383,7 @@ query-cache-config-epoch tuning profile inlining debug reclaim package-hash obje
 -- duplicating or JSON-escaping the `.ll` text). On a Salsa hit, `ir` on disk
 -- is verified against that digest; if missing or damaged, it cleanly
 -- regenerates from source.
-emit-object-client-query-cached-core: forall r. ()
-  => String
+emit-object-client-query-cached-core: forall r. String
   -> CompileTuning
   -> TargetProfile
   -> Bool
@@ -1461,8 +1459,7 @@ emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug rec
         Some (exact-msg, status) -> (failure-output exact-msg status, False)
         None -> (failure-output msg pipeline-check-refused, False)
 
-emit-object-client-query-cached: forall r. ()
-  => String
+emit-object-client-query-cached: forall r. String
   -> CompileTuning
   -> TargetProfile
   -> Bool
@@ -1480,8 +1477,7 @@ emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim 
 -- | `--emit-ir-only` driver backed by the metadata-only Salsa query cache.
 -- When `ir` on disk already matches the verified cache digest, skips
 -- checking, IR emission, and rewriting `ir` (preserving its mtime).
-emit-object-client-ir-only-query-cached: forall r. ()
-  => String
+emit-object-client-ir-only-query-cached: forall r. String
   -> CompileTuning
   -> TargetProfile
   -> Bool

@@ -47,14 +47,18 @@ pub fn feed<C: AsRef<[u8]>, E>(
 }
 
 pub fn logical_cinch_source(abi_version: u32) -> String {
+    // Every generated section that follows this header is emitted at column 2,
+    // so the header must open the same layout block: at column 0 the first
+    // `  import ...` would continue `runtime-abi-int = <n>` instead of starting
+    // a declaration, and the module would not parse.
     format!(
         "-- One exact ABI per compiler build. The pinned stage builder renders this\n\
          -- module from the target library lock before hashing the complete sources.\n\
-         export runtime-abi, runtime-abi-int\n\
-         runtime-abi: Nat\n\
-         runtime-abi = {abi_version}\n\
-         runtime-abi-int: Int\n\
-         runtime-abi-int = {abi_version}\n"
+         \x20 export runtime-abi, runtime-abi-int\n\
+         \x20 runtime-abi: Nat\n\
+         \x20 runtime-abi = {abi_version}\n\
+         \x20 runtime-abi-int: Int\n\
+         \x20 runtime-abi-int = {abi_version}\n"
     )
 }
 

@@ -227,8 +227,7 @@ outcome-to-result out = case out of
 --   4. On failure, returns `Err` immediately without polluting the persisted cache.
 --   5. On success, atomically persists `CompilerDb` back to `cache-path` ONLY if dirty
 --      (clean no-op builds perform ZERO serialization and ZERO disk writes).
-query-cache-build-module-for-epoch: forall r. ()
-  => String
+query-cache-build-module-for-epoch: forall r. String
   -> String
   -> String
   -> List String
@@ -254,8 +253,7 @@ query-cache-build-module-for-epoch expected-epoch cache-path entry-file dep-file
               else Ok ir
 
 -- | One-shot persisted Salsa build driver keyed by `compiler-epoch`.
-query-cache-build-module: forall r. ()
-  => String
+query-cache-build-module: forall r. String
   -> String
   -> List String
   -> LoweringScope
