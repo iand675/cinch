@@ -120,7 +120,7 @@ impl Iface {
             for field in &fact.facts {
                 if let Some(value) = field.strip_prefix("diverges=") {
                     if !matches!(value, "cancellable" | "uncancellable") || status.replace(value).is_some() {
-                        return Err(format!("{}: invalid divergence status", name(&fact.name)));
+                        return Err(format!("{}: invalid divergence status in {:?}", name(&fact.name), fact.facts));
                     }
                 }
             }

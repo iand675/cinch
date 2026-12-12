@@ -17979,6 +17979,21 @@ impl Checker {
                     ));
                 }
             }
+            // Resolve cancellation before safety records are emitted.
+            // Otherwise a provisional uncancellable status survives next
+            // to the checked cancellable status on the same declaration.
+            let is_diverges = self.diverges_defs.contains(id.0.as_str());
+            if is_diverges {
+                self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
+                if my_unguarded.is_empty() && !my_reaches {
+                    self.diverges_has_cancel.insert(id.0.to_string());
+                    if let Some(entry) = self.safety_attrs.get_mut(id.0.as_str()) {
+                        entry.diverges_cancellable = true;
+                    }
+                } else {
+                    self.reaches_uncancellable_diverges.insert(id.0.to_string());
+                }
+            }
             self.verify_definition_safety(
                 &id.0,
                 &module,
@@ -17993,31 +18008,9 @@ impl Checker {
             // specification section 10); preparing it here binds the
             // predicate's names at the definition's parameter domains.
             self.prepare_definition_recurrences(&module, name, eqs, &doms_safety, eqs[0].span)?;
-            let is_diverges = self.diverges_defs.contains(id.0.as_str());
             if is_diverges {
-                self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
-                let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
-                let is_cancellable = my_unguarded.is_empty() && !my_reaches;
-                if is_cancellable {
-                    self.diverges_has_cancel.insert(id.0.to_string());
-                    if let Some(entry) = self.safety_attrs.get_mut(id.0.as_str()) {
-                        entry.diverges_cancellable = true;
-                    }
-                    if let Some(facts) = self.safety_facts.get_mut(id.0.as_str()) {
-                        if !facts.iter().any(|s| s == "diverges=cancellable") {
-                            facts.push("diverges=cancellable".to_string());
-                            facts.sort();
-                        }
-                    }
-                } else {
-                    self.reaches_uncancellable_diverges.insert(id.0.to_string());
-                    let facts = self.safety_facts.entry(id.0.to_string()).or_default();
-                    if !facts.iter().any(|s| s == "diverges=uncancellable") {
-                        facts.push("diverges=uncancellable".to_string());
-                        facts.sort();
-                    }
-                }
                 if jpl_here {
+                    let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
                     let has_tail = matches!(attrs_here.recursion, Some((RecursionSpec::Tail, _)));
                     let has_const_stack = matches!(attrs_here.stack, Some((StackSpec::Constant, _)));
                     if !(has_tail && has_const_stack && !my_reaches) {
@@ -30639,7 +30632,6 @@ impl Checker {
         // Cancellation is one status, not two accumulating flags. A
         // transitive uncancellable edge overrides a local cancellation
         // point and any preliminary status recorded before propagation.
-        fact_strings.retain(|fact| !fact.starts_with("diverges="));
         if self.reaches_uncancellable_diverges.contains(key) {
             fact_strings.push("diverges=uncancellable".to_string());
         } else if self.diverges_has_cancel.contains(key) {
