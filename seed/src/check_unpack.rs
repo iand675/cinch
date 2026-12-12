@@ -172,6 +172,11 @@ impl Checker {
         let invalid = || Error::at(span, format!("unpack on {field} requires a monomorphic single-constructor native product"));
         let Ty::Adt(n, args) = ty else { return Err(invalid()); };
         let kind = self.lookup_known_type(n)?;
+        // Flattening removes the tag. A single visible constructor does
+        // not establish a closed product for an extensible declaration.
+        if self.open_type_scopes.contains_key(&kind.identity) {
+            return Err(Error::at(span, format!("cannot unpack open type `{}` in field `{field}`", kind.identity)));
+        }
         let [(name, _)] = kind.ctors.as_slice() else { return Err(invalid()); };
         let key = (kind.module.clone(), kind.name.clone());
         let ctor = fn_id(&kind.module, name);

@@ -22380,7 +22380,11 @@ impl Checker {
                         let mut samples = self.law_samples(&ft, depth - 1);
                         if packed {
                             for sample in &mut samples {
-                                if let Value::Bool(b) = sample { *sample = Value::Word(i64::from(*b)); }
+                                match sample {
+                                    Value::Bool(b) => *sample = Value::Word(i64::from(*b)),
+                                    Value::Unit => *sample = Value::Word(0),
+                                    _ => {}
+                                }
                             }
                         }
                         if samples.is_empty() {

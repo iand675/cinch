@@ -1222,6 +1222,12 @@ main = let e = Entry { key = 1, pair = MkPair 2 4, other = MkPair 8 16 }
 
 #[test]
 fn unpack_rejects_sum_and_recursive_layouts() {
+    expect_err("open product", r#"
+open data Box (scope = world) | MkBox Int Bool
+data Row = {
+  #[unpack] payload: Box,
+}
+"#, "cannot unpack open type");
     expect_err("sum field", r#"
 data Choice
   | One: Int -> Choice
