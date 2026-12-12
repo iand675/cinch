@@ -8334,7 +8334,16 @@ fn reduce(vals: &mut Vec<Term>, op: Name, span: Span) -> Result<()> {
     }
     let lhs = vals.pop().expect("left operand");
     let t = if op.text == "$" {
-        Term::App(Box::new(lhs), vec![rhs], span)
+        // `$` is juxtaposition with a looser precedence, so `f a $ b` is
+        // `f a b`: one application spine, not a nested application of a
+        // partial application. Callers read arity off that spine.
+        match lhs {
+            Term::App(head, mut args, _) => {
+                args.push(rhs);
+                Term::App(head, args, span)
+            }
+            lhs => Term::App(Box::new(lhs), vec![rhs], span),
+        }
     } else if op.text == "&&" || op.text == "||" {
         // Surface `&&`/`||` are special forms that short-circuit: they
         // elaborate to `if`, not to method application (primitive types
@@ -8917,13 +8926,26 @@ mod tests {
 
     #[test]
     fn dollar_is_looser_than_infix_operators() {
+        // `$` adds its right operand to the left operand's application
+        // spine (`p + q $ x` is `(+) p q x`), which is what an arity
+        // check sees.
         let p = ok("infixl 6 +\nf = p + q $ x\n(+) a b = a\n");
         let (f, args) = app(eq_body(&p.module, "f"));
-        let (g, gargs) = app(f);
-        assert_eq!(var(g), "+");
-        assert_eq!(var(&gargs[0]), "p");
-        assert_eq!(var(&gargs[1]), "q");
-        assert_eq!(var(&args[0]), "x");
+        assert_eq!(var(f), "+");
+        assert_eq!(args.len(), 3);
+        assert_eq!(var(&args[0]), "p");
+        assert_eq!(var(&args[1]), "q");
+        assert_eq!(var(&args[2]), "x");
+    }
+
+    #[test]
+    fn dollar_extends_the_application_spine() {
+        let p = ok("f = g a $ b\n");
+        let (f, args) = app(eq_body(&p.module, "f"));
+        assert_eq!(var(f), "g");
+        assert_eq!(args.len(), 2);
+        assert_eq!(var(&args[0]), "a");
+        assert_eq!(var(&args[1]), "b");
     }
 
     #[test]

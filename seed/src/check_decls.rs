@@ -9861,6 +9861,9 @@ impl Checker {
                 self.core_fn_def_spans
                     .entry(fn_id(&module, &name).0.to_string())
                     .or_insert(eq.span);
+                self.top_visible_arity
+                    .entry(fn_id(&module, &name).0.to_string())
+                    .or_insert(eq.pats.len());
                 self.top_eqs.push((module.clone(), name, eq));
             }
         }

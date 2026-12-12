@@ -7323,6 +7323,12 @@ struct Checker {
     syntax_context_values: HashMap<(String, String), Vec<ast::Name>>,
     /// Top-level equations in declaration order, with positions stable across macro expansion.
     top_eqs: Vec<(String, String, Arc<ast::Equation>)>,
+    /// Each definition's visible parameter count, recorded when its
+    /// equations are registered. A checked module's equations are
+    /// replaced by a placeholder once its bodies are done, so the
+    /// equation no longer carries its patterns; the arity must not be
+    /// read from the released equation.
+    top_visible_arity: HashMap<String, usize>,
     top_eqs_by_module: HashMap<String, ModuleEquations>,
     /// Built only if index reduction needs the source equations for a symbol.
     top_eqs_by_symbol: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
@@ -8563,6 +8569,7 @@ impl Checker {
             syntax_implicit_values: HashMap::new(),
             syntax_context_values: HashMap::new(),
             top_eqs: Vec::new(),
+            top_visible_arity: HashMap::new(),
             top_eqs_by_module: HashMap::new(),
             top_eqs_by_symbol: std::cell::OnceCell::new(),
             top_recursion_groups: RefCell::new(HashMap::new()),

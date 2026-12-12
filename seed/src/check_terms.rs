@@ -749,7 +749,7 @@ impl Checker {
                 let work_ty = Ty::Thunk { eff: work_row, inner: Box::new(a.clone()) };
                 let prev = self.in_blocking_discharge;
                 self.in_blocking_discharge = true;
-                let work_core = self.check(env, &args[0], &work_ty);
+                let work_core = self.check_joined_task_body(env, &args[0], &work_ty);
                 self.in_blocking_discharge = prev;
                 let work_core = work_core?;
                 self.close_child_row_tail(&e);
@@ -783,7 +783,7 @@ impl Checker {
                     eff: EffRow::closed(vec![EffLabel::with_arg("IO", r.clone())]),
                     inner: Box::new(Ty::Unit),
                 };
-                let cancel_core = self.check(env, &args[0], &cancel_ty)?;
+                let cancel_core = self.check_joined_task_body(env, &args[0], &cancel_ty)?;
                 let work_row = EffRow {
                     labels: vec![EffLabel::plain("Blocking")],
                     tail: e.tail.clone(),
@@ -791,7 +791,7 @@ impl Checker {
                 let work_ty = Ty::Thunk { eff: work_row, inner: Box::new(a.clone()) };
                 let prev = self.in_blocking_discharge;
                 self.in_blocking_discharge = true;
-                let work_core = self.check(env, &args[1], &work_ty);
+                let work_core = self.check_joined_task_body(env, &args[1], &work_ty);
                 self.in_blocking_discharge = prev;
                 let work_core = work_core?;
                 self.close_child_row_tail(&e);
@@ -2479,7 +2479,48 @@ impl Checker {
                     // Do not copy an arbitrarily large partial application.
                     let write_core = matches!(&core, ECore::Global(..)).then(|| core.clone());
                     let mut apply_erased = false;
-                    let (arg_core, arg_dom, cod, effects) = match ty {
+                    // A `Concurrent` computation argument runs on a task the
+                    // callee builds. When the argument is the closure itself
+                    // (a lambda or an auto-thunked computation), its body is
+                    // a one-shot task frame, as a direct `spawn` makes it: a
+                    // `%1` capture moves exactly once (D77). The frame also
+                    // names the scope, so a borrow of a region that predates
+                    // it crosses exactly as it does through `spawn`.
+                    let concurrent_here = concurrent.contains(&position);
+                    let mut transferred = false;
+                    let mut task_scope = String::new();
+                    let mut task_outer: Vec<String> = Vec::new();
+                    if concurrent_here {
+                        // The one-shot frame is the callee's promise that the
+                        // closure runs exactly once. A parameter that is not
+                        // `%1` may run it any number of times (`%many`) or
+                        // drop it without running it (`%aff`, the default for
+                        // a computation), so a `%1` capture must not move
+                        // into it: those positions keep the `Share` rule.
+                        transferred = Self::call_arrow_mult(&ty) == Mult::One
+                            && self.argument_is_fresh_closure(env, a, &Self::call_arrow_domain(&ty));
+                        if transferred {
+                            // The scope the callee spawns into. With more than
+                            // one preceding `Scope r s` argument the callee may
+                            // spawn into an earlier one, so the exemption is
+                            // withheld and the `Share` rule applies.
+                            let scope = self.single_scope_argument(&call_args);
+                            let frame = scope.and_then(|s| {
+                                self.scope_frames.iter().rev()
+                                    .find(|frame| self.uni.resolve_region(frame.region.as_str()) == s)
+                            });
+                            task_scope = frame.map(|f| f.region.clone()).unwrap_or_default();
+                            task_outer = frame.map(|f| f.outer.clone()).unwrap_or_default();
+                            self.oneshot_frames.push(OneshotFrame {
+                                lam: self.lam_depth + 1,
+                                task: true,
+                                parallel: false,
+                                scope: task_scope.clone(),
+                                outer: task_outer.clone(),
+                            });
+                        }
+                    }
+                    let checked = match ty {
                         Ty::Fun(dom, m, eff, cod) => {
                             self.check_performed_blocking(&eff, *span)?;
                             self.perform(&eff)?;
@@ -2577,6 +2618,10 @@ impl Checker {
                             ));
                         }
                     };
+                    if transferred {
+                        self.oneshot_frames.pop();
+                    }
+                    let (arg_core, arg_dom, cod, effects) = checked;
                     // An argument the callee may send to another task: its
                     // signature carries a `Concurrent` computation here, so
                     // what is passed must be shareable across tasks (surface
@@ -2584,9 +2629,11 @@ impl Checker {
                     // section 3). The callee may spawn it into a scope that
                     // outlives this call, so nothing tied to a region live
                     // here or to an open scope goes with it.
-                    if concurrent.contains(&position) {
+                    if concurrent_here {
                         if let Some(callback) = &arg_core {
-                            self.note_spawned_closure(callback, "", &[], a.span(), &env.dicts)?;
+                            if !(transferred && Self::fresh_task_closure(callback)) {
+                                self.note_spawned_closure(callback, &task_scope, &task_outer, a.span(), &env.dicts)?;
+                            }
                         }
                     }
                     let resolved_eff = self.uni.resolve_row(&effects);
@@ -8821,8 +8868,21 @@ impl Checker {
                 }
                 for reached in inner {
                     if reached == *local {
-                        if !self.value_reaches(value, out) {
-                            return false;
+                        // The local's construction is visible when it is a
+                        // constructor, a partial application or a closure:
+                        // what it holds is what it reaches. An opaque
+                        // construction (a method or primitive call, a
+                        // projection) says nothing, so the local stands for
+                        // itself and the capture check judges its type.
+                        let mut parts = Vec::new();
+                        if self.value_reaches(value, &mut parts) {
+                            for part in parts {
+                                if !out.contains(&part) {
+                                    out.push(part);
+                                }
+                            }
+                        } else if !out.contains(local) {
+                            out.push(*local);
                         }
                     } else if !out.contains(&reached) {
                         out.push(reached);
@@ -8866,6 +8926,40 @@ impl Checker {
         }
     }
 
+    /// The next parameter's multiplicity.
+    fn call_arrow_mult(arrow: &Ty) -> Mult {
+        match arrow {
+            Ty::Fun(_, m, ..) => *m,
+            Ty::Pi { mult, .. } => *mult,
+            _ => Mult::Flex,
+        }
+    }
+
+    /// The scope region a `Concurrent` argument is sent into, when the
+    /// callee's preceding arguments name exactly one `Scope r s` (the
+    /// `spawn scope body` and `fork scope body` shapes). Two scopes leave
+    /// open which one the callee spawns into, so no exemption is granted.
+    /// The regions are read from the instantiated domains, so they name
+    /// this call's own scopes.
+    fn single_scope_argument(&self, previous: &[(Option<ITerm>, Ty, ast::Span)]) -> Option<String> {
+        let mut found: Option<String> = None;
+        for (_, ty, _) in previous {
+            let ty = self.uni.zonk(ty);
+            let Ty::Adt(name, args) = &ty else { continue };
+            if name.as_str() != "Scope" || args.len() != 2 {
+                continue;
+            }
+            let Ty::Region(s) = &args[1] else { continue };
+            let s = self.uni.resolve_region(*s).to_string();
+            match &found {
+                Some(previous) if *previous != s => return None,
+                Some(_) => {}
+                None => found = Some(s),
+            }
+        }
+        found
+    }
+
     /// How an application of definition `id` to `arguments` runtime
     /// arguments reaches what it builds: `Some(true)` for a partial
     /// application (a closure over the arguments), `Some(false)` for a full
@@ -8880,8 +8974,12 @@ impl Checker {
         let implicit = self.module_params.get(&value.module).map_or(0, Vec::len)
             + value.scheme.ctx.len() + value.scheme.val_params.len();
         let visible = arguments.checked_sub(implicit)?;
-        let arity = match self.top_equation_indices(&value.module, &value.name).first() {
-            Some(&position) => self.top_eqs[position].2.pats.len(),
+        // A checked module's equations are released (replaced by a
+        // placeholder without patterns) once its bodies are done, so the
+        // arity is the one recorded at registration. A native unit
+        // without source equations falls back to its runtime arity.
+        let arity = match self.top_visible_arity.get(id.0.as_str()) {
+            Some(&arity) => arity,
             None => self.native_unit_arity(id).and_then(|runtime| self.native_visible_arity(id, runtime))?,
         };
         if visible < arity {
@@ -8935,6 +9033,73 @@ impl Checker {
             });
         }
         Ok(())
+    }
+
+    /// The next parameter's domain of a function type.
+    fn call_arrow_domain(arrow: &Ty) -> Ty {
+        match arrow {
+            Ty::Fun(dom, ..) => (**dom).clone(),
+            Ty::Pi { dom, .. } => (**dom).clone(),
+            other => other.clone(),
+        }
+    }
+
+    /// Whether an argument written here is a closure the callee builds and
+    /// runs once (a lambda, or the thunk of an auto-thunked computation),
+    /// rather than a computation built elsewhere and passed as a value.
+    fn argument_is_fresh_closure(&mut self, env: &mut Env, argument: &ast::Term, domain: &Ty) -> bool {
+        match argument {
+            ast::Term::Lam(_, _, _) => true,
+            ast::Term::Var(_) | ast::Term::TypeApp(..) | ast::Term::CapApply { .. }
+            | ast::Term::App(..) | ast::Term::Proj(..) => {
+                if !matches!(self.uni.zonk(domain), Ty::Thunk { .. }) {
+                    return false;
+                }
+                let mut thunk_typed = false;
+                let _ = self.speculate_check(|this| {
+                    let (_, ty) = this.infer_raw(env, argument)?;
+                    thunk_typed = matches!(this.uni.zonk(&ty), Ty::Thunk { .. });
+                    Ok(None::<()>)
+                });
+                !thunk_typed
+            }
+            _ => false,
+        }
+    }
+
+    /// Check a computation that runs on a thread of its own and is joined
+    /// before the call returns (`run-blocking`, `run-blocking-with-cancel`).
+    /// A closure written here is a one-shot task body, as `spawn` makes it:
+    /// its `%1` captures move exactly once (D77). A computation built
+    /// elsewhere crosses with what it reaches, each judged by the task
+    /// capture rule. The child is joined before the call returns, so every
+    /// open scope and live region outlives it.
+    fn check_joined_task_body(
+        &mut self,
+        env: &mut Env,
+        argument: &ast::Term,
+        ty: &Ty,
+    ) -> Result<ECore> {
+        let fresh = self.argument_is_fresh_closure(env, argument, ty);
+        let (scope, outer) = self.joined_child_scope();
+        if fresh {
+            self.oneshot_frames.push(OneshotFrame {
+                lam: self.lam_depth + 1,
+                task: true,
+                parallel: false,
+                scope: scope.clone(),
+                outer: outer.clone(),
+            });
+        }
+        let checked = self.check(env, argument, ty);
+        if fresh {
+            self.oneshot_frames.pop();
+        }
+        let core = checked?;
+        if !(fresh && Self::fresh_task_closure(&core)) {
+            self.note_spawned_closure(&core, &scope, &outer, argument.span(), &env.dicts)?;
+        }
+        Ok(core)
     }
 
     /// Whether a checked task body is a closure built where it crosses

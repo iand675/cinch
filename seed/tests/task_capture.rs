@@ -11,6 +11,7 @@
 mod common;
 
 use common::source_frontend::check_sources;
+use std::process::Command;
 
 fn refused(name: &str, src: &str, needle: &str) {
     match check_sources(src, name) {
@@ -271,3 +272,363 @@ tasks n = if n == 0 then Nil else Cons (Ok n) (tasks (n - 1))
 main: Int
 main = 0
 "#;
+
+/// An intermediate `let` whose value is an opaque call (a method, a
+/// primitive) does not hide what the builder returns: the local is judged
+/// by its own type at the capture check, so a shareable builder checks.
+#[test]
+fn an_opaque_let_in_a_concurrent_result_builder_is_judged_by_its_type() {
+    checks(
+        "opaque-let-arithmetic",
+        r#"
+tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
+tasks n = let m = n + 1 in Cons (Ok m) Nil
+main: Int
+main = 0
+"#,
+    );
+    checks(
+        "opaque-let-nested",
+        r#"
+tasks: forall e. Concurrent e => Nat -> List ( [..e] Result LoadError Nat)
+tasks n = let m = n + 1 in let k = m * 2 in Cons (Ok k) Nil
+main: Int
+main = 0
+"#,
+    );
+    // The same shape capturing a `Bytes` still refuses: the local's type
+    // carries the buffer, whatever its construction.
+    refused(
+        "opaque-let-bytes",
+        r#"
+tasks: forall e. Concurrent e => Bytes -> List ( [..e] Result LoadError Nat)
+tasks b = let m = bytes-len b in Cons (Ok (m + bytes-len b)) Nil
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+}
+
+/// `$` is juxtaposition, so `f a $ b` is one application of `f` to two
+/// arguments. A `Concurrent` position is then a full application, not a
+/// partial one, and the prelude's own combinators are usable at the call.
+#[test]
+fn dollar_application_reaches_a_concurrent_position() {
+    refused(
+        "dollar-concurrent-capture",
+        r#"
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes = withScope $ \s -> do
+  h <- spawn s $ Ok (bytes-len bytes)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    checks(
+        "dollar-concurrent-safe",
+        r#"
+work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work count = withScope $ \s -> do
+  h <- spawn s $ Ok (count + 1)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+    );
+    refused(
+        "dollar-prelude-forwarder",
+        r#"
+work: Bytes -> [Async r, IO r, Cancel r] Option Nat
+work bytes = timeout 100 $ bytes-len bytes
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+}
+
+/// A `%1` value of type-parameter type moves into the closure the callee
+/// builds and runs once, exactly as it does through a direct `spawn`
+/// (D77). A shared use of it still refuses.
+#[test]
+fn a_one_shot_concurrent_position_transfers_a_linear_capture() {
+    checks(
+        "linear-transfer-through-spawn",
+        r#"
+work: forall a. a %1 -> [Async r, IO r, Cancel r] Result Int a
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok x)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+    );
+    refused(
+        "linear-shared-through-spawn",
+        r#"
+work: forall a. a -> [Async r, IO r, Cancel r] Result Int a
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok x)
+  joinAllOrCancel s h
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    refused(
+        "linear-twice-through-prelude-forwarder",
+        r#"
+import effect/concurrent (par-both-scope)
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
+work x = par-both-scope (Ok (bytes-len x)) (Ok (bytes-len x))
+main: Int
+main = 0
+"#,
+        "must be used exactly once",
+    );
+}
+
+/// Only a `%1` `Concurrent` position may receive a moved capture. A
+/// `%many` parameter lets the callee run the closure any number of times,
+/// so a `%1` value stays under the `Share` rule there; a shareable
+/// capture is still fine.
+#[test]
+fn a_many_shot_concurrent_position_does_not_admit_a_transfer() {
+    refused(
+        "many-shot-linear-capture",
+        r#"
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = both (consume x)
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    checks(
+        "many-shot-shareable-capture",
+        r#"
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+work: forall r. Nat -> [Async r, IO r, Cancel r] Nat
+work n = both (n + 1)
+main: Int
+main = 0
+"#,
+    );
+}
+
+/// A `%1` value of type-parameter type also moves through a prelude
+/// forwarder's `Concurrent` position: it is used exactly once there, so
+/// the move transfers.
+#[test]
+fn a_linear_type_parameter_moves_through_a_prelude_forwarder() {
+    checks(
+        "linear-type-parameter-forwarded",
+        r#"
+import effect/concurrent (par-both-scope)
+work: forall r a. a %1 -> [Async r, IO r, Cancel r] Result Int (a, Nat)
+work x = par-both-scope (Ok x) (Ok 1)
+main: Int
+main = 0
+"#,
+    );
+}
+
+/// `run-blocking` and `run-blocking-with-cancel` run their computation on a
+/// thread of its own, joined before the call returns. A `%1` buffer may
+/// move into the closure written there; a shared buffer, or a computation
+/// built elsewhere, must be shareable.
+#[test]
+fn blocking_offload_checks_its_captures() {
+    refused(
+        "run-blocking-shared-bytes",
+        r#"
+#[diverges]
+work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
+work bytes = run-blocking (bytes-len bytes)
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    checks(
+        "run-blocking-linear-bytes",
+        r#"
+#[diverges]
+work: forall r. Runtime r => Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work bytes = run-blocking (bytes-len bytes)
+main: Int
+main = 0
+"#,
+    );
+    checks(
+        "run-blocking-shareable",
+        r#"
+#[diverges]
+work: forall r. Runtime r => Nat -> [Async r, IO r, Cancel r] Nat
+work count = run-blocking (count + 1)
+main: Int
+main = 0
+"#,
+    );
+    refused(
+        "run-blocking-with-cancel-shared-bytes",
+        r#"
+#[diverges]
+work: forall r. Runtime r => Bytes -> [Async r, IO r, Cancel r] Nat
+work bytes = run-blocking-with-cancel () (bytes-len bytes)
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    checks(
+        "run-blocking-with-cancel-linear-bytes",
+        r#"
+#[diverges]
+work: forall r. Runtime r => Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work bytes = run-blocking-with-cancel () (bytes-len bytes)
+main: Int
+main = 0
+"#,
+    );
+}
+
+/// A forwarder that takes the scope it spawns into (`fork scope body`)
+/// runs its callback under that scope, so a capture of a region that
+/// predates the scope crosses exactly as it does through a direct
+/// `spawn`. A `Mut` capture still refuses in both shapes.
+#[test]
+fn a_forwarded_callback_runs_under_the_scope_it_is_given() {
+    const FORK: &str = "\
+fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
+fork scope body = spawn scope body
+";
+    // `Ref` of a caller region, through the forwarder and through `spawn`:
+    // both accept, so the forwarder is not stricter than the builtin.
+    let reference = "\
+#[diverges]
+work: forall r g. Ref g Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work b = withScope $ \\s -> do
+  h <- fork s (Ok (copyOut b))
+  joinAllOrCancel s h
+main: Int
+main = 0
+";
+    checks("forwarded-ref-capture", &format!("{FORK}{reference}"));
+    let direct = reference.replace("fork s (Ok (copyOut b))", "spawn s (\\() -> Ok (copyOut b))");
+    checks("direct-ref-capture", &format!("{FORK}{direct}"));
+    // `Mut` refuses through both: the exclusive borrow never crosses.
+    let exclusive = "\
+#[diverges]
+work: forall r g. Mut g Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work m = withScope $ \\s -> do
+  h <- fork s (Ok (bytes-len (copyOut m)))
+  joinAllOrCancel s h
+main: Int
+main = 0
+";
+    refused(
+        "forwarded-mut-capture",
+        &format!("{FORK}{exclusive}"),
+        "exclusive `Mut` borrow cannot cross a task boundary",
+    );
+}
+
+/// The `Concurrent`-result and forwarder checks are what a caller relies
+/// on across a module boundary. A checked module's equations are released
+/// once its bodies are done, so the arity must survive that: the CLI must
+/// accept the same programs in-memory checking accepts.
+#[test]
+fn cross_module_concurrent_uses_check_under_the_cli() {
+    let dir = tempfile::tempdir().expect("project dir");
+    let write = |name: &str, text: &str| {
+        std::fs::write(dir.path().join(name), text).expect("write source");
+    };
+    write(
+        "Lib.cinch",
+        "\
+module Lib
+  export make, measure, fork
+  make: forall e. Concurrent e => Nat -> [] ( [..e] Result Int Nat)
+  make n = Ok (n + 1)
+  measure: Nat -> Unit -> Result Int Nat
+  measure n u = Ok n
+  fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
+  fork scope body = spawn scope body
+",
+    );
+    write(
+        "Main.cinch",
+        "\
+module main
+  import Lib (make, measure, fork)
+  work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  work count = withScope $ \\s -> do
+    h <- spawn s (make count)
+    joinAllOrCancel s h
+  partial: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  partial count = withScope $ \\s -> do
+    h <- spawn s (measure count)
+    joinAllOrCancel s h
+  forwarded: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+  forwarded count = withScope $ \\s -> do
+    h <- fork s (Ok (count + 1))
+    joinAllOrCancel s h
+  main: Int
+  main = 0
+",
+    );
+    let caches = tempfile::tempdir().expect("cache dir");
+    let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(dir.path())
+        .args(["check", "Main.cinch"])
+        .env_remove("CINCH_BASE")
+        .env_remove("CINCH_STDLIB")
+        .env("CINCH_BASE_CACHE", "0")
+        .env("CINCH_NO_QUERY_CACHE", "1")
+        .env("CINCH_SHARED_CACHE", caches.path().join("shared"))
+        .env("CINCH_STORE", caches.path().join("store"))
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "cross-module `Concurrent` use must check: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The same program with a `Bytes` capture still refuses at the call,
+    // so the acceptance is not vacuous.
+    write(
+        "Main.cinch",
+        "\
+module main
+  import Lib (fork)
+  work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+  work bytes = withScope $ \\s -> do
+    h <- fork s (Ok (bytes-len bytes))
+    joinAllOrCancel s h
+  main: Int
+  main = 0
+",
+    );
+    let refused = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(dir.path())
+        .args(["check", "Main.cinch"])
+        .env_remove("CINCH_BASE")
+        .env_remove("CINCH_STDLIB")
+        .env("CINCH_BASE_CACHE", "0")
+        .env("CINCH_NO_QUERY_CACHE", "1")
+        .env("CINCH_SHARED_CACHE", caches.path().join("shared2"))
+        .env("CINCH_STORE", caches.path().join("store2"))
+        .output()
+        .expect("run cinch");
+    assert_ne!(refused.status.code(), Some(0), "a `Bytes` capture must still refuse");
+}
