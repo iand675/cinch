@@ -151,7 +151,7 @@ join-dir-path dir name =
   else string-concat-all [dir, "/", name]
 
 -- | Populate the file picker by listing `dir` using `Effect.Fs`.
-filepicker-load-dir: forall r. (io: Io r) => String -> FilePickerModel -> [IO r] FilePickerModel
+filepicker-load-dir: forall r. String -> FilePickerModel -> [IO r] FilePickerModel
 filepicker-load-dir dir fp =
   case fs-list (path-from-string dir) of
     Err _ -> fp
@@ -173,7 +173,7 @@ u64-to-nat w = case checked-u64-to-i64 w of
     let lo = u32-to-nat (wrapping-u64-to-u32 w) in
     nat-add (nat-mul hi 4294967296) lo
 
-stat-names: forall r. (io: Io r) => String -> List String -> [IO r] List FileEntry
+stat-names: forall r. String -> List String -> [IO r] List FileEntry
 stat-names dir names = case names of
   Nil -> Nil
   Cons name rest ->

@@ -122,7 +122,7 @@ view-model m =
 
 #[diverges]
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let fp0 = filepicker-new "." |> filepicker-height 14 in
   let fp = filepicker-load-dir "." fp0 in
   let app = app-new

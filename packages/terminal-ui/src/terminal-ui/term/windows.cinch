@@ -218,7 +218,7 @@ std-handle-for fd =
   if eq-i32 fd 0 then wrapping-i64-to-i32 (-10)
   else wrapping-i64-to-i32 (-11)
 
-win-isatty: forall r. (io: Io r) => I32 -> [IO r] Bool
+win-isatty: forall r. I32 -> [IO r] Bool
 win-isatty fd =
   let h = w-get-std-handle (std-handle-for fd) in
   if eq-i64 h 0 || eq-i64 h (-1) then False
@@ -227,7 +227,7 @@ win-isatty fd =
     let ok = hold-bytes mode (w-get-console-mode h (bytes-data mode)) in
     ne-i32 ok 0
 
-win-getenv: forall r. (io: Io r) => String -> [IO r] Option String
+win-getenv: forall r. String -> [IO r] Option String
 win-getenv name =
   let cname = to-cstr name in
   let buf = bytes-new 4096 in
@@ -240,7 +240,7 @@ win-getenv name =
     string-from-bytes out
   else None
 
-win-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
+win-winsize: forall r. [IO r] Option (Nat, Nat)
 win-winsize =
   let h = w-get-std-handle (wrapping-i64-to-i32 (-11)) in
   if eq-i64 h 0 || eq-i64 h (-1) then None
@@ -261,7 +261,7 @@ data WinRawState
   | WinRawSaved: Bytes -> U32 -> U32 -> WinRawState
   | WinRawNotTty: WinRawState
 
-win-enter-raw: forall r. (io: Io r) => [IO r] WinRawState
+win-enter-raw: forall r. [IO r] WinRawState
 win-enter-raw =
   let hin = w-get-std-handle (wrapping-i64-to-i32 (-10)) in
   let hout = w-get-std-handle (wrapping-i64-to-i32 (-11)) in
@@ -281,7 +281,7 @@ win-enter-raw =
     let _r2 = w-set-console-mode hout 13 in
     WinRawSaved saved old-in-cp old-out-cp
 
-win-exit-raw: forall r. (io: Io r) => WinRawState -> [IO r] Unit
+win-exit-raw: forall r. WinRawState -> [IO r] Unit
 win-exit-raw st = case st of
   WinRawNotTty -> ()
   WinRawSaved saved old-in-cp old-out-cp ->
@@ -295,7 +295,7 @@ win-exit-raw st = case st of
     let _c2 = if ne-u32 old-out-cp 0 then w-set-console-output-cp old-out-cp else 0 in
     ()
 
-win-write-bytes: forall r. (io: Io r) => Bytes -> [IO r] Unit
+win-write-bytes: forall r. Bytes -> [IO r] Unit
 win-write-bytes b =
   let hout = w-get-std-handle (wrapping-i64-to-i32 (-11)) in
   let written = bytes-new 4 in
@@ -303,7 +303,7 @@ win-write-bytes b =
   let _ok = hold-bytes b (hold-bytes written (w-write-file hout (bytes-data b) n-u32 (bytes-data written) 0)) in
   ()
 
-win-read-stdin: forall r. (io: Io r) => Nat -> [IO r] Bytes
+win-read-stdin: forall r. Nat -> [IO r] Bytes
 win-read-stdin max-bytes =
   let hin = w-get-std-handle (wrapping-i64-to-i32 (-10)) in
   let cap = if max-bytes == 0 then 256 else max-bytes in
@@ -321,19 +321,19 @@ win-read-stdin max-bytes =
       out
     else bytes-new 0
 
-win-winch-open: forall r. (io: Io r) => [IO r] I32
+win-winch-open: forall r. [IO r] I32
 win-winch-open = wrapping-i64-to-i32 (-1)
 
-win-winch-drain: forall r. (io: Io r) => I32 -> [IO r] Nat
+win-winch-drain: forall r. I32 -> [IO r] Nat
 win-winch-drain _fd = 0
 
-win-winch-close: forall r. (io: Io r) => I32 -> [IO r] Unit
+win-winch-close: forall r. I32 -> [IO r] Unit
 win-winch-close _fd = ()
 
-win-suspend-self: forall r. (io: Io r) => [IO r] Unit
+win-suspend-self: forall r. [IO r] Unit
 win-suspend-self = ()
 
-win-poll-fds: forall r. (io: Io r) => I32 -> Nat -> [IO r] Nat
+win-poll-fds: forall r. I32 -> Nat -> [IO r] Nat
 win-poll-fds _winch timeout-ms =
   let hin = w-get-std-handle (wrapping-i64-to-i32 (-10)) in
   let ms = case checked-nat-to-i64 timeout-ms of Some v -> wrapping-i64-to-u32 v; None -> 100 in
@@ -375,7 +375,7 @@ read-i64-le b off =
   else 0
 
 -- Spawn foreground child directly via CreateProcessA (no cmd.exe shell injection!)
-win-exec-foreground: forall r. (io: Io r) => String -> List String -> [IO r] Int
+win-exec-foreground: forall r. String -> List String -> [IO r] Int
 win-exec-foreground prog args =
   let cmdline = string-join (Cons (quote-win-arg prog) (map quote-win-arg args)) " " in
   let cstr = to-cstr cmdline in

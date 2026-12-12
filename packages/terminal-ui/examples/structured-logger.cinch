@@ -18,7 +18,7 @@ banner label =
     |> (\s -> style-render s label)
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   -- 1. Human-readable styled text logger (Debug threshold)
   let _h1 = term-write-str (string-concat (banner "1. Styled Text Logger (level=DEBUG)") "\n") in
   let dev-log = logger-new

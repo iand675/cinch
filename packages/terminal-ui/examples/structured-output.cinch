@@ -15,7 +15,7 @@ section-title title =
     |> (\s -> style-apply-inline s title)
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   -- 1. Nested Trees side-by-side (Rounded vs ASCII)
   let arch-tree = tree-root "packages/terminal-ui/"
         [ tree-leaf ".cinchpkg"

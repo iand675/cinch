@@ -1435,7 +1435,7 @@ suite =
   ]
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let report = run-suite suite in
   let summary = render-report report in
   let w = ioWrite (string-to-bytes summary) in

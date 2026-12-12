@@ -71,19 +71,19 @@ data ClusterDescription = {
   brokers: List BrokerNode,
 
 }
-admin-from-connection: forall (r: Region). (io: Io r) => AdminConfig -> BrokerConnection r -> [Mut r] AdminClient r
+admin-from-connection: forall (r: Region). AdminConfig -> BrokerConnection r -> [Mut r] AdminClient r
 admin-from-connection cfg conn = MkAdminClient cfg (pool-from-connection cfg.connection conn) True
 
 admin-from-pool: forall (r: Region). AdminConfig -> BrokerPool r -> AdminClient r
 admin-from-pool cfg pool = MkAdminClient cfg pool False
 
-admin-new: forall (r: Region). (io: Io r) => BrokerAddress -> AdminConfig -> [IO r, Mut r, Cancel r] Result KafkaError (AdminClient r)
+admin-new: forall (r: Region). BrokerAddress -> AdminConfig -> [IO r, Mut r, Cancel r] Result KafkaError (AdminClient r)
 admin-new addr cfg =
   case conn-connect addr cfg.connection of
     Err e -> Err e
     Ok conn -> Ok (admin-from-connection cfg conn)
 
-admin-close: forall (r: Region). (io: Io r) => AdminClient r -> [IO r, Mut r, Cancel r] Unit
+admin-close: forall (r: Region). AdminClient r -> [IO r, Mut r, Cancel r] Unit
 admin-close adm = case adm of
   MkAdminClient _ pool owns-pool -> if owns-pool then pool-close pool else ()
 
@@ -127,7 +127,7 @@ map-ct-results xs = case xs of
   Cons r rest ->
     Cons (TopicOpResult { name = kafka-string-or "" r.name, error-code = r.error-code }) (map-ct-results rest)
 
-admin-create-topics: forall (r: Region). (io: Io r) => AdminClient r -> List NewTopic -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
+admin-create-topics: forall (r: Region). AdminClient r -> List NewTopic -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
 admin-create-topics adm topics = case adm of
   MkAdminClient cfg pool _ ->
     let ver = (case negotiate-for-meta (conn-api-versions (pool-bootstrap pool)) CtReq/create-topics-request-meta 7 of
@@ -163,7 +163,7 @@ map-dt-results xs = case xs of
   Cons r rest ->
     Cons (TopicOpResult { name = kafka-string-or "" r.name, error-code = r.error-code }) (map-dt-results rest)
 
-admin-delete-topics: forall (r: Region). (io: Io r) => AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
+admin-delete-topics: forall (r: Region). AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
 admin-delete-topics adm names = case adm of
   MkAdminClient cfg pool _ ->
     let ver = (case negotiate-for-meta (conn-api-versions (pool-bootstrap pool)) DtReq/delete-topics-request-meta 6 of
@@ -193,7 +193,7 @@ map-dc-brokers xs = case xs of
       rack = from-nullable (un-kafka-string b.rack)
     }) (map-dc-brokers rest)
 
-admin-describe-cluster: forall (r: Region). (io: Io r) => AdminClient r -> [IO r, Mut r, Cancel r] Result KafkaError ClusterDescription
+admin-describe-cluster: forall (r: Region). AdminClient r -> [IO r, Mut r, Cancel r] Result KafkaError ClusterDescription
 admin-describe-cluster adm = case adm of
   MkAdminClient _ pool _ ->
     let ver = (case negotiate-for-meta (conn-api-versions (pool-bootstrap pool)) DcReq/describe-cluster-request-meta 1 of
@@ -228,7 +228,7 @@ map-listed-groups xs = case xs of
       state = kafka-string-or "" g.group-state
     }) (map-listed-groups rest)
 
-admin-list-groups: forall (r: Region). (io: Io r) => AdminClient r -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupListing)
+admin-list-groups: forall (r: Region). AdminClient r -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupListing)
 admin-list-groups adm = case adm of
   MkAdminClient _ pool _ ->
     case pool-refresh-metadata pool Nil of
@@ -240,7 +240,7 @@ admin-list-groups adm = case adm of
           Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
           Ok body -> list-broker-groups pool msg-meta.brokers ver body
 
-list-broker-groups: forall (r: Region). (io: Io r) => BrokerPool r -> List BrokerNode -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupListing)
+list-broker-groups: forall (r: Region). BrokerPool r -> List BrokerNode -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupListing)
 list-broker-groups pool brokers ver body = case brokers of
   Nil -> Ok Nil
   Cons broker rest ->
@@ -268,7 +268,7 @@ map-described-groups xs = case xs of
       error-code = g.error-code
     }) (map-described-groups rest)
 
-admin-describe-groups: forall (r: Region). (io: Io r) => AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupDescription)
+admin-describe-groups: forall (r: Region). AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupDescription)
 admin-describe-groups adm gids = case gids of
   Nil -> Ok Nil
   Cons gid rest -> case adm of
@@ -298,7 +298,7 @@ map-del-group-res xs = case xs of
   Cons g rest ->
     Cons (TopicOpResult { name = kafka-string-or "" g.group-id, error-code = g.error-code }) (map-del-group-res rest)
 
-admin-delete-groups: forall (r: Region). (io: Io r) => AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
+admin-delete-groups: forall (r: Region). AdminClient r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError (List TopicOpResult)
 admin-delete-groups adm gids = case gids of
   Nil -> Ok Nil
   Cons gid rest -> case adm of

@@ -86,7 +86,7 @@ view m =
 
 #[diverges]
 main: forall r. [IO r] Int
-main = with (io = newIO ()) in
+main =
   let app = app-new init-state update on-event view in
   let _final = run-program-with config-inline app in
   0

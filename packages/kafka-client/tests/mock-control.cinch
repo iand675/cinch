@@ -101,7 +101,7 @@ valid-string value = le-i64 (bytes-len-i64 (string-to-bytes value)) 32767
 invalid-control: Result KafkaError Unit
 invalid-control = Err (kafka-error-from-code 42 "invalid native Mock control argument")
 
-send-control: forall (r: Region). (io: Io r) => BrokerConnection r -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+send-control: forall (r: Region). BrokerConnection r -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 send-control conn body = case conn-send-rpc conn control-meta 0 body of
   Err error -> Err error
   Ok response ->
@@ -147,42 +147,42 @@ put-mock-control bb request = case request of
     let bb1 = put-kafka-string bb0 (mk-kafka-string host) in
     put-i32-be bb1 port
 
-mock-control-reset: forall (r: Region). (io: Io r) => BrokerConnection r -> String -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-reset: forall (r: Region). BrokerConnection r -> String -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-reset conn cluster address =
   if not (valid-string cluster && valid-string address.host) || le-i32 address.port 0 || gt-i32 address.port 65535 || eq-i64 (bytes-len-i64 (string-to-bytes address.host)) 0 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockReset cluster address.host address.port))
 
-mock-control-add-topic: forall (r: Region). (io: Io r) => BrokerConnection r -> String -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-add-topic: forall (r: Region). BrokerConnection r -> String -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-add-topic conn topic count =
   if not (valid-string topic) || le-i32 count 0 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockAddTopic topic count))
 
-mock-control-inject-fault: forall (r: Region). (io: Io r) => BrokerConnection r -> I16 -> I16 -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-inject-fault: forall (r: Region). BrokerConnection r -> I16 -> I16 -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-inject-fault conn api code count =
   if lt-i32 count 0 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockInjectFault api code count))
 
-mock-control-drop-end-txn-acks: forall (r: Region). (io: Io r) => BrokerConnection r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-drop-end-txn-acks: forall (r: Region). BrokerConnection r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-drop-end-txn-acks conn count =
   if lt-i32 count 0 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockDropEndTxnAcks count))
 
-mock-control-set-topic-config: forall (r: Region). (io: Io r) => BrokerConnection r -> String -> String -> String -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-set-topic-config: forall (r: Region). BrokerConnection r -> String -> String -> String -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-set-topic-config conn topic key value =
   if not (valid-string topic && valid-string key && valid-string value) then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockSetTopicConfig topic key value))
 
-mock-control-drop-produce-acks: forall (r: Region). (io: Io r) => BrokerConnection r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-drop-produce-acks: forall (r: Region). BrokerConnection r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-drop-produce-acks conn count =
   if lt-i32 count 0 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockDropProduceAcks count))
 
-mock-control-clear-faults: forall (r: Region). (io: Io r) => BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-clear-faults: forall (r: Region). BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-clear-faults conn = send-control conn (run-wire-put-with put-mock-control MockClearFaults)
 
 -- Fixture-only opcode 7 changes the real broker advertisement without
 -- resetting logs, groups, transactions, identities, or fault counters.
-mock-control-relocate: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+mock-control-relocate: forall (r: Region). BrokerConnection r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 mock-control-relocate conn address =
   if not (valid-string address.host) || le-i32 address.port 0 || gt-i32 address.port 65535 then invalid-control
   else send-control conn (run-wire-put-with put-mock-control (MockRelocate address.host address.port))
@@ -191,7 +191,7 @@ mock-control-relocate conn address =
 -- printenv's portable interface takes one name, including on Darwin.
 -- Read both real inherited values without a shell or compiled endpoint.
 #[diverges]
-mock-address-from-env: forall (r: Region). (io: Io r) => [IO r] Result KafkaError BrokerAddress
+mock-address-from-env: forall (r: Region). [IO r] Result KafkaError BrokerAddress
 mock-address-from-env = case read-native-env "CINCH_KAFKA_MOCK_HOST" of
   Err error -> Err error
   Ok host -> case read-native-env "CINCH_KAFKA_MOCK_PORT" of
@@ -199,7 +199,7 @@ mock-address-from-env = case read-native-env "CINCH_KAFKA_MOCK_HOST" of
     Ok port -> parse-env-host host port 0
 
 #[diverges]
-read-native-env: forall (r: Region). (io: Io r) => String -> [IO r] Result KafkaError Bytes
+read-native-env: forall (r: Region). String -> [IO r] Result KafkaError Bytes
 read-native-env name = case process-run (command (path-from-string "/usr/bin/printenv") [name]) "" of
   Err _ -> Err (mk-kafka-error ConnectError "cannot read native Mock environment")
   Ok (status, output) ->

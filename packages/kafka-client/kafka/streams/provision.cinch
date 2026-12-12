@@ -62,7 +62,7 @@ count-sources metadata names = case names of
       Err e -> Err e
       Ok more -> Ok (Cons (name, count) more)
 
-streams-source-counts: forall (r: Region). (io: Io r) => BrokerPool r -> List TopologyTask -> [IO r, Mut r, Cancel r] Result KafkaError (List (String, I32))
+streams-source-counts: forall (r: Region). BrokerPool r -> List TopologyTask -> [IO r, Mut r, Cancel r] Result KafkaError (List (String, I32))
 streams-source-counts pool plans =
   let names = source-names plans in
   case pool-refresh-metadata pool names of
@@ -207,7 +207,7 @@ check-compaction topics results = case topics of
     if compact-result-count topic.name results == 1 then check-compaction rest results
     else Err (mk-kafka-error SerializationError "internal Streams topic must have cleanup.policy=compact, without delete")
 
-validate-compaction: forall (r: Region). (io: Io r) => BrokerPool r -> List NewTopic -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+validate-compaction: forall (r: Region). BrokerPool r -> List NewTopic -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 validate-compaction pool topics =
   let request = DReq/DescribeConfigsRequest {
     resources = mk-kafka-array (config-resources topics), include-synonyms = False, include-documentation = False
@@ -220,7 +220,7 @@ validate-compaction pool topics =
         if not (list-length results == list-length topics) then Err (mk-kafka-error NetworkError "DescribeConfigs returned an incomplete internal topic set")
         else check-compaction topics results
 
-streams-provision: forall (r: Region). (io: Io r) => BrokerPool r -> String -> List TopologyTask -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+streams-provision: forall (r: Region). BrokerPool r -> String -> List TopologyTask -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 streams-provision pool app plans = case streams-source-counts pool plans of
   Err e -> Err e
   Ok counts -> case internal-topics app plans (names-of-counts counts) counts of

@@ -52,7 +52,7 @@ module Main where
     |> style-padding-xy 2 1
 
   main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in
+  main u =
     let app = app-new
           (0 :: Nat, cmd-set-title "Counter")
           (\msg n -> case msg of Inc -> (n + 1, cmd-none); Quit -> (n, cmd-quit))

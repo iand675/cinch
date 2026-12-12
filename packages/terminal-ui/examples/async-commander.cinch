@@ -164,7 +164,7 @@ view m =
 
 #[diverges]
 main: forall r. [Async r, Cancel r, IO r, STM] Int
-main = with (io = newIO ()) in
+main =
   let app = app-new init-state update on-event view in
   let _final = run-program-async config-fullscreen app in
   0

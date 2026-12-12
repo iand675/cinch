@@ -76,7 +76,7 @@ check-line name ok =
   string-concat "  [" (string-concat badge (string-concat "] " name))
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   -- Drive the entire session deterministically without any TTY!
   let p0 = test-program-new 60 16 todo-app in
   let p1 = p0

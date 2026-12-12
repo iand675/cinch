@@ -93,13 +93,20 @@ put-raw-slice bb bs off len = bb-push-bytes-slice bb bs off len
 
 -- | Unsigned 32-bit LEB128 varint (1 to 5 bytes).
 put-uvarint: BytesBuilder %1 -> U32 -> BytesBuilder
-put-uvarint bb v =
-  if lt-u32 v 128 then
+put-uvarint bb v = put-uvarint-bytes bb v 4
+
+-- | Emit `v` with at most `left` continuation bytes before the last one.
+-- Four shifts of 7 leave at most 4 bits of a `U32`, so with a budget of 4
+-- the budget-exhausted byte is always the final, unflagged one.
+#[decreases(left)]
+put-uvarint-bytes: BytesBuilder %1 -> U32 -> Nat -> BytesBuilder
+put-uvarint-bytes bb v left =
+  if left == 0 || lt-u32 v 128 then
     bb-push-u8 bb (wrapping-u32-to-u8 v)
   else
     let low = bit-or-u8 (wrapping-u32-to-u8 (bit-and-u32 v 127)) 128 in
     let bb1 = bb-push-u8 bb low in
-    put-uvarint bb1 (wrapping-shr-u32 v 7)
+    put-uvarint-bytes bb1 (wrapping-shr-u32 v 7) (left - 1)
 
 -- | Signed 32-bit ZigZag varint.
 put-varint: BytesBuilder %1 -> I32 -> BytesBuilder
@@ -111,13 +118,20 @@ put-varint bb v =
 
 -- | Unsigned 64-bit LEB128 varint (1 to 10 bytes).
 put-uvarlong: BytesBuilder %1 -> U64 -> BytesBuilder
-put-uvarlong bb v =
-  if lt-u64 v 128 then
+put-uvarlong bb v = put-uvarlong-bytes bb v 9
+
+-- | Emit `v` with at most `left` continuation bytes before the last one.
+-- Nine shifts of 7 leave at most 1 bit of a `U64`, so with a budget of 9
+-- the budget-exhausted byte is always the final, unflagged one.
+#[decreases(left)]
+put-uvarlong-bytes: BytesBuilder %1 -> U64 -> Nat -> BytesBuilder
+put-uvarlong-bytes bb v left =
+  if left == 0 || lt-u64 v 128 then
     bb-push-u8 bb (wrapping-u64-to-u8 v)
   else
     let low = bit-or-u8 (wrapping-u64-to-u8 (bit-and-u64 v 127)) 128 in
     let bb1 = bb-push-u8 bb low in
-    put-uvarlong bb1 (wrapping-shr-u64 v 7)
+    put-uvarlong-bytes bb1 (wrapping-shr-u64 v 7) (left - 1)
 
 -- | Signed 64-bit ZigZag varlong.
 put-varlong: BytesBuilder %1 -> I64 -> BytesBuilder

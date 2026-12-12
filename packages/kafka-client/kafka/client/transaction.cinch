@@ -78,14 +78,14 @@ txn-with-deadline producer deadline honor-cancel = case producer of
   MkTxnProducer cfg pool inner state ->
     MkTxnProducer cfg (pool-with-deadline pool deadline honor-cancel) (producer-with-deadline inner deadline honor-cancel) state
 
-txn-producer-from-connection: forall (r: Region). (io: Io r) => TransactionConfig -> BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
+txn-producer-from-connection: forall (r: Region). TransactionConfig -> BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
 txn-producer-from-connection cfg conn =
   txn-create cfg (pool-from-connection cfg.producer.connection conn) True
 
-txn-producer-from-pool: forall (r: Region). (io: Io r) => TransactionConfig -> BrokerPool r -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
+txn-producer-from-pool: forall (r: Region). TransactionConfig -> BrokerPool r -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
 txn-producer-from-pool cfg pool = txn-create cfg pool False
 
-txn-create: forall (r: Region). (io: Io r) => TransactionConfig -> BrokerPool r -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
+txn-create: forall (r: Region). TransactionConfig -> BrokerPool r -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (TransactionalProducer r)
 txn-create cfg pool owns-pool =
   case producer-for-transaction cfg.producer pool of
     Err e -> Err e
@@ -140,7 +140,7 @@ txn-observe-error tp err = case tp of
       })
     else ()
 
-txn-rpc: forall (r: Region) a. (io: Io r) => TransactionalProducer r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> [IO r, Mut r, Cancel r] Result KafkaError a
+txn-rpc: forall (r: Region) a. TransactionalProducer r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> [IO r, Mut r, Cancel r] Result KafkaError a
 txn-rpc tp msg-meta ver body decode = case tp of
   MkTxnProducer cfg pool _ _ ->
     case pool-rpc-coordinator pool cfg.transactional-id 1 msg-meta ver body decode cfg.producer.retries cfg.producer.retry-backoff-ms of
@@ -152,15 +152,15 @@ check-response-code code context =
   if eq-i16 code 0 then Ok () else Err (kafka-error-from-code code context)
 
 -- | Initialize transactional producer ID and epoch with the coordinator.
-txn-init: forall (r: Region). (io: Io r) => TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
+txn-init: forall (r: Region). TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
 txn-init tp = txn-initialize tp txn-evt-init
 
 -- InitProducerId is the broker barrier resolving an unknown old transaction.
 -- Do not clear local uncertainty or sequences before it succeeds.
-txn-reinitialize: forall (r: Region). (io: Io r) => TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
+txn-reinitialize: forall (r: Region). TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
 txn-reinitialize tp = txn-initialize tp txn-evt-reinit
 
-txn-initialize: forall (r: Region). (io: Io r) => TransactionalProducer r -> U8 -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
+txn-initialize: forall (r: Region). TransactionalProducer r -> U8 -> [IO r, Mut r, Cancel r] Result KafkaError (I64, I16)
 txn-initialize tp evt = case tp of
   MkTxnProducer cfg pool prod st-var ->
     let st = var-read st-var in
@@ -248,7 +248,7 @@ check-added-topics tp topics = case topics of
     if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.name)) 0 then check-added-partitions tp.partition (kafka-array-items topic.results-by-partition)
     else check-added-topics tp rest
 
-register-partition-if-needed: forall (r: Region). (io: Io r) => TransactionalProducer r -> TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+register-partition-if-needed: forall (r: Region). TransactionalProducer r -> TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 register-partition-if-needed tp part = case tp of
   MkTxnProducer cfg _ _ st-var ->
     let st = var-read st-var in
@@ -288,7 +288,7 @@ register-partition-if-needed tp part = case tp of
 
 -- | Send a record inside an active transaction, automatically registering the partition
 -- and checking authorization through `Kafka.Client.Kernel.txn-kernel-step`.
-txn-send: forall (r: Region). (io: Io r) => TransactionalProducer r -> String -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Result KafkaError RecordMetadata
+txn-send: forall (r: Region). TransactionalProducer r -> String -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Result KafkaError RecordMetadata
 txn-send tp topic part key-opt val-opt hdrs = case tp of
   MkTxnProducer _ _ prod st-var ->
     let target-tp = TopicPartition { topic = topic, partition = part } in
@@ -311,7 +311,7 @@ txn-send tp topic part key-opt val-opt hdrs = case tp of
                 Err e
           None -> Err (mk-kafka-error NotInTransactionError "txn-send rejected by Kafka.Client.Kernel")
 
-txn-send-auto: forall (r: Region). (io: Io r) => TransactionalProducer r -> String -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Result KafkaError RecordMetadata
+txn-send-auto: forall (r: Region). TransactionalProducer r -> String -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Result KafkaError RecordMetadata
 txn-send-auto tp topic key val headers = case tp of
   MkTxnProducer _ _ prod st-var ->
     let st = var-read st-var in
@@ -386,7 +386,7 @@ check-requested-txn-offsets offsets topics = case offsets of
 
 -- | Register with the transaction coordinator, then stage real offsets at
 -- the group coordinator. EndTxn publishes offsets, changelog and outputs.
-txn-send-offsets: forall (r: Region). (io: Io r) => TransactionalProducer r -> TxnGroupMetadata -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+txn-send-offsets: forall (r: Region). TransactionalProducer r -> TxnGroupMetadata -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 txn-send-offsets tp group offsets = case tp of
   MkTxnProducer cfg pool _ st-var ->
     let st = var-read st-var in
@@ -426,7 +426,7 @@ txn-send-offsets tp group offsets = case tp of
                       Err e -> let _ = txn-observe-error tp e in Err e
                       Ok _ -> Ok ()
 
-finish-txn: forall (r: Region). (io: Io r) => TransactionalProducer r -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+finish-txn: forall (r: Region). TransactionalProducer r -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 finish-txn tp committed = case tp of
   MkTxnProducer cfg _ prod st-var ->
     let st = var-read st-var in
@@ -455,13 +455,13 @@ finish-txn tp committed = case tp of
                     Ok _ -> txn-finish-locally tp ok-next-phase
         else txn-finish-locally tp ok-next-phase
 
-txn-commit: forall (r: Region). (io: Io r) => TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+txn-commit: forall (r: Region). TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 txn-commit tp = finish-txn tp True
 
-txn-abort: forall (r: Region). (io: Io r) => TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+txn-abort: forall (r: Region). TransactionalProducer r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 txn-abort tp = finish-txn tp False
 
-txn-close: forall (r: Region). (io: Io r) => TransactionalProducer r -> [IO r, Mut r, Cancel r] Unit
+txn-close: forall (r: Region). TransactionalProducer r -> [IO r, Mut r, Cancel r] Unit
 txn-close tp = case tp of
   MkTxnProducer _ pool prod st-var ->
     let st = var-read st-var in

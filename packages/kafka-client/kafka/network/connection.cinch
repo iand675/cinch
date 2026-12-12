@@ -82,17 +82,17 @@ conn-config c = case c of MkBrokerConnection _ cfg _ -> cfg
 
 -- | The public clock returns U64; checked narrowing keeps this boundary safe
 -- even without importing its implementation's machine-range refinement.
-conn-monotonic-ns: forall (r: Region). (io: Io r) => [IO r] I64
+conn-monotonic-ns: forall (r: Region). [IO r] I64
 conn-monotonic-ns = case checked-u64-to-i64 (clock-monotonic-ns) of
   Some now -> now
   None -> max-bound-i64
 
 -- | Saturate rather than wrapping a caller's absolute deadline. Pools use the
 -- same clock and arithmetic with their effective (possibly prepared) config.
-conn-request-deadline: forall (r: Region). (io: Io r) => ConnectionConfig -> [IO r] I64
+conn-request-deadline: forall (r: Region). ConnectionConfig -> [IO r] I64
 conn-request-deadline cfg = conn-deadline-after-ms cfg.request-timeout-ms
 
-conn-deadline-after-ms: forall (r: Region). (io: Io r) => I32 -> [IO r] I64
+conn-deadline-after-ms: forall (r: Region). I32 -> [IO r] I64
 conn-deadline-after-ms timeout-ms =
   let now = conn-monotonic-ns in
   let ms = i32-to-i64 timeout-ms in
@@ -100,7 +100,7 @@ conn-deadline-after-ms timeout-ms =
   if gt-i64 now (wrapping-sub-i64 9223372036854775807 ns) then 9223372036854775807
   else wrapping-add-i64 now ns
 
-conn-check-deadline: forall (r: Region). (io: Io r) => I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
+conn-check-deadline: forall (r: Region). I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
 conn-check-deadline deadline honor-cancel =
   if honor-cancel && pollCancel () then Err (mk-kafka-error CancelledError "Kafka operation cancelled")
   else if ge-i64 (conn-monotonic-ns) deadline then Err (mk-kafka-error TimeoutError "Kafka request deadline expired")
@@ -112,7 +112,7 @@ resolved-addresses port answers = case answers of
   Cons (ip, _) rest -> Cons (BrokerAddress { host = ip-to-string ip, port = port }) (resolved-addresses port rest)
 
 -- | Foreground-only resolution. Prepared connectors never call this function.
-conn-resolve-address: forall (r: Region). (io: Io r) => BrokerAddress -> [IO r, Cancel r] Result KafkaError (List BrokerAddress)
+conn-resolve-address: forall (r: Region). BrokerAddress -> [IO r, Cancel r] Result KafkaError (List BrokerAddress)
 conn-resolve-address addr =
   let port = i32-to-i64 addr.port in
   if pollCancel () then Err (mk-kafka-error CancelledError "Kafka address resolution cancelled")
@@ -139,17 +139,17 @@ conn-api-versions c = case c of
 -- | Low-level RPC over a `BrokerConnection`: encodes request frame with exact
 -- header version, performs transport roundtrip, verifies correlation ID, and
 -- returns raw response body bytes.
-conn-send-rpc: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+conn-send-rpc: forall (r: Region). BrokerConnection r -> MessageMeta -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
 conn-send-rpc conn msg-meta api-ver body =
   conn-send-rpc-until conn msg-meta api-ver body (conn-request-deadline (conn-config conn)) True
 
-conn-send-rpc-until: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+conn-send-rpc-until: forall (r: Region). BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
 conn-send-rpc-until conn msg-meta api-ver body deadline honor-cancel =
   case conn-check-deadline deadline honor-cancel of
     Err e -> Err e
     Ok _ -> conn-send-rpc-checked conn msg-meta api-ver body deadline honor-cancel
 
-conn-send-rpc-checked: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+conn-send-rpc-checked: forall (r: Region). BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
 conn-send-rpc-checked conn msg-meta api-ver body deadline honor-cancel = case conn of
   MkBrokerConnection _ cfg st-var ->
     let st = var-read st-var in
@@ -184,11 +184,11 @@ conn-send-rpc-checked conn msg-meta api-ver body deadline honor-cancel = case co
 
 -- | Run the `ApiVersions` handshake (v3 with fallback to v0) and cache broker
 -- supported API version ranges on the connection.
-conn-negotiate-api-versions: forall (r: Region). (io: Io r) => BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError BrokerApiVersions
+conn-negotiate-api-versions: forall (r: Region). BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError BrokerApiVersions
 conn-negotiate-api-versions conn =
   negotiate-api-versions-until conn (conn-request-deadline (conn-config conn)) True
 
-negotiate-api-versions-until: forall (r: Region). (io: Io r) => BrokerConnection r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError BrokerApiVersions
+negotiate-api-versions-until: forall (r: Region). BrokerConnection r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError BrokerApiVersions
 negotiate-api-versions-until conn deadline honor-cancel =
   let req = AvReq/ApiVersionsRequest {
     client-software-name = mk-kafka-string "cinch-kafka",
@@ -236,7 +236,7 @@ store-api-versions conn av = case conn of
     }) in
     Ok bav
 
-send-sasl-auth-step: forall (r: Region). (io: Io r) => BrokerConnection r -> I64 -> Bool -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+send-sasl-auth-step: forall (r: Region). BrokerConnection r -> I64 -> Bool -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
 send-sasl-auth-step conn deadline honor-cancel auth-bytes =
   let req = SaReq/SaslAuthenticateRequest { auth-bytes = mk-kafka-bytes auth-bytes } in
   case SaReq/encode-sasl-authenticate-request 1 req of
@@ -254,11 +254,11 @@ send-sasl-auth-step conn deadline honor-cancel auth-bytes =
                 Ok (kafka-bytes-or (bytes-new 0) resp.auth-bytes)
 
 -- | Execute SASL handshake and authentication according to `ConnectionConfig.sasl`.
-conn-authenticate-sasl: forall (r: Region). (io: Io r) => BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+conn-authenticate-sasl: forall (r: Region). BrokerConnection r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 conn-authenticate-sasl conn =
   authenticate-sasl-until conn (conn-request-deadline (conn-config conn)) True
 
-authenticate-sasl-until: forall (r: Region). (io: Io r) => BrokerConnection r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+authenticate-sasl-until: forall (r: Region). BrokerConnection r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 authenticate-sasl-until conn deadline honor-cancel = case conn of
   MkBrokerConnection _ cfg _ ->
     case sasl-mechanism-name cfg.sasl of
@@ -308,10 +308,10 @@ authenticate-sasl-until conn deadline honor-cancel = case conn of
                                         Ok _ -> Ok ()
 
 -- | Wrap an already-open `Transport r`, run ApiVersions negotiation + SASL auth.
-conn-from-transport: forall (r: Region). (io: Io r) => BrokerAddress -> ConnectionConfig -> Transport r -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+conn-from-transport: forall (r: Region). BrokerAddress -> ConnectionConfig -> Transport r -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 conn-from-transport addr cfg tr = from-transport-until addr cfg tr (conn-request-deadline cfg) True
 
-from-transport-until: forall (r: Region). (io: Io r) => BrokerAddress -> ConnectionConfig -> Transport r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+from-transport-until: forall (r: Region). BrokerAddress -> ConnectionConfig -> Transport r -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 from-transport-until addr cfg tr deadline honor-cancel =
   let st-var = var-new (ConnState {
     transport = tr,
@@ -333,13 +333,13 @@ from-transport-until addr cfg tr deadline honor-cancel =
 
 -- | Resolve before entering a connection budget; all endpoints, TLS records,
 -- ApiVersions fallbacks and SASL steps then share that one deadline.
-conn-connect: forall (r: Region). (io: Io r) => BrokerAddress -> ConnectionConfig -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+conn-connect: forall (r: Region). BrokerAddress -> ConnectionConfig -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 conn-connect addr cfg = case conn-resolve-address addr of
   Err e -> Err e
   Ok numeric -> conn-connect-prepared addr numeric cfg (conn-request-deadline cfg) True
 
 -- | Foreground raw-pool connector; DNS is deliberately not worker-safe.
-conn-connect-until: forall (r: Region). (io: Io r) => BrokerAddress -> ConnectionConfig -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+conn-connect-until: forall (r: Region). BrokerAddress -> ConnectionConfig -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 conn-connect-until addr cfg deadline honor-cancel =
   case conn-check-deadline deadline honor-cancel of
     Err e -> Err e
@@ -351,11 +351,11 @@ conn-connect-until addr cfg deadline honor-cancel =
         Err e -> Err e
         Ok numeric -> conn-connect-prepared addr numeric cfg deadline True
 
-conn-connect-prepared: forall (r: Region). (io: Io r) => BrokerAddress -> List BrokerAddress -> ConnectionConfig -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+conn-connect-prepared: forall (r: Region). BrokerAddress -> List BrokerAddress -> ConnectionConfig -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 conn-connect-prepared addr numeric cfg deadline honor-cancel =
   connect-endpoints addr numeric cfg deadline honor-cancel (mk-kafka-error ConnectError "no prepared Kafka endpoints")
 
-connect-endpoints: forall (r: Region). (io: Io r) => BrokerAddress -> List BrokerAddress -> ConnectionConfig -> I64 -> Bool -> KafkaError -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+connect-endpoints: forall (r: Region). BrokerAddress -> List BrokerAddress -> ConnectionConfig -> I64 -> Bool -> KafkaError -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 connect-endpoints addr numeric cfg deadline honor-cancel last-error =
   case conn-check-deadline deadline honor-cancel of
     Err e -> Err e
@@ -373,7 +373,7 @@ connect-endpoints addr numeric cfg deadline honor-cancel last-error =
             AuthenticationError -> Err e
             _ -> connect-endpoints addr rest cfg deadline honor-cancel e
 
-conn-abort: forall (r: Region). (io: Io r) => BrokerConnection r -> [IO r, Mut r] Unit
+conn-abort: forall (r: Region). BrokerConnection r -> [IO r, Mut r] Unit
 conn-abort conn = case conn of
   MkBrokerConnection _ _ st-var ->
     let st = var-read st-var in
@@ -385,7 +385,7 @@ conn-abort conn = case conn of
         api-versions = st.api-versions, closed = True
       })
 
-conn-close-until: forall (r: Region). (io: Io r) => BrokerConnection r -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+conn-close-until: forall (r: Region). BrokerConnection r -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 conn-close-until conn deadline = case conn of
   MkBrokerConnection _ _ st-var ->
     let st = var-read st-var in
@@ -398,7 +398,7 @@ conn-close-until conn deadline = case conn of
       }) in
       result
 
-conn-close: forall (r: Region). (io: Io r) => BrokerConnection r -> [IO r, Mut r, Cancel r] Unit
+conn-close: forall (r: Region). BrokerConnection r -> [IO r, Mut r, Cancel r] Unit
 conn-close conn =
   -- Resource release is best-effort; bounded owners retain the Result API.
   case conn-close-until conn (conn-request-deadline (conn-config conn)) of

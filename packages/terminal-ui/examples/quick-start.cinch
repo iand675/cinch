@@ -48,6 +48,6 @@ quick-app = app-new
 
 #[diverges]
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let final-count = run-program quick-app in
   0
