@@ -577,13 +577,81 @@ handler-clause-type operation output row = case operation of
   UPi id name a effects b -> if operation-function b then UPi id name a (URow UEnd) (handler-clause-type b output row) else UPi id name a (URow UEnd) (UFunEff (UFun b output) row output)
   UProofFun predicate effects b -> if operation-function b then UProofFun predicate (URow UEnd) (handler-clause-type b output row) else UProofFun predicate (URow UEnd) (UFunEff (UFun b output) row output)
   other -> UError
+effect-label-head: UType -> Option String
+effect-label-head ty = case strip-via ty of
+  UCon name _ -> Some name
+  UApp f _ -> effect-label-head f
+  other -> None
+#[diverges]
+uquals-mention-param: UQuals -> Bool
+uquals-mention-param qs = case qs of
+  UQEnd -> False
+  UQCons _ ty rest -> label-mentions-param ty || uquals-mention-param rest
+#[diverges]
+label-mentions-param: UType -> Bool
+label-mentions-param ty = case ty of
+  URigid _ _ _ _ -> True
+  UBound _ _ _ -> True
+  UMeta _ _ -> True
+  UApp f x -> label-mentions-param f || label-mentions-param x
+  UVia inner _ -> label-mentions-param inner
+  UTuple fields -> label-mentions-param fields
+  UFun a b -> label-mentions-param a || label-mentions-param b
+  UFunEff a row b -> label-mentions-param a || label-mentions-param row || label-mentions-param b
+  UPi _ _ a row b -> label-mentions-param a || label-mentions-param row || label-mentions-param b
+  UProofFun a row b -> label-mentions-param a || label-mentions-param row || label-mentions-param b
+  UForall _ body -> label-mentions-param body
+  UQual qs body -> uquals-mention-param qs || label-mentions-param body
+  URefine _ _ carrier pred -> label-mentions-param carrier || label-mentions-param pred
+  URefineFormer _ _ body -> label-mentions-param body
+  USigma _ _ a b -> label-mentions-param a || label-mentions-param b
+  UArg a rest -> label-mentions-param a || label-mentions-param rest
+  URequire cond body -> label-mentions-param cond || label-mentions-param body
+  URow labels -> label-mentions-param labels
+  URowJoin a b -> label-mentions-param a || label-mentions-param b
+  UCompare _ a b -> label-mentions-param a || label-mentions-param b
+  UPropAnd a b -> label-mentions-param a || label-mentions-param b
+  UPropOr a b -> label-mentions-param a || label-mentions-param b
+  UPropImplies a b -> label-mentions-param a || label-mentions-param b
+  UPropIff a b -> label-mentions-param a || label-mentions-param b
+  UPropForall _ d b -> label-mentions-param d || label-mentions-param b
+  UPropExists _ d b -> label-mentions-param d || label-mentions-param b
+  UPropApp _ args -> label-mentions-param args
+  UPropNot a -> label-mentions-param a
+  UPropNonZero a -> label-mentions-param a
+  UPropNonZeroPending a -> label-mentions-param a
+  UPropNotNull a -> label-mentions-param a
+  UPropAscii a -> label-mentions-param a
+  UPropOrdered a -> label-mentions-param a
+  UPropNotNaN a -> label-mentions-param a
+  UPropFinite a -> label-mentions-param a
+  UPropPositive a -> label-mentions-param a
+  UPropNonNegative a -> label-mentions-param a
+  UIndex carrier _ -> label-mentions-param carrier
+  UIndexForget a -> label-mentions-param a
+  UIndexByteLength a -> label-mentions-param a
+  UIndexMeasure _ a -> label-mentions-param a
+  UIndexStringLength a -> label-mentions-param a
+  UIndexBorrowRead a -> label-mentions-param a
+  UIndexConstructor _ arrow input -> label-mentions-param arrow || label-mentions-param input
+  UIndexList el fields -> label-mentions-param el || label-mentions-param fields
+  UIndexTuple el fields -> label-mentions-param el || label-mentions-param fields
+  UIndexCall _ args -> label-mentions-param args
+  UIndexStructural _ actuals args -> label-mentions-param actuals || label-mentions-param args
+  UIndexPromote a -> label-mentions-param a
+  UIndexMath _ a b -> label-mentions-param a || label-mentions-param b
+  other -> False
+handler-labels-may-match: UType -> UType -> Bool
+handler-labels-may-match label actual = contract-equal label actual || case (effect-label-head label, effect-label-head actual) of
+  (Some a, Some b) -> a == b && (label-mentions-param label || label-mentions-param actual)
+  other -> False
 handler-row-absent: UType -> UType -> Bool
 handler-row-absent label row = case row of
   URow labels -> handler-label-absent label labels
   URowJoin a b -> handler-row-absent label a && handler-row-absent label b
   other -> False
 handler-label-absent: UType -> UType -> Bool
-handler-label-absent label labels = case labels of UEnd -> True; UArg first rest -> not (contract-equal label first) && handler-label-absent label rest; other -> False
+handler-label-absent label labels = case labels of UEnd -> True; UArg first rest -> not (handler-labels-may-match label first) && handler-label-absent label rest; other -> False
 handler-performs: UType -> UType -> Bool
 handler-performs label row = case row of
   URow labels -> handler-label-present label labels

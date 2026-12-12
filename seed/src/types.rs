@@ -5405,6 +5405,45 @@ impl Ty {
         }
     }
 
+    /// Whether any rigid type parameter occurs free: a `forall` binder or a
+    /// signature's type variable, never solved by unification. An index or a
+    /// handler label carrying one names a family of types rather than one,
+    /// so nothing can be concluded from a failed unification against it.
+    #[crate::grows_stack]
+    pub fn mentions_rigid_parameter(&self) -> bool {
+        self.mentions_rigid_parameter_bound(&[])
+    }
+
+    #[crate::grows_stack]
+    fn mentions_rigid_parameter_bound(&self, bound: &[&str]) -> bool {
+        match self {
+            Ty::Param(p) => !bound.contains(&p.as_str()),
+            Ty::Forall(scheme) => {
+                let mut inner_bound = bound.to_vec();
+                for p in &scheme.params {
+                    inner_bound.push(p.as_str());
+                }
+                scheme.ctx.iter().any(|(_, c)| c.args.iter().any(|a| a.mentions_rigid_parameter_bound(&inner_bound)))
+                    || scheme.ty.mentions_rigid_parameter_bound(&inner_bound)
+            }
+            Ty::Idx(term) => {
+                let mut found = false;
+                term.visit_types(&mut |t| found |= t.mentions_rigid_parameter_bound(bound));
+                found
+            }
+            Ty::Prp(prop) => {
+                let mut found = false;
+                prop.visit_types(&mut |t| found |= t.mentions_rigid_parameter_bound(bound));
+                found
+            }
+            _ => {
+                let mut found = false;
+                self.visit_shallow(&mut |t| found |= t.mentions_rigid_parameter_bound(bound));
+                found
+            }
+        }
+    }
+
     /// Whether a rigid type or region skolem of this name occurs free.
     #[crate::grows_stack]
     pub fn mentions_skolem(&self, name: &str) -> bool {
