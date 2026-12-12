@@ -9713,11 +9713,19 @@ impl Checker {
             // of a function value, it observes.
             ITerm::Proj(base, field) => self.ev_index_codata_observation(base, field, env)
                 || self.ev_index_observes_bytes_with_pending(base, env, pending),
-            // A forced or suspended thunk and an unfolded codata layer read
-            // what the terms inside them read (`force (lz b)` is a call of
-            // `lz`). A `Later` value is forced at most once, so a thunk
-            // forced again is a fresh one from a call or an observation.
-            ITerm::Lam(_, body) | ITerm::Force(body) | ITerm::Delay(body) =>
+            // Forcing runs a thunk's suspended body, which reads whatever
+            // the thunk captured. Only a `delay` in the term shows that body
+            // (`force (delay e)` is `e`); forcing any other thunk observes,
+            // as applying a function value does. A proof about `force t`
+            // can be erased, so it never forced `t` and says nothing about
+            // what forcing it after a write reads.
+            ITerm::Force(thunk) => match &**thunk {
+                ITerm::Delay(body) => self.ev_index_observes_bytes_with_pending(body, env, pending),
+                _ => true,
+            },
+            // A suspended thunk and an unfolded codata layer read what the
+            // terms inside them read.
+            ITerm::Lam(_, body) | ITerm::Delay(body) =>
                 self.ev_index_observes_bytes_with_pending(body, env, pending),
             ITerm::Codata(_, fields) => fields.iter()
                 .any(|(_, value)| self.ev_index_observes_bytes_with_pending(value, env, pending)),
@@ -9742,17 +9750,13 @@ impl Checker {
     }
 
     /// The type of an index term where its form states it: a local, a
-    /// call's result, and a field or a forced thunk of those.
+    /// call's result, and a field of those.
     #[crate::grows_stack]
     fn ev_index_term_ty(&self, term: &ITerm, env: &Env) -> Option<Ty> {
         match term {
             ITerm::Var(name) => env.lookup(name).map(|(_, scheme)| scheme.ty),
             ITerm::LocalValue(local) => self.local_tys.get(local).cloned(),
             ITerm::Proj(base, field) => self.record_or_codata_field_ty(&self.ev_index_term_ty(base, env)?, field),
-            ITerm::Force(thunk) => match self.uni.zonk(&self.ev_index_term_ty(thunk, env)?) {
-                Ty::Later { inner, .. } => Some(*inner),
-                _ => None,
-            },
             ITerm::Fn(_) | ITerm::Inst(_) | ITerm::App(..) =>
                 self.index_function_carrier(term, ast::Span::new(0, 0)).ok().flatten(),
             _ => None,

@@ -216,10 +216,11 @@ impl Checker {
     /// scan a retained body would get. Only a complete scan counts: a
     /// callee not yet checked leaves the unit unrecorded, so it stays an
     /// observer exactly as before. A recursive call is a backedge. A unit
-    /// that returns a function, or a value of a type variable (which may be
-    /// one), is never recorded: what its result does when applied is not in
-    /// its body. Its result is what remains of its type after its visible
-    /// parameters; `arity` counts its runtime ones.
+    /// that returns a function, a suspended computation (`Later`, `Thunk`,
+    /// `Lazy`) or a value of a type variable (which may be either) is never
+    /// recorded: what its result does when applied or forced is not in its
+    /// body (`pass t = t`). Its result is what remains of its type after
+    /// its visible parameters; `arity` counts its runtime ones.
     fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
         let Some(visible) = self.native_visible_arity(id, arity) else { return };
         let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
@@ -230,8 +231,8 @@ impl Checker {
                 _ => return,
             }
         }
-        if matches!(self.uni.zonk(result), Ty::Fun(..) | Ty::Pi { .. } | Ty::Param(_) | Ty::Meta(_)
-            | Ty::App(..) | Ty::Forall(_) | Ty::Qual(..)) { return; }
+        if matches!(self.uni.zonk(result), Ty::Fun(..) | Ty::Pi { .. } | Ty::Later { .. } | Ty::Thunk { .. }
+            | Ty::Lazy { .. } | Ty::Param(_) | Ty::Meta(_) | Ty::App(..) | Ty::Forall(_) | Ty::Qual(..)) { return; }
         let path = NativeEffectPath { unit: id, arity, parent: None };
         let mut missing = false;
         if !self.native_core_effect(body, Some(&path), &mut missing, true) && !missing {

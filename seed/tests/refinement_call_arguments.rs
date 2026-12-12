@@ -410,3 +410,39 @@ main = 0
             &source("(if 0 < bytes-len b then bytes-set b 0 200 else ())"), &["stale evidence", "`$byte-content`"]);
     }
 }
+
+/// A proof about `force t` for a `Later` parameter `t` never forced `t`,
+/// so it says nothing about what forcing `t` after a write reads. No
+/// accepted program reaches that: in a type, `force t` is the builtin
+/// applied to `t`, a call that counts as a reader, so passing the proof on
+/// after a write is refused; in a body, `force t` is a forced index term,
+/// a different proposition that the proof does not state; and a caller
+/// with a fact about the delayed body cannot supply the proof, since the
+/// builtin application does not reduce. These refusals are pinned: a
+/// change to any of them must keep a forced thunk a reader.
+#[test]
+fn a_proof_about_a_forced_parameter_does_not_survive_a_write() {
+    let source = |write: &str, using: &str, caller: &str| format!("{BUFFER_PROOF}
+need: (x <= 3) => (x: Nat) -> Nat
+need x = x
+
+pass-on: (t: Later Nat) -> (w: force t <= 3) -> Nat
+pass-on t w = 0
+
+use-thunk: (b: Bytes) -> (t: Later Nat) -> (w: force t <= 3) -> Nat
+use-thunk b t w = let u = {write} in {using}
+{caller}
+main: Int
+main = 0
+");
+    let write = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
+    expect_refused("forced-parameter-passed", &source(write, "pass-on t w", ""), &["stale evidence", "`$byte-content`"]);
+    expect_refused("forced-parameter-needed", &source(write, "need (force t)", ""),
+        &["`w` is evidence of `(force t) <= 3`, not of `(force t) <= 3`"]);
+    expect_refused("forced-parameter-supplied", &source("()", "pass-on t w", "
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> use-thunk b (delay (\\() -> rd0 b)) w
+  No _ -> 0
+"), &["index mismatch", "not of `(force (delay"]);
+}
