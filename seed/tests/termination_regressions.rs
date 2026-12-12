@@ -21,7 +21,8 @@
 //!                   negated;
 //!   callee postconditions  a dependent result refinement is a fact about
 //!                   the value a `let` binds, stated over the arguments the
-//!                   call passed.
+//!                   call passed, and the declared result type gives that
+//!                   value its sort.
 
 mod common;
 
@@ -1468,5 +1469,25 @@ fn a_rebound_argument_is_the_outer_value_in_a_result_refinement() {
             e.contains("termination proof failed"),
             "rebound-refinement-argument: error {e:?} does not name the termination failure"
         ),
+    }
+}
+
+#[test]
+fn a_let_bound_call_has_its_declared_result_sort() {
+    // `width` returns a `Nat`, so the value `w` binds is non-negative and
+    // `w /= 0` is `w >= 1`: the step `i + w` advances. The call is not
+    // arithmetic the reader can state, so only its declared type says so.
+    let source = "width: Nat -> Nat\n\
+         width i = if i < 3 then 1 else 2\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n then (let w = width i in if w == 0 then i else walk n (i + w)) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "call-result-sort.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("call-result-sort: expected the module to check, got: {e}"),
     }
 }

@@ -18211,6 +18211,29 @@ impl Checker {
         Some(pred)
     }
 
+    /// The declared result type of an unqualified call with `nargs`
+    /// arguments, resolved in the current module's scope as the body
+    /// resolves it, with a result refinement erased to its container. `None`
+    /// when the name does not resolve or the call is partial or
+    /// over-applied.
+    pub(crate) fn call_result_type(&self, name: &str, nargs: usize) -> Option<Ty> {
+        let value = self.lookup_value(None, name).ok()?;
+        let mut result = &value.scheme.ty;
+        for _ in 0..nargs {
+            match result {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
+                _ => return None,
+            }
+        }
+        if matches!(result, Ty::Fun(..) | Ty::Pi { .. }) {
+            return None;
+        }
+        Some(match self.refine_view(result) {
+            Some(RefineView { base: Some(base), .. }) => base,
+            _ => result.clone(),
+        })
+    }
+
     /// Whether an intrinsic's promise (`prim_result_promise`) entails the
     /// result refinement its declaration states, under the declaration's
     /// own parameter refinements; the reason it does not otherwise.

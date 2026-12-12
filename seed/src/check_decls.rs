@@ -14392,6 +14392,35 @@ impl Checker {
                     env.hyps.push(pred);
                 }
             }
+            /// The sort and machine range a call's declared result type gives
+            /// the value a `let` binds when the call is not arithmetic the
+            /// reader can state: `let n = rune-size b i` binds a `Nat`, so
+            /// `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
+            /// `I64`, so `n <= 2^63 - 1`. A head this equation binds is a local
+            /// function whose result type this reader does not know.
+            fn push_call_result_sort(checker: &Checker, rhs: &ast::Term, bound: &str, env: &mut DecEnv) {
+                let call = match rhs {
+                    ast::Term::Ann(inner, _, _) => inner.as_ref(),
+                    other => other,
+                };
+                let ast::Term::App(f, args, _) = call else { return };
+                let ast::Term::Var(p) = f.as_ref() else { return };
+                if !p.quals.is_empty() || env.bound_names.contains(p.name.text.as_str()) {
+                    return;
+                }
+                let Some(result) = checker.call_result_type(&p.name.text, args.len()) else { return };
+                let sort = match &result {
+                    Ty::Nat | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128) => {
+                        crate::types::IntSort::Nat
+                    }
+                    Ty::Int | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128) => {
+                        crate::types::IntSort::Int
+                    }
+                    _ => return,
+                };
+                env.sorts.vars.push((bound.to_string(), sort));
+                push_machine_scalar_range(bound, &result, &mut env.hyps);
+            }
             // Every lazy binding of this group is in scope for every sibling
             // body, including its own (hygiene allocates all the memo cells
             // before elaborating any strict body, ast.rs `hyg_locals`). Record
@@ -14434,12 +14463,6 @@ impl Checker {
                             // performs, not an opaque call.
                             let mut alias_sides = Vec::new();
                             let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
-                            // The binding's own arithmetic value carries its
-                            // sort (`let m = n - 1` over a `Nat` binds a
-                            // `Nat`), and a measure over the alias reads it.
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&vn.text, it);
-                            }
                             let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
                                 if vp.quals.is_empty() {
                                     Some(vp.name.text.clone())
@@ -14451,8 +14474,17 @@ impl Checker {
                             };
                             let fresh = env.shadow_var(&vn.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(ref mut it) = rhs_it {
+                            if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&vn.text, &fresh_it);
+                            }
+                            // The binding's own arithmetic value carries its
+                            // sort (`let m = n - 1` over a `Nat` binds a
+                            // `Nat`), and a measure over the alias reads it.
+                            // It is recorded after the rebinding, which moves
+                            // every fact about the name to the outer binding.
+                            match &rhs_it {
+                                Some(it) => env.record_sort_from(&vn.text, it),
+                                None => push_call_result_sort(checker, rhs, &vn.text, env),
                             }
                             if rhs_vp.as_deref() == Some(vn.text.as_str()) {
                                 rhs_vp = Some(fresh);
@@ -14532,13 +14564,15 @@ impl Checker {
                         if pats.is_empty() {
                             let mut alias_sides = Vec::new();
                             let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&name.text, it);
-                            }
                             let fresh = env.shadow_var(&name.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(ref mut it) = rhs_it {
+                            if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&name.text, &fresh_it);
+                            }
+                            // Recorded after the rebinding, as for `Bind`.
+                            match &rhs_it {
+                                Some(it) => env.record_sort_from(&name.text, it),
+                                None => push_call_result_sort(checker, rhs, &name.text, env),
                             }
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((name.text.clone(), it.clone()));
