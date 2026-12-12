@@ -794,7 +794,9 @@ fn a_body_only_dependency_edit_invalidates_a_cached_whole_program_build() {
     let first = interface_build(dir.path(), caches.path(), &object, &[]);
     assert_eq!(first.status.code(), Some(0), "{}", String::from_utf8_lossy(&first.stderr));
     let again = interface_build(dir.path(), caches.path(), &object, &[]);
-    assert!(String::from_utf8_lossy(&again.stderr).contains("query-cache hit"), "an unchanged build is cached: {}", String::from_utf8_lossy(&again.stderr));
+    let note = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success() && note.contains("query-cache hit") && !note.contains("ir-only"),
+        "the first unchanged rebuild should not relink: {note}");
     // Same contract, different body: `bump` adds two.
     let package = dir.path().join("vendor/acme/util/0.1.0");
     std::fs::write(package.join("text/util.cinch"), UTIL.replace("bump x = x + 1", "bump x = x + 2")).unwrap();

@@ -9099,6 +9099,9 @@ fn driver_with_profile_opts_impl(
     // exactly as a vendored package object's are. The base is checked from
     // source in this same compile, so its interfaces are not world
     // interfaces above.
+    // Query lookup used the caller's options. The epoch already includes
+    // the base artifact key; its derived lent object is not a second input.
+    let query_opts = opts;
     let base_object_opts;
     let opts = match &base_artifact {
         Some(artifact) => {
@@ -10449,7 +10452,7 @@ fn driver_with_profile_opts_impl(
                     &ir_sha256,
                     &link_plan_desc,
                     profile,
-                    opts,
+                    query_opts,
                 );
                 let out_sha256 = std::fs::read(&out)
                     .map(|b| crate::query_cache::sha256_bytes(&b))
