@@ -2197,7 +2197,9 @@ struct ImportedPackages {
     ifaces: HashMap<String, crate::interface::Iface>,
     headers: HashMap<String, crate::ast::Module>,
     // Retain the other products of the same verified read for this build.
-    world: HashMap<PathBuf, Vec<crate::interface::Iface>>,
+    // Link-only metadata in the archive, never a second copy of an
+    // admitted module. Even an empty entry means the archive was read.
+    companions: HashMap<PathBuf, Vec<crate::interface::Iface>>,
     templates: HashMap<PathBuf, Vec<crate::core::FnDef>>,
 }
 
@@ -2289,10 +2291,10 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
         let (interfaces, abi) = crate::package_interfaces::read_interfaces_with_abi(&cpk)?;
         let table = crate::ifaceopt::from_verified_package(&cpk, &interfaces, abi.as_ref())?;
         imported.templates.insert(cpk.clone(), table.templates);
-        let world = imported.world.entry(cpk.clone()).or_default();
+        let companions = imported.companions.entry(cpk.clone()).or_default();
         for (iface, _) in interfaces {
             if !provided.contains(&iface.module) {
-                world.push(iface);
+                companions.push(iface);
                 continue;
             }
             let compiler = env!("CARGO_PKG_VERSION");
@@ -2321,8 +2323,9 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
             let header = crate::native_wire::decode_module(table, provenance, parent).map_err(refuse)?;
             iface.admit_seals().map_err(refuse)?;
             imported.headers.insert(iface.module.clone(), header.module);
-            world.push(iface.clone());
-            imported.ifaces.insert(iface.module.clone(), iface);
+            if imported.ifaces.insert(iface.module.clone(), iface).is_some() {
+                return Err(refuse("multiple package objects provide the same module".into()));
+            }
         }
     }
     Ok(imported)
@@ -5156,7 +5159,7 @@ fn load_project_sources_for(
         is_root_target: true,
         active_meta_uses: HashMap::new(),
         run_meta_tests: false,
-        world_ifaces: Vec::new(),
+        linked_only: Default::default(),
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),
@@ -5344,7 +5347,7 @@ pub fn run_meta_tests_for_file(
         is_root_target: true,
         active_meta_uses: HashMap::new(),
         run_meta_tests: true,
-        world_ifaces: Vec::new(),
+        linked_only: Default::default(),
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),
@@ -5481,7 +5484,7 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
         is_root_target: true,
         active_meta_uses: HashMap::new(),
         run_meta_tests: false,
-        world_ifaces: Vec::new(),
+        linked_only: Default::default(),
         captured_meta_diagnostics: Some(captured_meta_diags.clone()),
         demand_elab_info: false,
         demand_core_tables: Default::default(),
@@ -9285,10 +9288,9 @@ fn driver_with_profile_opts_impl(
         .first()
         .map(|(_, pkg, _)| (pkg.meta_plugins.clone(), pkg.name.clone()))
         .unwrap_or_default();
-    let mut world_ifaces: Vec<crate::interface::Iface> = Vec::new();
-    let mut world_seen: HashSet<String> = HashSet::new();
+    let mut linked_only = std::collections::BTreeMap::new();
     let mut push_world_cpk = |cpk_path: &Path| {
-        let loaded = if let Some(ifaces) = imported.world.remove(cpk_path) {
+        let loaded = if let Some(ifaces) = imported.companions.remove(cpk_path) {
             ifaces
         } else if cpk_path.is_file() {
             let Ok(rows) = crate::package_interfaces::read_interfaces(cpk_path) else { return };
@@ -9297,8 +9299,8 @@ fn driver_with_profile_opts_impl(
             return;
         };
         for iface in loaded {
-            if world_seen.insert(iface.module.clone()) {
-                world_ifaces.push(iface);
+            if !imported.ifaces.contains_key(&iface.module) {
+                linked_only.entry(iface.module.clone()).or_insert(iface);
             }
         }
     };
@@ -9353,7 +9355,7 @@ fn driver_with_profile_opts_impl(
         is_root_target: mode != Mode::EmitObject && !opts.shared,
         active_meta_uses: HashMap::new(),
         run_meta_tests: false,
-        world_ifaces,
+        linked_only,
         captured_meta_diagnostics: sarif_cap.clone(),
         demand_elab_info: false,
         demand_core_tables: Default::default(),
@@ -9499,7 +9501,7 @@ fn driver_with_profile_opts_impl(
         for object in &opts.package_objects {
             packages.extend(package_object_modules(object)?);
         }
-        for iface in scx.world_ifaces.iter().filter(|i| packages.contains(&i.module)) {
+        for iface in scx.world_interfaces().filter(|i| packages.contains(&i.module)) {
             package_exports.extend(iface.exports.values.iter().map(|value| value.symbol.clone()));
             for class in &iface.exports.signatures {
                 package_exports.extend(class.methods.iter().map(|method| format!("{}.{}.{}.default", iface.module, class.name, method.name)));
@@ -11200,7 +11202,7 @@ fn load_meta_project(path: &Path) -> Result<LoadedMetaProject> {
         is_root_target: true,
         active_meta_uses: HashMap::new(),
         run_meta_tests: false,
-        world_ifaces: Vec::new(),
+        linked_only: Default::default(),
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),

@@ -37340,7 +37340,7 @@ fn base_split_refusal(
     // Only a contribution to a base type can affect base layouts. All
     // other world facts are applied after the isolated base phase.
     let base_type = |id: &str| id.rsplit_once('.').is_some_and(|(owner, _)| base.contains(owner));
-    if scx.world_ifaces.iter().any(|iface| {
+    if scx.world_interfaces().any(|iface| {
         iface.open_variants.iter().any(|v| base_type(&v.type_identity))
             || iface.exports.types.iter().any(|t| t.open_scope.is_some() && base_type(&t.identity))
     }) {
@@ -37670,7 +37670,7 @@ fn check_program_multi_full_prepared_core(
             let methods = crate::native_wire::world_methods(iface).map_err(Error::plain)?;
             if !methods.is_empty() { c.world_methods.insert(iface.module.clone(), methods); }
         }
-        for dep in &scx.world_ifaces {
+        for dep in scx.world_interfaces() {
             for t in &dep.exports.types {
                 if let Some(scope_s) = &t.open_scope {
                     let scope = match scope_s.as_str() {
@@ -38347,9 +38347,7 @@ fn check_program_multi_full_prepared_core(
     let meta_step12 = c.run_meta_step12_pipeline(scx, &mut report)?;
     c.seal_package_open_data();
     {
-        let world_rules: Vec<crate::interface::MetaRuleExport> = scx
-            .world_ifaces
-            .iter()
+        let world_rules: Vec<crate::interface::MetaRuleExport> = scx.world_interfaces()
             .flat_map(|iface| iface.meta_rules.iter().cloned())
             .collect();
         let mut computed_demand = if let Some(ref s12) = meta_step12 {
@@ -38414,7 +38412,7 @@ fn check_program_multi_full_prepared_core(
                         .any(|r| r.reads.iter().any(|(tid, _, _, _)| *tid == calls_tid))
                 })
             })
-            || scx.world_ifaces.iter().any(|iface| {
+            || scx.world_interfaces().any(|iface| {
                 iface
                     .meta_rules
                     .iter()
@@ -39329,8 +39327,9 @@ pub struct StagingCx {
     pub active_meta_uses: HashMap<String, Vec<String>>,
     /// Whether to execute inline `meta test` declarations via `check-snippet`.
     pub run_meta_tests: bool,
-    /// Cross-package `.cpk` interfaces visible during Step 4 `world` rules & coherence.
-    pub world_ifaces: Vec<crate::interface::Iface>,
+    /// Archives lent for linking or optimization can contribute metadata
+    /// without an imported header. Never store an admitted interface here.
+    pub linked_only: std::collections::BTreeMap<String, crate::interface::Iface>,
     /// Optional shared diagnostic collector populated during `apply_compiler_sink_rows`
     /// so CLI `--format sarif` can emit valid SARIF 2.1.0 JSON even when an `Error` diagnostic aborts checking.
     pub captured_meta_diagnostics: Option<std::sync::Arc<std::sync::Mutex<Vec<crate::meta_driver::MetaDiagnosticRecord>>>>,
@@ -39375,7 +39374,7 @@ impl Default for StagingCx {
             is_root_target: true,
             active_meta_uses: HashMap::new(),
             run_meta_tests: false,
-            world_ifaces: Vec::new(),
+            linked_only: Default::default(),
             captured_meta_diagnostics: None,
             demand_elab_info: false,
             demand_core_tables: std::collections::BTreeSet::new(),
@@ -39385,6 +39384,16 @@ impl Default for StagingCx {
 }
 
 impl StagingCx {
+    /// Admitted package modules supply both headers and world facts.
+    /// The prelude is reflected by the base pass, not a second copy
+    /// of the world's summaries. Keep one deterministic module order
+    /// whether a dependency is checked as source or from an object.
+    pub(crate) fn world_interfaces(&self) -> impl Iterator<Item = &crate::interface::Iface> {
+        self.imported.values()
+            .filter(|i| !crate::driver::is_prelude_module(&i.module))
+            .chain(self.linked_only.values())
+    }
+
     /// The package `module` belongs to: its owner, or `cinch/stdlib` for a
     /// base prelude module, which loads without one.
     pub fn module_package(&self, module: &str) -> Option<&str> {
@@ -52585,7 +52594,7 @@ impl Checker {
     fn populate_meta_step3_tables(
         &mut self,
         engine: &mut crate::meta_eval::MetaEngine<'_>,
-        world_ifaces: &[crate::interface::Iface],
+        world_ifaces: &[&crate::interface::Iface],
     ) {
         use crate::core::Core;
         use crate::meta_tables::MetaValue;
@@ -54685,7 +54694,7 @@ impl Checker {
     /// class exactly (a user type's representation may be unboxed, niche-optimised or
     /// value-inline), and the world seal must refuse rather than guess: a wrongly
     /// counted word is a runtime miscompile, an uncounted one only a leak.
-    fn world_ctor_field_class(&self, ifaces: &[crate::interface::Iface], spelling: &str) -> Option<Class> {
+    fn world_ctor_field_class(&self, scx: &StagingCx, spelling: &str) -> Option<Class> {
         let t = spelling.trim().trim_start_matches('(').trim_end_matches(')').trim();
         // A field whose spelling mentions arguments or spaces is a compound type the
         // class table cannot decide here.
@@ -54707,7 +54716,7 @@ impl Checker {
         // `opaque` (a foreign handle, a raw word). Every other user type may be
         // represented unboxed, so its class is not knowable from the name.
         let mut found: Option<Class> = None;
-        for iface in ifaces {
+        for iface in scx.world_interfaces() {
             for ty in &iface.exports.types {
                 let ty_short = ty.identity.rsplit(['.', '/']).next().unwrap_or(&ty.identity);
                 if ty.identity == t || ty.name == t || ty_short == short {
@@ -54733,9 +54742,7 @@ impl Checker {
             std::collections::BTreeMap::new();
         let mut seen_exact: HashSet<(String, String, String)> = HashSet::new();
 
-        for ov in scx
-            .world_ifaces
-            .iter()
+        for ov in scx.world_interfaces()
             .flat_map(|i| i.open_variants.iter())
             .chain(self.meta_open_variants.values().flatten())
         {
@@ -54843,7 +54850,7 @@ impl Checker {
                     let mut mask = 0u64;
                     let mut r_idx = 0usize;
                     for part in &ov.fields {
-                        let Some(cls) = self.world_ctor_field_class(&scx.world_ifaces, part) else {
+                        let Some(cls) = self.world_ctor_field_class(scx, part) else {
                             return Err(Error::plain(format!(
                                 "E-OPEN-VARIANT-LAYOUT: the counted-word class of field `{part}` of imported world constructor `{}` is not determined by its exported type spelling; refusing to seal a possibly miscounted layout",
                                 ov.ctor_symbol
@@ -54924,9 +54931,12 @@ impl Checker {
         report: &mut StageReport,
     ) -> Result<()> {
         use crate::meta_tables::MetaData;
-        // Always check coherence across external `world_ifaces` when present.
-        if !scx.world_ifaces.is_empty() {
-            crate::interface::check_coherence(&scx.world_ifaces)
+        // Borrow the admitted contracts. Traversal order must not
+        // depend on the package map or on the order of object flags.
+        let mut world: Vec<_> = scx.world_interfaces().collect();
+        world.sort_unstable_by_key(|i| &i.module);
+        if !world.is_empty() {
+            crate::interface::check_coherence_iter(world.iter().copied())
                 .map_err(|e| Error::plain(e.to_string()))?;
         }
 
@@ -54935,7 +54945,7 @@ impl Checker {
             .as_ref()
             .map(|s| s.registry.clone())
             .unwrap_or(crate::meta_driver::build_meta_registry(&self.meta_state)?);
-        for dep in &scx.world_ifaces {
+        for dep in scx.world_interfaces() {
             for ms in &dep.meta_schemas {
                 let is_lat = ms.kind == "Lattice";
                 let cols: Vec<(String, crate::meta_tables::MetaColType)> = ms
@@ -55015,7 +55025,7 @@ impl Checker {
                     }
                 }
             }
-        } else if !scx.world_ifaces.is_empty()
+        } else if !world.is_empty()
             || !self.meta_state.hidden_symbols.is_empty()
             || !self.meta_state.rules.is_empty()
         {
@@ -55029,10 +55039,10 @@ impl Checker {
             engine.provenance.absorb_missing(&s12.provenance);
         }
 
-        // Union `world_ifaces` module headers into `meta/modules` when not already in `self.module_names`.
-        if !scx.world_ifaces.is_empty() {
+        // Only link-only modules can be absent from header reflection.
+        if !scx.linked_only.is_empty() {
             if let Some(mod_tid) = engine.registry.id_of("meta/modules") {
-                for dep in &scx.world_ifaces {
+                for dep in scx.world_interfaces() {
                     if self.module_names.contains(&dep.module)
                         || self.embedded_modules.contains(&dep.module)
                     {
@@ -55071,7 +55081,7 @@ impl Checker {
         }
 
         // Populate all 18 Step 3 lightweight tables + `CallSummaryExport` + Step 4 world `call_summary`
-        self.populate_meta_step3_tables(&mut engine, &scx.world_ifaces);
+        self.populate_meta_step3_tables(&mut engine, &world);
         self.check_hidden_symbols_against_call_graph(&engine)?;
 
         // Seal `world`-scoped `open data` types (either external unsealed placeholders for libs,
@@ -55237,7 +55247,7 @@ impl Checker {
             }
         }
 
-        for dep in &scx.world_ifaces {
+        for dep in scx.world_interfaces() {
             for mf in &dep.meta_facts {
                 if let Some(tid) = registry.id_of(&mf.table) {
                     dep_written_tables.insert(tid);
@@ -62881,7 +62891,7 @@ meta rule hide-sec = do
 main: Int
 main = use-dep 1
 ";
-        scx.world_ifaces.push(dep_iface);
+        scx.linked_only.insert(dep_iface.module.clone(), dep_iface);
         let hide_err = check_meta_on_base(&[("dep", dep_src), ("app", app_with_hide)], scx)
             .map(|_| ())
             .expect_err("calling hidden symbol must fail with E-META-HIDDEN-SYMBOL")

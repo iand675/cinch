@@ -17390,7 +17390,7 @@ impl Checker {
                 }
             }
             if let Some(ref scx) = self.fold_scx {
-                for dep in &scx.world_ifaces {
+                for dep in scx.world_interfaces() {
                     for ov in &dep.open_variants {
                         if ov.type_identity == tk.identity {
                             seen_ctors.insert(ov.ctor_name.clone());
@@ -17412,7 +17412,7 @@ impl Checker {
                 }
             }
             if let Some(ref scx) = self.fold_scx {
-                for dep in &scx.world_ifaces {
+                for dep in scx.world_interfaces() {
                     for ov in &dep.open_variants {
                         let id_short = ov.type_identity.rsplit('.').next().unwrap_or(&ov.type_identity);
                         if ov.type_identity == name

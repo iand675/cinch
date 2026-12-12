@@ -134,6 +134,10 @@ impl std::error::Error for CoherenceError {}
 /// one class may coexist and nothing merges them (modules specification
 /// section 1's coherent default resolution).
 pub fn check_coherence(ifaces: &[Iface]) -> Result<(), CoherenceError> {
+    check_coherence_iter(ifaces)
+}
+
+pub(crate) fn check_coherence_iter<'a>(ifaces: impl IntoIterator<Item = &'a Iface>) -> Result<(), CoherenceError> {
     // A module can appear more than once in a diamond; check each once.
     let mut by_module: BTreeMap<&str, &Iface> = BTreeMap::new();
     for f in ifaces {
