@@ -6660,6 +6660,8 @@ mod tests {
                     MetaValue::Bool(true),
                     MetaValue::List(Vec::new()),
                     MetaValue::Span(i, 0),
+                    MetaValue::Bool(false),
+                    MetaValue::Bool(false),
                 ],
             );
             engine.insert_fact(
@@ -6757,6 +6759,8 @@ meta rule tag-alpha = do
                 MetaValue::Bool(true),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(1, 0),
+                MetaValue::Bool(false),
+                MetaValue::Bool(false),
             ],
         );
         let mut eval = NoopMetaFnEvaluator;
@@ -7191,6 +7195,8 @@ meta rule seed-reach = do
                         MetaValue::Bool(true),
                         MetaValue::List(Vec::new()),
                         MetaValue::Span(i, 0),
+                        MetaValue::Bool(false),
+                        MetaValue::Bool(false),
                     ],
                 );
                 let aname = if i % 5 == 0 { "route" } else { "inline" };
@@ -7389,6 +7395,8 @@ meta rule step = do
                     MetaValue::Bool(true),
                     MetaValue::List(Vec::new()),
                     MetaValue::Span(i, 0),
+                    MetaValue::Bool(false),
+                    MetaValue::Bool(false),
                 ],
             );
         }
@@ -7701,6 +7709,8 @@ meta rule r2 = do
                 MetaValue::Bool(true),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(1, 1),
+                MetaValue::Bool(false),
+                MetaValue::Bool(false),
             ],
         );
         let mut eval = NoopMetaFnEvaluator;

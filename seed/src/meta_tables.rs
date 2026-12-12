@@ -2910,6 +2910,11 @@ impl TableRegistry {
                 col("is_exported", MetaColType::Bool, 7, false),
                 col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 8, false),
                 col("span", MetaColType::Span, 9, false),
+                // A `prim` declaration (an inline target body) and a
+                // `foreign import` binding: code the checker does not see
+                // into.
+                col("is_prim", MetaColType::Bool, 10, false),
+                col("is_foreign", MetaColType::Bool, 11, false),
             ]
         };
         add_set(&mut r, "meta/source-functions", TableStep::Step2ResolveDerive, PopulationMode::Eager, fn_cols(), &["symbol"], true);

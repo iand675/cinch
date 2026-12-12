@@ -47016,6 +47016,8 @@ impl Checker {
                 MetaValue::Bool(exported(module, name)),
                 MetaValue::List(source_decl_attrs.get(&(module.clone(), name.clone())).cloned().unwrap_or_default()),
                 MetaValue::Span(fn_span.line(), fn_span.col()),
+                MetaValue::Bool(matches!(vi.kind, ValueKind::Prim(_) | ValueKind::PrimDecl { .. })),
+                MetaValue::Bool(matches!(vi.kind, ValueKind::Foreign { .. })),
             ];
             for &tid in &fn_targets {
                 engine.insert_fact(tid, &row);
