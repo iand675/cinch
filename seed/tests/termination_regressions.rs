@@ -1801,3 +1801,31 @@ fn a_trusted_foreign_contract_proves_no_termination() {
         ),
     }
 }
+
+// ------------------------------------------------- case arms with guards
+
+#[test]
+fn a_guarded_literal_arm_excludes_nothing() {
+    // When `stop n` is false the `0` arm does not match, and `n = 0` falls
+    // through to `k`. Excluding the literal anyway gave that arm `k /= 0`,
+    // which discharged the clamp's `1 <= k`, but `minus 0 1` is `0` and
+    // `f 0` never returns.
+    rejects(
+        "guarded-literal-arm",
+        "stop: Nat -> Bool\n\
+         stop n = False\n\
+         \n\
+         minus: Nat -> Nat -> Nat\n\
+         minus a b = if b <= a then a - b else 0\n\
+         \n\
+         #[decreases(n)]\n\
+         f: Nat -> Nat\n\
+         f n = case n of\n\
+         \x20 0 | stop n -> 0\n\
+         \x20 k -> f (minus k 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}

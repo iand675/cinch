@@ -15044,7 +15044,10 @@ impl Checker {
                     // countdown written `case n of 0 -> ...; k -> ...` states
                     // for its `k` arm: `k /= 0`, and with `k == n` that is
                     // `n /= 0`. Without it the `n - 1` step in that arm has
-                    // no guard and the measure cannot be proved.
+                    // no guard and the measure cannot be proved. A guarded
+                    // literal arm excludes nothing: when its guard fails the
+                    // scrutinee falls through with the literal's value, so
+                    // `0 | stop n -> ...; k -> f (k - 1)` reaches `k` at `0`.
                     let mut excluded: Vec<PTerm> = Vec::new();
                     for a in alts {
                         if let ast::Alt::Arm(arm) = a {
@@ -15053,7 +15056,7 @@ impl Checker {
                                 alt_env.hyps.push(fact.clone());
                             }
                             record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
-                            if let Some(sn) = scrut_name {
+                            if let (Some(sn), None) = (scrut_name, &arm.guard) {
                                 if let ast::Pat::Int(k, _) = &arm.pat {
                                     if let Ok(v) = k.parse::<i128>() {
                                         excluded.push(PTerm::Not(Box::new(PTerm::Eq(
