@@ -626,12 +626,22 @@ impl Decoder<'_> {
         let justify = if matches!(proof, J::Null) {
             None
         } else {
-            let ("RewriteTerm", [expression]) = parts(proof)? else { return Err(err("unsupported primitive law")); };
-            let ("EVar", [word]) = parts(expression)? else { return Err(err("unsupported primitive justification")); };
-            if !matches!(text(word)?, "verify" | "verify-lrat" | "verify-compiled-lrat") {
-                return Err(err("unrecognized verification strategy"));
-            }
-            Some(ast::Term::Var(ast::VarPath { quals: Vec::new(), name: self.name(word)? }))
+            let path = match parts(proof)? {
+                ("RewriteLaw", [owner, member, arguments]) if array(arguments)?.is_empty() => {
+                    let span = self.span()?;
+                    let signature = super::types::bound_name(ast::RefKind::Type, text(owner)?, span)?;
+                    ast::VarPath { quals: vec![signature], name: Name::new(text(member)?, span) }
+                }
+                ("RewriteTerm", [expression]) => {
+                    let ("EVar", [word]) = parts(expression)? else { return Err(err("unsupported primitive justification")); };
+                    if !matches!(text(word)?, "verify" | "verify-lrat" | "verify-compiled-lrat") {
+                        return Err(err("unrecognized verification strategy"));
+                    }
+                    ast::VarPath { quals: Vec::new(), name: self.name(word)? }
+                }
+                _ => return Err(err("unsupported primitive law application")),
+            };
+            Some(ast::Term::Var(path))
         };
         let uses = array(uses)?.iter().map(|item| {
             let [symbol, ty] = array(item)? else { return Err(err("invalid primitive use")); };

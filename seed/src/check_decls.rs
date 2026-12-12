@@ -20790,7 +20790,25 @@ impl Checker {
                 ))
             }
         };
-        let v = self.resolve_var(p, p.span())?;
+        // A qualified law belongs to a specific signature, not to the
+        // last module that registered the same short class name.
+        let signature = if p.quals.is_empty() {
+            None
+        } else {
+            let path = ast::ConPath { segments: p.quals.clone() };
+            if p.quals.last().is_some_and(|name| name.resolved_binding().is_some()) {
+                Some(self.lookup_sig(&path)?)
+            } else {
+                self.lookup_sig(&path).ok()
+            }
+        };
+        let v = if let Some(signature) = signature {
+            let (_, scheme) = signature.laws.into_iter().find(|(name, _)| name == &p.name.text)
+                .ok_or_else(|| Error::at(p.span(), format!("no law `{}` in signature `{}`", p.name.text, signature.name)))?;
+            ValueInfo { module: signature.module, name: p.name.text.clone(), scheme: Arc::new(scheme), kind: ValueKind::Law }
+        } else {
+            self.resolve_var(p, p.span())?
+        };
         let (ty, _, _) = self.instantiate(&v.scheme);
         let mut vars: Vec<String> = Vec::new();
         let mut cur = self.uni.zonk(&ty);
@@ -36811,6 +36829,16 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
              the package publishes `{published}`, the interface check gives `{replayed}`"
         ))
     };
+    for identity in &checked.assumptions.primitives {
+        if !package.assumptions.primitives.contains(identity) {
+            return Err(disagree("primitive assumption", "missing", identity));
+        }
+    }
+    for assumption in &checked.assumptions.declared {
+        if !package.assumptions.declared.contains(assumption) {
+            return Err(disagree("declared assumption", "missing", assumption));
+        }
+    }
     let mut checked_prims = checked.prim_proofs.iter().collect::<Vec<_>>();
     let mut packaged_prims = package.prim_proofs.iter().collect::<Vec<_>>();
     checked_prims.sort_unstable();

@@ -579,6 +579,33 @@ prim mask: U64 -> U64
 }
 
 #[test]
+fn a_law_justified_primitive_retains_its_assumption_without_sources() {
+    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = if twice 21 == 42 then 42 else 0\n", "\
+import prim/machine (wrapping-add-u32)
+export twice
+prim twice: U32 -> U32
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify TwiceLaws/twice-law
+
+signature TwiceLaws
+  law twice-law: (x: U32) -> Eq (text/util/twice x) (wrapping-add-u32 x x)
+");
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert!(iface.prim_proofs.is_empty());
+    assert!(iface.assumptions.declared.iter().any(|law| law == "text/util.twice-law"));
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let result = cinch(dir.path(), cache.path(), &["build", "main.cinch", "-o", "app", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(Command::new(dir.path().join("app")).status().unwrap().code(), Some(42));
+}
+
+#[test]
 fn an_imported_primitive_spec_uses_the_equation_named_by_the_receipt() {
     let manifest = UTIL_MANIFEST.replace("modules = [", "modules = [\n  { path = \"text/model.cinch\" },");
     let dir = project(&[
