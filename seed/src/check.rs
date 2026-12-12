@@ -8018,14 +8018,17 @@ struct Checker {
     /// carrier is invalidated by a write to any of them. Absent means the
     /// byte-content epoch alone, the conservative default.
     ev_footprints: HashMap<LocalId, Vec<String>>,
-    /// Definitions whose checked body writes memory directly (a `Bytes` set
-    /// or a `refSet`), recorded where the body is live.
-    def_writes_direct: HashSet<GlobalId>,
-    /// Definitions and the global functions their checked bodies call,
-    /// recorded where the body is live. A call to a definition that reaches
-    /// a write (directly or through forwarding) may use an argument after
-    /// that write (tv1).
-    def_calls: HashMap<GlobalId, Vec<GlobalId>>,
+    /// Per definition, the formal parameter indices used after a write in
+    /// its checked body (directly, or by being forwarded at a callee formal
+    /// that is itself used after a write). A call passes an argument at such
+    /// an index to code that reads it after the write, so the argument's
+    /// evidence is stale there (tv1).
+    def_post_write_formals: HashMap<GlobalId, std::collections::HashSet<usize>>,
+    /// Per definition, its calls as `(callee, per-argument formal index)`:
+    /// argument position `j` naming the caller's formal `Some(i)` forwards
+    /// that formal to the callee's formal `j`. Drives the forwarding fixpoint
+    /// for `def_post_write_formals`.
+    def_formal_edges: HashMap<GlobalId, Vec<(GlobalId, Vec<Option<usize>>)>>,
     /// Evidence uses recorded during elaboration (a stale check is deferred
     /// until regions unify, since a call's effect-row region may only
     /// resolve during constraint solving). Each is the evidence local, the
@@ -8832,8 +8835,8 @@ impl Checker {
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
             ev_footprints: HashMap::new(),
-            def_writes_direct: HashSet::new(),
-            def_calls: HashMap::new(),
+            def_post_write_formals: HashMap::new(),
+            def_formal_edges: HashMap::new(),
             ev_uses: RefCell::new(Vec::new()),
             tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
@@ -9967,7 +9970,7 @@ impl Checker {
     /// earlier proof/decision argument before the callee reads it. Each
     /// argument's recorded uses are replayed at the current epoch so the
     /// staleness check sees that write.
-    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)], callee_writes: bool) {
+    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)], callee_post_write: &std::collections::HashSet<usize>) {
         let uses = self.ev_uses.borrow();
         let at = self.ev_writes.len();
         // An argument wrote iff its own check advanced the write epoch:
@@ -9979,14 +9982,13 @@ impl Checker {
             // An earlier argument's evidence is used again at the call
             // point only when a later argument actually wrote: the callee
             // then reads the earlier argument after that write.
-            // A later argument wrote, or the callee writes and then uses
-            // the argument. The callee-use case is restricted to an
-            // argument at a type variable (tv1's `x: a`): the callee may
-            // apply it to a callback after its write. A concrete or proof
-            // argument is not replayed here, so a closure that captures
-            // nothing and a dropped proof stay accepted.
-            let type_variable = matches!(self.uni.zonk(&windows[index].2), Ty::Param(_) | Ty::Meta(_));
-            if !(index + 1..windows.len()).any(wrote) && !(callee_writes && type_variable) { continue; }
+            // A later argument wrote, or the callee uses this argument's
+            // formal after its own write (tv1's `pass2 b x f = write; f x`
+            // uses formal `x` after the write). A formal the callee drops
+            // (`go b w = run-later (\v -> 0) b` never reads `w`) is not
+            // replayed, so that control stays accepted.
+            let callee_uses_after_write = callee_post_write.contains(&index);
+            if !(index + 1..windows.len()).any(wrote) && !callee_uses_after_write { continue; }
             let end = (*end).min(uses.len());
             for (local, footprint, _, span) in &uses[(*start).min(end)..end] {
                 fresh.push((*local, footprint.clone(), at, *span));
@@ -11225,7 +11227,10 @@ impl Checker {
     /// a `refSet`), scanned over its checked body, descending closure
     /// bodies. Distinct from an unknown callee (one that applies a function
     /// value), which writes nothing itself.
-    fn callee_body_writes(&self, callee: &ECore) -> bool {
+    /// The formal parameter indices a call to `callee` uses after a write:
+    /// the callee's recorded set, closed over forwarding (a formal passed to
+    /// a callee formal that is itself used after a write).
+    fn callee_post_write_formals(&self, callee: &ECore) -> std::collections::HashSet<usize> {
         let mut head = callee;
         loop {
             match head {
@@ -11235,20 +11240,34 @@ impl Checker {
                 _ => break,
             }
         }
-        let ECore::Global(id, _) = head else { return false };
-        // Reachability over recorded call edges: a definition that reaches
-        // a direct write (through forwarding) may use an argument after it.
-        let mut stack = vec![id.clone()];
-        let mut seen: Vec<GlobalId> = Vec::new();
-        while let Some(id) = stack.pop() {
-            if seen.contains(&id) { continue; }
-            if self.def_writes_direct.contains(&id) { return true; }
-            seen.push(id.clone());
-            if let Some(callees) = self.def_calls.get(&id) {
-                stack.extend(callees.iter().cloned());
+        let ECore::Global(id, _) = head else { return std::collections::HashSet::new() };
+        self.post_write_formals_closure().get(id).cloned().unwrap_or_default()
+    }
+
+    /// The per-definition post-write formal sets, closed over forwarding: a
+    /// formal forwarded at a callee formal that is used after a write is
+    /// itself used after a write. A small fixpoint over the recorded edges.
+    fn post_write_formals_closure(&self) -> HashMap<GlobalId, std::collections::HashSet<usize>> {
+        let mut closure = self.def_post_write_formals.clone();
+        loop {
+            let mut additions: Vec<(GlobalId, usize)> = Vec::new();
+            for (caller, edges) in &self.def_formal_edges {
+                for (callee_id, args) in edges {
+                    let Some(callee_set) = closure.get(callee_id) else { continue };
+                    for (position, formal) in args.iter().enumerate() {
+                        if let Some(formal) = formal {
+                            if callee_set.contains(&position) { additions.push((caller.clone(), *formal)); }
+                        }
+                    }
+                }
             }
+            let mut grew = false;
+            for (caller, formal) in additions {
+                if closure.entry(caller).or_default().insert(formal) { grew = true; }
+            }
+            if !grew { break; }
         }
-        false
+        closure
     }
 
     /// Whether a checked body writes memory (a `Bytes` set or a `refSet`),

@@ -1592,4 +1592,15 @@ probe b = case decide (rd0 b <= 3) of
     let fwd = format!("{head}\nforward: forall a. (b: Bytes) -> a -> (a -> Nat) -> Nat\nforward b x f = pass2 b x f\n{probe}")
         .replace("{body}", writing).replace("{call}", "forward b (Yes w) (use-dec b)");
     expect_refused("typevar-arg-forwarded", &probe_source(&fwd, ""), &["stale evidence", "`$byte-content`"]);
+    // A formal the callee drops is not used after the write, so the same
+    // call stays fresh even though the callee writes.
+    let dropped = format!("{head}\n{probe}").replace("{body}", "(let u = (if 0 < bytes-len b then bytes-set b 0 200 else ()) in 0)")
+        .replace("{call}", "pass2 b (Yes w) (use-dec b)");
+    expect_checks("typevar-arg-dropped", &probe_source(&dropped, ""));
+    // A forwarding definition whose callee writes but drops the forwarded
+    // formal leaves the call fresh too.
+    let fwd_dropped = format!("{head}\nforward: forall a. (b: Bytes) -> a -> (a -> Nat) -> Nat\nforward b x f = pass2 b x f\n{probe}")
+        .replace("{body}", "(let u = (if 0 < bytes-len b then bytes-set b 0 200 else ()) in 0)")
+        .replace("{call}", "forward b (Yes w) (use-dec b)");
+    expect_checks("typevar-arg-forwarded-dropped", &probe_source(&fwd_dropped, ""));
 }

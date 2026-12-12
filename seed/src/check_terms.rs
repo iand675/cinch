@@ -2872,8 +2872,8 @@ impl Checker {
                 // Every argument's evidence is used again where the call
                 // runs: after the last argument's writes, or after the
                 // callee's own write when it uses the argument then (tv1).
-                let callee_writes = self.callee_body_writes(&call);
-                self.reuse_passed_evidence(&evidence_windows, callee_writes);
+                let callee_post_write = self.callee_post_write_formals(&call);
+                self.reuse_passed_evidence(&evidence_windows, &callee_post_write);
                 Ok((self.age_call_result(call, &ty, &evidence_windows), ty))
             }
             ast::Term::Lam(_, _, _) => {

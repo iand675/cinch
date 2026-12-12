@@ -18853,23 +18853,46 @@ impl Checker {
             || self.self_instance.is_some()
             || self.current_logical.is_some()
             || self.interface_total_bodies.contains_key(id.0.as_str());
-        // Record the definition's direct writes and its called globals
-        // before the body is released: a call that reaches a write (through
-        // forwarding) may use an argument after that write (tv1).
+        // Record, before the body is released, which formals are used after
+        // a write (directly or by forwarding to a callee formal that is),
+        // and the forwarding edges. A call passes an argument at such an
+        // index to code that reads it after the write (tv1).
         if !is_diverges && prim.is_none() && ctor.is_none() {
-            if Checker::core_has_write(&body) { self.def_writes_direct.insert(id.clone()); }
-            let mut callees: Vec<GlobalId> = Vec::new();
+            let formal_index = |p: LocalId| param_ids.iter().position(|q| *q == p);
+            // Direct: a formal read after a write in evaluation order.
+            let mut post: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            let mut writes: usize = 0;
             ecore_walk(&body, &mut |seen| {
                 if let ESeen::Node(node) = seen {
-                    let callee = match node {
-                        ECore::Global(g, _) => Some(g.clone()),
-                        ECore::App(head, _) => match &**head { ECore::Global(g, _) => Some(g.clone()), _ => None },
-                        _ => None,
-                    };
-                    if let Some(g) = callee { if !callees.contains(&g) { callees.push(g); } }
+                    match node {
+                        ECore::RefSet(..) => writes += 1,
+                        ECore::Prim(PrimOp::Bytes(op)) if !matches!(op,
+                            BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                            | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                            | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                            | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New) => writes += 1,
+                        ECore::Var(p) if writes > 0 => {
+                            if let Some(i) = formal_index(*p) { post.insert(i); }
+                        }
+                        _ => {}
+                    }
                 }
             });
-            self.def_calls.insert(id.clone(), callees);
+            self.def_post_write_formals.insert(id.clone(), post);
+            // Edges: each call and the formal at each argument position.
+            let mut edges: Vec<(GlobalId, Vec<Option<usize>>)> = Vec::new();
+            ecore_walk(&body, &mut |seen| {
+                if let ESeen::Node(ECore::App(head, args)) = seen {
+                    if let ECore::Global(g, _) = &**head {
+                        let formals: Vec<Option<usize>> = args.iter().map(|a| match a {
+                            ECore::Var(p) => formal_index(*p),
+                            _ => None,
+                        }).collect();
+                        if !edges.iter().any(|(c, _)| c == g) { edges.push((g.clone(), formals)); }
+                    }
+                }
+            });
+            self.def_formal_edges.insert(id.clone(), edges);
         }
         if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
