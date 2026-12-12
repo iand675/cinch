@@ -86,3 +86,40 @@ main: Int\nmain = 0\n";
         .unwrap();
     assert!(result.is_ok(), "{:?}", result.err());
 }
+
+/// A parameter passed only to another family's region parameter is a region
+/// too: `Wrap r` mentions `r` only through the imported `Src r`, and a
+/// signature quantifying it with plain `forall r.` rebuilds the value.
+#[test]
+fn region_parameter_through_an_imported_family_rebuilds_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Src.cinch"),
+        r#"export Src, Pull
+data Src r
+  | Pull: (Nat -> [IO r] Nat) -> Src r
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Main.cinch"),
+        r#"import Src
+data Wrap r
+  | Wrapped: Nat -> Src r -> Wrap r
+rewrap: forall r. Wrap r -> Nat -> Wrap r
+rewrap w n = case w of
+  Wrapped _ s -> Wrapped n s
+run: forall r. Wrap r -> [IO r] Nat
+run w = case w of
+  Wrapped n s -> case s of
+    Pull f -> f n
+main: [IO r] Int
+main = if run (rewrap (Wrapped 0 (Pull (\n -> n + 1))) 41) == 42 then 42 else 1
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        common::drive(Mode::Run, dir.path(), "Main.cinch", None).unwrap(),
+        42
+    );
+}

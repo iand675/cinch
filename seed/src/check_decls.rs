@@ -5256,9 +5256,10 @@ impl Checker {
         }
     }
 
-    /// Names used as the region argument of an effect label anywhere in `ty`.
-    /// A label whose effect takes a type argument (`Throw e`) names a type,
-    /// not a region, and is skipped.
+    /// Names used as a region anywhere in `ty`: the region argument of an
+    /// effect label, or a variable passed to another family's `Region`
+    /// parameter (`Src r`). A label whose effect takes a type argument
+    /// (`Throw e`) names a type, not a region, and is skipped.
     #[crate::grows_stack]
     fn collect_region_label_args(&self, ty: &ast::Type, out: &mut std::collections::BTreeSet<String>) {
         use ast::Type as T;
@@ -5278,9 +5279,29 @@ impl Checker {
                 }
                 self.collect_region_label_args(inner, out);
             }
-            T::App(f, a, _) => {
-                self.collect_region_label_args(f, out);
-                self.collect_region_label_args(a, out);
+            T::App(..) => {
+                // A variable passed to a family's region parameter
+                // (`BufferSource r`) is a region too.
+                let mut args = Vec::new();
+                let mut head = ty;
+                while let T::App(f, a, _) = head {
+                    args.push(&**a);
+                    head = f;
+                }
+                args.reverse();
+                let kinds = match head {
+                    T::Con(path, _) => self.lookup_type_path(path).map(|k| k.param_kinds).unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                for (i, arg) in args.iter().enumerate() {
+                    match (arg, kinds.get(i)) {
+                        (T::Var(name, _), Some(ParamKind::Region)) => {
+                            out.insert(name.text.clone());
+                        }
+                        _ => self.collect_region_label_args(arg, out),
+                    }
+                }
+                self.collect_region_label_args(head, out);
             }
             T::Fun { arg, res, .. } => {
                 self.collect_region_label_args(arg, out);
