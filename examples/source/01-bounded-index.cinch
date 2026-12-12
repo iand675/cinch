@@ -1,4 +1,4 @@
--- Surface 0.2. Proposed prelude and borrow-pattern rules; not compiled.
+-- Turn a runtime bounds check into the evidence required for a borrowed read.
 checkedIndex: (n: Nat) -> Nat -> Option (Fin n)
 checkedIndex n i = case decide (i < n) of
   Yes bound -> Some (Fin i bound)
@@ -7,7 +7,7 @@ checkedIndex n i = case decide (i < n) of
 tryGet: forall a n region. (copy: Copy a) =>
           Ref region (Vec n a) -> Nat -> Option a
 tryGet xs i = case checkedIndex n i of
-  Some index -> Some (Vec.getCopy xs index)
+  Some index -> Some (Vec/getCopy xs index)
   None -> None
 
 -- For xs = [10, 20, 30], indices 0 and 2 succeed; index 3 returns None.

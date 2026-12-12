@@ -600,7 +600,7 @@ checkedIndex n i = case decide (i < n) of
 tryGet: forall a n region. (copy: Copy a) =>
           Ref region (Vec n a) -> Nat -> Option a
 tryGet xs i = case checkedIndex n i of
-  Some index -> Some (Vec.getCopy xs index)
+  Some index -> Some (Vec/getCopy xs index)
   None -> None
 
 main: Int
