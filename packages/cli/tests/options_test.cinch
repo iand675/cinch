@@ -29,7 +29,7 @@ data Deploy deriving (CliOptions) = {
   #[help("Offset in seconds")]
   offset: Option Int,
   #[short("t")]
-  #[help("A tag; repeat for more")]
+  #[help("Tags")]
   tag: List String,
   #[positional]
   #[help("Extra files")]
@@ -100,17 +100,18 @@ main = do
   c <- parses "short cluster and attached value" ["-nvr5", "api"] (\d ->
     d.dry-run && d.verbose && d.replicas == 5)
   e <- parses "short value as next word" ["-r", "7", "api"] (\d -> d.replicas == 7)
-  f <- parses "repeated option" ["-t", "a", "api", "--tag=b", "-tc"] (\d -> d.tag == ["a", "b", "c"])
+  f <- parses "comma-separated option" ["-t", "a,b", "api", "--tag=x,y,z"] (\d -> d.tag == ["x", "y", "z"])
   g <- parses "rest positionals" ["api", "x", "y"] (\d -> d.files == ["x", "y"])
   h <- parses "end of options" ["api", "--", "--dry-run", "-"] (\d -> not d.dry-run && d.files == ["--dry-run", "-"])
   i <- parses "last occurrence wins" ["-r", "2", "-r", "4", "api"] (\d -> d.replicas == 4)
+  w <- parses "unique long prefix" ["--rep", "6", "api"] (\d -> d.replicas == 6)
   j <- fails-with "missing positional" [] "missing <service>"
-  k <- fails-with "unknown long option" ["--replica", "2", "api"] "unknown option '--replica'"
-  l <- fails-with "unknown short option" ["-x", "api"] "unknown option '-x'"
-  m <- fails-with "missing value" ["api", "--replicas"] "option '--replicas' needs a value"
-  n <- fails-with "value on a switch" ["--dry-run=yes", "api"] "option '--dry-run' takes no value"
+  k <- fails-with "unknown long option" ["--colour", "api"] "unknown option: --colour"
+  l <- fails-with "unknown short option" ["-x", "api"] "unknown option: -x"
+  m <- fails-with "missing value" ["api", "--replicas"] "missing argument for option: replicas"
+  n <- fails-with "value on a switch" ["--dry-run=yes", "api"] "unexpected value for option: dry-run"
   o <- fails-with "bad number" ["-r", "many", "api"] "invalid value 'many' for --replicas: expected a non-negative integer"
-  p <- fails-with "help wins" ["--replica", "-h"] "help requested"
+  p <- fails-with "help wins" ["--colour", "-h"] "help requested"
   q <- routes-to "single word" ["deploy", "api"] "deploy" ["api"]
   r <- routes-to "longest name" ["db", "migrate", "--all"] "db migrate" ["--all"]
   s <- routes-to "group name alone" ["db"] "db" Nil
@@ -131,12 +132,12 @@ main = do
     "  <files>    Extra files",
     "",
     "Options:",
-    "  -r, --replicas <replicas>  How many replicas [default: 1]",
-    "  -n, --dry-run              Only print the plan",
-    "  -v, --verbose              ",
-    "      --offset <offset>      Offset in seconds",
-    "  -t, --tag <tag>            A tag; repeat for more (repeatable)",
-    "  -h, --help                 Show this help"
+    "  -r, --replicas <value>  How many replicas [default: 1]",
+    "  -n, --dry-run           Only print the plan",
+    "  -v, --verbose           ",
+    "      --offset <value>    Offset in seconds",
+    "  -t, --tag <value>       Tags (comma-separated)",
+    "  -h, --help              Show this help"
   ] "\n") 0
   v <- prints "app help" ["--help"] (string-join [
     "tool: Ships things",
@@ -152,4 +153,4 @@ main = do
     "",
     "Run 'tool <command> --help' for a command's options."
   ] "\n") 0
-  a + b + c + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + t + u + v
+  a + b + c + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + t + u + v + w

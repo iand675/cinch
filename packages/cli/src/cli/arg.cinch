@@ -5,13 +5,11 @@
 -- reads every valued field through it, so a field of a new type needs an
 -- instance here and a `CliField` instance saying how often it occurs.
 
-import data/int (int-neg)
-import data/list (List, Nil, Cons)
-import data/char (digit-value)
-import relation/eq ((==))
-import data/nat (nat-to-int)
+import data/int (int-from-i64)
+import data/nat (checked-nat-from-i64)
+import data/option (Option, Some, None)
 import data/result (Result, Ok, Err)
-import data/string (unpack)
+import text/strconv (atoi, parse-bool)
 
 export FromArg, from-arg
 
@@ -24,41 +22,19 @@ signature FromArg a
 instance FromArg String
   from-arg text = Ok text
 
-instance FromArg Nat
-  from-arg text = case digits (unpack text) 0 of
-    Some n -> Ok n
-    None -> Err "a non-negative integer"
-
 instance FromArg Int
-  from-arg text = case unpack text of
-    Cons c rest | c == '-' -> case digits rest 0 of
-      Some n -> Ok (int-neg (nat-to-int n))
-      None -> Err "an integer"
-    cs -> case digits cs 0 of
-      Some n -> Ok (nat-to-int n)
-      None -> Err "an integer"
+  from-arg text = case atoi text of
+    Ok n -> Ok (int-from-i64 n)
+    Err _ -> Err "an integer"
+
+instance FromArg Nat
+  from-arg text = case atoi text of
+    Ok n -> case checked-nat-from-i64 n of
+      Some k -> Ok k
+      None -> Err "a non-negative integer"
+    Err _ -> Err "a non-negative integer"
 
 instance FromArg Bool
-  from-arg text = case text of
-    "true" -> Ok True
-    "false" -> Ok False
-    _ -> Err "true or false"
-
--- TEMP(stdlib-sweep): `digits` stands in for `text/strconv`'s `atoi`,
--- which does not check on the current base (termination); use `atoi` once
--- the stdlib sweep lands.
-
--- | The decimal number `cs` spells, after `acc`; `None` for no digits or
--- a non-digit.
-digits: List Char -> Nat -> Option Nat
-digits cs acc = case cs of
-  Nil -> None
-  Cons c Nil -> digit-then c acc
-  Cons c more -> case digit-then c acc of
-    Some n -> digits more n
-    None -> None
-
-digit-then: Char -> Nat -> Option Nat
-digit-then c acc = case digit-value c of
-  Some d -> Some (acc * 10 + d)
-  None -> None
+  from-arg text = case parse-bool text of
+    Ok b -> Ok b
+    Err _ -> Err "true or false"

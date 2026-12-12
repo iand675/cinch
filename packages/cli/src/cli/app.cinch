@@ -27,8 +27,9 @@ import effect/process (process-args)
 import relation/eq ((==), (/=))
 import cli/options (
   Spec, Switch, Required, Optional, Many, Parser, CliError, HelpRequested,
-  CliOptions, options, parse, specs-of, render-error
+  CliOptions, options, parse, specs-of, option-specs, render-error
 )
+import text/option-parser (option-help)
 
 export Command, command, App, app, Route, Dispatch, Print
 export route, run, main-with, app-help, command-help, usage-line
@@ -186,7 +187,6 @@ command-help: String -> String -> List Spec -> String
 command-help usage summary specs =
   let
     positionals = keep (\sp -> sp.arg.positional) specs
-    named = keep (\sp -> not sp.arg.positional) specs
     intro = if summary == "" then Nil else [summary, ""]
     arguments = case positionals of
       Nil -> Nil
@@ -194,7 +194,7 @@ command-help usage summary specs =
   in lines (intro <> ["Usage: " <> usage-line usage specs] <> arguments <> [
     "",
     "Options:",
-    table (map option-row named <> [("-h, --help", "Show this help")])
+    option-help (option-specs described specs)
   ])
 
 -- | `greeter greet [options] <name> [<more>...]`.
@@ -222,18 +222,6 @@ positional-word sp = case sp.arity of
 positional-row: Spec -> (String, String)
 positional-row sp = ("<" <> sp.arg.name <> ">", described sp)
 
--- | `-l, --loud` or `    --times <times>`, and its description.
-option-row: Spec -> (String, String)
-option-row sp =
-  let
-    short = case sp.arg.short of
-      Some s -> "-" <> s <> ", "
-      None -> "    "
-    value = case sp.arity of
-      Switch -> ""
-      _ -> " <" <> sp.arg.name <> ">"
-  in (short <> "--" <> sp.arg.name <> value, described sp)
-
 -- | The help text with what the arity and the fallback add.
 described: Spec -> String
 described sp =
@@ -241,7 +229,7 @@ described sp =
     extra = case (sp.arity, sp.arg.fallback) of
       (_, Some d) -> " [default: " <> d <> "]"
       (Required, None) -> if sp.arg.positional then "" else " (required)"
-      (Many, None) -> if sp.arg.positional then "" else " (repeatable)"
+      (Many, None) -> if sp.arg.positional then "" else " (comma-separated)"
       _ -> ""
   in sp.arg.help <> extra
 

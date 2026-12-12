@@ -13,41 +13,37 @@
 --
 -- derives `options = Greeting <$> field (...) <*> field (...)`. `field` is
 -- type-directed through `CliField`: a `Bool` is a switch (`--loud`), an
--- `Option a` an optional value, a `List a` a repeatable option (or, when
--- positional, every remaining positional), and a plain `a` with a
+-- `Option a` an optional value, a `List a` a comma-separated value (or,
+-- when positional, every remaining positional), and a plain `a` with a
 -- `FromArg` instance a required value.
 --
--- The words are read as:
---
---   --name             a switch
---   --name value       a valued option and its value
---   --name=value       the same
---   -n                 a short switch
---   -n value, -nvalue  a short valued option
---   -abc               short switches together; the first valued one takes
---                      the rest of the word, or the next word, as its value
---   --                 the end of options: every later word is positional
---   -                  a positional (the stdin convention)
---   anything else      a positional
---
--- `-h` and `--help` ask for the command's help wherever they occur before
--- `--`, whatever else is wrong with the words.
+-- The words are read by `text/option-parser`: `--name value`,
+-- `--name=value`, a unique prefix of a long name, `-n value`, `-nvalue`,
+-- short switch clusters (`-abc`), and `--` ending the options. An option
+-- given twice keeps its last value. `-h` and `--help` ask for the
+-- command's help wherever they occur before `--`, whatever else is wrong
+-- with the words.
 
 import algebra/semigroup ((<>))
 import category/applicative (Applicative, pure, (<*>), lift-a2)
 import category/functor (Functor, map, (<$>))
 import data/bool
-import data/list (List, Nil, Cons, reverse, find)
+import data/list (List, Nil, Cons, reverse)
 import data/option (Option, Some, None)
 import data/result (Result, Ok, Err)
-import data/string (pack, unpack)
 import relation/eq ((==))
+import text/option-parser (
+  OptionSpec, OptSpec, Converter, ConvString, ConvFlag, OptionParseError, ParsedOptions,
+  VString, parse-options, option-value, option-flag-present, option-positionals,
+  render-option-parse-error
+)
+import text/scan (string-split-on)
 import cli/arg (FromArg, from-arg)
 
 export FieldInfo, info, Spec, Arity, Switch, Required, Optional, Many
-export Parser, CliError, UnknownOption, MissingValue, SwitchValue, Missing, BadValue, Unexpected, HelpRequested
+export Parser, CliError, BadSyntax, Missing, BadValue, Unexpected, HelpRequested
 export CliField, field, CliOptions, options
-export constant, read-field, switch, required, optional, many, parse, specs-of, render-error, argument-name
+export constant, read-field, switch, required, optional, many, parse, specs-of, option-specs, render-error, argument-name
 
 
 -- | What one field of an options record declares. `name` is the long
@@ -77,15 +73,12 @@ data Arity
 -- | One argument as usage and help describe it.
 data Spec = { arg: FieldInfo, arity: Arity }
 
--- | What a parser has left to read: the options given, each as its long
--- name and value (`""` for a switch) in the order given, and the
+-- | What a parser has left to read: the options given, and the
 -- positionals no field has taken yet.
-data Input = { given: List (String, String), positionals: List String }
+data Input = { given: ParsedOptions, positionals: List String }
 
 data CliError
-  | UnknownOption String
-  | MissingValue String
-  | SwitchValue String
+  | BadSyntax OptionParseError
   | Missing Spec
   | BadValue Spec String String
   | Unexpected String
@@ -153,7 +146,7 @@ constant x = pure x
 switch: FieldInfo -> Parser Bool
 switch i = Parser {
   specs = [Spec { arg = i, arity = Switch }],
-  read = \input -> Ok (is-some (find (\g -> fst-is i.name g) input.given), input),
+  read = \input -> Ok (option-flag-present input.given i.name, input),
 }
 
 -- | A value that must be given, or its `fallback`.
@@ -176,7 +169,7 @@ optional i =
       Some text -> map-value Some (convert sp text after)
       None -> Ok (None, after) }
 
--- | Every occurrence of a named option, in order; a positional one takes
+-- | The comma-separated values of a named option; a positional one takes
 -- every positional no earlier field took.
 many: FromArg a => FieldInfo -> Parser (List a)
 many i =
@@ -185,36 +178,27 @@ many i =
     if i.positional then
       map-value reverse (convert-all sp input.positionals Nil (Input { ..input, positionals = Nil }))
     else
-      map-value reverse (convert-all sp (values-of i.name input.given) Nil input) }
+      map-value reverse (convert-all sp (comma-values (named-value i input)) Nil input) }
 
 -- | The text of a field's value and the input without it: a named
--- option's last occurrence, or the next positional.
+-- option's value, or the next positional.
 take-value: FieldInfo -> Input -> (Option String, Input)
 take-value i input =
   if i.positional then case input.positionals of
     Cons word more -> (Some word, Input { ..input, positionals = more })
     Nil -> (None, input)
-  else (last-value (values-of i.name input.given), input)
+  else (named-value i input, input)
 
-values-of: String -> List (String, String) -> List String
-values-of n given = case given of
-  Nil -> Nil
-  Cons (k, v) more -> if k == n then Cons v (values-of n more) else values-of n more
+named-value: FieldInfo -> Input -> Option String
+named-value i input = case option-value input.given i.name of
+  Some (VString text) -> Some text
+  _ -> None
 
-last-value: List String -> Option String
-last-value vs = case vs of
-  Nil -> None
-  Cons v Nil -> Some v
-  Cons _ more -> last-value more
-
-fst-is: String -> (String, String) -> Bool
-fst-is n g = case g of
-  (k, _) -> k == n
-
-is-some: forall a. Option a -> Bool
-is-some o = case o of
-  Some _ -> True
-  None -> False
+-- | `a,b,c` as `["a", "b", "c"]`; nothing given is no values.
+comma-values: Option String -> List String
+comma-values v = case v of
+  Some text -> string-split-on "," text
+  None -> Nil
 
 convert: FromArg a => Spec -> String -> Input -> Result CliError (a, Input)
 convert sp text after = case from-arg text of
@@ -242,9 +226,9 @@ specs-of p = p.specs
 parse: forall a. Parser a -> List String -> Result CliError a
 parse p argv =
   if asks-help argv then Err HelpRequested
-  else case split-words p.specs argv Nil Nil of
-    Err e -> Err e
-    Ok input -> case p.read input of
+  else case parse-options (option-specs (\sp -> sp.arg.help) p.specs) argv of
+    Err e -> Err (BadSyntax e)
+    Ok given -> case p.read (Input { given = given, positionals = option-positionals given }) of
       Err e -> Err e
       Ok (x, left) -> case left.positionals of
         Nil -> Ok x
@@ -260,92 +244,26 @@ asks-help argv = case argv of
     "-h" -> True
     _ -> asks-help more
 
--- TEMP(stdlib-sweep): `split-words` down to `after-eq` is a stopgap argv
--- tokenizer. `text/option-parser` reads the same grammar but does not
--- check on the current base (termination); once the stdlib sweep lands,
--- read the words with `parse-options` and delete this section.
+-- | The option-parser specs of the named arguments, each described by
+-- `describe`, then help.
+option-specs: (Spec -> String) -> List Spec -> List OptionSpec
+option-specs describe specs = case specs of
+  Nil -> [OptSpec (Some "h") "help" ConvFlag "Show this help"]
+  Cons sp more ->
+    if sp.arg.positional then option-specs describe more
+    else Cons (OptSpec sp.arg.short sp.arg.name (converter sp.arity) (describe sp)) (option-specs describe more)
 
--- | The options and positionals of `argv`, in order (`given` and `loose`
--- accumulate reversed).
-split-words: List Spec -> List String -> List (String, String) -> List String -> Result CliError Input
-split-words specs argv given loose = case argv of
-  Nil -> Ok (Input { given = reverse given, positionals = reverse loose })
-  Cons w more -> case classify (unpack w) of
-    EndOfOptions -> Ok (Input { given = reverse given, positionals = reverse loose <> more })
-    Long cs -> long-option specs cs more given loose
-    Short c cs -> short-options specs c cs more given loose
-    Plain -> split-words specs more given (Cons w loose)
-
--- | What one word is: `--`, a long option, a short option, or a
--- positional (`-` alone is positional).
-data Word
-  | EndOfOptions
-  | Long (List Char)
-  | Short Char (List Char)
-  | Plain
-
-classify: List Char -> Word
-classify cs = case cs of
-  Cons a (Cons b rest) | a == '-' && b == '-' -> case rest of
-    Nil -> EndOfOptions
-    _ -> Long rest
-  Cons a (Cons c rest) | a == '-' -> Short c rest
-  _ -> Plain
-
--- | `--name`, `--name=value` or `--name value`.
-long-option: List Spec -> List Char -> List String -> List (String, String) -> List String -> Result CliError Input
-long-option specs cs more given loose =
-  let
-    n = pack (before-eq cs)
-    inline = after-eq cs
-  in case named specs (\sp -> sp.arg.name == n) of
-    None -> Err (UnknownOption ("--" <> n))
-    Some sp -> case (sp.arity, inline) of
-      (Switch, Some _) -> Err (SwitchValue ("--" <> n))
-      (Switch, None) -> split-words specs more (Cons (n, "") given) loose
-      (_, Some v) -> split-words specs more (Cons (n, v) given) loose
-      (_, None) -> case more of
-        Cons v rest -> split-words specs rest (Cons (n, v) given) loose
-        Nil -> Err (MissingValue ("--" <> n))
-
--- | `-c` with the characters after it in the same word: switches up to
--- the first valued option, which takes the rest of the word or the next.
-short-options: List Spec -> Char -> List Char -> List String -> List (String, String) -> List String -> Result CliError Input
-short-options specs c cs more given loose =
-  let letter = pack [c]
-  in case named specs (\sp -> sp.arg.short == Some letter) of
-    None -> Err (UnknownOption ("-" <> letter))
-    Some sp -> case sp.arity of
-      Switch -> case cs of
-        Nil -> split-words specs more (Cons (sp.arg.name, "") given) loose
-        Cons d ds -> short-options specs d ds more (Cons (sp.arg.name, "") given) loose
-      _ -> case cs of
-        Nil -> case more of
-          Cons v rest -> split-words specs rest (Cons (sp.arg.name, v) given) loose
-          Nil -> Err (MissingValue ("-" <> letter))
-        Cons d value | d == '=' -> split-words specs more (Cons (sp.arg.name, pack value) given) loose
-        value -> split-words specs more (Cons (sp.arg.name, pack value) given) loose
-
--- | The named (not positional) argument `pick` selects.
-named: List Spec -> (Spec -> Bool) -> Option Spec
-named specs pick = find (\sp -> not sp.arg.positional && pick sp) specs
-
-before-eq: List Char -> List Char
-before-eq cs = case cs of
-  Nil -> Nil
-  Cons c more -> if c == '=' then Nil else Cons c (before-eq more)
-
-after-eq: List Char -> Option String
-after-eq cs = case cs of
-  Nil -> None
-  Cons c more -> if c == '=' then Some (pack more) else after-eq more
+converter: Arity -> Converter
+converter a = case a of
+  Switch -> ConvFlag
+  Required -> ConvString
+  Optional -> ConvString
+  Many -> ConvString
 
 -- | One line saying what went wrong.
 render-error: CliError -> String
 render-error e = case e of
-  UnknownOption o -> "unknown option '" <> o <> "'"
-  MissingValue o -> "option '" <> o <> "' needs a value"
-  SwitchValue o -> "option '" <> o <> "' takes no value"
+  BadSyntax err -> render-option-parse-error err
   Missing sp -> "missing " <> argument-name sp
   BadValue sp text expected -> "invalid value '" <> text <> "' for " <> argument-name sp <> ": expected " <> expected
   Unexpected word -> "unexpected argument '" <> word <> "'"
