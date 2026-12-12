@@ -555,11 +555,62 @@ choose False n = private-step n
 }
 
 #[test]
+fn reflection_of_a_source_removed_package_preserves_visibility_and_instance_identity() {
+    let (dir, object) = linked_with(r#"module main
+import text/util
+import meta/compiler (world, package)
+import meta/derive (has-instance)
+data Client | Client
+named instance Twin: Describe Client
+  describe _ = 1
+
+meta table Witness = { label: String }
+meta rule check-visibility = do
+  guard (any? (world/meta/types { symbol = 'text/util/Visible }))
+  guard (none? (world/meta/types { symbol = 'text/util/Hidden }))
+  guard (none? (world/meta/ctors { owner = 'text/util/Abstract }))
+  guard (none? (world/meta/functions { symbol = 'text/util/private-helper }))
+  guard (any? (world/meta/functions { symbol = 'text/util/answer }))
+  guard (any? (world/meta/source-instances { symbol = 'text/util/Twin, head_ctor = 'text/util/Visible }))
+  guard (any? (world/meta/source-instances { symbol = 'main/Twin, head_ctor = 'main/Client }))
+  guard (any? (package/meta/instances { head_ctor = 'text/util/Hidden }))
+  guard (any? (world/meta/source-instances { symbol = 'data/list/Eq_List }))
+  insert Witness { label = "visible-with-hidden-instance" }
+
+main: Int
+main = answer
+"#, "\
+export Visible, Abstract, Describe, describe, answer
+signature Describe a
+  describe: a -> Int
+data Visible | Visible
+data Hidden | Hidden
+data Abstract | PrivateCtor Int
+named instance Twin: Describe Visible
+  describe _ = 1
+instance Describe Hidden
+  describe _ = 41
+private-helper: Int
+private-helper = describe Hidden
+answer: Int
+answer = private-helper + 1
+");
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+    let interfaces = cinch::interface::read_package(&dir.path().join("build/main.cpk")).unwrap();
+    assert!(interfaces.iter().flat_map(|(i, _)| &i.meta_facts).any(|fact|
+        fact.table.ends_with("/Witness") && fact.rows_serde().iter().any(|row|
+            row.to_string().contains("visible-with-hidden-instance"))), "the reflection rule did not fire");
+}
+
+#[test]
 fn packaged_deriver_splices_the_consumers_type_and_constraints_without_source() {
     let main = "\
 module main
 import text/util
-use meta text/util
 
 data Box a deriving (Size)
   | Box a

@@ -252,6 +252,7 @@ impl Encoder<'_> {
                 && path.segments.first().is_some_and(|n| matches!(n.text.as_str(),
                     "compiler" | "meta" | "attr" | "snapshot" | "world" | "package" | "local"))
                 && path.segments.len() > 1
+                && (self.resolve)(RefKind::Value, &path.parts()).is_none()
                 && path.segments.iter().all(|n| n.resolved_binding().is_none()
                     && n.local_binding().is_none() && n.declaration_binding().is_none()) =>
                 node("ERelation", [self.segments(&path.segments)]),
