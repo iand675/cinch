@@ -596,7 +596,7 @@ signature TwiceLaws
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
     assert!(iface.prim_proofs.is_empty());
-    assert!(iface.assumptions.declared.iter().any(|law| law == "text/util.twice-law"));
+    assert!(iface.assumptions.declared.iter().any(|law| law == "text/util.TwiceLaws.twice-law"));
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let result = cinch(dir.path(), cache.path(), &["build", "main.cinch", "-o", "app", "--package-object",

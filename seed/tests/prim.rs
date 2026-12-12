@@ -426,14 +426,18 @@ main =
     assert_eq!(std::process::Command::new(exe).status().unwrap().code(), Some(0));
     let m = manifest_of("tier-justified", src, &TargetProfile::native());
     assert!(m.contains("\"tier\":\"justified\""), "{m}");
-    assert!(m.contains("Main.twiceLaw"), "{m}");
+    assert!(m.contains("Main.TwiceLaws.twiceLaw"), "{m}");
     let original = main_interface(src);
-    assert!(original.assumptions.declared.iter().any(|law| law == "Main.twiceLaw"));
+    assert!(original.assumptions.declared.iter().any(|law| law == "Main.TwiceLaws.twiceLaw"));
     assert!(original.assumptions.primitives.is_empty());
     let equivalent = src.replace("add i32 %0, %0", "shl i32 %0, 1");
     let changed = main_interface(&equivalent);
     assert_eq!(original.iface_hash(), changed.iface_hash());
     assert_ne!(original.body_hash(), changed.body_hash());
+    let applied = src.replace("justify TwiceLaws/twiceLaw", "justify TwiceLaws/twiceLaw 7");
+    let refused = common::source_frontend::check_source_interfaces(&applied, "Main.cinch")
+        .err().expect("a single application cannot justify all inputs");
+    assert!(refused.contains("cite the law itself"), "{refused}");
     let other_equation = src.replace("Eq (Main/twice x)", "Eq (wrapping-add-u32 x x)");
     let refused = common::source_frontend::check_source_interfaces(&other_equation, "Main.cinch")
         .err().expect("a law about another function is not justification");

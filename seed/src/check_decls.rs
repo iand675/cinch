@@ -20777,11 +20777,10 @@ impl Checker {
                 ),
             )
         };
-        let head: &ast::Term = match tm {
-            ast::Term::App(f, _, _) => f,
-            other => other,
-        };
-        let p = match head {
+        let p = match tm {
+            ast::Term::App(..) => return Err(shape_err(
+                "cite the law itself, not an application that supplies arguments",
+            )),
             ast::Term::Var(p) => p,
             other => {
                 return Err(Error::at(
@@ -20802,14 +20801,24 @@ impl Checker {
                 self.lookup_sig(&path).ok()
             }
         };
-        let v = if let Some(signature) = signature {
+        let (scheme, assumption) = if let Some(signature) = signature {
             let (_, scheme) = signature.laws.into_iter().find(|(name, _)| name == &p.name.text)
                 .ok_or_else(|| Error::at(p.span(), format!("no law `{}` in signature `{}`", p.name.text, signature.name)))?;
-            ValueInfo { module: signature.module, name: p.name.text.clone(), scheme: Arc::new(scheme), kind: ValueKind::Law }
+            let identity = format!("{}.{}.{}", signature.module, signature.name, p.name.text);
+            (Arc::new(scheme), Some(identity))
         } else {
-            self.resolve_var(p, p.span())?
+            let value = self.resolve_var(p, p.span())?;
+            let assumption = match value.kind {
+                ValueKind::Law => return Err(shape_err("name the law through its defining signature")),
+                ValueKind::Method { .. } => {
+                    let (_, class) = value.scheme.ctx.first().ok_or_else(|| shape_err("missing method owner"))?;
+                    Some(format!("{}.{}", class.class, value.name))
+                }
+                _ => None,
+            };
+            (value.scheme, assumption)
         };
-        let (ty, _, _) = self.instantiate(&v.scheme);
+        let (ty, _, _) = self.instantiate(&scheme);
         let mut vars: Vec<String> = Vec::new();
         let mut cur = self.uni.zonk(&ty);
         loop {
@@ -20859,12 +20868,7 @@ impl Checker {
                 lhs
             )));
         }
-        Ok(match v.kind {
-            ValueKind::Method { .. } | ValueKind::Law => {
-                vec![format!("{}.{}", v.module, v.name)]
-            }
-            _ => Vec::new(),
-        })
+        Ok(assumption.into_iter().collect())
     }
 
     /// Check every instance against its class's laws, sample-wise where
@@ -36990,13 +36994,15 @@ mod imported_contract_tests {
     #[test]
     fn primitive_replay_cannot_drop_or_substitute_an_assumption() {
         let mut checked = package();
-        checked.assumptions.declared.push("text/util.twice-law".into());
+        checked.assumptions.declared.push("text/util.TwiceLaws.twice-law".into());
         checked.assumptions.primitives.push("prim:text/util.mask#12".into());
         let mut published = checked.clone();
         assert!(validate_imported_contract(&checked, &published).is_ok());
-        published.assumptions.declared.clear();
+        published.assumptions.declared[0] = "text/util.Other.twice-law".into();
         let error = validate_imported_contract(&checked, &published).unwrap_err().message;
-        assert!(error.contains("declared assumption") && error.contains("text/util.twice-law"), "{error}");
+        assert!(error.contains("declared assumption") && error.contains("text/util.TwiceLaws.twice-law"), "{error}");
+        published.assumptions.declared.clear();
+        assert!(validate_imported_contract(&checked, &published).is_err());
         let mut published = checked.clone();
         published.assumptions.primitives[0] = "prim:text/util.mask#21".into();
         let error = validate_imported_contract(&checked, &published).unwrap_err().message;
