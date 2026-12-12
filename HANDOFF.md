@@ -26,8 +26,8 @@ This is done through the interface importer, specified in [`design/interface-che
 | 1 types, values, effects | done |
 | 2 classes, instances, coherence | done |
 | 2b templates + instantiation objects (deduped across the link, cached in `<shared>/instantiation/`) | done |
-| 3 families, Transparent bodies, open-type templates | in progress: family equations, instances and checked specialization templates; general unfolding and open types next |
-| 4 sealed facts | todo |
+| 3 families, Transparent bodies, open-type templates | Family equations, checked specializations, proof-demanded spec unfolding, open headers and world-tag linking work. General template finalization and broader body coverage remain. |
+| 4 sealed facts | In progress: checked proof and spec seals, assumption rejection, assertion and simp replay. Primitive plan admission, machines and full declaration coverage remain. |
 | 5 meta and reflection (also removes the exclusion that leaves base modules loaded through the prelude facade with no reflection rows; the user wants the base covered) | todo |
 | 6 compile-time evaluation | todo |
 | 7 vendored packages check through the importer by default | todo |
@@ -41,11 +41,11 @@ Things the next slices must respect:
 - **Differential tests:** at `module`/`local` scope the source path and the interface path must produce byte-identical `.ll`. At `whole` scope only behaviour is compared until slice 6 (the documented exception). See "A differential test can be vacuous when a CLI flag is silently dropped" in the agent log: check that the flag under test actually reached the build.
   - `cargo test --test interface_differential family_` runs the family probes. The source-free comparison also checks the consumer's `total_body` graph through a dependency's arithmetic helper. Numeric closures from value and method contracts now feed this graph; this is not general Transparent unfolding.
 
-Gaps found while landing 2b, to fix before or during slice 7:
+Package linking at `ae023a9a`:
 
-1. **Builds that link package objects never use the base artifact.** `base_artifact_eligible` (`seed/src/driver.rs`, around line 8000) returns false whenever `package_objects`, `interface_optimisations` or `object_roots` is set. So every program that links a package recompiles the base: about 15 s whether it is checked from source or from interfaces. Slice 7/8 needs the base artifact and package objects in one link.
-2. **An interface-checked package build only finds a dependency's manifest under its own `vendor/`.** A `[dependencies]` path entry is not followed. The 2b tests work around this by vendoring `acme/util`'s `package.toml` into each dependent package. Resolve path dependencies the way the source path does.
-3. A cache hit on an instantiation object does not refresh its time, so `cache gc` prunes by creation age. That is safe, because a build whose recorded object is gone rebuilds it, but a frequently used old object gets rebuilt after 14 days.
+1. Native builds can link both the base and package objects. An unchanged build uses the same link key on lookup and save. `base_cache` 9/9. A small debug package build (query cache disabled) measured about 6 s warm instead of 16 s. A fresh artifact cost 18 s total instead of 16.7 s without it. Keep the cold performance check open.
+2. Path manifests follow the declaring package. Installed vendor copies take precedence. Different directories supplying the same dependency name are refused. The source-absent path case and the one-copy dictionary link pass (`instantiation_objects` 9/9, `package_link` 12/12, `pkg_cli` 6/6).
+3. Both an instantiation hit and a consumer query-cache hit refresh the time read by `cache gc`. A dead-stripped final executable may keep only the method's closure accessor and worker, not the direct entry. Count providers as well as retained entries.
 
 ## Soundness lanes NOT landed (pushed on their own bookmarks; each has open independent-review findings)
 
@@ -92,7 +92,7 @@ Contains: XML parser termination proofs (36 of 44 marks), `atomically-or-cancel`
 - packages/cli (from 80878): quoteRef error span 0:0 inside meta rules; stderr writer in runtime + prelude for cli errors; repeatable named options need an accumulate mode in text/option-parser; negative positional numbers need `--`; commands from dependency packages; global options/--version/env fallbacks/completions; verify spurious E-META-ORPHAN for a derived options type named like a prelude type (e.g. `Add`).
 
 ## Stage 3 (self-hosted compiler/) parity
-compiler/cinch does not check under the seed today, so Stage 1/3 cannot build: compiler/cinch/parse/decl.cinch ~984 stray `PBad` lines after instance-class; compiler/cinch/ast.cinch ~487 `OpticSeg` constructors inside `data Expr` and a duplicate `ETypeApp`; 17 modules still use `Io r` (driver.cinch, pipeline.cinch, ...); seed/runtime/abi_source_manifest.rs generates old syntax for `cinch/runtime-abi` (`import Data.Machine`, `data ... where`). This blocks bootstrap_lexer/parse/pipeline suites. Fix first, then the parity list:
+`compiler/cinch` still does not check under the seed. The parser's stray `PBad` lines, AST declaration boundaries, old `Io r` signatures and generated runtime ABI syntax were repaired. The runtime ABI identity test passes. The `arrays self_hosted_intrinsic` probe now reaches `compiler/cinch/parse/type.cinch:154`: `parse-params` recurs on a `POk` remainder without evidence that the callee consumed input. Do not trust a parser by name or add false divergence annotations. The parity list remains:
 - Derivers: compiler/cinch/parse.cinch and parse/decl.cinch carry their own derivers; the seed now derives Generic/Eq/Show/ToJSON/FromJSON through meta rules in prelude/meta/derive/*. compiler/ has no meta-rule engine at all, so every meta feature (quoteRef, attr `field` column, meta/fields.attrs, str_of StrBuf, `#[json]` meta attr, module-header meta attrs, ContextNeeds, Walkthrough 7 rules) is seed-only until it does.
 - Overloaded record fields resolved by operand type with compiler-solved HasField (surface-syntax-v2 466).
 - Interface schema 12: declaration table (class/instance rows from slice 2), admission checks, contract/body hash split, `item_sealed_fact` and Transparent bodies (correctness item), `--lowering-scope`, `--dependency-checking`.

@@ -1,6 +1,6 @@
 # Checking against compiled interfaces
 
-Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented. Slice 3 is in progress (section 6.3).
+Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented. Slices 3 and 4 are in progress (sections 6.3 and 6.4).
 
 This document specifies how the seed compiler (`seed/`) checks a program against a dependency's compiled interface package instead of re-reading, re-parsing and re-checking that dependency's `.cinch` source. The base library is the first dependency it applies to; every vendored package follows the same path. It replaces the checked-checker snapshot in `seed/src/base_cache.rs`, and it makes the seed read the same structured interface content that the self-hosted compiler (`compiler/`, Stage 3) already writes and reads.
 
@@ -371,6 +371,14 @@ What landed, and where it settles questions the sections above left open.
 The consumer owns each copy, including its call summary. Replaying constructor headers supplies the layout slots for family fields. A dictionary that needs a local closure for a foreign polymorphic method uses a forwarding unit. Its call selects a linked copy or demands an instantiation object, rather than importing the method as an inlining candidate.
 
 The consumer builds its own numeric `total_body` graphs against the checked closures of imported values and instance methods. Each definition in a closure must agree with its defining module. For example, a package that calls the base's integer addition cannot replace the definition of addition. The consumer keeps the checked graph, not a second runtime implementation.
+
+`DOpenData` and `DExtend` carry constructors and extensions. A world type's nominal contract lists the defining module's constructors, not the consumer's extensions. The final link assigns world tags. Replayed variants must agree with the package on every field except the world tag. Local and package extension restrictions apply on both paths.
+
+`DTransparent` carries an equation and its ordinal within the definition. Moving the definition does not affect its hash, but reordering overlapping clauses does. Proofs can unfold imported specifications using the checked definition-site names. A retained logical unit is erased after proof checking and supplies neither runtime templates nor runtime call summaries.
+
+### 6.4 Slice 4: proof admission
+
+The `sealed` table (schema 1) records the defining checker's acceptance of an identity-qualified statement, or its assumed status. Receipt hashes protect consistency, not authenticity. Law sampling remains a report, never a kernel proof. An axiom may be cited explicitly, but the citing proof inherits its assumption. A forward citation that would have registered a checked rule before its assumption became known is refused. A package with unfinished proofs cannot supply trusted proofs. The same registration step installs a checked simp lemma from source or from a validated interface.
 
 ## 7. Risks
 
