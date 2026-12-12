@@ -8856,6 +8856,14 @@ impl Checker {
     }
 
     fn check_proof_former(&self, value: &ValueInfo, span: ast::Span) -> Result<()> {
+        // Class laws may be cited by a primitive as disclosed assumptions.
+        // Sampling a dictionary never establishes a universal theorem.
+        if matches!(value.kind, ValueKind::Law) {
+            return Err(Error::at(span, format!(
+                "a signature law is not a checked proof: `{}` cannot supply kernel evidence",
+                value.name
+            )));
+        }
         let target = (value.module.clone(), value.name.clone());
         if self.staging.contains(&target) {
             return Err(Error::at(span,

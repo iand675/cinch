@@ -221,34 +221,21 @@ main = 0
 // ------------------------------------- citation and assumption tiers
 
 #[test]
-fn rewrite_citing_a_law_by_identity_records_the_assumption() {
-    // A `rewrite` justified by a law method is the assumed tier (the law
-    // is undischarged evidence): its identity is the assumption,
-    // recorded in the artifact manifest's declared assumptions
-    // (decision D55's rule).
-    let src = r#"
-import algebra/semigroup
-
-
-rewrite assocRule forall (x: U32) (y: U32) (z: U32). (sg: Semigroup U32) where
-  match ((x <> y) <> z)
-  replace (x <> (y <> z))
-  justify semigroup/assoc x y z
-
+fn sampled_laws_cannot_be_promoted_to_proofs_or_optimizer_rules() {
+    // The samples 0, 1 and 2 satisfy this law. Six is a counterexample.
+    let source = r#"signature Claim a
+  val: a -> Nat
+  law bound: (x: a) -> Eq (val x) 0
+instance ClaimNat: Claim Nat
+  val n = if n < 3 then 0 else 1
 main: Int
-main = 0
+main = if val (6: Nat) == 1 then 42 else 1
 "#;
-    check_sources(src, "assume").expect("the law citation justifies the rule");
-    let m = manifest_of("law-assume", src);
-    let declared = {
-        let s = m.find("\"declared\":[").expect("declared assumptions");
-        let e = m[s..].find(']').map(|i| s + i).expect("end");
-        &m[s..e]
-    };
-    assert!(
-        declared.contains("Algebra.Semigroup.assoc"),
-        "{declared}"
-    );
+    assert_eq!(common::source_frontend::run_source(source).unwrap(), 42);
+    for attr in ["", "#[rewrite]\n", "#[simp]\n"] {
+        let claim = format!("{source}\n{attr}proof collapse: (n: Nat) -> val n == 0\ncollapse n = Claim/bound n\n");
+        expect_err("sampled-law", &claim, "a signature law is not a checked proof");
+    }
 }
 
 #[test]
