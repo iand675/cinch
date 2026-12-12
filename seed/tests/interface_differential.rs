@@ -760,6 +760,50 @@ fn transparent_dependencies_but_not_unrelated_helpers_change_the_contract() {
 }
 
 #[test]
+fn transparent_dependencies_cross_sibling_modules_without_source() {
+    let manifest = UTIL_MANIFEST.replace("modules = [", "modules = [\n  { path = \"text/model.cinch\" },");
+    let main = "\
+module main
+import text/util (choose)
+forward: Bool -> Bool
+forward _ = False
+proof chosen: choose True == True
+chosen = by simp
+main: Int
+main = 42
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", main),
+        ("vendor/acme/util/0.1.0/package.toml", &manifest),
+        ("vendor/acme/util/0.1.0/text/model.cinch", "\
+export forward
+infixr 6 <+>
+(<+>): Bool -> Bool -> Bool
+(<+>) True _ = True
+(<+>) False other = other
+forward: Bool -> Bool
+forward value = value <+> False
+"),
+        ("vendor/acme/util/0.1.0/text/util.cinch", "\
+import text/model as model
+export choose
+spec choose: Bool -> Bool
+choose value = model/forward value
+"),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util_modules(&package, &cinch::core::TargetProfile::native(), &["text/model", "text/util"]);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    for module in ["model", "util"] {
+        std::fs::remove_file(package.join(format!("text/{module}.cinch"))).unwrap();
+    }
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+    assert_same(&expected, &actual);
+}
+
+#[test]
 fn transparent_equations_keep_clause_order_and_definition_site() {
     let util = SPEC_HELPERS.replace("choose value = forward value",
         "spec local-flag: Bool\nlocal-flag = forward True\nchoose True = local-flag\nchoose _ = False");

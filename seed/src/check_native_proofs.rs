@@ -345,8 +345,8 @@ impl Checker {
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
-    /// Only definitions called from this module's specifications can
-    /// make an ordinary local body part of its contract. A consumer's
+    /// Only specifications in the defining package can make an
+    /// ordinary body part of the package contract. A consumer's
     /// proof must never change the defining module's public hash.
     fn specification_helpers(&self) -> HashMap<String, std::collections::BTreeSet<String>> {
         let mut helpers = HashMap::<String, std::collections::BTreeSet<String>>::new();
@@ -354,7 +354,11 @@ impl Checker {
             .filter(|(module, _)| !self.imported_modules.contains(module)).collect();
         while let Some(key) = pending.pop() {
             for target in self.logical_refs.get(key).into_iter().flatten() {
-                if target.0 != key.0 || self.logical.contains(target) || self.staging.contains(target) {
+                if self.logical.contains(target) || self.staging.contains(target)
+                    || self.imported_modules.contains(&target.0)
+                    || (target.0 != key.0 && (self.embedded_modules.contains(&key.0) != self.embedded_modules.contains(&target.0)
+                        || !self.same_owning_package(self.fold_scx.as_ref(), &key.0, &target.0)))
+                {
                     continue;
                 }
                 if helpers.entry(target.0.clone()).or_default().insert(target.1.clone()) {
@@ -419,16 +423,14 @@ impl Checker {
             for (head, _) in heads {
                 if let Some(value) = self.lookup_qualified_by_head(&head) {
                     let id = fn_id(&value.module, &value.name);
-                    if self.native_source_cohort.insert(id.clone()) { work.push(id); }
+                    if !self.native_source_cohort.contains(&id) { work.push(id); }
                     selected = true;
                 }
             }
             if selected { self.native_source_cohort.insert(fn_id(&key.0, &key.1)); }
         }
-        let mut visited = HashSet::new();
         while let Some(id) = work.pop() {
-            if !visited.insert(id) { continue; }
-            self.native_source_cohort.insert(id);
+            if !self.native_source_cohort.insert(id) { continue; }
             let Some((module, name)) = id.0.rsplit_once('.') else { continue };
             if self.imported_modules.contains(module) {
                 if self.top_equation_indices(module, name).is_empty() {
@@ -442,10 +444,14 @@ impl Checker {
                 // names must not be looked up again in an import view.
                 for equation in self.top_equations(module, name) {
                     let mut visit = |t: &ast::Term| {
-                        if let ast::Term::Var(path) = t {
-                            if let Some(binding) = path.name.resolved_binding() {
-                                work.push(fn_id(binding.module(), binding.name()));
-                            }
+                        let names = match t {
+                            ast::Term::Var(path) => std::slice::from_ref(&path.name),
+                            ast::Term::Infix(_, operators, _) => operators.as_slice(),
+                            _ => return,
+                        };
+                        for name in names {
+                            let Some(binding) = name.resolved_binding() else { continue };
+                            work.push(fn_id(binding.module(), binding.name()));
                         }
                     };
                     for t in equation.terms() { for_each_subterm(t, &mut visit); }
@@ -476,7 +482,7 @@ impl Checker {
                 let Some(value) = self.qualified.get(&(module, name)) else { continue };
                 if matches!(value.kind, ValueKind::TopFn | ValueKind::Prim(_) | ValueKind::PrimDecl { .. }) {
                     let dependency = fn_id(&value.module, &value.name);
-                    if self.native_source_cohort.insert(dependency.clone()) { work.push(dependency); }
+                    work.push(dependency);
                 }
             }
         }
