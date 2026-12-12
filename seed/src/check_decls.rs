@@ -20218,6 +20218,9 @@ impl Checker {
         match spec_term {
             ast::Term::Var(vp) => {
                 let v = self.resolve_var(vp, vp.span())?;
+                // The verifier must lower the same equation the receipt
+                // names, even through a selective import or module alias.
+                vp.name.record_binding(ast::RefKind::Value, &v.module, &v.name);
                 let key = (v.module, v.name);
                 let (home, name) = (&key.0, &key.1);
                 let Some(eq) = self.spec_equations.get(&key).cloned() else {

@@ -1780,17 +1780,19 @@ fn build_source_spec_obligation<V: std::borrow::Borrow<Equation>>(
 
     let (spec_name, spec_pat_names, spec_body): (String, Vec<String>, &Term) = match spec_term {
         Term::Var(vp) => {
-            let target_mod = if vp.quals.is_empty() {
-                module.to_string()
+            let key = if let Some(binding) = vp.name.resolved_binding() {
+                (binding.module().to_owned(), binding.name().to_owned())
             } else {
-                vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/")
+                // Standalone extraction also reads unresolved source.
+                let home = if vp.quals.is_empty() {
+                    module.to_owned()
+                } else {
+                    vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/")
+                };
+                (home, vp.name.text.clone())
             };
-            let key = (target_mod.clone(), vp.name.text.clone());
             let eq: &Equation = eqs.get(&key).ok_or_else(|| {
-                format!(
-                    "spec `{}.{}` has no lowerable source equation in scope",
-                    target_mod, vp.name.text
-                )
+                format!("spec `{}.{}` has no lowerable source equation in scope", key.0, key.1)
             })?.borrow();
             let mut pnames = Vec::with_capacity(eq.pats.len());
             for pat in &eq.pats {
@@ -1805,7 +1807,7 @@ fn build_source_spec_obligation<V: std::borrow::Borrow<Equation>>(
                     }
                 }
             }
-            (format!("{target_mod}.{}", vp.name.text), pnames, &eq.body)
+            (format!("{}.{}", key.0, key.1), pnames, &eq.body)
         }
         Term::Lam(pats, body, _) => {
             let mut pnames = Vec::with_capacity(pats.len());

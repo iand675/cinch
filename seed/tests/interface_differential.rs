@@ -274,9 +274,13 @@ fn linked_with(main: &str, util: &str) -> (tempfile::TempDir, std::path::PathBuf
 /// Build `acme/util`'s package object (`util.o` and `build/package.cpk`)
 /// from its current source, for `profile`.
 fn build_util(package: &Path, profile: &cinch::core::TargetProfile) -> std::path::PathBuf {
+    build_util_modules(package, profile, &["text/util"])
+}
+
+fn build_util_modules(package: &Path, profile: &cinch::core::TargetProfile, modules: &[&str]) -> std::path::PathBuf {
     let object = package.join("util.o");
     let mut options = cinch::driver::DriverOptions::default();
-    options.emit_modules = vec!["text/util".to_string()];
+    options.emit_modules = modules.iter().map(|m| m.to_string()).collect();
     let code = common::drive_with_profile_opts(
         cinch::driver::Mode::EmitObject,
         cinch::driver::StageMode::Refresh,
@@ -572,6 +576,40 @@ prim mask: U64 -> U64
     assert_same(&expected, &actual);
     let stderr = &actual.iter().find(|(k, _)| k == "build stderr").unwrap().1;
     assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
+}
+
+#[test]
+fn an_imported_primitive_spec_uses_the_equation_named_by_the_receipt() {
+    let manifest = UTIL_MANIFEST.replace("modules = [", "modules = [\n  { path = \"text/model.cinch\" },");
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = if double 21 == 42 then 42 else 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", &manifest),
+        ("vendor/acme/util/0.1.0/text/model.cinch", "\
+import prim/machine (wrapping-add-u32)
+export double-spec
+spec double-spec: U32 -> U32
+double-spec n = wrapping-add-u32 n n
+"),
+        ("vendor/acme/util/0.1.0/text/util.cinch", "\
+import text/model (double-spec)
+export double
+prim double: U32 -> U32 spec double-spec
+  llvm {
+    %sum = add i32 %0, %0
+    ret i32 %sum
+  } justify verify
+"),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util_modules(&package, &cinch::core::TargetProfile::native(), &["text/model", "text/util"]);
+    std::fs::remove_file(package.join("text/model.cinch")).unwrap();
+    std::fs::remove_file(package.join("text/util.cinch")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let result = cinch(dir.path(), cache.path(), &["build", "main.cinch", "-o", "app", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(Command::new(dir.path().join("app")).status().unwrap().code(), Some(42));
 }
 
 #[test]
