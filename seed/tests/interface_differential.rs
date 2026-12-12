@@ -471,6 +471,48 @@ fn interface_checking_never_reads_the_dependency_s_source() {
 }
 
 #[test]
+fn an_assumed_proof_does_not_supply_a_seal() {
+    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = bump 1\n",
+        &format!("{UTIL}\naxiom not-a-lemma: (x: Nat) -> x == 0\n"));
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(stderr.contains("not-a-lemma") && stderr.contains("not sealed"), "{stderr}");
+}
+
+#[test]
+fn a_sealed_lemma_checks_without_the_defining_source() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+
+proof use-same: (n: Nat) -> n == n
+use-same n = same n
+main: Int
+main = 42
+", "\
+export same
+proof same: (n: Nat) -> n == n
+same n = by simp
+");
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    let proof = iface.sealed.iter().find(|f| f.name == "text/util.same").unwrap();
+    assert!(proof.sealed);
+    let mut stale = iface.clone();
+    stale.sealed.iter_mut().find(|f| f.name == proof.name).unwrap().receipt.tier = "assumed".into();
+    assert!(cinch::interface::Iface::from_json(&stale.to_json()).unwrap_err().to_string().contains("receipt hash"));
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let checked = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
+}
+
+#[test]
 fn transparent_equations_keep_clause_order_and_definition_site() {
     let util = "\
 export choose

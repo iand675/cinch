@@ -2268,6 +2268,7 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
                 _ => None,
             };
             let header = crate::native_wire::decode_module(table, provenance, parent).map_err(refuse)?;
+            iface.admit_seals().map_err(refuse)?;
             imported.headers.insert(iface.module.clone(), header.module);
             imported.ifaces.insert(iface.module.clone(), iface);
         }

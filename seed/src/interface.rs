@@ -16,6 +16,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
+mod sealed;
+pub use sealed::{SealReceipt, SealedFact};
+
 /// 12: the schema the seed and the self-hosted compiler share for checking
 ///     against compiled interfaces (design/interface-checking.md section 3):
 ///     schema 11's tables, joined by the declaration, provenance and sealed
@@ -1256,6 +1259,9 @@ pub struct Iface {
     /// without raw LLVM body hashes, so equivalent verified bodies do not
     /// stale dependents).
     pub prim_proofs: Vec<PrimProofFact>,
+    /// Statement and trust identities for proof-bearing items, including
+    /// private declarations that an exported lemma may use.
+    pub sealed: Vec<SealedFact>,
     /// Schemas of exported `meta table`, `meta lattice`, and `meta attr` definitions.
     pub meta_schemas: Vec<MetaSchemaExport>,
     /// Exported `meta table` rows and `meta lattice` cells (including
@@ -1300,6 +1306,7 @@ impl Iface {
             contracts: Vec::new(),
             laws: Vec::new(),
             prim_proofs: Vec::new(),
+            sealed: Vec::new(),
             meta_schemas: Vec::new(),
             meta_facts: Vec::new(),
             meta_rules: Vec::new(),
@@ -1862,6 +1869,7 @@ impl Iface {
                 JsonValue::arr(&open_variants, |ov| open_variant_json(ov, bodies)),
             ),
             ("call_summary", call_summary_json(&self.call_summary, contract)),
+            ("sealed", sealed::document(&self.sealed)),
         ];
         if !own_surface_only {
             if let Some(scc_hash) = &self.scc_hash {
@@ -2466,6 +2474,7 @@ impl Iface {
             contracts,
             laws,
             prim_proofs,
+            sealed: sealed::parse(get("sealed")?)?,
             meta_schemas,
             meta_facts,
             meta_rules,

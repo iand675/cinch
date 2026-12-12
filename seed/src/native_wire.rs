@@ -950,6 +950,32 @@ pub(crate) fn referenced_globals(table: &J) -> R<BTreeSet<&str>> {
     Ok(references)
 }
 
+/// The portable statement is the signature row, including its attributes.
+/// Source positions are carried separately and do not identify a theorem.
+pub(crate) fn logical_statements(table: &J, mut visit: impl FnMut(String, &str, &J)) -> R<()> {
+    let parsed;
+    let table = match table {
+        J::CanonicalBodyRow(encoded) => {
+            parsed = interface::parse_json(encoded).map_err(|e| e.to_string())?;
+            &parsed
+        }
+        other => other,
+    };
+    let fields = object(table, &TABLE_KEYS)?;
+    for row in array(&fields["declarations"])? {
+        let inner = match parts(row)? {
+            ("DAttributed", [_, inner]) => inner,
+            _ => row,
+        };
+        if let ("DSig", [def, J::Str(kind), _]) = parts(inner)? {
+            if matches!(kind.as_str(), "proof" | "corec proof" | "spec" | "corec") {
+                visit(raw(text(def)?)?, kind, row);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A native table split into its contract part (headers, class, instance,
 /// primitive and mutator rows, schema and module) and its implementation
 /// part: the portable function bodies, their checked schemes, the members

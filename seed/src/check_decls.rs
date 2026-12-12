@@ -37823,6 +37823,22 @@ fn check_program_multi_full_prepared_core(
     for module in modules {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
+            c.import_iface_assertions(iface);
+            for fact in &iface.sealed {
+                if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }
+                let name = fact.name.strip_prefix(&iface.module).and_then(|s| s.strip_prefix('.'))
+                    .ok_or_else(|| Error::plain(format!("{}: proof outside its defining module", fact.name)))?;
+                let key = (iface.module.clone(), name.to_string());
+                let scheme = c.top_schemes.get(&key)
+                    .filter(|scheme| fact.sealed && Checker::scheme_concludes_prop(scheme))
+                    .ok_or_else(|| Error::plain(format!("{}: missing checked proposition", fact.name)))?;
+                if c.pending_simp_proofs.contains(&key) {
+                    if let Some(rule) = c.scheme_to_simp_lemma(scheme) {
+                        c.simp_lemmas.entry(iface.module.clone()).or_default().push(rule);
+                    }
+                }
+                c.checked_proofs.insert(key);
+            }
         }
     }
     // The final header pass has now resolved every genuinely deferred
@@ -38204,6 +38220,9 @@ fn check_program_multi_full_prepared_core(
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
             templates.remove(module).unwrap_or_default().publish(&mut iface);
+            iface.seal_items(|symbol| symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.'))
+                .is_some_and(|name| c.checked_proofs.contains(&(module.to_string(), name.to_string()))))
+                .map_err(Error::plain)?;
             iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {
                 iface.exports.extra.insert(
