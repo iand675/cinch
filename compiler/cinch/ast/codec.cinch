@@ -5,8 +5,7 @@ import cinch/document (Json, JArr, JArrEnd, JStr, JBool, JNull)
 import data/bytes (bytes-get, bytes-len)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import data/machine (u32-to-u64)
-import data/string (string-from-bytes, string-from-u64, string-to-bytes, empty-string)
-import text/show (nat-to-string)
+import data/string (string-from-u64, string-to-bytes, empty-string)
 import algebra/semigroup
 import cinch/ast
 
@@ -430,82 +429,59 @@ source-identity-pat-list value = case value of
   PArg sp first rest -> JArr (source-identity-pat first) (source-identity-pat-list rest)
   other -> source-identity-pat other
 
-source-identity-arg-list: Expr -> Json
-source-identity-arg-list value = case value of
-  EArgsEnd sp -> JArrEnd
-  EArg sp first rest -> JArr (source-identity-expr first) (source-identity-arg-list rest)
-  other -> source-identity-expr other
+-- A first-class optic literal's identity is its segment spine. Each segment
+-- is a subterm of the `EOptic` node that holds it, and a `.[k]` index is a
+-- subterm of its segment, so the walk is strict structural descent; both
+-- members state the measure. (Identity must distinguish `.a.b` from `.c.d`:
+-- incremental reuse keys on this document.)
+#[decreases(seg)]
+source-identity-optic-seg: OpticSeg -> Json
+source-identity-optic-seg seg = case seg of
+  OpticField name -> JArr (JStr "field") (JArr (JStr name) JArrEnd)
+  OpticCtor name -> JArr (JStr "ctor") (JArr (JStr name) JArrEnd)
+  OpticEach -> JArr (JStr "each") JArrEnd
+  OpticIx index -> JArr (JStr "ix") (JArr (source-identity-expr index) JArrEnd)
 
-source-identity-alt-list: Expr -> Json
-source-identity-alt-list value = case value of
-  EAltsEnd sp -> JArrEnd
-  EAlt sp pat body rest ->
-    JArr (JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) JArrEnd))) (source-identity-alt-list rest)
-  other -> source-identity-expr other
+#[decreases(path)]
+source-identity-optic-path: Expr -> Json
+source-identity-optic-path path = case path of
+  EOpticEnd sp -> JArrEnd
+  EOptic sp seg rest -> JArr (source-identity-optic-seg seg) (source-identity-optic-path rest)
+  other -> JArrEnd
 
-source-identity-record-fields: Expr -> Json
-source-identity-record-fields value = case value of
-  EArgsEnd sp -> JArrEnd
-  ERecordField sp label val rest ->
-    JArr (JArr (JStr "ERecordField") (JArr (JStr label) (JArr (source-identity-expr val) JArrEnd))) (source-identity-record-fields rest)
-  other -> source-identity-expr other
 
--- One field initializer of a record literal or update: its written path and,
--- when the field is assigned rather than punned, its value.
-source-identity-record-init: Expr -> Json
-source-identity-record-init value = case value of
-  EArgsEnd sp -> JArrEnd
-  ERecordInit sp path val rest ->
-    JArr (JArr (JStr "ERecordInit") (JArr (source-identity-names path) (JArr (source-identity-optional-expr val) JArrEnd))) (source-identity-record-init rest)
-  ERecordSpread sp spread rest ->
-    JArr (JArr (JStr "ERecordSpread") (JArr (source-identity-expr spread) JArrEnd)) (source-identity-record-init rest)
-  other -> source-identity-expr other
-
-source-identity-optional-expr: Option Expr -> Json
-source-identity-optional-expr value = case value of
+-- The optional value of a record initializer. `None` is a field pun; the
+-- `Some` case is the initializer's value, whose identity the caller passes
+-- in so this helper has no recursive edge of its own.
+source-identity-init-value: Option Json -> Json
+source-identity-init-value value = case value of
   None -> JNull
-  Some inner -> source-identity-expr inner
+  Some inner -> JArr (JStr "ERecordInitValue") (JArr inner JArrEnd)
 
--- A first-class optic literal is unmodeled in the portable identity: its
--- `.[k]` segment holds a term, so a complete identity would recurse from an
--- `Expr` into its own segment index, which is not a subterm relation the
--- checker can follow. The portable decoder has no optic tag either (it
--- cannot reconstruct one), so the literal is one opaque node whose segment
--- count keeps two literals of different lengths distinct.
-optic-path-length: Expr -> Nat
-optic-path-length value = case value of
-  EOpticEnd sp -> 0
-  EOptic sp seg rest -> 1 + optic-path-length rest
-  other -> 0
+#[decreases(value)]
+option-identity: Option Expr -> Option Json
+option-identity value = case value of
+  None -> None
+  Some inner -> Some (source-identity-expr inner)
 
-source-identity-local-list: Expr -> Json
-source-identity-local-list value = case value of
-  ELocalEnd sp -> JArrEnd
-  ELocalStrict sp pattern rhs rest ->
-    JArr (JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
-  ELocalSignature sp name ty rest ->
-    JArr (JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd))) (source-identity-local-list rest)
-  ELocalMemo sp name rhs rest ->
-    JArr (JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
-  other -> source-identity-expr other
-
-source-identity-binding-list: Expr -> Json
-source-identity-binding-list value = case value of
-  EBindingsEnd sp -> JArrEnd
-  EBinding sp name rhs rest ->
-    JArr (JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-binding-list rest)
-  other -> source-identity-expr other
-
+#[decreases(value)]
 source-identity-expr: Expr -> Json
 source-identity-expr value = case value of
   EVar part0 part1 -> JArr (JStr "EVar") (JArr (JStr part1) (JArrEnd))
   EFamilyCon sp fallback candidate args -> JArr (JStr "EFamilyCon") (JArr (JStr fallback) (JArr (JStr candidate) (JArr (source-identity-expr args) JArrEnd)))
   ECon part0 part1 part2 -> JArr (JStr "ECon") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-record-init part2) (JArrEnd)))
+  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-expr part2) JArrEnd))
   ERecordField part0 part1 part2 part3 -> JArr (JStr "ERecordField") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-  ERecordInit part0 part1 part2 part3 -> JArr (JStr "ERecordInit") (JArr (source-identity-names part1) (JArr (source-identity-optional-expr part2) (JArr (source-identity-expr part3) JArrEnd)))
+  ERecordInit part0 part1 part2 part3 -> JArr (JStr "ERecordInit") (JArr (source-identity-names part1) (JArr (source-identity-init-value (option-identity part2)) (JArr (source-identity-expr part3) JArrEnd)))
   ERecordSpread part0 part1 part2 -> JArr (JStr "ERecordSpread") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) JArrEnd))
-  EOptic part0 part1 part2 -> JArr (JStr "unmodeled-optic") (JArr (JStr (nat-to-string (optic-path-length (EOptic part0 part1 part2)))) JArrEnd)
+  EArgsEnd sp -> JArr (JStr "EArgsEnd") JArrEnd
+  EArg sp first rest -> JArr (JStr "EArg") (JArr (source-identity-expr first) (JArr (source-identity-expr rest) JArrEnd))
+  EBindingsEnd sp -> JArr (JStr "EBindingsEnd") JArrEnd
+  EBinding sp name rhs rest -> JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) (JArr (source-identity-expr rest) JArrEnd)))
+  EAltsEnd sp -> JArr (JStr "EAltsEnd") JArrEnd
+  EAlt sp pat body rest -> JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) (JArr (source-identity-expr rest) JArrEnd)))
+  ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
+  EOptic part0 part1 part2 -> JArr (JStr "EOptic") (JArr (source-identity-optic-path part2) (JArr (source-identity-optic-seg part1) JArrEnd))
   EOpticEnd part0 -> JArr (JStr "EOpticEnd") JArrEnd
   ETypeApp part0 part1 part2 -> JArr (JStr "ETypeApp") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) JArrEnd))
   EProject part0 part1 part2 -> JArr (JStr "EProject") (JArr (source-identity-expr part1) (JArr (JStr part2) (JArrEnd)))
@@ -515,24 +491,24 @@ source-identity-expr value = case value of
   ELitChar part0 part1 -> JArr (JStr "ELitChar") (JArr (JStr part1) (JArrEnd))
   ELitSym part0 part1 -> JArr (JStr "ELitSym") (JArr (JStr part1) (JArrEnd))
   EUnit part0 -> JArr (JStr "EUnit") (JArrEnd)
-  ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-arg-list part1) (JArrEnd))
-  EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-arg-list part1) (JArrEnd))
-  ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-arg-list part1) (JArrEnd))
-  EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-arg-list part1) (JArrEnd))
+  ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-expr part1) (JArrEnd))
+  EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-expr part1) (JArrEnd))
+  ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-expr part1) (JArrEnd))
+  EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-expr part1) (JArrEnd))
   EApp part0 part1 part2 -> JArr (JStr "EApp") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EBin part0 part1 part2 part3 -> JArr (JStr "EBin") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
   ENeg part0 part1 -> JArr (JStr "ENeg") (JArr (source-identity-expr part1) (JArrEnd))
   ELam part0 part1 part2 -> JArr (JStr "ELam") (JArr (source-identity-pats part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-binding-list part1) (JArr (source-identity-expr part2) (JArrEnd)))
+  ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   ELetScope sp body -> source-identity-expr body
-  ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
-  ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
+  ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
+  ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
   ELocalStrict sp pattern value rest -> JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalSignature sp name ty rest -> JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalMemo sp name value rest -> JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
   ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
   EIf part0 part1 part2 part3 -> JArr (JStr "EIf") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-  ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-alt-list part2) (JArrEnd)))
+  ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EGuarded part0 part1 part2 -> JArr (JStr "EGuarded") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EForget s atoms x -> JArr (JStr "EForget") (JArr (source-identity-type atoms) (JArr (source-identity-expr x) JArrEnd))
   EAnn part0 part1 part2 -> JArr (JStr "EAnn") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) (JArrEnd)))

@@ -211,28 +211,27 @@ packed-argument-node (PackedArguments table at end) =
 
 -- Legacy interfaces spell these same nodes as canonically ordered JSON.
 --
--- A checked table is postorder (`check-flat-term` refuses `id >= parent`),
--- so every child id is strictly below its parent's and the walk visits
--- fewer nodes than the table holds. The node count is therefore the walk's
--- bound: a table that fails to descend (a cycle validation should have
--- refused) spends it and answers `JNull`, the same refusal an invalid node
--- already gets. A valid table never reaches that branch, so no valid input
--- is truncated and no arbitrary fuel is chosen.
+-- The walk's bound. A checked table is postorder (`check-flat-term` refuses
+-- `id >= parent`), so a definition's nodes form a strict tree: each step
+-- descends to a child id and never revisits one. The walk spends one unit
+-- per `packed-node` step and one per `NextPackedArgument` step, so a tree
+-- of N nodes with A arguments needs N + A + 1 units. The node tape is four
+-- 32-bit words per node (`array-length nodes` = 4N) and the operand tape
+-- holds one word per argument, so `array-length nodes + array-length
+-- operands + 1` covers N + A + 1 exactly, with room to spare. A table that
+-- fails to descend (a cycle validation should have refused) spends the
+-- bound and answers `JNull`, the same refusal an invalid node already gets;
+-- a valid table never reaches that branch, so no valid input is truncated
+-- and no arbitrary fuel is chosen.
 packed-node-budget: CheckedBodyTable -> Nat
 packed-node-budget table = case table of
-  CheckedBodyTable identity size strings nodes operands signatures callees indexed -> array-length nodes
-
-packed-args-budget: PackedArguments -> Nat
-packed-args-budget (PackedArguments table at end) = packed-node-budget table
+  CheckedBodyTable identity size strings nodes operands signatures callees indexed -> array-length nodes + array-length operands + 1
 
 packed-term-json: PackedTerm -> Json
 packed-term-json term = packed-term-json-within term (packed-term-budget term)
 
 packed-term-budget: PackedTerm -> Nat
 packed-term-budget (PackedTerm table id) = packed-node-budget table
-
-packed-args-json: PackedArguments -> Json
-packed-args-json args = packed-args-json-within args (packed-args-budget args)
 
 #[decreases(budget)]
 packed-term-json-within: PackedTerm -> Nat -> Json
