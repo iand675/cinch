@@ -11,7 +11,11 @@
 --       - Single-probe gating in `CbHalfOpen` (`not double-probe`).
 --   * `poolDeadlockFree` (`deadlock_free`).
 --   * `breakerRecoveryLiveness` (`leads_to`): when upstream heals (`upstream-healthy`),
---     an `CbOpen` circuit cools down, probes, and recovers to `CbClosed`.
+--     an `CbOpen` circuit cools down, probes, and recovers to `CbClosed`. The
+--     `assume` is "once healed, the upstream stays healthy": `assume` constrains
+--     every state of a run, so assuming bare `upstream-healthy` would forbid the
+--     failures that trip the breaker and leave the antecedent unreachable. The
+--     `healed` latch confines the assumption to the run after the first heal.
 --   * `refines ProxyPoolMachine AbstractBreaker` (with `measure = proxy-measure`).
 
 import data/bool
@@ -50,6 +54,7 @@ data ProxyPoolState = {
   err-streak: Nat,          -- Consecutive upstream failures (0..2; trips at 2)
   probe-in-flight: Bool,    -- True while the single HalfOpen health probe is active
   upstream-healthy: Bool,   -- Environment flag for liveness (True when backend healed)
+  healed: Bool,             -- Ghost latch: upstream came back at a cooldown; never cleared
   double-probe: Bool,       -- Ghost monitor: True iff >1 probe admitted in HalfOpen
   admitted-when-open: Bool, -- Ghost monitor: True iff request admitted while BrOpen
 
@@ -62,6 +67,7 @@ proxy-init = ProxyPoolState {
   err-streak = 0,
   probe-in-flight = False,
   upstream-healthy = True,
+  healed = False,
   double-probe = False,
   admitted-when-open = False
 }
@@ -78,7 +84,7 @@ proxy-acquire-new s = case s.cb of
       Some (ProxyPoolState {
         cb = BrClosed, active = s.active + 1, idle = s.idle,
         err-streak = s.err-streak, probe-in-flight = False,
-        upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+        upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -91,7 +97,7 @@ proxy-acquire-idle s = case s.cb of
       Some (ProxyPoolState {
         cb = BrClosed, active = s.active + 1, idle = saturating-sub s.idle 1,
         err-streak = s.err-streak, probe-in-flight = False,
-        upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+        upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -104,7 +110,7 @@ proxy-release-idle-ok s = case s.cb of
       Some (ProxyPoolState {
         cb = BrClosed, active = saturating-sub s.active 1, idle = s.idle + 1,
         err-streak = 0, probe-in-flight = False,
-        upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+        upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   BrOpen ->
@@ -112,7 +118,7 @@ proxy-release-idle-ok s = case s.cb of
       Some (ProxyPoolState {
         cb = BrOpen, active = saturating-sub s.active 1, idle = s.idle,
         err-streak = s.err-streak, probe-in-flight = False,
-        upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+        upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   BrHalfOpen -> None
@@ -131,6 +137,7 @@ proxy-release-fail s = case s.cb of
         err-streak = (if tripped then 2 else next-err),
         probe-in-flight = False,
         upstream-healthy = False,
+        healed = s.healed,
         double-probe = False,
         admitted-when-open = False
       })
@@ -144,7 +151,7 @@ proxy-evict-idle s =
     Some (ProxyPoolState {
       cb = s.cb, active = s.active, idle = saturating-sub s.idle 1,
       err-streak = s.err-streak, probe-in-flight = s.probe-in-flight,
-      upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+      upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
     })
   else None
 
@@ -156,7 +163,7 @@ proxy-cooldown s = case s.cb of
       Some (ProxyPoolState {
         cb = BrHalfOpen, active = 0, idle = 0,
         err-streak = 2, probe-in-flight = False,
-        upstream-healthy = True, double-probe = False, admitted-when-open = False
+        upstream-healthy = True, healed = True, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -169,7 +176,7 @@ proxy-probe-start s = case s.cb of
       Some (ProxyPoolState {
         cb = BrHalfOpen, active = 1, idle = 0,
         err-streak = 2, probe-in-flight = True,
-        upstream-healthy = s.upstream-healthy, double-probe = False, admitted-when-open = False
+        upstream-healthy = s.upstream-healthy, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -182,7 +189,7 @@ proxy-probe-ok s = case s.cb of
       Some (ProxyPoolState {
         cb = BrClosed, active = 0, idle = 1,
         err-streak = 0, probe-in-flight = False,
-        upstream-healthy = True, double-probe = False, admitted-when-open = False
+        upstream-healthy = True, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -195,7 +202,7 @@ proxy-probe-fail s = case s.cb of
       Some (ProxyPoolState {
         cb = BrOpen, active = 0, idle = 0,
         err-streak = 2, probe-in-flight = False,
-        upstream-healthy = False, double-probe = False, admitted-when-open = False
+        upstream-healthy = False, healed = s.healed, double-probe = False, admitted-when-open = False
       })
     else None
   _ -> None
@@ -274,6 +281,6 @@ poolConservationAndBreakerSafety = (\s -> proxy-safety-ok s)
 poolDeadlockFree: ProxyPoolState -> Bool
 poolDeadlockFree = (\s -> True)
 -- | `leads_to (P) ~> (Q)`: from every `P` state a fair execution reaches `Q`.
-#[liveness(ProxyPoolMachine, to = (\s -> br-phase-eq s.cb BrClosed), assume = (\s -> s.upstream-healthy))]
+#[liveness(ProxyPoolMachine, to = (\s -> br-phase-eq s.cb BrClosed), assume = (\s -> s.upstream-healthy || not s.healed))]
 breakerRecoveryLiveness: ProxyPoolState -> Bool
 breakerRecoveryLiveness = (\s -> s.upstream-healthy && br-phase-eq s.cb BrHalfOpen)
