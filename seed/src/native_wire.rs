@@ -1159,6 +1159,41 @@ pub(crate) fn finish_encode(
 
 const TABLE_KEYS: [&str; 7] = ["schema", "module", "source_hash", "declarations", "bindings", "unsupported", "unsupported_headers"];
 
+/// Runtime names that syntax produced by this module can introduce
+/// into a consumer. A splice's input runs at compile time, not in the
+/// produced expression. Only a bound global can be a numeric root.
+pub(crate) fn quoted_values(table: &J) -> R<BTreeSet<String>> {
+    #[crate::grows_stack]
+    fn visit(value: &J, quoted: bool, home: &str, roots: &mut BTreeSet<String>) -> R<()> {
+        let J::Arr(items) = value else { return Ok(()) };
+        let quoted = match items.as_slice() {
+            [J::Str(tag), J::Str(def)] if quoted && tag == "EG" && def.starts_with("i.") => {
+                let id = raw(def)?;
+                if id.split_once('.').is_some_and(|(owner, _)| owner == home) {
+                    roots.insert(id);
+                }
+                return Ok(());
+            }
+            [J::Str(tag), ..] if matches!(tag.as_str(), "EValues" | "EInstance" | "EValue" | "ECode") => true,
+            [J::Str(tag), ..] if matches!(tag.as_str(), "ESplice" | "EArgsSplice" | "QSplice" | "TSplice") => false,
+            _ => quoted,
+        };
+        for item in items { visit(item, quoted, home, roots)?; }
+        Ok(())
+    }
+    let fields = object(table, &TABLE_KEYS)?;
+    let home = text(&fields["module"])?;
+    let mut roots = BTreeSet::new();
+    for row in array(&fields["declarations"])? {
+        let mut inner = row;
+        while let ("DAttributed", [_, next]) = parts(inner)? { inner = next; }
+        if matches!(parts(inner)?.0, "DMeta" | "DTransparent") {
+            visit(inner, false, home, &mut roots)?;
+        }
+    }
+    Ok(roots)
+}
+
 /// References to other modules in the surviving validated syntax, not
 /// literals, attributes or the module's own definitions. Returned
 /// identities borrow the table.

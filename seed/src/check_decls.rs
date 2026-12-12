@@ -35260,6 +35260,7 @@ impl Checker {
 type InterfaceAliases<'a> = HashMap<(&'a str, &'a str), Vec<&'a str>>;
 
 struct InterfaceMembers<'a> {
+    quoted_totals: HashMap<String, crate::total::CheckedGraph>,
     declared_names: HashMap<&'a str, HashSet<&'a str>>,
     instances: HashMap<&'a str, Vec<&'a InstanceInfo>>,
     definitions: HashMap<&'a GlobalId, &'a InstanceDef>,
@@ -35288,7 +35289,7 @@ fn group_interface_rows<'a, T>(
 
 impl<'a> InterfaceMembers<'a> {
     #[crate::grows_stack]
-    fn new(checker: &'a Checker) -> Self {
+    fn new(checker: &'a Checker, quoted_totals: HashMap<String, crate::total::CheckedGraph>) -> Self {
         let mut declared_names = HashMap::<_, HashSet<_>>::new();
         for (owner, name) in checker.declared_name_rows() {
             if !checker.module_surface.contains_key(owner) {
@@ -35329,7 +35330,7 @@ impl<'a> InterfaceMembers<'a> {
         let laws = group_interface_rows(checker.law_rows.iter().flat_map(|law| {
             law.instance.match_indices('.').map(move |(end, _)| (&law.instance[..end], law))
         }));
-        Self { declared_names, instances, definitions, functions, signatures, fixities,
+        Self { quoted_totals, declared_names, instances, definitions, functions, signatures, fixities,
             primitives, foreign, evaluations, upgrades, hotpatch, units, laws }
     }
 }
@@ -35350,6 +35351,7 @@ impl Checker {
     ) -> crate::interface::Iface {
         use crate::interface::*;
         let mut iface = Iface::new(module, "");
+        iface.exports.quoted_totals = members.quoted_totals.get(module).cloned();
         if let Some(claims) = self.machine_contracts.get(module) {
             for claim in claims {
                 for a in &claim.assumptions {
@@ -36062,6 +36064,7 @@ fn interface_total_graphs(iface: &crate::interface::Iface) -> impl Iterator<Item
         .values
         .iter()
         .filter_map(|v| v.total_body.as_ref())
+        .chain(iface.exports.quoted_totals.iter())
         .chain(
             iface
                 .exports
@@ -38708,6 +38711,7 @@ fn check_program_multi_full_prepared_core(
     for (owner, name) in c.top_schemes.keys() {
         schemes_by_owner.entry(owner.clone()).or_default().push(name.clone());
     }
+    let mut quoted_totals = HashMap::new();
     let mut native_tables = HashMap::new();
     let mut native_provenance = HashMap::new();
     let mut native_refs = HashMap::new();
@@ -38740,6 +38744,18 @@ fn check_program_multi_full_prepared_core(
             if base.contains(module) {
                 let typed = templates.get(module).cloned().unwrap_or_default();
                 fresh.insert(module.to_string(), (table.clone(), provenance, refs.clone(), typed));
+            }
+        }
+        // A generated function can refer to a private numeric helper.
+        // Project its checked closure before dependency ordering, using
+        // the same plain-scheme restrictions as for public values.
+        for id in crate::native_wire::quoted_values(&table).map_err(Error::plain)? {
+            let Some((home, name)) = id.split_once('.') else { continue };
+            if c.module_surface.get(home).is_none_or(|s| s.contains_key(name)) { continue; }
+            let Some(value) = c.qualified.get(&(home.to_string(), name.to_string())) else { continue };
+            if let Some(graph) = c.interface_value_body(value) {
+                quoted_totals.entry(module.to_owned()).or_insert_with(crate::total::CheckedGraph::empty)
+                    .merge(&graph).map_err(|e| Error::plain(e.0))?;
             }
         }
         native_refs.insert(module.to_string(), refs);
@@ -38842,7 +38858,7 @@ fn check_program_multi_full_prepared_core(
     let mut hashes = Vec::new();
     let mut built: HashMap<String, String> = HashMap::new(); // module -> iface_hash
     let mut frozen_meta_inputs = std::mem::take(&mut c.frozen_meta_inputs);
-    let members = InterfaceMembers::new(&c);
+    let members = InterfaceMembers::new(&c, quoted_totals);
     for scc_plans in interface_module_order(
         &c,
         &members,

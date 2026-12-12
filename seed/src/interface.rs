@@ -391,6 +391,7 @@ pub fn verify_chain_with(ifaces: &[Iface], hashes: &BTreeMap<&str, String>) -> R
             }
         }
         let graphs = f.exports.values.iter().filter_map(|value| value.total_body.as_ref())
+            .chain(f.exports.quoted_totals.iter())
             .chain(f.exports.instances.iter().flat_map(|instance| &instance.method_bodies).map(|body| &body.total_body));
         for graph in graphs {
             for definition in graph.definitions() {
@@ -988,6 +989,9 @@ pub struct ContractFact {
 #[derive(crate::Snap)]
 pub struct Exports {
     pub values: Vec<ValueExport>,
+    /// Numeric dependencies of emitted syntax. These bodies do not
+    /// introduce new value names into the module's export surface.
+    pub quoted_totals: Option<crate::total::CheckedGraph>,
     pub types: Vec<TypeExport>,
     pub signatures: Vec<SigExport>,
     pub instances: Vec<InstanceExport>,
@@ -1755,6 +1759,9 @@ impl Iface {
         ]);
         let mut exports = exports;
         if let JsonValue::Obj(map) = &mut exports {
+            if let Some(graph) = &self.exports.quoted_totals {
+                map.insert("quoted_totals".into(), graph.to_json_value());
+            }
             for (k, v) in &self.exports.extra {
                 if contract && matches!(k.as_str(), "typed_templates" | "prim_evidence") { continue; }
                 if contract && k == "family_layout" {
@@ -2453,6 +2460,17 @@ impl Iface {
         if let Some(table) = extra.get("native_module") {
             validate_native_module(table, get("module")?.as_str()?, get("source_hash")?.as_str()?, &values)?;
         }
+        let quoted_totals = exports_obj.get("quoted_totals").map(|value| {
+            let table = extra.get("native_module").ok_or_else(|| ParseError("quoted totals without declarations".into()))?;
+            let roots = crate::native_wire::quoted_values(table).map_err(ParseError)?;
+            let graph = crate::total::CheckedGraph::from_json_value(value).map_err(|e| ParseError(e.0))?;
+            let present = roots.iter().map(String::as_str).filter(|id| graph.get(id).is_some());
+            if graph.definitions().next().is_none()
+                || graph.closure(present).map_err(|e| ParseError(e.0))? != graph {
+                return Err(ParseError("numeric graph contains unrelated quotation dependencies".into()));
+            }
+            Ok(graph)
+        }).transpose()?;
         let provenance = obj.get("provenance").cloned();
         match (&provenance, extra.get("native_module")) {
             (Some(document), Some(table)) => {
@@ -2471,7 +2489,7 @@ impl Iface {
             imports,
             scc_hash,
             params,
-            exports: Exports { values, types, signatures, instances, fixities, foreign, extra },
+            exports: Exports { values, quoted_totals, types, signatures, instances, fixities, foreign, extra },
             assumptions: Assumptions {
                 primitives: as_get("primitives")?.as_array()?.iter().map(|v| Ok(v.as_str()?.to_string())).collect::<Result<Vec<_>, ParseError>>()?,
                 foreign: as_get("foreign")?.as_array()?.iter().map(|v| Ok(v.as_str()?.to_string())).collect::<Result<Vec<_>, ParseError>>()?,
