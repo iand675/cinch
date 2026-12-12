@@ -924,6 +924,11 @@ fn uses_world_constructor(body: &crate::core::Core, symbols: &HashSet<GlobalId>)
     while let Some(term) = stack.pop() {
         match term {
             Core::Global(id, _) | Core::Ctor(id, _) if symbols.contains(id) => return true,
+            // child_slots_imm enumerates arguments, not the callee.
+            Core::App(head, args) => {
+                stack.push(head.as_ref());
+                stack.extend(args);
+            }
             Core::Case { alts, .. } if alts.iter().any(|alt| {
                 matches!(alt.pat, CPat::Con { tag, .. } if tag >= 0x4000_0000)
             }) => return true,
@@ -38572,7 +38577,7 @@ fn check_program_multi_full_prepared_core(
         .filter(|_| !base_native_hit && entry_checkpoint.is_some())
         .map(|_| std::collections::BTreeMap::new());
     let mut publish = |c: &Checker, module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
-        if let Some(clauses) = world_clauses.remove(module) {
+        if let Some(clauses) = world_clauses.get(module) {
             let equations = clauses.iter().map(|(ordinal, eq)| (*ordinal, eq.as_ref()));
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
             crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
@@ -38634,8 +38639,7 @@ fn check_program_multi_full_prepared_core(
         if let (Some((off, len, unsupported, headers, provenance)), true) =
             (pre_encoded_native.remove(module), native_decls_spill.is_some())
         {
-            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings,
-                c.meta_open_variants.values().any(|variants| !variants.is_empty())));
+            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings));
         } else {
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
             let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
@@ -38645,8 +38649,8 @@ fn check_program_multi_full_prepared_core(
     }
     if let Some(mut spill) = native_decls_spill {
         use std::io::{Read, Seek, SeekFrom};
-        for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings, has_variants) in spilled_jobs {
-            if has_variants { c.set_scope(module); }
+        for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings) in spilled_jobs {
+            if world_clauses.contains_key(module) { c.set_scope(module); }
             spill.seek(SeekFrom::Start(off))
                 .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
             let mut raw = vec![0u8; len];
@@ -38677,6 +38681,7 @@ fn check_program_multi_full_prepared_core(
         }
     }
     drop(pre_encoded_native);
+    drop(world_clauses);
     c.set_scope(&saved_scope);
     let mut native_dependencies = native_interface_dependencies(&c, &native_refs)?;
     drop(native_refs);
