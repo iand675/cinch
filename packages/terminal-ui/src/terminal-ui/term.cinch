@@ -141,6 +141,7 @@ bytes-match-ci nb hb ni hi nlen =
     else False
   else False
 
+#[decreases(hlen - i)]
 bytes-contains-ci-at: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
 bytes-contains-ci-at nb hb i hlen nlen =
   if nlen == 0 then True
@@ -340,6 +341,7 @@ parse-da1-params bs i len cur has-d past-first found-sixel =
       found-sixel || (past-first && has-d && cur == 4)
     else False
 
+#[decreases(len - i)]
 scan-da1-sixel: Bytes -> Nat -> Nat -> Bool
 scan-da1-sixel bs i len =
   if i + 3 >= len then False
@@ -354,6 +356,7 @@ parse-da1-has-sixel reply =
   let bs = string-to-bytes reply in
   scan-da1-sixel bs 0 (bytes-len bs)
 
+#[decreases(len - i)]
 has-da1-reply-at: Bytes -> Nat -> Nat -> Bool
 has-da1-reply-at bs i len =
   if i + 3 >= len then False
@@ -361,6 +364,7 @@ has-da1-reply-at bs i len =
     scan-da1-end bs (i + 3) len
   else has-da1-reply-at bs (i + 1) len
 
+#[decreases(len - i)]
 scan-da1-end: Bytes -> Nat -> Nat -> Bool
 scan-da1-end bs i len =
   if i >= len then False
@@ -394,6 +398,7 @@ parse-nat-with-end bs i len acc seen =
     if b >= 48 && b <= 57 then parse-nat-with-end bs (i + 1) len (acc * 10 + (b - 48)) True
     else if seen then Some (acc, i) else None
 
+#[decreases(len - i)]
 scan-decrqm: Bytes -> Nat -> Nat -> Nat -> Option Bool
 scan-decrqm bs i len want-mode =
   if i + 6 >= len then None
@@ -409,6 +414,7 @@ parse-decrqm-supported mode reply =
   let bs = string-to-bytes reply in
   scan-decrqm bs 0 (bytes-len bs) mode
 
+#[decreases(len - i)]
 scan-kitty-kbd: Bytes -> Nat -> Nat -> Bool
 scan-kitty-kbd bs i len =
   if i + 4 >= len then False
@@ -527,6 +533,7 @@ normalize-hex-comp acc digits next-i =
   else if digits == 3 then Some (acc / 16, next-i)
   else Some (acc / 256, next-i)
 
+#[decreases(len - i)]
 find-rgb-prefix: Bytes -> Nat -> Nat -> Option Nat
 find-rgb-prefix bs i len =
   if i + 4 > len then None
@@ -650,7 +657,7 @@ parse-nat-str s =
 -- | Query terminal `(width, height)` in columns and rows.
 term-size: forall r. [IO r] TermSize
 term-size =
-  case os-winsize () of
+  case os-winsize of
     Some (cols, rows) -> TermSize { ts-width = cols, ts-height = rows }
     None -> term-size-from-env
 
@@ -674,7 +681,7 @@ data RawState
   | RawStateWrap: OsRawState -> RawState
 
 term-enter-raw: forall r. [IO r] RawState
-term-enter-raw = RawStateWrap (os-enter-raw ())
+term-enter-raw = RawStateWrap (os-enter-raw)
 
 term-exit-raw: forall r. RawState -> [IO r] Unit
 term-exit-raw st = case st of
@@ -710,7 +717,7 @@ signal-from-code code =
 -- `SIGTSTP`, `SIGCONT` via Linux `signalfd4` or Darwin `kqueue`). Safe no-op
 -- on targets without POSIX signals.
 term-watch-winch: forall r. [IO r] WinchWatcher
-term-watch-winch = WinchFd (os-winch-open ())
+term-watch-winch = WinchFd (os-winch-open)
 
 -- | Stop watching OS terminal signals and restore default signal dispositions.
 term-unwatch-winch: forall r. WinchWatcher -> [IO r] Unit
@@ -720,7 +727,7 @@ term-unwatch-winch w = case w of
 -- | Stop the current process (`raise(SIGSTOP)`) for job-control suspend (`Ctrl+Z`).
 -- Caller MUST restore terminal state before calling and re-enter raw mode after resume.
 term-suspend-self: forall r. [IO r] Unit
-term-suspend-self = os-suspend-self ()
+term-suspend-self = os-suspend-self
 
 -- | Wait up to `timeout-ms` for stdin bytes or an instant `SIGWINCH` resize.
 term-poll-wait: forall r. WinchWatcher -> Nat -> [IO r] PollResult

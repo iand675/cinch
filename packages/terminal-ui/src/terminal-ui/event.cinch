@@ -353,6 +353,7 @@ parse-x10-mouse b start len =
     Some (EventMouse (mouse-event cx cy btn kind mods), start + 3)
 
 -- Find end of bracketed paste (`ESC[201~`)
+#[decreases(len - i)]
 find-paste-end: Bytes -> Nat -> Nat -> Nat
 find-paste-end b i len =
   if i + 6 > len then len
@@ -559,12 +560,15 @@ parse-next-event b i =
         Some (c, w) -> Some (EventKey (key-event (KeyChar c) mods-none), i + w)
         None -> Some (EventKey (key-event KeyNull mods-none), i + 1)
 
+#[decreases(bytes-len b - i)]
 parse-events-loop: Bytes -> Nat -> List Event -> List Event
-parse-events-loop b i acc = case parse-next-event b i of
-  None -> reverse acc
-  Some (ev, next-i) ->
-    if next-i <= i then reverse (Cons ev acc)
-    else parse-events-loop b next-i (Cons ev acc)
+parse-events-loop b i acc =
+  if i >= bytes-len b then reverse acc
+  else case parse-next-event b i of
+    None -> reverse acc
+    Some (ev, next-i) ->
+      if next-i <= i then reverse (Cons ev acc)
+      else parse-events-loop b next-i (Cons ev acc)
 
 -- | Parse all terminal events encoded in a raw stdin `Bytes` chunk.
 parse-events: Bytes -> List Event
@@ -624,6 +628,7 @@ utf8-expected-len b =
   else if b >= 192 then 2
   else 1
 
+#[decreases(len - i)]
 find-paste-end-opt: Bytes -> Nat -> Nat -> Option Nat
 find-paste-end-opt b i len =
   if i + 6 > len then None

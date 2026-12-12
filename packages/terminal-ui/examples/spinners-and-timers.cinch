@@ -191,7 +191,6 @@ view-model m =
   in
   view-text (join-lines [title, "", spin-grid, "", prog-card, "", clocks-row, "", help])
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

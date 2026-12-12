@@ -176,7 +176,6 @@ view: Model -> View
 view m = case render-view-and-zones m of
   (clean-str, _) -> view-text clean-str
 
-#[diverges]
 main: forall r. [IO r] Int
 main =
   let app = app-new (init-model, cmd-set-title "Graphics & Zones") update on-event view in

@@ -202,7 +202,6 @@ view-model m =
   let footer = help-view m.mv-help short-bindings full-bindings in
   view-text (join-lines [header, body, footer])
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

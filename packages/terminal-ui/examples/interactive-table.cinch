@@ -157,7 +157,6 @@ update-model msg m = case msg of
       else (Model m.it-tabs (table-update ev m.it-table) False, cmd-none)
     _ -> (m, cmd-none)
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

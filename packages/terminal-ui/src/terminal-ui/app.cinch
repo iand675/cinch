@@ -620,7 +620,7 @@ rt-push-msg m st = RuntimeState
   }
 
 now-ms: forall r. [IO r] Nat
-now-ms = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns ()) 1000000) of
+now-ms = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns) 1000000) of
   Some i -> if 0 <= i then nat-from-i64 i else 0
   None -> 0
 
@@ -646,7 +646,6 @@ format-fs-err e = case e of
   InvalidName -> "invalid path"
   IoError -> "filesystem I/O error"
 
-#[diverges]
 run-shell-io: forall r. String -> List String -> [IO r] Result String (Int, String)
 run-shell-io prog args =
   case process-run (command (path-from-string prog) args) "" of
@@ -665,7 +664,6 @@ run-read-file-io path =
       Some s -> Ok s
       None -> Err "invalid UTF-8"
 
-#[diverges]
 default-request-handler: forall r. String -> String -> [IO r] Result String String
 default-request-handler tag payload =
   if tag == "env" then
@@ -1263,7 +1261,6 @@ event-loop frame-ms app st =
             event-loop frame-ms app st-ren
 
 -- | Run a Bubble Tea / Ratatui app with custom `ProgramConfig`, returning the final model.
-#[diverges]
 run-program-with: forall r model msg. ProgramConfig -> App model msg -> [IO r] model
 run-program-with cfg app =
   let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
@@ -1315,7 +1312,6 @@ run-program-with cfg app =
       final-st.rs-model
 
 -- | Run a Bubble Tea / Ratatui app with default fullscreen settings.
-#[diverges]
 run-program: forall r model msg. App model msg -> [IO r] model
 run-program app = run-program-with config-default app
 
@@ -1508,7 +1504,6 @@ event-loop-async io-q req-q reply-q frame-ms app ast =
                 let ast-ren = AsyncRuntimeState { ars-rt = rt-ren, ars-next-id = ast-upd.ars-next-id, ars-callbacks = ast-upd.ars-callbacks } in
                 event-loop-async io-q req-q reply-q frame-ms app ast-ren
 
-#[diverges]
 run-ui-loop-async: forall r model msg. TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg -> [IO r, STM] model
 run-ui-loop-async io-q req-q reply-q cfg app =
   let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
@@ -1572,15 +1567,14 @@ run-ui-loop-async io-q req-q reply-q cfg app =
 -- | Run a Bubble Tea / Ratatui app with a structured-concurrency background
 -- worker pool (`CmdShell` and `CmdReadFile` run across 4 parallel workers;
 -- `CmdRequest` runs on a dedicated concurrent worker owning `req-handler`).
-#[diverges]
 run-program-async-with-handler: forall r model msg. ProgramConfig
   -> (String -> String -> [IO r] Result String String) %1
   -> App model msg
   -> [Async r, Cancel r, IO r, STM] model
 run-program-async-with-handler cfg req-handler app =
-  let io-q = tqueue-new-io () in
-  let req-q = tqueue-new-io () in
-  let reply-q = tqueue-new-io () in
+  let io-q = (tqueue-new-io: TQueue BgTask) in
+  let req-q = (tqueue-new-io: TQueue BgReqTask) in
+  let reply-q = (tqueue-new-io: TQueue BgReply) in
   let res = withScope $ \s -> do
         w1 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q): Result Unit Unit))
         w2 <- spawn s (\() -> (Ok (async-io-worker io-q reply-q): Result Unit Unit))
@@ -1596,6 +1590,5 @@ run-program-async-with-handler cfg req-handler app =
     Err _ -> case app.app-init of (m0, _) -> m0
 
 -- | Run a Bubble Tea / Ratatui app with non-blocking concurrent background workers.
-#[diverges]
 run-program-async: forall r model msg. ProgramConfig -> App model msg -> [Async r, Cancel r, IO r, STM] model
 run-program-async cfg app = run-program-async-with-handler cfg default-request-handler app

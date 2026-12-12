@@ -152,9 +152,11 @@ buf-set-stringn px py max-w text st b =
   let bs = string-to-bytes text in
   set-str-loop px py 0 max-w bs 0 (bytes-len bs) st b
 
+#[decreases(len - i)]
 set-str-loop: Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Nat -> Style -> Buffer -> Buffer
 set-str-loop px py col max-w bs i len st b =
-  if i >= len || col >= max-w then b
+  if i >= len then b
+  else if col >= max-w then b
   else case next-grapheme-span bs i len of
     None -> b
     Some (next-i, cw) ->
@@ -446,7 +448,8 @@ parse-osc-style bs i len cur-st =
 
 draw-ansi-line-loop: Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Nat -> Style -> Buffer -> Buffer
 draw-ansi-line-loop rx ry col max-w bs i len cur-st b =
-  if i >= len || col >= max-w then b
+  if i >= len then b
+  else if col >= max-w then b
   else case buf-byte-at bs i of
     None -> b
     Some b0 ->
