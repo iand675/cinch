@@ -5155,6 +5155,11 @@ pub struct Program {
     /// meet at link time. Empty for a whole program, where every module is
     /// simply emitted.
     pub private_modules: Vec<String>,
+    /// Units this artifact defines with weak-ODR linkage: an instantiation
+    /// object's copies of a package's polymorphic units (design/interface-
+    /// checking.md section 4.9). Every object that defines one of them
+    /// defines the same code, and the linker keeps one.
+    pub odr_units: Vec<String>,
     /// Interned POD unboxed value layouts (`#[repr(value)]`, `FixedArray`,
     /// and `withLocal` cells) referenced by `ValueLayoutId` (`u32`).
     pub value_layouts: Vec<ValueLayout>,
@@ -5326,6 +5331,7 @@ impl Program {
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
+            odr_units: Vec::new(),
             value_layouts: Vec::new(),
             unique_releases: Default::default(),
             poly_niche: Default::default(),
@@ -5383,6 +5389,7 @@ impl Program {
             external_modules: self.external_modules.clone(),
             lent_entries: self.lent_entries.clone(),
             private_modules: self.private_modules.clone(),
+            odr_units: self.odr_units.clone(),
             value_layouts: self.value_layouts.clone(),
             unique_releases: self.unique_releases.clone(),
             poly_niche: self.poly_niche.clone(),
@@ -12389,6 +12396,7 @@ mod tests {
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
+            odr_units: Vec::new(),
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),
@@ -12465,6 +12473,7 @@ mod tests {
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
+            odr_units: Vec::new(),
             unique_releases: Default::default(),
             poly_niche: Default::default(),
             poly_niche_ctors: Default::default(),

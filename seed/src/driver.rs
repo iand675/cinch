@@ -3835,6 +3835,16 @@ fn write_artifacts<'a>(
     let mut optimisation_metadata = std::collections::BTreeMap::new();
     if let Some(index) = &body_index {
         for iface in ifaces {
+            // A package object's own polymorphic units travel as templates,
+            // or a consumer could not use them at a class vector the object
+            // does not define (design/interface-checking.md section 4.9).
+            if mode == Mode::EmitObject && opts.emit_modules.iter().any(|m| *m == iface.module) {
+                if let Some((unit, reason)) = index.template_refusals(&iface.module).into_iter().next() {
+                    return Err(Error::plain(format!(
+                        "{unit} is polymorphic and its package must carry its body as a template, but {reason}"
+                    )));
+                }
+            }
             // Unfoldings are bodies: the artifact is pinned to the
             // implementation, not the contract alone.
             let pin = iface.implementation_key(&contract_hashes[iface.module.as_str()]);
@@ -8830,6 +8840,10 @@ fn driver_with_profile_opts_impl(
                 }
                 Some((cache_path, epoch_key, tokens_hash, link_plan_desc))
             } else {
+                // A build that linked instantiation objects records them
+                // beside its entry; reusing its IR links them again, and
+                // one gone from the cache sends the build back to source.
+                let instantiated = crate::instantiate::recorded_for_cache(&cache_path);
                 match crate::query_cache::lookup_build(
                     &cache_path,
                     &ir_path,
@@ -8846,11 +8860,12 @@ fn driver_with_profile_opts_impl(
                         }
                         return Ok(0);
                     }
-                    crate::query_cache::CacheLookup::IrHit { ir_sha256 } => {
+                    crate::query_cache::CacheLookup::IrHit { ir_sha256 } if instantiated.is_some() => {
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache hit (ir-only)");
                         }
                         let mut objects = object_paths(&opts.package_objects);
+                        objects.extend(object_paths(&instantiated.unwrap_or_default()));
                         if use_base_artifact {
                             let artifact = crate::base_artifact::ensure(profile)?;
                             objects.push(artifact.object.display().to_string());
@@ -8889,7 +8904,7 @@ fn driver_with_profile_opts_impl(
                         );
                         return Ok(0);
                     }
-                    crate::query_cache::CacheLookup::Miss => {
+                    crate::query_cache::CacheLookup::Miss | crate::query_cache::CacheLookup::IrHit { .. } => {
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache miss");
                         }
@@ -9429,28 +9444,40 @@ fn driver_with_profile_opts_impl(
     // for. A unit of a module this compilation defines keeps its own body:
     // a source module shadows the external one.
     let mut program = program;
-    if !opts.package_objects.is_empty() && lowering_scope == crate::interface::LoweringScope::Whole {
-        let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
+    // The templates the linked packages carry for their polymorphic units.
+    // A reference to one at a class vector no linked object defines is
+    // instantiated from them into an instantiation object, never copied
+    // into this program (design/interface-checking.md section 4.9). Only a
+    // dependency checked from source at `whole` scope has its own bodies in
+    // this program, and copies them itself.
+    let package_templates: Vec<crate::core::FnDef> = if opts.package_objects.is_empty() {
+        Vec::new()
+    } else {
+        let mut packages = HashSet::new();
         for object in &opts.package_objects {
-            let pkg_cpk = package_execution_path(object);
-            if let Ok(table) = crate::ifaceopt::load_package(&pkg_cpk) {
-                for tpl in table.templates {
-                    if present.insert(tpl.id.0.to_string()) {
-                        program.fns.push(tpl);
-                    }
-                }
+            packages.extend(package_object_modules(object)?);
+        }
+        let mut seen = HashSet::new();
+        let mut templates = Vec::new();
+        for object in &opts.package_objects {
+            if let Ok(table) = crate::ifaceopt::load_package(&package_execution_path(object)) {
+                templates.extend(table.templates.into_iter().filter(|t| {
+                    crate::core::symbol_has_module_prefix(&t.id.0, &packages) && seen.insert(t.id.0.to_string())
+                }));
             }
         }
-    } else if !opts.package_objects.is_empty() {
+        templates
+    };
+    if !opts.package_objects.is_empty() && lowering_scope != crate::interface::LoweringScope::Whole {
         // At `local` and `module` scope a linked package's exports are
-        // opaque: no body of its crosses into this program, so no template
-        // is instantiated and a dependency checked from source gives up the
-        // checked bodies of its own definitions here, after every check has
-        // run: every unit its object defines, every value it exports and
-        // every class default it declares, with their lifted parts. A copy
-        // made for this program under the package's name stays: the object
-        // cannot define it, and it is the program's private unit. The
-        // program then lowers against the package's object exactly as it
+        // opaque: no body of its crosses into this program, and a
+        // dependency checked from source gives up the checked bodies of its
+        // own definitions here, after every check has run: every unit its
+        // object defines, every value it exports and every class default it
+        // declares, with their lifted parts. A copy made for this program
+        // under the package's name stays: the object cannot define it, and
+        // it is the program's private unit. The program then lowers against
+        // the package's object, and its instantiation objects, exactly as it
         // does checked from the interface.
         let (_, provided) = package_lss_and_units(&opts.package_objects)?;
         let mut packages = HashSet::new();
@@ -9539,6 +9566,59 @@ fn driver_with_profile_opts_impl(
         program.imported_dictionaries = package_dictionaries(&opts.package_objects)?;
         program.external_modules = ext_list;
     }
+    // The instantiations the linked package objects demand: copies of
+    // another package's polymorphic units they call at a class vector no
+    // object defines. A package records them and never embeds them; the
+    // final link instantiates each once, with the program's own.
+    let mut package_demands: std::collections::BTreeSet<crate::instantiate::Demand> = std::collections::BTreeSet::new();
+    if matches!(mode, Mode::Build | Mode::Run) {
+        for object in &opts.package_objects {
+            let abi = read_package_execution_shared(object)?;
+            for row in abi.get("instantiation_demands").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let demand = row.as_array().and_then(|row| {
+                    let unit = row.first()?.as_str()?.to_string();
+                    let classes = crate::repr::parse_classes(row.get(1)?.as_str()?, false)?;
+                    Some((unit, classes))
+                });
+                package_demands.insert(demand.ok_or_else(|| {
+                    Error::plain(format!("{}: malformed instantiation demand", object.display()))
+                })?);
+            }
+        }
+    }
+    // What this build instantiates from: its checked program without its
+    // own modules, and the packages' templates and contracts. Only a build
+    // that can demand an instantiation keeps it: one checking dependencies
+    // from their interfaces, one lowering below `whole` scope, and a final
+    // link whose packages demand some.
+    let instantiator = (!package_templates.is_empty()
+        && mode != Mode::Check
+        && (opts.dependency_checking == DependencyChecking::Interface
+            || lowering_scope != crate::interface::LoweringScope::Whole
+            || !package_demands.is_empty()))
+    .then(|| -> Result<crate::instantiate::Instantiator> {
+        let own: HashSet<&str> = emit_modules.iter().map(String::as_str).collect();
+        let mut source = program.clone();
+        source.fns.retain(|f| !crate::core::symbol_in_modules(&f.id.0, &own));
+        source.instances.retain(|i| !crate::core::symbol_in_modules(&i.id.0, &own));
+        source.main = None;
+        let mut contracts = Vec::new();
+        for object in &opts.package_objects {
+            let abi = read_package_execution_shared(object)?;
+            for row in abi.get("interface_refs").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                if let (Some(module), Some(hash)) = (
+                    row.get("module").and_then(serde_json::Value::as_str),
+                    row.get("iface_hash").and_then(serde_json::Value::as_str),
+                ) {
+                    contracts.push((module.to_string(), hash.to_string()));
+                }
+            }
+        }
+        contracts.sort();
+        contracts.dedup();
+        Ok(crate::instantiate::Instantiator::new(source, package_templates, contracts))
+    })
+    .transpose()?;
     // Core dumps (design/core-output.md section 2): the checked program
     // prints here, and the ownership stage prints the count pass applied to
     // that same program, which is why the two are target independent.
@@ -9750,19 +9830,66 @@ fn driver_with_profile_opts_impl(
     };
     trim_allocator();
     trace_driver_phase(phase_trace, "optimization.end");
-    // A linked package's polymorphic function called at a class vector its
-    // object has no copy for and whose body did not come as a template:
-    // say which, rather than leave the linker to report a missing symbol.
-    // A check has not specialised the program, so its references still
-    // name the polymorphic units themselves.
+    // A linked package's polymorphic unit called at a class vector no
+    // linked object defines is instantiated from its package's template
+    // into an instantiation object (design/interface-checking.md section
+    // 4.9): this program only references the copy by name, and the final
+    // link instantiates each copy once, its packages' demands with its own.
+    // A unit whose package carries no template is refused, naming it,
+    // rather than left for the linker to report as a missing symbol. A
+    // check has not specialised the program, so its references still name
+    // the polymorphic units themselves.
     let unbound = if mode == Mode::Check { Vec::new() } else { crate::specialize::unbound_imported_copies(&program) };
-    if let Some((unit, classes)) = unbound.into_iter().next() {
-        return Err(Error::plain(format!(
-            "{unit} is called at representation classes `{}`; its package object defines no copy at those classes \
-             and does not carry its body as a template, and instantiating it from the package is not supported yet",
-            crate::repr::spec_name("", &classes).trim_start_matches('@'),
-        )));
+    let mut demands: std::collections::BTreeSet<crate::instantiate::Demand> = std::collections::BTreeSet::new();
+    for (unit, classes) in unbound {
+        if !instantiator.as_ref().is_some_and(|inst| inst.has_template(&unit)) {
+            return Err(Error::plain(format!(
+                "{unit} is called at representation classes `{}`; its package object defines no copy at those classes \
+                 and its package carries no template to instantiate it from",
+                crate::repr::spec_name("", &classes).trim_start_matches('@'),
+            )));
+        }
+        demands.insert((unit, classes));
     }
+    let mut instantiations: Vec<PathBuf> = Vec::new();
+    if let Some(inst) = &instantiator {
+        // A copy a linked object defines is canonical for its key: a package
+        // that demanded it before that object was built is not served twice.
+        let linked: std::collections::BTreeSet<&crate::instantiate::Demand> = demands
+            .iter()
+            .chain(package_demands.iter().filter(|(unit, classes)| {
+                !program.imported_units.contains_key(&crate::repr::spec_name(unit, classes))
+            }))
+            .collect();
+        for demand in linked {
+            instantiations.push(inst.ensure(demand, profile, opts)?);
+        }
+        if !instantiations.is_empty() {
+            let (lss, units) = package_lss_and_units(&instantiations)?;
+            program.imported_lss.extend(lss);
+            program.imported_units.extend(units);
+            crate::specialize::bind_imported_copies(&mut program);
+            if let Some((unit, classes)) = crate::specialize::unbound_imported_copies(&program).into_iter().next() {
+                return Err(Error::plain(format!(
+                    "the instantiation object of {} does not define it",
+                    crate::repr::spec_name(&unit, &classes)
+                )));
+            }
+        }
+    }
+    drop(instantiator);
+    // Reference counting reads the lent conventions of every object this
+    // program calls into, its instantiation objects among them.
+    let instantiation_opts;
+    let count_opts = if instantiations.is_empty() {
+        opts
+    } else {
+        instantiation_opts = DriverOptions {
+            lent_objects: opts.lent_objects.iter().chain(&instantiations).cloned().collect(),
+            ..opts.clone()
+        };
+        &instantiation_opts
+    };
     // Core-IR forward-mode (JVP) and reverse-mode (VJP) automatic differentiation
     // (`seed/src/ad.rs`). Runs before Typed Array IR optimization so differentiated
     // array programs participate in fusion, scheduling, and storage planning.
@@ -10008,10 +10135,10 @@ fn driver_with_profile_opts_impl(
             .ok_or_else(|| Error::plain("the actual collector did not produce proof provenance"))?;
         let header = source_header.as_ref()
             .ok_or_else(|| Error::plain("the ordinary check did not retain its original source header"))?;
-        count_program_impl(program, profile, opts, mode, &emit_modules,
+        count_program_impl(program, profile, count_opts, mode, &emit_modules,
             Some((origins, header, attachment)))?
     } else {
-        count_program(program, profile, opts, mode, &emit_modules)?
+        count_program(program, profile, count_opts, mode, &emit_modules)?
     };
     trace_driver_phase(phase_trace, "rc.end");
     // Coalescing comes after counting and after the reuse insertion inside
@@ -10077,6 +10204,7 @@ fn driver_with_profile_opts_impl(
             opts,
             &contract_hashes,
             optimisation_metadata,
+            &demands,
         )?;
         query_engine.reclaim_core_analysis_after_emit();
         return Ok(code);
@@ -10263,6 +10391,7 @@ fn driver_with_profile_opts_impl(
             std::fs::write(&ir_path, &ir)
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
+            objects.extend(object_paths(&instantiations));
             objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
@@ -10297,6 +10426,7 @@ fn driver_with_profile_opts_impl(
                         out_sha256,
                     },
                 );
+                crate::instantiate::record_for_cache(&cache_path, &instantiations);
             }
             Ok(0)
         }
@@ -10310,6 +10440,7 @@ fn driver_with_profile_opts_impl(
             std::fs::write(&ir_path, ir)
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
+            objects.extend(object_paths(&instantiations));
             objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
@@ -10337,6 +10468,113 @@ fn driver_with_profile_opts_impl(
     }
 }
 
+/// Build the instantiation object for `demand` at `out`, with its
+/// execution ABI beside it as a package object's is (section 4.9 of
+/// design/interface-checking.md). The program is the instantiator's source
+/// with the linked packages' templates, cut to what the demanded unit
+/// reaches before anything is optimised, so the object depends on nothing
+/// of the program that demanded it: two demanders build the same bytes.
+/// The copies of templates it makes are its own units, defined with
+/// weak-ODR linkage; a unit a linked object defines is declared, and any
+/// other unit it reaches (the base's) is a private copy, as in a package
+/// object.
+pub(crate) fn build_instantiation(
+    inst: &crate::instantiate::Instantiator,
+    demand: &crate::instantiate::Demand,
+    profile: &crate::core::TargetProfile,
+    opts: &DriverOptions,
+    out: &Path,
+) -> Result<()> {
+    use crate::interface::JsonValue as J;
+    let (unit, classes) = demand;
+    let name = crate::repr::spec_name(unit, classes);
+    let mut program = inst.source.clone();
+    let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
+    for template in &inst.templates {
+        if present.insert(template.id.0.to_string()) {
+            program.fns.push(template.clone());
+        }
+    }
+    // Every module is excluded from the blanket roots: only what the
+    // demanded unit reaches is kept.
+    let mut modules: HashSet<String> = ["Tuple".to_string(), "<builtin>".to_string()].into_iter().collect();
+    let mut owner_of = |symbol: &str| {
+        if let Some((module, _)) = symbol.rsplit_once('.') {
+            modules.insert(module.to_string());
+        }
+    };
+    program.fns.iter().for_each(|f| owner_of(&f.id.0));
+    program.instances.iter().for_each(|i| owner_of(&i.id.0));
+    program.prims.iter().for_each(|p| owner_of(&p.unit));
+    program.foreigns.values().for_each(|p| owner_of(&p.unit));
+    crate::simplify::prune_excluding(&mut program, &[unit.clone()], &modules);
+    let roots = [crate::specialize::ObjectRoot::Unit { symbol: unit.clone(), classes: classes.clone() }];
+    let (mut program, _, families) =
+        crate::specialize::optimize_object_with_foreign(&program, profile, &roots, &[], &opts.simplifier())?;
+    let mut emit: Vec<String> = program.fns.iter().filter(|f| inst.defines(&f.id.0)).map(|f| f.id.0.to_string()).collect();
+    emit.sort();
+    if !emit.contains(&name) {
+        return Err(Error::plain(format!("instantiating {name} from its template made no copy of it")));
+    }
+    let own: HashSet<&str> = emit.iter().map(String::as_str).collect();
+    program.private_modules = linked_private_units(&program, |symbol| {
+        !crate::core::symbol_in_modules(symbol.strip_suffix("#tail").unwrap_or(symbol), &own)
+    });
+    program.odr_units = emit.clone();
+    let mut excluded = modules;
+    excluded.extend(program.private_modules.iter().cloned());
+    crate::simplify::prune_excluding(&mut program, &emit, &excluded);
+    let program = count_program(program, profile, opts, Mode::EmitObject, &emit)?;
+    let mut program = program;
+    crate::coalesce::coalesce(&mut program, profile)?;
+    let program = stack_alloc(program, profile, opts);
+    let object = codegen::emit_packed_object(profile, &program, &emit)?;
+    let ir_path = out.with_extension("ll");
+    std::fs::write(&ir_path, &object.ir).map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
+    let mut assemble = std::process::Command::new(clang());
+    assemble.arg(format!("-O{}", opts.opt_level.unwrap_or(2))).arg("-c").arg(&ir_path).arg("-o").arg(out);
+    if profile.os != "darwin" && profile.artifact == crate::core::ArtifactProfile::Native {
+        assemble.args(["-ffunction-sections", "-fdata-sections"]);
+    }
+    if is_foreign(profile) {
+        assemble.arg("-target").arg(&profile.triple);
+    }
+    let output = assemble.output().map_err(|e| Error::plain(format!("compile instantiation object: {e}")))?;
+    if !output.status.success() {
+        return Err(Error::plain(format!(
+            "compile the instantiation object of {name} failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let J::Obj(mut fields) = object.abi else { unreachable!() };
+    fields.insert("kind".into(), "package-execution".into());
+    fields.insert("checking_profile".into(), checking_profile(profile).into());
+    fields.insert("modules".into(), J::Arr(Vec::new()));
+    let file = out.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| Error::plain("an instantiation object needs a UTF-8 file name"))?;
+    fields.insert("object".into(), file.into());
+    fields.insert("instantiation".into(), J::Arr(vec![unit.as_str().into(), crate::repr::letters(classes).into()]));
+    fields.insert(
+        "method_families".into(),
+        J::Arr(families.iter().map(|family| J::obj([
+            ("class", family.class.as_str().into()),
+            ("declared_methods", (family.declared_methods as u64).into()),
+            ("slots", J::Arr(family.slots.iter().map(|slot| J::obj([
+                ("logical", (slot.logical as u64).into()),
+                ("physical", (slot.physical as u64).into()),
+                ("own", crate::repr::letters(&slot.own).into()),
+            ])).collect())),
+        ])).collect()),
+    );
+    let bytes = std::fs::read(out).map_err(|e| Error::plain(format!("{}: {e}", out.display())))?;
+    fields.insert("object_content_hash".into(), crate::interface::content_hash_bytes(&bytes).into());
+    fields.insert("interface_refs".into(), J::Arr(Vec::new()));
+    let package_path = package_execution_path(out);
+    let directory = package_path.parent().expect("package execution interface directory");
+    std::fs::create_dir_all(directory).map_err(|e| Error::plain(format!("{}: {e}", directory.display())))?;
+    crate::package_interfaces::publish(&package_path, &[], &J::Obj(fields))
+}
+
 /// Emit a closed library dependency object. Its physical manifest records the
 /// complete checked interface closure; source exports still come only from
 /// those interfaces. The final executable supplies apply and one layout table.
@@ -10351,6 +10589,7 @@ fn write_object(
     opts: &DriverOptions,
     contract_hashes: &std::collections::BTreeMap<&str, String>,
     optimisation_metadata: std::collections::BTreeMap<&str, crate::interface::JsonValue>,
+    demands: &std::collections::BTreeSet<crate::instantiate::Demand>,
 ) -> Result<i32> {
     use crate::interface::JsonValue as J;
     let object = codegen::emit_packed_object(profile, program, emit_modules)?;
@@ -10480,6 +10719,17 @@ fn write_object(
         ]));
     }
     fields.insert("interface_refs".into(), J::Arr(references));
+    // The copies of another package's polymorphic units this object calls
+    // and does not define: the final link instantiates them (section 4.9
+    // of design/interface-checking.md).
+    if !demands.is_empty() {
+        fields.insert(
+            "instantiation_demands".into(),
+            J::Arr(demands.iter().map(|(unit, classes)| {
+                J::Arr(vec![unit.as_str().into(), crate::repr::letters(classes).into()])
+            }).collect()),
+        );
+    }
     let mut meta_unit_entries: Vec<J> = Vec::new();
     let meta_unit_targets: HashSet<&str> = ifaces
         .iter()

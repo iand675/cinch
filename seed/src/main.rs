@@ -86,6 +86,7 @@ flags:
   --interface-package-only   omit optional unfoldings from the packed object
   --interface-package-private <module>  keep one object-only module in the packed ABI
   --package-object <path>  link an installed package object in check/emit-ir/build/run
+  --package-module <module>  emit-object: build a package object defining <module> (repeatable)
   --shared              build a native shared library (without main)
   --native-object <path> link a native object/archive (repeatable)
   --opt-level <0|1|2|3>  clang's optimization level for build, run and
@@ -535,6 +536,16 @@ fn main() {
     while i < rest.len() {
         match rest[i].as_str() {
             "--interface-package-only" => opts.interface_package_only = true,
+            "--package-module" if mode == Mode::EmitObject => {
+                i += 1;
+                match rest.get(i) {
+                    Some(module) => opts.emit_modules.push(module.to_string()),
+                    None => {
+                        eprintln!("cinch: --package-module needs a module name");
+                        exit(2);
+                    }
+                }
+            }
             "--dependency-checking" => {
                 i += 1;
                 opts.dependency_checking = match rest.get(i).map(String::as_str) {

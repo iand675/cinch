@@ -78,7 +78,7 @@ pub const ENTRY_SOURCE: &str = concat!(
 ///   comes from disk.
 ///
 /// `CINCH_CLANG` stays in the key: it assembles the object.
-const KEY_FREE_VARIABLES: &[&str] = &[
+pub(crate) const KEY_FREE_VARIABLES: &[&str] = &[
     "CINCH_SHARED_CACHE",
     "CINCH_BASE_CACHE",
     "CINCH_DEBUG_BASE_CACHE",

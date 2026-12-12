@@ -438,17 +438,36 @@ impl<'a> ModuleBodyIndex<'a> {
         }
         artifact
     }
+
+    /// The polymorphic units of `module` whose bodies cannot travel as
+    /// templates, each with the reason. A package object defines its
+    /// polymorphic units only at the classes its own code uses, so a
+    /// consumer instantiates every other copy from the template: a unit
+    /// without one could not be used at a new class vector at all.
+    pub fn template_refusals(&self, module: &str) -> Vec<(String, String)> {
+        let Some(tpls) = self.templates.get(module) else { return Vec::new() };
+        tpls.iter()
+            .filter_map(|f| template_export(f, &self.template_defined).err().map(|reason| (f.id.0.to_string(), reason)))
+            .collect()
+    }
 }
 
 fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExport> {
+    template_export(f, defined).ok().flatten()
+}
+
+/// The template a polymorphic unit ships, `Ok(None)` for a unit that has
+/// none to ship (monomorphic, a `prim`, a constructor with no parameter
+/// field), or why its body cannot travel as one.
+fn template_export(f: &FnDef, defined: &HashSet<&str>) -> Result<Option<TemplateExport>, String> {
     if f.repr.tparams == 0 || f.prim.is_some() || f.meta.prim_body {
-        return None;
+        return Ok(None);
     }
     if let Some((tag, arity)) = f.ctor {
         if !f.repr.fields.iter().any(|c| c.is_param()) {
-            return None;
+            return Ok(None);
         }
-        return Some(TemplateExport {
+        return Ok(Some(TemplateExport {
             unit: f.id.0.to_string(),
             tparams: f.repr.tparams,
             arity: f.params.len(),
@@ -458,10 +477,10 @@ fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExp
             fields: f.repr.fields.clone(),
             data: f.repr.data.clone(),
             body: Core::Unit,
-        });
+        }));
     }
-    if free_locals(&f.body).iter().any(|l| l.0 >= f.params.len()) {
-        return None;
+    if let Some(local) = free_locals(&f.body).iter().find(|l| l.0 >= f.params.len()) {
+        return Err(format!("its body reads local {} that its parameters do not bind", local.0));
     }
     let mut names: Vec<&str> = Vec::new();
     global_refs(&f.body, &mut names);
@@ -473,10 +492,13 @@ fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExp
         {
             continue;
         }
-        return None;
+        return Err(format!("its body names `{name}`, which its program does not define"));
     }
-    encode_core_with(&f.body, true)?;
-    Some(TemplateExport {
+    if encode_core_with(&f.body, true).is_none() {
+        let node = unencodable_node(&f.body).unwrap_or_else(|| "node".to_string());
+        return Err(format!("its body holds a `{node}` node the template codec does not carry"));
+    }
+    Ok(Some(TemplateExport {
         unit: f.id.0.to_string(),
         tparams: f.repr.tparams,
         arity: f.params.len(),
@@ -486,7 +508,27 @@ fn exportable_template(f: &FnDef, defined: &HashSet<&str>) -> Option<TemplateExp
         fields: Vec::new(),
         data: None,
         body: f.body.clone(),
-    })
+    }))
+}
+
+/// The variant of the first node, in visiting order, that the template
+/// codec refuses on its own (its children aside).
+#[crate::grows_stack]
+fn unencodable_node(e: &Core) -> Option<String> {
+    let head = match e {
+        Core::App(head, _) => Some(&**head),
+        _ => None,
+    };
+    for child in head.into_iter().chain(crate::core::child_slots_imm(e)) {
+        if let Some(found) = unencodable_node(child) {
+            return Some(found);
+        }
+    }
+    if encode_core_with(e, true).is_some() {
+        return None;
+    }
+    let debug = format!("{e:?}");
+    Some(debug.split(|c: char| !c.is_alphanumeric()).next().unwrap_or_default().to_string())
 }
 
 fn exportable(f: &FnDef, defined: &HashSet<&str>) -> Option<BodyExport> {
@@ -693,15 +735,23 @@ pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValu
             class_str_all(&field.before).into(),
         ]),
         Core::DictProj(inner, index, site, class) => {
-            if site.is_some() {
-                return None;
-            }
-            JsonValue::Arr(vec![
+            let mut arr = vec![
                 "dictproj".into(),
                 rec(inner)?,
                 (*index as u64).into(),
                 class_str(*class).into(),
-            ])
+            ];
+            // A method call's site (its signature and the classes of the
+            // method's own type parameters) is instantiated with the copy,
+            // so only a template carries one.
+            if let Some(site) = site {
+                if !allow_template_nodes {
+                    return None;
+                }
+                arr.push(site.class.as_str().into());
+                arr.push(letters(&site.own).into());
+            }
+            JsonValue::Arr(arr)
         }
         Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
             let mut arr = vec![
@@ -779,6 +829,19 @@ pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValu
             id.0.as_str().into(),
             encode_all(subs, rec)?,
             letters(classes).into(),
+        ]),
+        Core::Bubble if allow_template_nodes => JsonValue::Arr(vec!["bubble".into()]),
+        Core::Join { id, params, body, rest } if allow_template_nodes => JsonValue::Arr(vec![
+            "join".into(),
+            (id.0 as u64).into(),
+            JsonValue::Arr(params.iter().map(|(l, c)| JsonValue::Arr(vec![(l.0 as u64).into(), class_str(*c).into()])).collect()),
+            rec(body)?,
+            rec(rest)?,
+        ]),
+        Core::Jump { id, args } if allow_template_nodes => JsonValue::Arr(vec![
+            "jump".into(),
+            (id.0 as u64).into(),
+            encode_all(args, rec)?,
         ]),
         _ => return None,
     })
@@ -937,7 +1000,15 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
             }),
         ),
         "dictproj" => {
-            Core::DictProj(Box::new(decode_core_with(arg(1)?, allow_param)?), num(arg(2)?)?, None, one_class(3)?)
+            let site = match (parts.get(4), parts.get(5)) {
+                (Some(class), Some(own)) if allow_param => Some(Box::new(crate::core::MethodSite {
+                    class: class.as_str()?.to_string(),
+                    own: decode_classes_with(own.as_str()?, allow_param)?,
+                })),
+                (None, None) => None,
+                _ => return Err(ParseError::from("optimisation node dictproj has a partial method site".to_string())),
+            };
+            Core::DictProj(Box::new(decode_core_with(arg(1)?, allow_param)?), num(arg(2)?)?, site, one_class(3)?)
         }
         "closure-is" => Core::ClosureIs {
             closure: Box::new(decode_core_with(arg(1)?, allow_param)?),
@@ -1008,6 +1079,34 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
             }
             let classes = decode_classes_with(arg(3)?.as_str()?, allow_param)?;
             Core::InstDict(id, subs.into(), classes.into())
+        }
+        "bubble" if allow_param => Core::Bubble,
+        "join" if allow_param => {
+            let mut params = Vec::new();
+            for p in arg(2)?.as_array()? {
+                let row = p.as_array()?;
+                let (Some(l), Some(c)) = (row.first(), row.get(1)) else {
+                    return Err(ParseError::from("optimisation join parameter needs two fields".to_string()));
+                };
+                let mut classes = decode_classes_with(c.as_str()?, allow_param)?;
+                if classes.len() != 1 {
+                    return Err(ParseError::from("optimisation join parameter needs one class".to_string()));
+                }
+                params.push((LocalId(num(l)?), classes.remove(0)));
+            }
+            Core::Join {
+                id: crate::core::JoinId(num(arg(1)?)?),
+                params: params.into(),
+                body: Box::new(decode_core_with(arg(3)?, allow_param)?),
+                rest: Box::new(decode_core_with(arg(4)?, allow_param)?),
+            }
+        }
+        "jump" if allow_param => {
+            let mut args = Vec::new();
+            for a in arg(2)?.as_array()? {
+                args.push(decode_core_with(a, allow_param)?);
+            }
+            Core::Jump { id: crate::core::JoinId(num(arg(1)?)?), args }
         }
         other => return Err(ParseError::from(format!("unknown optimisation node {other}"))),
     })

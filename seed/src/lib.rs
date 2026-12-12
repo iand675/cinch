@@ -29,6 +29,7 @@ pub mod core;
 pub mod source_carriers;
 pub mod driver;
 pub mod ifaceopt;
+pub mod instantiate;
 pub mod interface;
 mod package_interfaces;
 pub mod intern;

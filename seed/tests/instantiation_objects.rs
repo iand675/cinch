@@ -1,0 +1,283 @@
+//! Instantiation objects (design/interface-checking.md section 4.9): a
+//! package's polymorphic unit called at a class vector no package object
+//! defines is instantiated from the package's template into an object of
+//! its own, cached by content, linked once however many objects demand it.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+const UTIL_MANIFEST: &str =
+    "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"text/util.cinch\" },\n]\n";
+
+/// A package whose dictionary-taking `total` its object defines at no
+/// class vector at all: nothing in it calls `total`.
+const UTIL: &str = "\
+export Pretty, pretty, pretty-twice, Shape, Circle, Square, Loud, total
+
+data Shape
+  | Circle Int
+  | Square Int
+
+signature Pretty a
+  pretty: a -> Int
+  pretty-twice: a -> Int
+  pretty-twice x = pretty x + pretty x
+
+instance Pretty Shape
+  pretty s = case s of
+    Circle r -> r * r * 3
+    Square w -> w * w
+
+instance Loud: Pretty Int
+  pretty n = n * 10
+
+total: forall a. (p: Pretty a) => a -> Int
+total x = pretty-twice x + 1
+";
+
+const APP_MANIFEST: &str =
+    "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n";
+
+const A: &str = "\
+export a-total
+
+import text/util
+
+a-total: Int -> Int
+a-total n = total (Square n)
+";
+
+const B: &str = "\
+export b-total
+
+import text/util
+
+b-total: Int -> Int
+b-total n = total (Circle n) + 1
+";
+
+/// A vendored package's manifest: one module.
+fn manifest(name: &str, module: &str) -> String {
+    format!("schema = 2\nname = \"acme/{name}\"\nversion = \"0.1.0\"\n\nmodules = [\n  {{ path = \"{module}.cinch\" }},\n]\n")
+}
+
+fn write_files(root: &Path, files: &[(&str, &str)]) {
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+/// `cinch` in `dir` with the caches under `caches`.
+fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(dir)
+        .args(args)
+        .env_remove("CINCH_BASE")
+        .env_remove("CINCH_STDLIB")
+        .env("CINCH_NO_QUERY_CACHE", "1")
+        .env("CINCH_DEBUG_INSTANTIATION", "1")
+        .env("CINCH_SHARED_CACHE", caches.join("shared"))
+        .env("CINCH_STORE", caches.join("store"))
+        .output()
+        .expect("run cinch")
+}
+
+fn ok(result: Output, what: &str) -> String {
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert_eq!(result.status.code(), Some(0), "{what}: {stderr}");
+    stderr
+}
+
+/// A project of `main` vendoring `acme/util` (from `util`) and, by
+/// manifest and source, the packages `extra` names, with `acme/util`'s
+/// package object built: the project and the object.
+fn project(main: &str, util: &str, extra: &[(&str, &str, &str)], caches: &Path) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("project dir");
+    write_files(dir.path(), &[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", main),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    for (name, module, source) in extra {
+        write_files(&dir.path().join(format!("vendor/acme/{name}/0.1.0")), &[
+            ("package.toml", &manifest(name, module)),
+            (&format!("{module}.cinch"), source),
+        ]);
+    }
+    let util = build_util(dir.path(), caches);
+    (dir, util)
+}
+
+/// Build `acme/util`'s package object from its current source.
+fn build_util(project: &Path, caches: &Path) -> PathBuf {
+    let package = project.join("vendor/acme/util/0.1.0");
+    let object = package.join("util.o");
+    ok(
+        cinch(&package, caches, &["emit-object", "text/util.cinch", "-o", object.to_str().unwrap(), "--package-module", "text/util"]),
+        "build util",
+    );
+    object
+}
+
+/// Build the package object of `module` (package `name`, from `source`)
+/// in its own directory under `project`, linking `util` and checked from
+/// its interface: `<name>.o` beside `build/package.cpk`. The package
+/// vendors `acme/util`'s manifest, which is all an interface-checked
+/// build reads of it.
+fn build_package(project: &Path, caches: &Path, name: &str, module: &str, source: &str, util: &Path, scope: &str) -> PathBuf {
+    let package = project.join("packages").join(name);
+    write_files(&package, &[
+        ("package.toml", &manifest(name, module)),
+        (&format!("{module}.cinch"), source),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+    ]);
+    let object = package.join(format!("{name}.o"));
+    let source = format!("{module}.cinch");
+    let args = [
+        "emit-object", source.as_str(), "-o", object.to_str().unwrap(), "--package-module", module,
+        "--package-object", util.to_str().unwrap(), "--dependency-checking", "interface", "--lowering-scope", scope,
+    ];
+    ok(cinch(&package, caches, &args), &format!("build {module}"));
+    object
+}
+
+/// Build and run `main.cinch` in `dir` linking `objects`, checked from
+/// their interfaces: the run's exit code and the build's stderr.
+fn build_and_run(dir: &Path, caches: &Path, objects: &[&Path], scope: &str) -> (Option<i32>, String) {
+    let mut args = vec!["build", "main.cinch", "-o", "bin"];
+    for o in objects {
+        args.extend(["--package-object", o.to_str().unwrap()]);
+    }
+    args.extend(["--dependency-checking", "interface", "--lowering-scope", scope]);
+    let stderr = ok(cinch(dir, caches, &args), "build the program");
+    let run = Command::new(dir.join("bin")).output().expect("run the program");
+    (run.status.code(), stderr)
+}
+
+/// The instantiation objects' directories in the cache, by key.
+fn instantiations(caches: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(caches.join("shared").join("instantiation"))
+        .map(|dir| dir.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// How many times `object` defines `symbol`, and whether it references
+/// `symbol` or one of its entries (`symbol.object-closure`) undefined.
+fn symbol_rows(object: &Path, symbol: &str) -> (usize, bool) {
+    let listing = Command::new("nm").arg(object).output().expect("nm");
+    let text = String::from_utf8_lossy(&listing.stdout);
+    let entry = format!("{symbol}.");
+    let mut defined = 0;
+    let mut undefined = false;
+    for line in text.lines() {
+        let mut parts = line.split_whitespace().rev();
+        let (Some(name), Some(kind)) = (parts.next(), parts.next()) else { continue };
+        let name = name.trim_start_matches('_');
+        if kind == "U" && (name == symbol || name.starts_with(&entry)) {
+            undefined = true;
+        } else if kind != "U" && name == symbol {
+            defined += 1;
+        }
+    }
+    (defined, undefined)
+}
+
+#[test]
+fn a_dictionary_taking_function_runs_at_several_class_vectors_from_its_interface() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2) + total 3\n";
+    let (dir, util) = project(main, UTIL, &[], caches.path());
+    // `total (Square 2)` is 4 + 4 + 1 and `total 3` is 30 + 30 + 1: `total`
+    // at `O` and at `T`, neither of which the package's object defines.
+    let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(70), "{stderr}");
+    assert!(stderr.contains("stored text/util.total@O") && stderr.contains("stored text/util.total@T"), "{stderr}");
+    // The program only references the copies.
+    let ir = std::fs::read_to_string(dir.path().join("bin.ll")).unwrap();
+    for copy in ["text/util.total@O", "text/util.total@T"] {
+        assert!(ir.contains(&format!("@\"{copy}")), "the program references {copy}");
+        assert!(!ir.lines().any(|l| l.starts_with("define") && l.contains(&format!("@\"{copy}"))), "the program defines no part of {copy}");
+    }
+}
+
+#[test]
+fn two_packages_demanding_one_copy_link_exactly_one() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/a\nimport text/b\nimport text/util\n\nmain: Int\nmain = a-total 2 + b-total 1 + total 3\n";
+    let (dir, util) = project(main, UTIL, &[("a", "text/a", A), ("b", "text/b", B)], caches.path());
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "whole");
+    let b = build_package(dir.path(), caches.path(), "b", "text/b", B, &util, "whole");
+    // Each package calls `total` at `O` and embeds no copy: it records the
+    // demand and references the name.
+    for (object, name) in [(&a, "a"), (&b, "b")] {
+        assert_eq!(symbol_rows(object, "text/util.total@O"), (0, true), "{name}.o references the copy and defines none");
+    }
+    // 9 + 8 + 61.
+    let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a, &b], "whole");
+    assert_eq!(code, Some(78), "{stderr}");
+    assert_eq!(symbol_rows(&dir.path().join("bin"), "text/util.total@O").0, 1, "the program links one copy of the packages' demand");
+    assert_eq!(symbol_rows(&dir.path().join("bin"), "text/util.total@T").0, 1, "and one of its own");
+}
+
+#[test]
+fn a_second_build_reuses_the_instantiation_object() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(9), "{first}");
+    assert!(first.contains("stored text/util.total@O"), "{first}");
+    let objects = instantiations(caches.path());
+    let stamp = |dir: &PathBuf| std::fs::metadata(dir.join("instantiation.o")).unwrap().modified().unwrap();
+    let before: Vec<_> = objects.iter().map(stamp).collect();
+    let (code, second) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(9), "{second}");
+    assert!(second.contains("hit text/util.total@O") && !second.contains("miss"), "{second}");
+    assert_eq!(instantiations(caches.path()), objects);
+    assert_eq!(objects.iter().map(stamp).collect::<Vec<_>>(), before, "the object is not rebuilt");
+}
+
+#[test]
+fn two_demanders_instantiate_byte_identical_objects() {
+    let one = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let two = "module main\n\nimport text/util\n\nhelper: Int -> Int\nhelper n = n * 2\n\nmain: Int\nmain = helper (total (Circle 1))\n";
+    let mut found = Vec::new();
+    for main in [one, two] {
+        let caches = tempfile::tempdir().unwrap();
+        let (dir, util) = project(main, UTIL, &[], caches.path());
+        build_and_run(dir.path(), caches.path(), &[&util], "whole");
+        let objects = instantiations(caches.path());
+        assert_eq!(objects.len(), 1, "one instantiation: {objects:?}");
+        let key = objects[0].file_name().unwrap().to_string_lossy().into_owned();
+        found.push((key, std::fs::read(objects[0].join("instantiation.o")).unwrap()));
+    }
+    assert_eq!(found[0].0, found[1].0, "the two demands have one key");
+    assert!(found[0].1 == found[1].1, "and instantiate the same bytes");
+}
+
+#[test]
+fn a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consumer() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/a\n\nmain: Int\nmain = a-total 2\n";
+    let (dir, util) = project(main, UTIL, &[("a", "text/a", A)], caches.path());
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    let a_before = std::fs::read(&a).unwrap();
+    let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
+    assert_eq!(code, Some(9), "{stderr}");
+    let before = instantiations(caches.path());
+    // The same contract, another body for `total`.
+    let edited = UTIL.replace("total x = pretty-twice x + 1", "total x = pretty-twice x + 2");
+    std::fs::write(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch"), edited).unwrap();
+    let util = build_util(dir.path(), caches.path());
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    assert!(std::fs::read(&a).unwrap() == a_before, "the consumer's object does not change");
+    let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
+    assert_eq!(code, Some(10), "the edited body runs: {stderr}");
+    let after = instantiations(caches.path());
+    assert!(after.iter().any(|object| !before.contains(object)), "a new instantiation object: {before:?} {after:?}");
+}

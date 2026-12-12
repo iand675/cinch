@@ -655,6 +655,8 @@ fn emit_module_cow(
             && crate::repr::is_val_specialization(name)
     };
     let private = |name: &str| symbol_in_modules(name, &private_modules) || is_external_val_spec(name);
+    let odr_units: HashSet<String> = program.odr_units.iter().cloned().collect();
+    let odr = |name: &str| symbol_in_modules(name, &odr_units);
     let cx = LowerCx {
         usize_bits: profile.word_size,
         coop_tasks: cooperative_task_backend(profile.artifact),
@@ -1773,6 +1775,8 @@ fn emit_module_cow(
                 // Calls within the recursive group bind in this link image.
                 // Its entry points stay externally visible in a static object.
                 Some("dso_local")
+            } else if odr(&owner) {
+                Some("weak_odr")
             } else {
                 (object && primitive).then_some("linkonce_odr")
             },
@@ -1793,7 +1797,7 @@ fn emit_module_cow(
             // that belongs to this module.
             out.push_str(&format!(
                 "define {}i64 @{}() {{\nentry:\n  ret i64 ptrtoint (ptr {} to i64)\n}}\n",
-                if primitive { "linkonce_odr " } else { "" },
+                if primitive { "linkonce_odr " } else if odr(&u.name) { "weak_odr " } else { "" },
                 quote(&format!("{}.object-closure", u.name)),
                 static_payload(&format!("{}.clo", u.name), reg.closure_desc(&u.name))
             ));

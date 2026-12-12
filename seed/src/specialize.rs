@@ -1330,7 +1330,7 @@ fn specialize_with_roots_owned(mut program: Program, report: &mut OptReport) -> 
 /// for its own use at that vector, as a copy made here would be named. A
 /// vector the object has no copy for stays as written, and
 /// [`unbound_imported_copies`] names it.
-fn bind_imported_copies(program: &mut Program) {
+pub(crate) fn bind_imported_copies(program: &mut Program) {
     if program.imported_units.is_empty() {
         return;
     }
@@ -1368,10 +1368,9 @@ fn bind_imported_copies(program: &mut Program) {
 }
 
 /// The references to a polymorphic unit a linked package object owns at a
-/// class vector neither its object defines nor this program could copy
-/// (it has no template), each with that vector. Instantiating such a copy
-/// from the package's template is slice 2b (design/interface-checking.md
-/// section 4.9).
+/// class vector neither its object nor this program defines, each with
+/// that vector: the program's instantiation demands
+/// (design/interface-checking.md section 4.9).
 pub fn unbound_imported_copies(program: &Program) -> Vec<(String, Vec<Class>)> {
     if program.external_modules.is_empty() {
         return Vec::new();

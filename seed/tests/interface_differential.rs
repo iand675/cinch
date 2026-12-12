@@ -803,10 +803,12 @@ fn a_three_parameter_function_runs_at_wide_and_word_classes_from_its_interface()
 }
 
 #[test]
-fn a_class_vector_with_no_copy_and_no_template_is_refused_naming_the_function() {
+fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike() {
     // `total` at `Obj`: the package's object defines no copy of it (its
-    // own use in `loudest` is specialised away), and its dictionary-taking
-    // body has no template yet (slice 2b), so nothing can instantiate it.
+    // own use in `loudest` is specialised away), so checked from the
+    // interface the program only references the copy, which an
+    // instantiation object defines. Checked from source at `whole` scope
+    // the program holds `total`'s body and copies or inlines it itself.
     let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
     let (dir, object) = linked_with(main, UTIL_CLASSES);
     let caches = tempfile::tempdir().expect("cache dir");
@@ -826,19 +828,24 @@ fn a_class_vector_with_no_copy_and_no_template_is_refused_naming_the_function() 
             .output()
             .expect("run cinch")
     };
-    let refused = |result: &Output, what: &str| -> String {
-        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
-        assert_ne!(result.status.code(), Some(0), "{what} is refused");
-        assert!(stderr.contains("text/util.total is called at representation classes `O`") && stderr.contains("does not carry its body as a template"), "{what}: {stderr}");
-        stderr
+    let copy = "@\"text/util.total@O\"(";
+    let defines_copy = |ir: &str| ir.lines().any(|line| line.starts_with("define") && line.contains(copy));
+    let built = |result: Output, what: &str| {
+        assert_eq!(result.status.code(), Some(0), "{what}: {}", String::from_utf8_lossy(&result.stderr));
     };
     let emit = ["emit-ir", "main.cinch", "-o", "out.ll"];
     let build = ["build", "main.cinch", "-o", "bin"];
-    let cold = refused(&run(&emit, "interface"), "a cold emit-ir");
-    assert_eq!(cold, refused(&run(&build, "interface"), "a cold build"), "emit-ir and build refuse alike");
-    // Checked from source the program has `total`'s body and copies it.
-    assert_eq!(run(&emit, "source").status.code(), Some(0));
-    assert_eq!(run(&build, "source").status.code(), Some(0));
-    assert_eq!(cold, refused(&run(&emit, "interface"), "a warm emit-ir"));
-    assert_eq!(cold, refused(&run(&build, "interface"), "a warm build"));
+    let interface = |what: &str| {
+        built(run(&emit, "interface"), what);
+        let ir = std::fs::read_to_string(dir.path().join("out.ll")).unwrap();
+        assert!(ir.contains(copy) && !defines_copy(&ir), "{what}: the program references the copy and defines none");
+        built(run(&build, "interface"), what);
+        assert!(!defines_copy(&std::fs::read_to_string(dir.path().join("bin.ll")).unwrap()), "{what}: the build defines no copy");
+        let ran = Command::new(dir.path().join("bin")).output().expect("run");
+        assert_eq!(ran.status.code(), Some(9), "{what}: 4 + 4 + 1");
+    };
+    interface("cold");
+    built(run(&emit, "source"), "source emit-ir");
+    built(run(&build, "source"), "source build");
+    interface("warm");
 }
