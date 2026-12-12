@@ -1,6 +1,6 @@
-work: forall r. (io: Io r) => Bytes -> [Async r, Cancel r, Diverge] Result Int Nat
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
 work bytes = withScope $ \s -> do
-  h <- spawn s (\() -> Ok (bytes-len bytes))
+  h <- spawn s (Ok (bytes-len bytes))
   joinAllOrCancel s h
 main: Int
 main = 0

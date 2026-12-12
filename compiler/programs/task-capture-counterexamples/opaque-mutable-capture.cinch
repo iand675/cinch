@@ -1,4 +1,4 @@
-work: forall r. (io: Io r) => Bytes -> [Async r, Cancel r, Diverge] Result Int Nat
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
 work bytes = let callback = \() -> Ok (bytes-len bytes) in withScope $ \s -> do
   h <- spawn s callback
   joinAllOrCancel s h

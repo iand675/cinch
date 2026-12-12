@@ -29,10 +29,10 @@ under: String -> Path
 under n = path-join root (path-from-string n)
 
 main: [IO r] Int
-main u = with (io = newIO ()) in run-all ()
+main = run-all
 
-run-all: forall r. (io: Io r) => [IO r] Int
-run-all u =
+run-all: [IO r] Int
+run-all =
   let one = report-one Nil "FIB" (under "fib.cinch") in
   let two = report-one (snd-lines one) "CLASSES" (under "classes.cinch") in
   let three = report-corpus (snd-lines two) (under "corpus.txt") in
@@ -52,12 +52,12 @@ snd-lines: (List String, Bool) -> List String
 snd-lines p = case p of
   (xs, ok) -> xs
 
-read-bytes: forall r. (io: Io r) => Path -> [IO r] Option Bytes
+read-bytes: Path -> [IO r] Option Bytes
 read-bytes p = case fs-read p of
   Err e -> None
   Ok b -> Some b
 
-write-report: forall r. (io: Io r) => List String -> [IO r] Unit
+write-report: List String -> [IO r] Unit
 write-report lines = case fs-write (under "report.txt") (string-to-bytes (string-concat-all (add-newlines (reverse lines)))) of
   Err e -> ()
   Ok u -> ()
@@ -67,7 +67,7 @@ add-newlines xs = case xs of
   Nil -> Nil
   Cons s rest -> Cons (string-concat s "\n") (add-newlines rest)
 
-report-one: forall r. (io: Io r) => List String -> String -> Path -> [IO r] (List String, Bool)
+report-one: List String -> String -> Path -> [IO r] (List String, Bool)
 report-one acc tag path = case read-bytes path of
   None -> (Cons (string-concat tag " unmodeled -1") acc, False)
   Some b -> case parse-program tag b of
@@ -78,14 +78,14 @@ report-one acc tag path = case read-bytes path of
       let full = dump-program tag p head in
       (full, nat-cmp n 0 == 0)
 
-report-corpus: forall r. (io: Io r) => List String -> Path -> [IO r] (List String, Bool)
+report-corpus: List String -> Path -> [IO r] (List String, Bool)
 report-corpus acc path = case read-bytes path of
   None -> (Cons "CORPUS missing" acc, False)
   Some b -> case string-from-bytes b of
     None -> (Cons "CORPUS undecodable" acc, False)
     Some text -> corpus-lines (lines-of text) acc True
 
-corpus-lines: forall r. (io: Io r) => List String -> List String -> Bool -> [IO r] (List String, Bool)
+corpus-lines: List String -> List String -> Bool -> [IO r] (List String, Bool)
 corpus-lines ls acc ok = case ls of
   Nil -> (acc, ok)
   Cons line rest ->

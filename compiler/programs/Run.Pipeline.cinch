@@ -161,7 +161,7 @@ json-str-field wanted doc = case doc of
   JObj k v rest -> if k == wanted then (case v of JStr s -> Some s; _ -> None) else json-str-field wanted rest
   _ -> None
 
-load-proof-cache-files: forall r. (io: Io r) => Path -> List String -> List (String, String) -> [IO r] List (String, String)
+load-proof-cache-files: Path -> List String -> List (String, String) -> [IO r] List (String, String)
 load-proof-cache-files dir names acc = case names of
   [] -> acc
   nm : rest ->
@@ -183,7 +183,7 @@ load-proof-cache-files dir names acc = case names of
         Err _ -> load-proof-cache-files dir rest acc
     else load-proof-cache-files dir rest acc
 
-preload-proof-cache: forall r. (io: Io r) => Option String -> [IO r] List (String, String)
+preload-proof-cache: Option String -> [IO r] List (String, String)
 preload-proof-cache dir-opt = case dir-opt of
   None -> []
   Some dir-str ->
@@ -460,7 +460,7 @@ strip-lss-stats-flag ws = case ws of
     else if w == "--lss-stats" then strip-lss-stats-flag rest
     else w : strip-lss-stats-flag rest
 
-run-words: forall r. (io: Io r) => List String -> [IO r, MVar, Diverge] Int
+run-words: List String -> [IO r, MVar] Int
 run-words raw-ws =
   let print-lss-stats = has-lss-stats-flag raw-ws in
   let ws = strip-lss-stats-flag raw-ws in
@@ -602,7 +602,7 @@ profile-with-word-size bits profile = case profile of
   TargetProfile name triple os arch libc old endian portable required features pv jpl pc ro dt ->
     TargetProfile name triple os arch libc bits endian portable required features pv jpl pc ro dt
 
-verify-codegen-words: forall r. (io: Io r) => CompileTuning -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r, Diverge] Int
+verify-codegen-words: CompileTuning -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r] Int
 verify-codegen-words tuning wanted manifest object-config words =
   case parse-verify-codegen-args words None None None "Main" None of
     Err msg -> do
@@ -670,7 +670,7 @@ parse-mutate-cli-args ws acc = case (ws, acc) of
     else
       parse-mutate-cli-args rest (MkMutateCliOpts mv mt fn ms js rt cl (Some w))
 
-mutate-words: forall r. (io: Io r) => CompileTuning -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r, Diverge] Int
+mutate-words: CompileTuning -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r] Int
 mutate-words tuning wanted manifest object-config words =
   if has-help-flag words then do
     _ <- ioWrite (string-to-bytes "usage: cinch mutate [--verify | --tests] [--fn <name>] [--mutators <a,b>] [--json] [--runtime PATH] [--clang PATH] <file.cinch>\n")
@@ -724,7 +724,7 @@ bench-help-text =
   <> "  --color auto|always|never         Enable or disable ANSI colors\n"
   <> "  --clang PATH                      Path to clang executable\n"
 
-bench-words: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r, Diverge] Int
+bench-words: CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r] Int
 bench-words tuning inlining debug reclaim wanted manifest object-config words =
   if has-help-flag words then
     do
@@ -746,7 +746,7 @@ bench-words tuning inlining debug reclaim wanted manifest object-config words =
             bench-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-opt runtime prefix source
           (None, Some _) -> pipeline-bad-args
 
-test-words: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r, Diverge] Int
+test-words: CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> Option String -> Option String -> List String -> [IO r] Int
 test-words tuning inlining debug reclaim wanted manifest object-config words =
   if has-help-flag words then
     do
@@ -768,14 +768,14 @@ test-words tuning inlining debug reclaim wanted manifest object-config words =
             test-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-opt runtime prefix source
           (None, Some _) -> pipeline-bad-args
 
-link-words: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> List String -> [IO r, MVar, Diverge] Int
+link-words: CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> List String -> [IO r, MVar] Int
 link-words tuning run inlining debug reclaim profile contracts provider words = case words of
   "--clang" : clang : paths | clang /= "" ->
     link-paths tuning run inlining debug reclaim profile contracts provider clang paths
   "--clang" : _ -> pipeline-bad-args
   _ -> link-paths tuning run inlining debug reclaim profile contracts provider "clang" words
 
-link-paths: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> String -> List String -> [IO r, MVar, Diverge] Int
+link-paths: CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> String -> List String -> [IO r, MVar] Int
 link-paths tuning run inlining debug reclaim wanted contracts provider clang paths = case paths of
   runtime : prefix : source : words -> case (run, words) of
     (False, _ : _) -> pipeline-bad-args
@@ -797,7 +797,7 @@ program-words words = case words of
 -- Debug counting changes only the typed runtime emission. Checking emits
 -- no count operations, so it ignores the flag; a mode that emits code
 -- without a runtime object refuses it.
-run-selected: forall r. (io: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> List String -> [IO r, MVar, Diverge] Int
+run-selected: CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> List String -> [IO r, MVar] Int
 run-selected tuning mode manifest object-config wanted debug reclaim inlining lss-stats ws = case mode of
   ObjectOnly -> case (debug, reclaim, manifest, object-config, ws) of
     (False, True, Some contracts, Some provider, [source, ir, object, abi]) ->
@@ -836,7 +836,7 @@ run-selected tuning mode manifest object-config wanted debug reclaim inlining ls
     None -> pipeline-bad-args
     Some (source, ir, exe, report) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir exe report
 
-run-source: forall r. (io: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> String -> String -> String -> String -> [IO r, MVar, Diverge] Int
+run-source: CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> String -> String -> String -> String -> [IO r, MVar] Int
 run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir exe report = case object-config of
   Some configuration -> case (mode, manifest) of
     (IrOnly, Some file) ->
@@ -867,11 +867,11 @@ emits-code mode = case mode of
   InterfacesOnly -> False
   _ -> True
 
-main: [IO r, MVar, Diverge] Int
-main u = with (io = newIO ()) in run-cli u
+main: [IO r, MVar] Int
+main = run-cli
 
-run-cli: forall r. (io: Io r) => [IO r, MVar, Diverge] Int
-run-cli u = case read-argv u of
+run-cli: [IO r, MVar] Int
+run-cli = case read-argv of
   Ok words -> run-words words
   Err d -> do
     _ <- ioWrite (string-to-bytes (render-diagnostic d))

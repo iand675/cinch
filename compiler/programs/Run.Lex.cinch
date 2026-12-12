@@ -33,12 +33,11 @@ import effect/fs (fs-read, fs-write, fs-list)
 -- there is none, every `.cinch` file in the working directory; answer the
 -- number that failed (the exit code).
 main: [IO r] Int
-main u = with (io = newIO ()) in
-  case fs-read (path-from-string "corpus.txt") of
-    Ok b -> run-files (split-lines b) 0
-    Err e -> case fs-list (path-from-string ".") of
-      Err e2 -> 255
-      Ok names -> run-files (only-cinch names) 0
+main = case fs-read (path-from-string "corpus.txt") of
+  Ok b -> run-files (split-lines b) 0
+  Err e -> case fs-list (path-from-string ".") of
+    Err e2 -> 255
+    Ok names -> run-files (only-cinch names) 0
 
 -- The directory listing, keeping only the `.cinch` sources.
 only-cinch: List String -> List String
@@ -72,7 +71,7 @@ bytes-string b = case string-from-bytes b of
   Some s -> s
   None -> empty-string
 
-run-files: forall r. (io: Io r) => List String -> Int -> [IO r] Int
+run-files: List String -> Int -> [IO r] Int
 run-files ns failed = case ns of
   Nil -> failed
   Cons n rest -> case lex-file n of
@@ -82,14 +81,14 @@ run-files ns failed = case ns of
 -- Lex one file and write its `.lex`: the rendered stream on success, a
 -- `FAIL <message>` line when `Text.Lex` refuses it. Either way the Bool
 -- answers whether the file failed.
-lex-file: forall r. (io: Io r) => String -> [IO r] Bool
+lex-file: String -> [IO r] Bool
 lex-file name = case fs-read (path-from-string name) of
   Err e -> True
   Ok src -> case lex-source src of
     LexedFail sp k -> write-out name (string-to-bytes (string-concat "FAIL " (lex-error-message k)))
     LexedTokens toks -> write-out name (render-all toks)
 
-write-out: forall r. (io: Io r) => String -> Bytes -> [IO r] Bool
+write-out: String -> Bytes -> [IO r] Bool
 write-out name content =
   case fs-write (path-from-string (string-concat name (".lex"))) content of
     Err e -> True

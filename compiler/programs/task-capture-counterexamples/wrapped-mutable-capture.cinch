@@ -1,8 +1,8 @@
-work: forall r. (io: Io r) => Bytes -> [Async r, Cancel r, Diverge] Result Int Nat
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
 work bytes = withScope $ \s -> do
-  h <- fork s (\() -> Ok (bytes-len bytes))
+  h <- fork s (Ok (bytes-len bytes))
   joinAllOrCancel s h
-fork: forall r s x a e. Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
+fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a
 fork scope body = spawn scope body
 main: Int
 main = 0

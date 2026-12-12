@@ -19,12 +19,12 @@ original-cases =
   let f = check (same (rendered "-- source: odd\\nfile.cinch\nmodule Main where\n  main = x\n" 3) "bootstrap.check:3:9: broken (in odd\\nfile.cinch:2:9)\n") 32 in
   let g = check (same (rendered "-- source: \nmodule Main where\n  main = x\n" 3) "bootstrap.check:3:9: broken\n") 64 in
   a + b + c + d + e + f + g
-render-file: forall r. (io: Io r) => String -> U64 -> String -> [IO r] Int
+render-file: String -> U64 -> String -> [IO r] Int
 render-file name line expected = case fs-read (path-from-string name) of
   Err error -> 1
   Ok source -> check (same (render-source-diagnostics source [Diagnostic "bootstrap.check" (Span 0 0 line 9) "broken"]) expected) 1
-main: [IO r, Diverge] Int
-main unit = with (io = newIO ()) in
+main: [IO r] Int
+main =
   let large = render-file "large-bundle" 20005 "bootstrap.check:20005:9: broken (in Étape.cinch:2:9)\n" in
   let invalid = render-file "invalid-utf8" 3 "bootstrap.check:3:9: broken\n" in
   if invalid == 0 then original-cases + large * 128 else 255

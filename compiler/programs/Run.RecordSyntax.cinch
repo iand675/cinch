@@ -43,7 +43,7 @@ declarations values = case values of
 modules: List Module -> String
 modules values = case values of Nil -> ""; Cons first rest -> declarations (module-decls first) <> modules rest
 main: [IO r] Int
-main unit = with (io = newIO ()) in case fs-read (path-from-string "source.cinch") of
+main = case fs-read (path-from-string "source.cinch") of
   Err error -> 90
   Ok source -> (case parse-program "record-syntax" source of
     Parsed program Nil -> (case fs-write (path-from-string "record-syntax-report.txt") (string-to-bytes (modules (program.modules))) of
