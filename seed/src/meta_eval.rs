@@ -3802,15 +3802,21 @@ impl<'a> MetaEngine<'a> {
                 for ke in key_exprs {
                     key_vals.push(self.eval_expr(ke, eval_in, deltas, evaluator)?);
                 }
-                let words: Vec<u32> = key_vals
-                    .iter()
-                    .map(|v| self.interner.intern_value(v))
-                    .collect();
-                let val = self
-                    .lattices
-                    .get(table)
-                    .map(|l| l.lookup_val(&self.interner, &words))
-                    .unwrap_or(MetaValue::Bottom);
+                // `v <- L[k]` binds the cell at `k` when it holds more than
+                // `bottom`, and yields no row otherwise. A key never
+                // interned names no cell.
+                let Some(words) =
+                    key_vals.iter().map(|v| self.interner.lookup_value_id(v)).collect::<Option<Vec<u32>>>()
+                else {
+                    return Ok(Vec::new());
+                };
+                let Some(val) = self.lattices.get(table).and_then(|l| {
+                    let kid = l.keys_table.lookup_row_id(&words)?;
+                    let val = l.get_by_key_id(&self.interner, kid as usize);
+                    (!val.meta_eq(&l.spec.kind.bottom_value())).then_some(val)
+                }) else {
+                    return Ok(Vec::new());
+                };
                 let mut env = seed_env.cloned().unwrap_or_default();
                 env.insert(*bind, BindVal::Val(val));
                 Ok(vec![(Vec::new(), env)])
@@ -4091,13 +4097,18 @@ impl<'a> MetaEngine<'a> {
                     seed_env,
                     out_sink.as_mut().map(|(r, o)| (*r, &mut **o)),
                 )?;
-                // A witness search or an aggregate boundary (`sort-by`, `to-list`,
-                // `group-by`) may read the variables the left side binds (a
-                // query function's parameters, an outer row), so it runs once per
-                // left row with that row's bindings.
+                // A witness search, an aggregate boundary (`sort-by`, `to-list`,
+                // `group-by`) or a lattice probe may read the variables the left
+                // side binds (a query function's parameters, an outer row, the
+                // `c.callee` of `L[c.callee]`), so it runs once per left row
+                // with that row's bindings.
                 if matches!(
                     &**right,
-                    RelPlan::ShortestWitness { .. } | RelPlan::SortBy { .. } | RelPlan::ToList { .. } | RelPlan::GroupBy { .. }
+                    RelPlan::ShortestWitness { .. }
+                        | RelPlan::SortBy { .. }
+                        | RelPlan::ToList { .. }
+                        | RelPlan::GroupBy { .. }
+                        | RelPlan::LatticeProbe { .. }
                 ) {
                     let mut out = Vec::with_capacity(ls.len());
                     for (ld, le) in &ls {
