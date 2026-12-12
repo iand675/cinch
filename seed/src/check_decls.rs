@@ -36558,6 +36558,7 @@ pub fn check_program_multi_full_recorded(
         &HashMap::new(),
         false,
     )?;
+    report.staged_body_reads = prepared.checker.staged_body_reads.clone();
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
     report.safety = verify_safety_groups(&safety_records, &program, &ifaces.interfaces)?;
     finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
@@ -38228,6 +38229,7 @@ fn check_program_multi_full_prepared_core(
     } else {
         StageReport {
             mode: scx.mode,
+            staged_body_reads: HashSet::new(),
             inputs: Vec::new(),
             generated: Vec::new(),
             generated_syntax: Vec::new(),
@@ -39291,6 +39293,7 @@ impl Default for StageMode {
 /// declarations, recorded in the artifact manifest's build identity.
 pub struct StageReport {
     pub mode: StageMode,
+    pub(crate) staged_body_reads: HashSet<String>,
     pub inputs: Vec<StageInput>,
     /// Generated declarations per module, in emission order.
     pub generated: Vec<(String, Vec<String>)>,
@@ -39511,6 +39514,7 @@ impl Checker {
         generated_syntax.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(StageReport {
             mode: scx.mode,
+            staged_body_reads: HashSet::new(),
             inputs: std::mem::take(&mut cx.inputs),
             generated,
             generated_syntax,
@@ -42353,6 +42357,15 @@ impl Checker {
     /// before its use).
     #[crate::grows_stack]
     fn ensure_fn(&mut self, cx: &mut StageCx, id: &str) -> Result<()> {
+        // Record before the memo lookup: a cached callee is still an
+        // implementation dependency of the current staging run.
+        if self.record_instance_searches {
+            if let Some((module, _)) = id.split_once('.') {
+                if !self.staged_body_reads.contains(module) {
+                    self.staged_body_reads.insert(module.to_owned());
+                }
+            }
+        }
         if cx.fns.contains_key(id) {
             return Ok(());
         }

@@ -296,11 +296,9 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
     let mut out = String::new();
     let module = iface.module.as_str();
     if kind_of_id(id) == ItemKind::Module {
-        // The module node's surface is the whole contract projection and
-        // the module's portable bodies: a dependent that evaluates one at
-        // compile time reads it, and the contract hash no longer covers it.
-        out.push_str(&iface.dependency_key(crate::interface::LoweringScope::Whole));
-        return out;
+        // A signature query never reads ordinary bodies. The session
+        // tracks the evaluator's implementation reads separately.
+        return iface.iface_hash();
     }
     let bare = name_of_id(id);
     let local = bare
@@ -933,6 +931,9 @@ pub struct Session {
     /// Staging inputs recorded by the last check (non-empty forces full
     /// rebuilds: per-module input merging is ambiguous).
     staging_inputs: Vec<StageInput>,
+    /// Retain earlier readers across partial checks. A complete check
+    /// replaces the set, including when a generator stops using a body.
+    staged_body_reads: HashSet<String>,
     stage_mode: StageMode,
     graph: Option<ItemGraph>,
     /// The instance-search buckets each declaration's check consulted,
@@ -1024,6 +1025,7 @@ impl Session {
             run: None,
             main_exit: None,
             staging_inputs: Vec::new(),
+            staged_body_reads: HashSet::new(),
             stage_mode: StageMode::Refresh,
             graph: None,
             searches: BTreeMap::new(),
@@ -1257,6 +1259,7 @@ impl Session {
         let mut full = cold
             || self.profile.jpl
             || !self.staging_inputs.is_empty()
+            || changed_modules.iter().any(|m| self.staged_body_reads.contains(m))
             || unit_installs
             || new_module_edit;
 
@@ -1949,6 +1952,11 @@ impl Session {
         if !report.inputs.is_empty() {
             self.staging_inputs = report.inputs.clone();
         }
+        if slice_set.len() == self.order.len() {
+            self.staged_body_reads = report.staged_body_reads;
+        } else {
+            self.staged_body_reads.extend(report.staged_body_reads);
+        }
         self.meta_tables = report.meta_tables;
         self.meta_table_cols = report.meta_table_cols;
 
@@ -2147,7 +2155,7 @@ impl Session {
             }
             let old_surface = surface_rows(prior, id);
             let new_surface = surface_rows(fresh, id);
-            let old_body = self.body_rows_for(module, id, &self.states.get(module).map(|s| s.fns.clone()).unwrap_or_default());
+            let old_body = self.body_rows_for(module, id, self.states.get(module).map_or(&[], |s| s.fns.as_slice()));
             let new_body = self.body_rows_for(module, id, fresh_fns);
             if old_surface != new_surface {
                 changes.push((id.clone(), ChangeKind::Surface));
@@ -2382,6 +2390,7 @@ impl Session {
         }
         StageReport {
             mode: self.stage_mode,
+            staged_body_reads: self.staged_body_reads.clone(),
             inputs: self.staging_inputs.clone(),
             generated,
             generated_syntax,

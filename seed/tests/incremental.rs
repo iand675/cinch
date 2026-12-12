@@ -352,6 +352,30 @@ fn adding_and_removing_an_import_refreshes_the_session_graph() {
 }
 
 #[test]
+fn staging_rechecks_a_body_it_executed_in_another_module() {
+    let base = "pick: Int -> Bool\npick n = n == 1\n";
+    let main = r#"import Base
+stage enabled: Bool
+stage enabled = pick 1
+generate do
+  if enabled then emit (quote-decls { answer: Int; answer = 42 }) else emit (quote-decls { answer: Int; answer = 17 })
+main: Int
+main = answer
+"#;
+    let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
+    let (mut session, _) = open(&dir);
+    let before = session.ir_artifact().unwrap().to_owned();
+    let edited = base.replace("== 1", "== 2");
+    session.set_source(&key(&dir, "Base.cinch"), &edited);
+    let report = session.rebuild_edits().expect("re-evaluate the generator");
+    assert!(report.typed_modules.iter().any(|m| m == "Main"), "{report:?}");
+    let cold = write_project(&[("Base.cinch", &edited), ("Main.cinch", main)]);
+    let (fresh, _) = open(&cold);
+    assert_ne!(fresh.ir_artifact(), Some(before.as_str()));
+    assert_eq!(session.ir_artifact(), fresh.ir_artifact());
+}
+
+#[test]
 fn body_change_rechecks_only_its_declaration() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);

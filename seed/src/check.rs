@@ -7724,6 +7724,9 @@ struct Checker {
     editor_modules: HashSet<String>,
     /// Only enabled for incremental-session checks that consume `instance_searches`.
     record_instance_searches: bool,
+    /// Modules whose function bodies the evaluator requested while
+    /// checking an incremental slice, including transitive calls.
+    staged_body_reads: HashSet<String>,
     /// The instance-search buckets the checks so far consulted, as
     /// `(declaration, class, head symbol)` (design/compilation-speed.md
     /// section 3, "negative lookups are dependencies"). A row is recorded
@@ -8704,6 +8707,7 @@ impl Checker {
             editor_references: RefCell::new(None),
             editor_modules: HashSet::new(),
             record_instance_searches: false,
+            staged_body_reads: HashSet::new(),
             instance_searches: RefCell::new(Vec::new()),
             base_instance_buckets: None,
             current_declaration: String::new(),
