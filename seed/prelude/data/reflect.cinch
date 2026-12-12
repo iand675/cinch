@@ -39,7 +39,7 @@ import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
 
 export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId
 export AttrArg, AttrFlag, AttrKeyed, AttrString, AttrInt, AttrBool, AttrCall, AttrText
-export Attr, has-attr-in, attr-keyed
+export Attr, has-attr-in, has-attr, attr-keyed
 export CoreExprId, CoreVarId, CoreBlockId, ExprPattern, ExprTemplate
 export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
 export module-path, module-path-name, type-expr-text, symbol-name, span-line, span-column
@@ -198,6 +198,15 @@ has-attr-in: List Attr -> String -> Bool
 has-attr-in attrs key = case attrs of
   Nil -> False
   Cons a rest -> attr-matches a key || has-attr-in rest key
+
+-- Whether the declaration the symbol `sym` names carries the attribute
+-- `key` (matched as in `has-attr-in`), read from `meta/attrs` across every
+-- package the program sees.
+meta has-attr: Symbol -> String -> Bool
+meta has-attr sym key = any? (do
+  a <- world/meta/attrs { target = sym }
+  guard (attr-matches (Attr { name = a.name, args = a.args }) key)
+  pure a)
 
 attr-matches: Attr -> String -> Bool
 attr-matches a key = a.name == key || flag-matches a.name a.args key

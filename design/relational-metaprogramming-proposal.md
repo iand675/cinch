@@ -395,10 +395,11 @@ data Attr = { name: String, args: List AttrArg }
 
 The compiler builds the arguments from the attribute's source: the comma-separated items between its parentheses (or the one value after `#[name=...]`), each read in this order as a whole string literal, an integer literal, a boolean literal, a bare (possibly qualified) name, `key = value` (an `=` at the item's top level that is not part of `==`, `/=`, `<=`, `>=` or `!=`, with the value read by the same rules), a call `name(args)`, and otherwise the item's text. `#[json(field_label = "snake_case", omit_nothing)]` is `Attr { name = "json", args = [AttrKeyed "field_label" (AttrString "snake_case"), AttrFlag "omit_nothing"] }`; `meta/attrs.args` is the same argument list.
 
-Two helpers read attribute lists:
+Two helpers read attribute lists, and a third the attributes of a declaration:
 
 - `has-attr-in: List Attr -> String -> Bool` holds when some attribute matches the key. A key matches an attribute named exactly the key (`"safe"` is `#[safe]` or `#![safe]`, whatever its arguments), or an attribute `name` with a bare flag argument `flag` when the key is `name-flag` (`"json-flatten"` is `#[json(flatten)]`, alone or among other arguments).
 - `attr-keyed: List Attr -> String -> String -> Option AttrArg` is the value of `key = value` in the first attribute with the given name that has one (`attr-keyed f.attrs "json" "rename"`).
+- `meta has-attr: Symbol -> String -> Bool` holds when the declaration the symbol names carries an attribute matching the key, by the same rule, read from `world/meta/attrs` (every package the program sees): `has-attr c.caller "trustworthy"`. It is a query function, so a rule that calls it plans the read in place.
 
 `Eq` is structural, and `Ord` orders an `AttrArg` by constructor and then its fields and an `Attr` by name and then its arguments, the order the relational engine sorts rows by.
 

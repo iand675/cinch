@@ -1925,12 +1925,18 @@ fn lower_do_stmts(
     // evaluated per outer row and their counts are not the rule's.
     let outermost = cx.step_depth == 0;
     cx.step_depth += 1;
+    // The relational lets the enclosing statement has lifted so far
+    // (an inlined function's arguments) bind on the enclosing plan, ahead
+    // of that statement: a subquery's own statements flush only theirs.
+    let enclosing = std::mem::take(&mut cx.pending);
     // The plan before each statement is what the *previous* statement left,
     // so statement `k`'s own count is the row count of the prefix recorded
     // for `k + 1`, or of the finished plan for the last statement.
     let mut marks: Vec<(Span, RelPlan)> = Vec::new();
     let mut tstmts: Vec<TStmt> = Vec::new();
     let result = lower_stmt_list(cx, stmts, outermost, &mut plan, &mut marks, &mut tstmts);
+    let inner = std::mem::replace(&mut cx.pending, enclosing);
+    cx.pending.extend(inner);
     cx.step_depth -= 1;
     result?;
     if outermost {
