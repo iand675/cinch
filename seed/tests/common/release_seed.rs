@@ -122,7 +122,6 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         ("format", *format != cinch::driver::OutputFormat::Text),
         ("program_args outside run", mode != Mode::Run && !program_args.is_empty()),
         ("jpl", *jpl), ("deny_todo", *deny_todo), ("no_stdlib_discovery", *no_stdlib_discovery),
-        ("dependency_checking", *dependency_checking != cinch::driver::DependencyChecking::Source),
         ("lowering_scope", lowering_scope.is_some()),
     ] {
         if requested { lacking.push(field); }
@@ -135,6 +134,9 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
     if !entry.starts_with(&dir) { return Err("release seed entry leaves its project".into()); }
     let mut process = Command::new(compiler);
     process.current_dir(&dir).arg(command).arg(&entry);
+    if *dependency_checking != cinch::driver::DependencyChecking::default() {
+        process.args(["--dependency-checking", "source"]);
+    }
     process.env("CINCH_BASE", env::var_os("CINCH_BASE")
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude").into_os_string()));
     process.env("CINCH_STDLIB", env::var_os("CINCH_STDLIB")

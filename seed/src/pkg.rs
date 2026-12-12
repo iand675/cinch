@@ -1607,7 +1607,7 @@ fn same_directory(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn read_lock(project: &Path) -> Result<BTreeMap<String, Value>> {
+pub(crate) fn read_lock(project: &Path) -> Result<BTreeMap<String, Value>> {
     let path = project.join(".cinchlock");
     if !path.exists() {
         return Ok(BTreeMap::new());
@@ -2563,34 +2563,6 @@ fn matches_comparator(version: &str, spec: &str) -> bool {
 
 /// Install a bundle already fetched from a registry. The bundle shape is
 /// `{ schema, manifest, files: { path: base64 }, visibility, readme }`.
-/// The package objects vendored under `project` (`vendor/<namespace>/
-/// <name>/<version>/package.o`) other than the one at `except`, in path
-/// order.
-fn vendored_objects(project: &Path, except: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let level = |dir: &Path| -> Vec<PathBuf> {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
-        entries.sort();
-        entries
-    };
-    for namespace in level(&project.join("vendor")) {
-        for package in level(&namespace) {
-            for version in level(&package) {
-                let object = version.join("package.o");
-                if version != except && object.is_file() && read_package_execution(&object).is_ok() {
-                    out.push(object);
-                }
-            }
-        }
-    }
-    out
-}
 
 pub fn install_bundle(
     project: &Path,
@@ -2747,9 +2719,8 @@ fn materialize(
     // lock afterwards.
     let mut options = DriverOptions {
         emit_modules: module_names.clone(),
-        // The dependencies already vendored here: this object calls their
-        // units with the lent conventions they publish.
-        lent_objects: vendored_objects(project, &source_dir),
+        // The driver admits dependencies reached by the synthetic root
+        // and uses their object conventions, excluding this package.
         ..DriverOptions::default()
     };
     if let Some(native) = native_record(&source_dir)? {
@@ -3735,6 +3706,25 @@ mod tests {
         )
         .expect("project imports installed path packages");
         assert_eq!(verify(&project).expect("verify path closure").packages, 2);
+
+        // The lock selects both compiled dependencies, even when the
+        // original and vendored sources of both are gone.
+        for (dir, file) in [(&bytes, "bytes.cinch"), (&text, "text.cinch")] {
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        for (dep, file) in installed.iter().zip(["bytes.cinch", "text.cinch"]) {
+            std::fs::remove_file(dep.source_dir.join(file)).unwrap();
+        }
+        let entry = project.join("main.cinch");
+        let app = project.join("app-bin");
+        driver_opts(Mode::Build, &entry, Some(&app), &DriverOptions::default())
+            .expect("build the transitive installed closure without sources");
+        assert_eq!(Command::new(&app).status().unwrap().code(), Some(14));
+        std::fs::write(installed[0].source_dir.join("bytes.cinch"), "value: Int\nvalue = 7\n").unwrap();
+        std::fs::remove_file(&installed[0].abi).unwrap();
+        let refused = driver_opts(Mode::Check, &entry, None, &DriverOptions::default())
+            .expect_err("a missing transitive interface must not fall back to a valid source");
+        assert!(refused.to_string().contains("package.cpk"), "{refused}");
     }
 
     #[test]

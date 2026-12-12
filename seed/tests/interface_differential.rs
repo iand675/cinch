@@ -471,6 +471,8 @@ fn interface_checking_never_reads_the_dependency_s_source() {
         cinch(dir.path(), caches.path(), &args)
     };
     assert_ne!(run("check", "source").status.code(), Some(0));
+    let default = cinch(dir.path(), caches.path(), &["check", "main.cinch", "--package-object", object.to_str().unwrap()]);
+    assert!(default.status.success(), "{}", String::from_utf8_lossy(&default.stderr));
     for command in ["check", "build"] {
         let interface = run(command, "interface");
         assert_eq!(interface.status.code(), Some(0), "{command}: {}", String::from_utf8_lossy(&interface.stderr));

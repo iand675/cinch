@@ -2194,6 +2194,8 @@ fn scan_source_tokens_inner(
 /// interfaces: each module's interface and the header module it describes.
 #[derive(Default)]
 struct ImportedPackages {
+    /// Objects selected by an import rather than a command-line flag.
+    discovered: Vec<PathBuf>,
     ifaces: HashMap<String, crate::interface::Iface>,
     headers: HashMap<String, crate::ast::Module>,
     // Link-only metadata in the archive, never a second copy of an
@@ -2203,6 +2205,35 @@ struct ImportedPackages {
 }
 
 impl ImportedPackages {
+    /// Admit the whole package at its first reachable module. A bad
+    /// installation is an error even if its sources remain on disk.
+    fn discover(
+        &mut self,
+        object: &Path,
+        package: &ResolvedPackage,
+        profile: &crate::core::TargetProfile,
+    ) -> Result<HashMap<String, (Vec<String>, Option<String>)>> {
+        let loaded = import_package_interfaces(&[object.to_owned()], profile)?;
+        if loaded.headers.len() != package.modules.len()
+            || !package.modules.iter().all(|m| loaded.headers.contains_key(&m.name))
+        {
+            return Err(Error::plain(format!(
+                "{}: installed object does not provide the modules of {}; run `cinch pkg install`",
+                object.display(), package.name
+            )));
+        }
+        if let Some(name) = loaded.headers.keys().find(|n| self.headers.contains_key(*n)) {
+            return Err(Error::plain(format!("multiple package objects provide module {name}")));
+        }
+        let imports = loaded.module_imports();
+        self.discovered.push(object.to_owned());
+        self.headers.extend(loaded.headers);
+        self.ifaces.extend(loaded.ifaces);
+        self.templates.extend(loaded.templates);
+        self.companions.extend(loaded.companions);
+        Ok(imports)
+    }
+
     /// Each imported module's imports and enclosing module, as its
     /// interface records them, with the deriver and `meta attr` modules
     /// its deriving clauses and attributes load, as the source scan adds
@@ -2452,6 +2483,8 @@ fn index_dir_modules(
     loaded: &HashMap<String, String>,
     edits: Option<&BTreeMap<String, String>>,
     manifest_paths: &HashMap<PathBuf, String>,
+    artifact_dirs: &HashSet<PathBuf>,
+    artifact_files: &HashSet<PathBuf>,
     profile: &crate::core::TargetProfile,
 ) -> HashMap<String, Vec<PathBuf>> {
     let mut index: HashMap<String, Vec<PathBuf>> = HashMap::new();
@@ -2468,12 +2501,13 @@ fn index_dir_modules(
                     path.file_name().and_then(|n| n.to_str()),
                     Some(".git" | "target" | "build" | "node_modules")
                 );
-                if !skip {
+                if !skip && !artifact_dirs.contains(&path) {
                     stack.push(path);
                 }
                 continue;
             }
             if path.extension().and_then(|s| s.to_str()) != Some("cinch")
+                || artifact_files.contains(&path)
                 || loaded.contains_key(path.to_string_lossy().as_ref())
             {
                 continue;
@@ -3172,21 +3206,20 @@ fn load_project_for(
     edits: Option<&BTreeMap<String, String>>,
     no_stdlib_discovery: bool,
 ) -> Result<Project> {
-    load_project_importing(entry_path, build, parse_tokens, edits, no_stdlib_discovery, &HashMap::new())
+    load_project_importing(entry_path, build, parse_tokens, edits, no_stdlib_discovery, None, &[])
 }
 
-/// [`load_project_for`] with some modules checked against their package's
-/// interface (`imported`: module to the modules it imports and the module
-/// it is nested in, as the interface records them). Such a module's file
-/// is never opened: its place in the module graph comes from its package
-/// manifest and its interface (design/interface-checking.md section 4.6).
+/// In interface mode the manifest identifies installed modules. Only
+/// packages reached from the entry join the build and its cache keys.
+/// `building` names the modules being produced by a package install.
 fn load_project_importing(
     entry_path: &Path,
     build: &crate::core::BuildProfiles,
     mut parse_tokens: Option<&mut HashMap<String, Vec<lexer::Token>>>,
     edits: Option<&BTreeMap<String, String>>,
     no_stdlib_discovery: bool,
-    imported: &HashMap<String, (Vec<String>, Option<String>)>,
+    mut artifacts: Option<&mut ImportedPackages>,
+    building: &[String],
 ) -> Result<Project> {
     // Emitted code and its modules are the target: the compilation this
     // project describes is the target's.
@@ -3302,6 +3335,58 @@ fn load_project_importing(
             }
         }
     }
+    let mut imported = artifacts.as_deref().map(ImportedPackages::module_imports).unwrap_or_default();
+    let mut installed = HashMap::new();
+    let mut artifact_dirs = HashSet::new();
+    let mut artifact_files = HashSet::new();
+    if artifacts.is_some() {
+        // A loose object can also supply a sibling module outside a manifest.
+        for (name, (_, parent)) in &imported {
+            if parent.is_some() { continue; }
+            let file = manifest_mod_paths.entry(name.clone()).or_insert_with(|| dir.join(format!("{name}.cinch")));
+            if file == entry_path {
+                return Err(Error::plain(format!("package object also provides entry module {name}")));
+            }
+            manifest_paths.insert(file.clone(), name.clone());
+            artifact_files.insert(file.clone());
+        }
+        let mut locks = HashMap::new();
+        for (package_dir, _, package) in &packages {
+            if !vendored_dirs.contains(package_dir) { continue; }
+            let provided = package.modules.iter().filter(|m| imported.contains_key(&m.name)).count();
+            if provided != 0 {
+                if provided != package.modules.len() {
+                    return Err(Error::plain(format!("package objects provide only part of {}", package.name)));
+                }
+                artifact_dirs.insert(package_dir.clone());
+                continue;
+            }
+            if package.modules.iter().all(|m| building.contains(&m.name)) { continue; }
+            let Some(root) = package_dir.ancestors().find(|dir| dir.ends_with("vendor")).and_then(Path::parent) else {
+                continue;
+            };
+            if !locks.contains_key(root) {
+                locks.insert(root, crate::pkg::read_lock(root)?);
+            }
+            let object = package_dir.join("package.o");
+            if let Some(row) = locks[root].get(&package.name) {
+                let matches = |field: &str, expected: &Path| row.get(field)
+                    .and_then(serde_json::Value::as_str).is_some_and(|rel| root.join(rel) == expected);
+                if row.get("version").and_then(serde_json::Value::as_str) != Some(package.version.as_str())
+                    || !matches("source_dir", package_dir) || !matches("object", &object)
+                {
+                    return Err(Error::plain(format!("{}: installed package disagrees with .cinchlock", package.name)));
+                }
+            } else if !object.is_file() && !package_execution_path(&object).is_file() {
+                // Editable source dependencies have no installed artifact.
+                continue;
+            }
+            artifact_dirs.insert(package_dir.clone());
+            for m in &package.modules {
+                installed.insert(m.name.as_str(), (package_dir, package));
+            }
+        }
+    }
     let source_exists = |p: &Path| -> bool {
         p.exists() || edits.is_some_and(|e| e.contains_key(p.to_string_lossy().as_ref()))
     };
@@ -3310,6 +3395,15 @@ fn load_project_importing(
         let key = path.display().to_string();
         if !loaded.insert(key.clone()) {
             continue;
+        }
+        if let Some(name) = manifest_paths.get(&path) {
+            if let Some(&(package_dir, package)) = installed.get(name.as_str()) {
+                if !imported.contains_key(name) {
+                    let object = package_dir.join("package.o");
+                    let importer = artifacts.as_deref_mut().expect("installed packages require interface checking");
+                    imported.extend(importer.discover(&object, package, profile)?);
+                }
+            }
         }
         let imported_module = manifest_paths.get(&path).filter(|m| imported.contains_key(*m)).cloned();
         let (scanned, src, tokens, default_root) = if let Some(name) = imported_module {
@@ -3369,7 +3463,7 @@ fn load_project_importing(
             let parent_prefix = &default_root[..idx];
             let child_leaf = &default_root[idx + 1..];
             let parent_file = dir.join(format!("{parent_prefix}.cinch"));
-            if source_exists(&parent_file) && parent_file != path {
+            if !artifact_files.contains(&parent_file) && source_exists(&parent_file) && parent_file != path {
                 if let Ok(parent_src) = read_project_source(&parent_file, edits) {
                     let parent_root = derive_root_module_name(&parent_file, Some(&dir), Some(&manifest_paths));
                     if let Ok(parent_scan) = scan_file_with_root_opts(
@@ -3507,7 +3601,7 @@ fn load_project_importing(
                     }
                 }
                 if let Some(mpath) = manifest_mod_paths.get(imp) {
-                    if imported.contains_key(imp) || source_exists(mpath) {
+                    if imported.contains_key(imp) || installed.contains_key(imp.as_str()) || source_exists(mpath) {
                         queue.push(mpath.clone());
                         continue;
                     }
@@ -3541,7 +3635,7 @@ fn load_project_importing(
                     continue;
                 }
                 let index = dir_index.get_or_insert_with(|| {
-                    index_dir_modules(&dir, &sources, edits, &manifest_paths, profile)
+                    index_dir_modules(&dir, &sources, edits, &manifest_paths, &artifact_dirs, &artifact_files, profile)
                 });
                 let candidates = index.get(imp).cloned().unwrap_or_default();
                 let not_loaded: Vec<PathBuf> = candidates
@@ -6873,8 +6967,8 @@ pub enum OutputFormat {
 /// compiled interfaces and never reads the dependencies' source.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DependencyChecking {
-    #[default]
     Source,
+    #[default]
     Interface,
 }
 
@@ -8891,8 +8985,23 @@ fn driver_with_profile_opts_impl(
         Some(&mut parse_tokens),
         None,
         opts.no_stdlib_discovery,
-        &imported.module_imports(),
+        (opts.dependency_checking == DependencyChecking::Interface).then_some(&mut imported),
+        &opts.emit_modules,
     )?;
+    // Pass precisely the objects that provided the checked headers to
+    // lowering, cache lookup, relinking and execution.
+    let discovered_opts;
+    let opts = if imported.discovered.is_empty() {
+        opts
+    } else {
+        if opts.shared || opts.interface_package_only {
+            return Err(Error::plain("this output mode does not support installed package objects"));
+        }
+        let mut selected = opts.clone();
+        selected.package_objects.append(&mut imported.discovered);
+        discovered_opts = selected;
+        &discovered_opts
+    };
     // The final link is built from the closure, not from a string: every
     // contribution is tagged with the package that asked for it, raw
     // words need the root project's consent, and machine-local overrides
@@ -8945,7 +9054,7 @@ fn driver_with_profile_opts_impl(
     if opts.print_link_plan {
         eprint!("{}", link_plan.describe());
     }
-    if !opts.package_objects.is_empty() {
+    if !opts.package_objects.is_empty() && emit_modules.is_empty() {
         let mut excluded = HashSet::new();
         for object in &opts.package_objects {
             excluded.extend(package_object_modules(object)?);

@@ -86,6 +86,7 @@ flags:
   --interface-package-only   omit optional unfoldings from the packed object
   --interface-package-private <module>  keep one object-only module in the packed ABI
   --package-object <path>  link an installed package object in check/emit-ir/build/run
+  --dependency-checking interface|source  use package interfaces by default; source is an explicit comparison mode
   --package-module <module>  emit-object: build a package object defining <module> (repeatable)
   --shared              build a native shared library (without main)
   --native-object <path> link a native object/archive (repeatable)
