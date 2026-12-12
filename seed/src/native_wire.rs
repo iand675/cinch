@@ -358,7 +358,8 @@ impl Encoder<'_> {
                 }
             }
         }
-        let mut rows = Vec::new();
+        let memo_scope = terms::memo_scope(decls, &mut bound, recursive);
+        let mut rows = Vec::with_capacity(decls.len());
         for decl in decls {
             if !self.header.get() {
                 let span = match decl {
@@ -377,14 +378,18 @@ impl Encoder<'_> {
                     if !recursive { bound.push(name.text.clone()); }
                 },
                 ast::LocalDecl::Bind { pat, body, .. } | ast::LocalDecl::Lazy { pat, body, .. } => {
-                    let value = self.term(body, &bound)?;
+                    let memo = matches!(decl, ast::LocalDecl::Lazy { .. });
+                    let scope = if memo { memo_scope.as_deref().unwrap_or(&bound) } else { &bound };
+                    let value = self.term(body, scope)?;
                     let mut bindings = Vec::new();
                     let pattern = self.pat(pat, &mut bindings)?;
-                    if matches!(decl, ast::LocalDecl::Lazy { .. }) {
+                    if memo {
                         let Pat::Var(n, _) = pat else { return Err(err("memo pattern is not a variable")) };
                         rows.push(node("ELocalMemo", [local(&n.text)?.into(), value]));
-                    } else { rows.push(node("ELocalStrict", [pattern, value])); }
-                    bound.extend(bindings);
+                    } else {
+                        rows.push(node("ELocalStrict", [pattern, value]));
+                        bound.extend(bindings);
+                    }
                 },
             }
         }
@@ -411,9 +416,8 @@ impl Encoder<'_> {
                 clause(&locals)?
             } else {
                 self.at(eq.span);
-                let recursive = eq.guard.is_none();
-                let (bindings, bound) = self.locals(&eq.locals, &locals, recursive)?;
-                node(if recursive { "ELetRec" } else { "ELocalGroup" }, [bindings, clause(&bound)?])
+                let (bindings, bound) = self.locals(&eq.locals, &locals, false)?;
+                node("ELocalGroup", [bindings, clause(&bound)?])
             };
             clauses.push(J::Arr(vec![J::Arr(patterns), body]));
         }
@@ -1668,15 +1672,24 @@ fn local_group(value: &J, outer: &BTreeSet<String>, recursive: bool) -> R<BTreeS
             }
         }
     }
+    if !recursive {
+        for row in items {
+            if let ("ELocalMemo", [label, _]) = parts(row)? {
+                scope.insert(local(text(label)?)?.into());
+            }
+        }
+    }
     let mut signatures = BTreeSet::new();
+    let mut memo_bodies = Vec::new();
     for row in items {
         match parts(row)? {
             ("ELocalStrict", [pat, value]) => { expression(value, &scope)?; let mut names = BTreeSet::new(); pattern(pat, &mut names)?; scope.extend(names); },
-            ("ELocalMemo", [label, value]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); },
+            ("ELocalMemo", [_, value]) => memo_bodies.push(value),
             ("ELocalSignature", [label, ty]) => { if !signatures.insert(local(text(label)?)?) { return Err(err("duplicate local signature")); } type_syntax(ty)?; },
             _ => return Err(err("invalid local group")),
         }
     }
+    for body in memo_bodies { expression(body, &scope)?; }
     if signatures.iter().any(|n| !scope.contains(*n)) { return Err(err("orphan local signature")); }
     Ok(scope)
 }

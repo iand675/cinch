@@ -517,7 +517,7 @@ private-step: Int -> Int
 private-step n = 0
 
 meta selected: ValueDeclAst
-meta selected = if choose True 20 == 42 && choose True 0 == 7
+meta selected = if choose True 20 == 42 && choose True 0 == 7 && choose False 3 == 8
   then quote-value { answer: Int; answer = 42 }
   else quote-value { answer: Int; answer = 1 }
 
@@ -539,7 +539,9 @@ choose True n | positive = let x = private-step n in x + x
   where
     positive = n > 0
 choose True _ = 7
-choose False _ = 0
+choose False n = private-step n
+  where
+    private-step m = private-step m * 2
 "#);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();

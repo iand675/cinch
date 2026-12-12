@@ -48,12 +48,7 @@ impl Encoder<'_> {
         self.at(eq.name.span);
         let mut scope = Vec::new();
         let pats = eq.pats.iter().map(|p| self.pattern(p, &mut scope)).collect::<R<Vec<_>>>()?;
-        // `where` locals are in scope for the guard and the body, and for
-        // one another.
-        for decl in &eq.locals {
-            if let Some(name) = local_name(decl) { scope.push(name.to_string()); }
-        }
-        let locals = J::Arr(eq.locals.iter().map(|decl| self.local_decl(decl, &mut scope.clone())).collect::<R<Vec<_>>>()?);
+        let locals = self.local_decls(&eq.locals, &mut scope, false)?;
         let guard = match &eq.guard { Some(g) => self.carried_term(g, &scope)?, None => J::Null };
         let body = self.carried_term(&eq.body, &scope)?;
         Ok(node("Eq", [attrs, eq.name.text.as_str().into(), J::Arr(pats), guard, body, locals]))
@@ -105,7 +100,25 @@ impl Encoder<'_> {
     }
 
     #[crate::grows_stack]
-    fn local_decl(&self, decl: &ast::LocalDecl, scope: &mut Vec<String>) -> R<J> {
+    fn local_decls(&self, decls: &[ast::LocalDecl], scope: &mut Vec<String>, recursive: bool) -> R<J> {
+        if recursive {
+            scope.extend(decls.iter().filter_map(local_name).map(str::to_owned));
+        }
+        let memo = memo_scope(decls, scope, recursive);
+        let mut rows = Vec::with_capacity(decls.len());
+        for decl in decls {
+            let visible = match decl {
+                ast::LocalDecl::Lazy { .. } => memo.as_deref().unwrap_or(scope),
+                _ => scope.as_slice(),
+            };
+            rows.push(self.local_decl(decl, visible)?);
+            if !recursive { strict_binders(decl, scope); }
+        }
+        Ok(J::Arr(rows))
+    }
+
+    #[crate::grows_stack]
+    fn local_decl(&self, decl: &ast::LocalDecl, scope: &[String]) -> R<J> {
         Ok(match decl {
             ast::LocalDecl::Sig { name, ty, span } => {
                 self.at(*span);
@@ -115,7 +128,7 @@ impl Encoder<'_> {
             ast::LocalDecl::Eq { name, pats, body, span } => {
                 self.at(*span);
                 self.at(name.span);
-                let mut inner = scope.clone();
+                let mut inner = scope.to_vec();
                 let pats = pats.iter().map(|p| self.pattern(p, &mut inner)).collect::<R<Vec<_>>>()?;
                 node("LEq", [name.text.as_str().into(), J::Arr(pats), self.carried_term(body, &inner)?])
             }
@@ -159,16 +172,7 @@ impl Encoder<'_> {
                         }
                         ast::DoStmt::Let { decls, span } => {
                             self.at(*span);
-                            let mut items = Vec::new();
-                            for decl in decls {
-                                items.push(self.local_decl(decl, &mut inner)?);
-                                match decl {
-                                    ast::LocalDecl::Eq { name, .. } => inner.push(name.text.clone()),
-                                    ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => pattern_binders(pat, &mut inner),
-                                    ast::LocalDecl::Sig { .. } => {}
-                                }
-                            }
-                            node("Let", [J::Arr(items)])
+                            node("Let", [self.local_decls(decls, &mut inner, false)?])
                         }
                         ast::DoStmt::Splice { .. } => return Err(err("a spliced statement in a carried body")),
                     });
@@ -210,27 +214,9 @@ impl Encoder<'_> {
                 self.at(*span);
                 let recursive = matches!(term, Term::Letrec(..));
                 let mut inner = scope.to_vec();
-                if recursive {
-                    for decl in decls {
-                        if let Some(name) = local_name(decl) { inner.push(name.to_string()); }
-                    }
-                }
-                let mut rows = Vec::with_capacity(decls.len());
-                for decl in decls {
-                    let mut binders = inner.clone();
-                    rows.push(self.local_decl(decl, &mut binders)?);
-                    if !recursive {
-                        match decl {
-                            ast::LocalDecl::Eq { name, .. } => inner.push(name.text.clone()),
-                            ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => {
-                                pattern_binders(pat, &mut inner);
-                            }
-                            ast::LocalDecl::Sig { .. } => {}
-                        }
-                    }
-                }
+                let rows = self.local_decls(decls, &mut inner, recursive)?;
                 let tag = if recursive { "ELetrec" } else { "ELet" };
-                node(tag, [J::Arr(rows), self.carried_term(body, &inner)?])
+                node(tag, [rows, self.carried_term(body, &inner)?])
             }
             Term::If { cond, then, els, cond_attrs, then_attrs, else_attrs, span } => {
                 if !cond_attrs.is_empty() || !then_attrs.is_empty() || !else_attrs.is_empty() {
@@ -303,6 +289,28 @@ fn term_span(term: &Term) -> ast::Span {
         Term::Int(_, s) | Term::Float(_, s) | Term::Str(_, s) | Term::Char(_, s) | Term::Sym(_, s) => *s,
         _ => unreachable!("literal spans only"),
     }
+}
+
+fn strict_binders(decl: &ast::LocalDecl, scope: &mut Vec<String>) {
+    match decl {
+        ast::LocalDecl::Eq { name, .. } => scope.push(name.text.clone()),
+        ast::LocalDecl::Bind { pat, .. } => pattern_binders(pat, scope),
+        _ => {}
+    }
+}
+
+/// A plain group pre-binds its cells, evaluates strict bindings in
+/// order, then checks memo bodies with every strict binding in scope.
+pub(super) fn memo_scope(decls: &[ast::LocalDecl], scope: &mut Vec<String>, recursive: bool) -> Option<Vec<String>> {
+    if recursive { return None; }
+    let before = scope.len();
+    for decl in decls {
+        if let ast::LocalDecl::Lazy { pat, .. } = decl { pattern_binders(pat, scope); }
+    }
+    if scope.len() == before { return None; }
+    let mut all = scope.clone();
+    for decl in decls { strict_binders(decl, &mut all); }
+    Some(all)
 }
 
 fn local_name(decl: &ast::LocalDecl) -> Option<&str> {
