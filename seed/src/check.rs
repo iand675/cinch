@@ -7997,6 +7997,8 @@ struct Checker {
     law_rows: Vec<crate::core::LawRow>,
     /// Explicit-state temporal machines (`machine Name ...`) awaiting exploration.
     pending_machines: Vec<(String, ast::MachineDecl)>,
+    /// Direct checked value dependencies of each module's machines.
+    machine_refs: HashMap<String, Vec<(String, String)>>,
     /// Temporal attribute attachments (`#[invariant]`, `#[deadlock-free]`,
     /// `#[liveness]`, `#[refines]` + `#[measure]`) awaiting verification
     /// against the machine each names, in declaration order.
@@ -8817,6 +8819,7 @@ impl Checker {
             pres_obligations: Vec::new(),
             law_rows: Vec::new(),
             pending_machines: Vec::new(),
+            machine_refs: HashMap::new(),
             pending_temporal_attrs: Vec::new(),
             critical_machines: HashSet::new(),
             upgrade_evidence: Vec::new(),

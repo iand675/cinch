@@ -345,24 +345,26 @@ impl Checker {
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
-    /// Only specifications in the defining package can make an
+    /// Only specifications and machines in the defining package can make an
     /// ordinary body part of the package contract. A consumer's
     /// proof must never change the defining module's public hash.
     fn specification_helpers(&self) -> HashMap<String, std::collections::BTreeSet<String>> {
         let mut helpers = HashMap::<String, std::collections::BTreeSet<String>>::new();
         let mut pending: Vec<_> = self.specification_functions.iter()
-            .filter(|(module, _)| !self.imported_modules.contains(module)).collect();
-        while let Some(key) = pending.pop() {
-            for target in self.logical_refs.get(key).into_iter().flatten() {
+            .filter_map(|key| Some((&key.0, self.logical_refs.get(key)?)))
+            .chain(&self.machine_refs)
+            .filter(|(module, _)| !self.imported_modules.contains(*module)).collect();
+        while let Some((module, refs)) = pending.pop() {
+            for target in refs {
                 if self.logical.contains(target) || self.staging.contains(target)
                     || self.imported_modules.contains(&target.0)
-                    || (target.0 != key.0 && (self.embedded_modules.contains(&key.0) != self.embedded_modules.contains(&target.0)
-                        || !self.same_owning_package(self.fold_scx.as_ref(), &key.0, &target.0)))
+                    || (&target.0 != module && (self.embedded_modules.contains(module) != self.embedded_modules.contains(&target.0)
+                        || !self.same_owning_package(self.fold_scx.as_ref(), module, &target.0)))
                 {
                     continue;
                 }
                 if helpers.entry(target.0.clone()).or_default().insert(target.1.clone()) {
-                    pending.push(target);
+                    if let Some(edges) = self.logical_refs.get(target) { pending.push((&target.0, edges)); }
                 }
             }
         }

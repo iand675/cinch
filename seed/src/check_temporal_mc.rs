@@ -3191,7 +3191,9 @@ impl Checker {
 
         // Elaborate and evaluate `init :: state_ty`.
         let mut env = Env::default();
+        let refs = self.pending_refs.len();
         let init_ecore = self.check(&mut env, &decl.init, &state_ty)?;
+        self.machine_refs.entry(module.to_owned()).or_default().extend(self.pending_refs.drain(refs..));
         let scx = self.fold_scx.clone().unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let init_prefix = format!("{module}.machine.{}.init", decl.name.text);
@@ -3207,12 +3209,14 @@ impl Checker {
             let obs_out = self.uni.fresh();
             let expected_obs = Ty::fun_eff(state_ty.clone(), EffRow::pure(), obs_out);
             let mut obs_env = Env::default();
+            let refs = self.pending_refs.len();
             self.check(&mut obs_env, obs_tm, &expected_obs).map_err(|e| {
                 Error::at(
                     obs_tm.span(),
                     format!("machine `{}`: `observe` must be a pure function `{state_ty} -> Obs`: {e}", decl.name.text),
                 )
             })?;
+            self.machine_refs.get_mut(module).unwrap().extend(self.pending_refs.drain(refs..));
         }
 
         // Validate symmetry types: sound by parametricity ONLY when no `Ord` instance exists.
@@ -3247,15 +3251,20 @@ impl Checker {
         // Supports arbitrary finite prefix parameters `P1 -> ... -> Pk -> State -> Option State | List State | State`.
         let mut compiled_actions: Vec<CompiledAction> = Vec::new();
         for act_name in &decl.actions {
-            let info = self.lookup_value(Some(module), &act_name.text).or_else(|_| {
-                self.lookup_value(None, &act_name.text)
-            }).map_err(|_| {
+            let info = if act_name.resolved_binding().is_some() {
+                self.resolve_var(&ast::VarPath { quals: Vec::new(), name: act_name.clone() }, act_name.span)
+            } else {
+                self.lookup_value(Some(module), &act_name.text).or_else(|_| self.lookup_value(None, &act_name.text))
+            }.map_err(|_| {
                 Error::at(
                     act_name.span,
                     format!("machine `{}`: unknown action `{}`", decl.name.text, act_name.text),
                 )
             })?;
             let action_id = fn_id(&info.module, &info.name);
+            if matches!(info.kind, ValueKind::TopFn) {
+                self.machine_refs.get_mut(module).unwrap().push((info.module.clone(), info.name.clone()));
+            }
             let (ty, _, _) = self.instantiate(&info.scheme);
             let ty = self.uni.zonk(&ty);
             let mut param_tys: Vec<Ty> = Vec::new();

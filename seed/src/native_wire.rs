@@ -623,7 +623,7 @@ impl Encoder<'_> {
             let emitted: R<Option<J>> = (|| Ok(match inner {
                 Decl::ValueSig { name, .. } if transparent.contains(name.text.as_str()) => None,
                 Decl::Equation { eq, .. } if transparent.contains(eq.name.text.as_str()) => None,
-                Decl::Prop(_) | Decl::Meta(_) | Decl::Foreign(_) => None,
+                Decl::Prop(_) | Decl::Meta(_) | Decl::Foreign(_) | Decl::Machine(_) => None,
                 Decl::ValueSig { modifier: None, .. } | Decl::Data(_) | Decl::Codata(_) if attributes_supported => None,
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {

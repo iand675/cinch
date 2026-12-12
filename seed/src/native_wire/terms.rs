@@ -155,6 +155,10 @@ impl Encoder<'_> {
                 let path = con.as_ref().map_or(J::Null, |cp| self.segments(&cp.segments));
                 node("ERecord", [path, self.row_fields(fields, scope)?])
             }
+            Term::Record { con: Some(path), spread: None, fields, span } => {
+                self.at(*span);
+                node("EBoundRecord", [self.reference_value(path)?, self.row_fields(fields, scope)?])
+            }
             Term::Do { provider: None, stmts, span } => {
                 self.at(*span);
                 let mut inner = scope.to_vec();
@@ -379,6 +383,10 @@ fn local_syntax(value: &J) -> R<()> {
 pub(super) fn term_syntax(value: &J) -> R<()> {
     match parts(value)? {
         (tag @ ("EQuery" | "EProbe"), [table, args]) => super::meta::query_syntax(tag, table, args)?,
+        ("EBoundRecord", [path, fields]) => {
+            super::raw(text(path)?)?;
+            super::meta::fields_syntax(fields)?;
+        }
         ("ERecord", [path, fields]) => {
             if !matches!(path, J::Null) { super::meta::path_syntax(path)?; }
             super::meta::fields_syntax(fields)?;
@@ -523,6 +531,11 @@ impl Decoder<'_> {
     pub(crate) fn term(&mut self, value: &J) -> R<Term> {
         Ok(match parts(value)? {
             (tag @ ("EQuery" | "EProbe"), [table, args]) => self.query(tag, table, args)?,
+            ("EBoundRecord", [path, fields]) => {
+                let span = self.span()?;
+                let con = Some(self.value_path(path)?);
+                Term::Record { con, spread: None, fields: self.row_fields(fields)?, span }
+            }
             ("ERecord", [path, fields]) => {
                 let span = self.span()?;
                 let con = match path { J::Null => None, _ => Some(ast::ConPath { segments: self.segments(path)? }) };

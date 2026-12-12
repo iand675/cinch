@@ -730,6 +730,63 @@ flip-twice b = not-not b
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
 }
 
+const MACHINE_UTIL: &str = "\
+export advance
+next-state: Bool -> Bool
+next-state _ = True
+
+advance: Bool -> Option Bool
+advance state = if state then None else Some (next-state state)
+
+machine Gate
+  state = Bool
+  init = False
+  actions = [advance]
+  max_states = 4
+";
+
+#[test]
+fn machine_body_commits_the_transition_kernel_and_not_source_positions() {
+    let contract = |source: &str| {
+        let ifaces = common::source_frontend::check_source_interfaces(source, "gate.cinch").unwrap();
+        ifaces.iter().find(|iface| iface.module == "gate").unwrap().iface_hash()
+    };
+    let original = contract(MACHINE_UTIL);
+    assert_ne!(original, contract(&MACHINE_UTIL.replace("max_states = 4", "max_states = 8")));
+    assert_ne!(original, contract(&MACHINE_UTIL.replace("next-state _ = True", "next-state _ = False")));
+    assert_eq!(original, contract(&format!("\n{MACHINE_UTIL}")));
+}
+
+#[test]
+fn machine_body_explores_the_linked_transition_without_source() {
+    let main = "\
+module main
+import text/util as gate
+advance: Bool -> Option Bool
+advance _ = None
+#[invariant(Gate)]
+safe: Bool -> Bool
+safe _ = True
+main: Int
+main = case gate/advance False of
+  Some True -> 42
+  _ -> 0
+";
+    let (dir, object) = linked_with(main, MACHINE_UTIL);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+    std::fs::write(dir.path().join("main.cinch"), main.replace("safe _ = True", "safe state = if state then False else True")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    let diagnostic = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && diagnostic.contains("temporal safety violation")
+        && diagnostic.contains("safe"), "{diagnostic}");
+}
+
 const SPEC_HELPERS: &str = "\
 export choose
 
