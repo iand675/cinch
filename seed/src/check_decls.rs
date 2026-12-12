@@ -46180,6 +46180,13 @@ impl Checker {
         let want_base = self.want_counter;
         let mut env = Env::default();
         let (ecore, ty) = self.infer(&mut env, p.term)?;
+        let mut ecore = ecore;
+        // A probe is one expression, so a `quote-value` in it takes its
+        // kind from that expression's uses, exactly as a definition body's
+        // does in `finish_fn`: the decided typed ones get their reified
+        // bodies checked, and every decision marker is cleared, before the
+        // probe's wants are solved and its body lowers.
+        self.check_pending_splices(&mut ecore, &mut [])?;
         // The probe's constraint wants, isolated from anything earlier
         // phases left pending.
         let (probe_wants, rest): (Vec<Want>, Vec<Want>) = std::mem::take(&mut self.wants)

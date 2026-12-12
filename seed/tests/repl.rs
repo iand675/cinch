@@ -321,3 +321,22 @@ fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A `quote-value` in a probe takes its kind from the expression's uses,
+/// as a definition body's does: evaluated through `eval` it keeps the
+/// reified body its template describes, and a body that is not the type
+/// the use demands is still refused.
+#[test]
+fn a_probe_quotation_keeps_the_body_its_uses_select() {
+    let dir = std::env::temp_dir().join(format!("cinch-repl-quote-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // `eval` of a quotation runs the reified program in the runtime probe,
+    // so the session needs the built compiler, as the runtime-backed probe
+    // test does.
+    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    let evaluated = out(repl.eval("let q = quote-value { 2 } in eval q"));
+    assert!(evaluated.contains('2'), "{evaluated}");
+    let refused = out(repl.eval("let q = quote-value { True } in eval q + 1"));
+    assert!(refused.contains("no instance for Add Bool"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
+}
