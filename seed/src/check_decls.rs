@@ -28941,68 +28941,51 @@ fn push_machine_scalar_range(name: &str, ty: &Ty, hyps: &mut Vec<PTerm>) {
     }
 }
 
-/// Does this arithmetic term contain a subtraction anywhere?
-#[crate::grows_stack]
-fn iterm_has_sub(t: &ITerm) -> bool {
-    match t {
-        ITerm::Bin(crate::types::IdxOp::Sub, _, _) => true,
-        ITerm::Bin(_, a, b) => iterm_has_sub(a) || iterm_has_sub(b),
-        ITerm::App(f, args) => iterm_has_sub(f) || args.iter().any(iterm_has_sub),
-        ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => {
-            iterm_has_sub(body)
-        }
-        _ => false,
-    }
-}
-
-/// Is this arithmetic term non-negative by its own sort, with no proof
-/// obligation?
+/// Is this arithmetic term non-negative by the sorts of its parts, with no
+/// proof obligation?
 ///
 /// `Nat` is exact arithmetic: the surface `-` on `Nat` is the true
 /// difference, and the type checker demands `b <= a` evidence at the use,
-/// so the value really is `a - b` and cannot be negative. That is what lets
-/// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof.
+/// so a `Nat` value really cannot be negative. That is what lets
+/// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof; an unsigned
+/// machine value is non-negative by its carrier's range in the same way.
 ///
-/// A *subtraction* is the exception, and it is the same exception for `Nat`
+/// A compound term is non-negative only when every part is: a sum or
+/// product of non-negative operands is, and nothing else is by sort alone.
+/// The sort of the whole term is not enough, because a measure is not
+/// type-checked and mixes sorts freely: `i + j` with `i: Nat` and `j: Int`
+/// is negative at `j = -1 - i`, whatever its first operand says.
+///
+/// A *subtraction* earns non-negativity only from the hypotheses, for `Nat`
 /// as for a fixed-width carrier. The type checker's `b <= a` obligation is
-/// discharged at the use site, but the measure proof compares the subtraction
-/// with itself at the next call, where the operands have moved; only the
-/// branch guard states that the new difference is still a difference. Reading
-/// `0 - n` as non-negative because `n` is a `Nat` would accept a measure that
-/// is `-n` and appears to descend while the loop runs away. So a `Sub`-bearing
-/// term earns non-negativity only from the hypotheses (which is exactly what
-/// the guard `lo <= hi` supplies for `hi - lo`).
-///
-/// A fixed-width carrier (`U64` and friends) is different again: its `-` is
-/// wrapping (`WrappingSubU64`), so `n - 1` at `n = 0` is `2^64 - 1`. A
-/// `Sub`-free term is still non-negative by the carrier's range, but a
-/// subtraction over it earns non-negativity only from the branch guard
-/// that makes the subtraction exact, which arrives as a hypothesis.
-/// `Int` is unbounded below and keeps the obligation.
+/// discharged at the use site, but the measure proof compares the
+/// subtraction with itself at the next call, where the operands have moved;
+/// only the branch guard states that the new difference is still a
+/// difference. Reading `0 - n` as non-negative because `n` is a `Nat` would
+/// accept a measure that is `-n` and appears to descend while the loop runs
+/// away (and a fixed-width carrier's `-` wraps besides). `Int` is unbounded
+/// below and keeps the obligation.
+#[crate::grows_stack]
 fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
-    let by_own_sort = match sorts.term(t) {
-        Some(crate::types::IntSort::Nat) => !iterm_has_sub(t),
-        Some(crate::types::IntSort::WideUnsigned) => !iterm_has_sub(t),
-        Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0 && !iterm_has_sub(t),
-        _ => false,
-    };
-    if by_own_sort {
-        return true;
-    }
-    // A quotient of a non-negative dividend by a positive literal is
-    // non-negative: `x / k` for `x >= 0`, `k >= 1` lies in `[0, x]`. This is
-    // the reading a halving measure takes (`x / 2`), and the dividend's own
-    // non-negativity is what supplies it.
     match t {
-        ITerm::App(head, args)
-            if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 =>
-        {
-            let dividend_ok = nonneg_by_sort(&args[0], sorts);
-            let divisor_ok =
-                matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1));
-            dividend_ok && divisor_ok
+        ITerm::Num(k) => !k.starts_with("-"),
+        ITerm::Bin(crate::types::IdxOp::Add | crate::types::IdxOp::Mul, a, b) => {
+            nonneg_by_sort(a, sorts) && nonneg_by_sort(b, sorts)
         }
-        _ => false,
+        ITerm::Bin(crate::types::IdxOp::Sub, ..) => false,
+        // A quotient of a non-negative dividend by a positive literal is
+        // non-negative: `x / k` for `x >= 0`, `k >= 1` lies in `[0, x]`. This
+        // is the reading a halving measure takes (`x / 2`), and the dividend's
+        // own non-negativity is what supplies it.
+        ITerm::App(head, args) if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 => {
+            nonneg_by_sort(&args[0], sorts)
+                && matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1))
+        }
+        atom => match sorts.term(atom) {
+            Some(crate::types::IntSort::Nat | crate::types::IntSort::WideUnsigned) => true,
+            Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0,
+            _ => false,
+        },
     }
 }
 

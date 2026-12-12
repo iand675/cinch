@@ -1637,3 +1637,27 @@ fn a_name_ending_in_sub_is_not_subtraction() {
         "not a decidable arithmetic expression",
     );
 }
+
+// ------------------------------------------- non-negativity of a measure
+
+#[test]
+fn a_mixed_sort_sum_keeps_its_non_negative_obligation() {
+    // `i + j` adds a `Nat` and an `Int`, and a measure is not type-checked,
+    // so its first operand's sort says nothing about the sum: at `j = -1 - i`
+    // it is negative. The floor `i + j >= 0` is owed at every recursive call
+    // and nothing here proves it. Taking the sort from `i` skipped it and
+    // accepted `walk 0 0`, which counts `j` down forever.
+    let source = "#[decreases(i + j)]\n\
+         walk: Nat -> Int -> Int\n\
+         walk i j = if j < 1000 then walk i (j - 1) else j\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "mixed-sort-sum.cinch") {
+        Ok(()) => panic!("mixed-sort-sum: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not provably non-negative"),
+            "mixed-sort-sum: error {e:?} does not name the missing floor"
+        ),
+    }
+}
