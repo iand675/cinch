@@ -343,8 +343,22 @@ fn note(message: &str) {
     }
 }
 
+/// Check an explicit installation before CLI commands that need the
+/// prelude inventory but do not enter the ordinary project driver.
+pub fn validate_selection() -> Result<()> {
+    crate::driver::installed_base::selected().map(|_| ())
+}
+
+fn require_source_base() -> Result<()> {
+    if crate::driver::installed_base::selected()?.is_some() {
+        return Err(Error::plain("building a base artifact requires a source package; set CINCH_BASE to the source directory"));
+    }
+    Ok(())
+}
+
 /// Build the base artifact for `profile` into `dir`, which must not exist.
 pub fn build(dir: &Path, profile: &crate::core::TargetProfile) -> Result<BaseArtifact> {
+    require_source_base()?;
     std::fs::create_dir_all(dir.parent().unwrap_or(Path::new(".")))
         .map_err(|e| Error::plain(format!("{}: {e}", dir.display())))?;
     std::fs::create_dir(dir).map_err(|e| Error::plain(format!("{}: {e}", dir.display())))?;
@@ -367,6 +381,7 @@ pub fn build(dir: &Path, profile: &crate::core::TargetProfile) -> Result<BaseArt
 
 /// The base artifact for `profile`, built on a miss.
 pub fn ensure(profile: &crate::core::TargetProfile) -> Result<BaseArtifact> {
+    require_source_base()?;
     let key = key(profile);
     let Some(root) = shared_cache_root() else {
         let dir = crate::driver::scratch_dir("base-artifact")?.join(&key);

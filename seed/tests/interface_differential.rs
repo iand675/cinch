@@ -79,7 +79,7 @@ main = if True then \"text\" else 0
 
 /// Each comparison arm owns a fresh cache. Never reuse a consumer build.
 fn isolated_command(dir: &Path, caches: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cinch"));
+    let mut cmd = Command::new(common::compiler_executable());
     cmd.current_dir(dir)
         .env_remove("CINCH_BASE")
         .env_remove("CINCH_STDLIB")
@@ -872,7 +872,7 @@ fn a_whole_program_build_records_a_dependency_s_bodies() {
 /// `cinch` in `dir` checking its dependencies from their interfaces, with
 /// the query cache on and reporting, and the given extra environment.
 fn interface_build(dir: &Path, caches: &Path, object: &Path, env: &[(&str, &Path)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cinch"));
+    let mut command = Command::new(common::compiler_executable());
     command
         .current_dir(dir)
         .args(["build", "main.cinch", "-o", "bin", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
@@ -1166,7 +1166,7 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
     // With the query cache on: a source-checked result stored under the
     // same output must not answer an interface-checked compile.
     let run = |args: &[&str], checking: &str| -> Output {
-        Command::new(env!("CARGO_BIN_EXE_cinch"))
+        Command::new(common::compiler_executable())
             .current_dir(dir.path())
             .args(args)
             .args(["--package-object", object.to_str().unwrap(), "--dependency-checking", checking])

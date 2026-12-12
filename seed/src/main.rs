@@ -174,6 +174,10 @@ fn main() {
         mi_option_set(15, 0);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(error) = cinch::base_artifact::validate_selection() {
+        eprintln!("cinch: {error}");
+        exit(1);
+    }
     let (mode, rest): (Mode, &[String]) = match args.first().map(|s| s.as_str()) {
         Some("check") => (Mode::Check, &args[1..]),
         Some("fix") => {

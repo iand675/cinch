@@ -21,6 +21,18 @@ pub mod source_frontend;
 pub mod kafka_broker;
 mod release_seed;
 
+/// CLI-only tests must invoke the selected compiler too. Resolve the path
+/// before changing the child process's working directory to its fixture.
+pub fn compiler_executable() -> PathBuf {
+    if let Some(path) = release_seed::configured().expect("release seed selection") {
+        return path;
+    }
+    if let Some(frontend) = external_frontend::configured().expect("test compiler selection") {
+        return frontend.compiler.canonicalize().expect("selected compiler executable");
+    }
+    PathBuf::from(env!("CARGO_BIN_EXE_cinch"))
+}
+
 /// Read the ABI recorded by the selected test frontend.
 pub fn object_metadata(path: &Path) -> String {
     inspect_package(&path.with_extension("cpk"), "metadata", None)

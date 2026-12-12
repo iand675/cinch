@@ -6,6 +6,8 @@
 //! none of the units the artifact's object provides. Every test runs
 //! `cinch` with its own cache root.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -13,9 +15,7 @@ use std::sync::LazyLock;
 
 const NOTE: &str = "cinch: base artifact: ";
 
-fn exe() -> PathBuf {
-    PathBuf::from(env!("CARGO_BIN_EXE_cinch"))
-}
+use common::compiler_executable as exe;
 
 fn base_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude")
@@ -471,6 +471,7 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
     let invoke = |args: &[&str]| {
         let mut cmd = cinch(project.path(), cache.path(), base, args);
         cmd.env_remove("CINCH_STDLIB").env("CINCH_BASE_CACHE", "0")
+            .env_remove("CINCH_NO_QUERY_CACHE").env("CINCH_DEBUG_QUERY_CACHE", "1")
             .env("CINCH_STORE", cache.path().join("store"));
         outcome(cmd.output().expect("run consumer"))
     };
@@ -483,13 +484,34 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
     let consumer = ir_definitions(&std::fs::read_to_string(project.path().join("app.ll")).unwrap());
     let duplicates = consumer.intersection(&provided).collect::<Vec<_>>();
     assert!(duplicates.is_empty(), "base entries emitted again: {duplicates:?}");
-    let status = Command::new(project.path().join("app")).status().unwrap();
-    assert_eq!(status.code(), Some(27));
+    let app = project.path().join("app");
+    assert_eq!(Command::new(&app).status().unwrap().code(), Some(27));
+    let build = ["build", "Main.cinch", "-o", "app"];
+    for hit in ["up-to-date", "ir-only"] {
+        if hit == "ir-only" {
+            std::fs::remove_file(&app).unwrap();
+        }
+        let (result, _) = invoke(&build);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(result.stderr.contains(&format!("query-cache hit ({hit})")), "{}", result.stderr);
+        assert_eq!(Command::new(&app).status().unwrap().code(), Some(27));
+    }
 
+    for args in [&["base-artifact"][..], &["base-artifact", "--out", "duplicate"]] {
+        let (result, _) = invoke(args);
+        assert_eq!(result.code, Some(1), "{result:?}");
+        assert!(result.stderr.contains("requires a source package"), "{}", result.stderr);
+    }
+    assert!(!project.path().join("duplicate").exists());
+
+    // A previously linked executable cannot excuse a damaged install.
     std::fs::write(base.join("base.o"), b"wrong object").unwrap();
-    let (result, _) = invoke(&["check", "Main.cinch"]);
-    assert_ne!(result.code, Some(0));
-    assert!(result.stderr.contains("object content hash"), "{}", result.stderr);
+    for args in [&build[..], &["check", "Main.cinch"], &["pkg", "info", "stdlib"]] {
+        let (result, _) = invoke(args);
+        assert_eq!(result.code, Some(1), "{result:?}");
+        assert!(result.stderr.contains("object content hash"), "{}", result.stderr);
+        assert!(!result.stderr.contains("query-cache hit"), "{}", result.stderr);
+    }
 }
 
 #[test]
