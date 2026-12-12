@@ -4733,6 +4733,10 @@ pub fn compiled_rule_to_serde(cr: &CompiledRulePlan, reg: &TableRegistry) -> ser
     } else {
         rel_plan_to_serde(&cr.plan, reg)
     };
+    // The wire form is an array, so map iteration order would change
+    // the package bytes even for the same rule in two processes.
+    let mut var_names: Vec<_> = cr.var_names.iter().map(|(id, name)| (id.0, name)).collect();
+    var_names.sort_unstable_by_key(|(id, _)| *id);
     json!({
         "plan": plan,
         "allow_cartesian": cr.annotations.allow_cartesian,
@@ -4745,7 +4749,7 @@ pub fn compiled_rule_to_serde(cr: &CompiledRulePlan, reg: &TableRegistry) -> ser
             r,
         ])).collect::<Vec<_>>(),
         "writes": cr.writes.iter().map(|(tid, _)| table_name_or_id(reg, *tid)).collect::<Vec<_>>(),
-        "var_names": cr.var_names.iter().map(|(k, v)| json!([k.0, v])).collect::<Vec<_>>(),
+        "var_names": var_names,
     })
 }
 

@@ -559,7 +559,6 @@ fn reflection_of_a_source_removed_package_preserves_visibility_and_instance_iden
     let (dir, object) = linked_with(r#"module main
 import text/util
 import meta/compiler (world, package)
-import meta/derive (has-instance)
 data Client | Client
 named instance Twin: Describe Client
   describe _ = 1
