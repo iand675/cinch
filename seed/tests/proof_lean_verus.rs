@@ -217,6 +217,26 @@ fn axioms_are_disclosed_in_the_defining_interface() {
 }
 
 #[test]
+fn explicit_axiom_citations_do_not_become_checked_seals() {
+    let source = "\
+module main
+axiom collapse: (n: Nat) -> n + 1 == 0
+proof cited: (n: Nat) -> n + 1 == 0
+cited n = by simp [collapse]
+proof forwarded: (n: Nat) -> n + 1 == 0
+forwarded n = cited n
+main: Int
+main = 0
+";
+    let interfaces = common::source_frontend::check_source_interfaces(source, "main.cinch").unwrap();
+    let main = interfaces.iter().find(|i| i.module == "main").unwrap();
+    for id in ["main.collapse", "main.cited", "main.forwarded"] {
+        let fact = main.sealed.iter().find(|f| f.name == id).unwrap();
+        assert!(!fact.sealed, "{id} depends on an assumption");
+    }
+}
+
+#[test]
 fn axioms_and_grind_quantifier_ematching() {
     checks(r#"
   -- Manifest-tracked erased classical axiom in `Prop`.

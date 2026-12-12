@@ -7860,6 +7860,9 @@ struct Checker {
     pending_simp_proofs: HashSet<(String, String)>,
     /// `proof` declarations whose bodies have passed full proof checking.
     checked_proofs: HashSet<(String, String)>,
+    /// May be cited explicitly under the existing assumption, but cannot
+    /// authorize an optimizer rule or a checked seal.
+    assumed_proofs: HashSet<(String, String)>,
     /// Sound, verified `#[simp]` lemma rules collected per module.
     simp_lemmas: HashMap<String, Vec<crate::simp::LemmaRule>>,
     /// P20: the user modules (the profiled program; the prelude family
@@ -8719,6 +8722,7 @@ impl Checker {
             proof_todos: Vec::new(),
             pending_simp_proofs: HashSet::new(),
             checked_proofs: HashSet::new(),
+            assumed_proofs: HashSet::new(),
             simp_lemmas: HashMap::new(),
             jpl_user_modules: HashSet::new(),
             pending_prims: Vec::new(),

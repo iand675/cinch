@@ -10849,6 +10849,20 @@ impl Checker {
         Ok(())
     }
 
+    fn register_checked_proof(&mut self, key: (String, String), scheme: &Scheme) {
+        let simplify = self.pending_simp_proofs.contains(&key)
+            || self.pending_rewrite_attrs.iter().any(|(module, name, target, _)| {
+                module == &key.0 && name == &key.1
+                    && target.as_deref().is_none_or(|s| matches!(s, "simp" | "both" | "Simp" | "Both"))
+            });
+        if simplify {
+            if let Some(rule) = self.scheme_to_simp_lemma(scheme) {
+                self.simp_lemmas.entry(key.0.clone()).or_default().push(rule);
+            }
+        }
+        self.checked_proofs.insert(key);
+    }
+
     fn check_bodies(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
         self.build_scope(module, true);
 
@@ -10922,26 +10936,20 @@ impl Checker {
             // Axioms are explicit assumptions, not checked proofs. Never
             // grant optimizer or sealed-proof authority based on the text
             // of a todo's user-supplied reason.
-            let has_todo = self.proof_todos.len() != todos_before;
-            if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
-                self.checked_proofs.insert(key.clone());
-                let has_rewrite_attr = self
-                    .pending_rewrite_attrs
-                    .iter()
-                    .find(|(rm, rn, _, _)| rm == &key.0 && rn == &key.1)
-                    .map(|(_, _, tgt, _)| tgt.clone());
-                if self.pending_simp_proofs.contains(&key)
-                    || has_rewrite_attr.as_ref().is_some_and(|tgt| {
-                        tgt.as_deref().is_none_or(|s| matches!(s, "simp" | "both" | "Simp" | "Both"))
-                    })
-                {
-                    if let Some(rule) = self.scheme_to_simp_lemma(&scheme) {
-                        self.simp_lemmas
-                            .entry(module.to_string())
-                            .or_default()
-                            .push(rule);
-                    }
+            let proof = self.logical.contains(&key) && Self::scheme_concludes_prop(&scheme);
+            if proof && !self.assumed_proofs.is_empty() {
+                if let Some((home, lemma)) = self.logical_refs.get(&key).into_iter().flatten()
+                    .find(|target| self.assumed_proofs.contains(*target)) {
+                    self.proof_todos.push((module.to_string(),
+                        format!("proof-todo {}: uses assumed lemma {home}.{lemma}", id.0)));
                 }
+            }
+            let has_todo = self.proof_todos.len() != todos_before;
+            if proof && has_todo {
+                self.assumed_proofs.insert(key.clone());
+            }
+            if proof && !has_todo {
+                self.register_checked_proof(key.clone(), &scheme);
             } else if let Some((_, _, _, rw_span)) = self
                 .pending_rewrite_attrs
                 .iter()
@@ -37865,13 +37873,9 @@ fn check_program_multi_full_prepared_core(
                 let key = (iface.module.clone(), name.to_string());
                 let scheme = c.top_schemes.get(&key)
                     .filter(|scheme| fact.sealed && Checker::scheme_concludes_prop(scheme))
+                    .cloned()
                     .ok_or_else(|| Error::plain(format!("{}: missing checked proposition", fact.name)))?;
-                if c.pending_simp_proofs.contains(&key) {
-                    if let Some(rule) = c.scheme_to_simp_lemma(scheme) {
-                        c.simp_lemmas.entry(iface.module.clone()).or_default().push(rule);
-                    }
-                }
-                c.checked_proofs.insert(key);
+                c.register_checked_proof(key, &scheme);
             }
         }
     }

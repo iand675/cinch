@@ -10351,7 +10351,7 @@ impl Checker {
     }
 
     fn resolve_tactic_lemma(
-        &self,
+        &mut self,
         env: &Env,
         evidence: &Evidence,
         tactic: &str,
@@ -10443,7 +10443,7 @@ impl Checker {
         })?;
         let key = (v.module.clone(), v.name.clone());
         let is_checked_proof = if v.module == self.current_module {
-            self.checked_proofs.contains(&key)
+            self.checked_proofs.contains(&key) || self.assumed_proofs.contains(&key)
         } else {
             Self::scheme_concludes_prop(&v.scheme)
         };
@@ -10479,7 +10479,9 @@ impl Checker {
                 ),
             ));
         }
-        make_eq_rule(params, preconditions, &prop, Vec::new())
+        let rule = make_eq_rule(params, preconditions, &prop, Vec::new())?;
+        self.pending_refs.push(key);
+        Ok(rule)
     }
 
     fn build_simp_sorts<'a>(
