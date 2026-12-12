@@ -20232,8 +20232,11 @@ impl Checker {
                 vp.name.record_binding(ast::RefKind::Value, &v.module, &v.name);
                 let key = (v.module, v.name);
                 let (home, name) = (&key.0, &key.1);
+                if !self.logical.contains(&key) {
+                    return Err(Error::at(vp.span(), "prim `spec` must name a `spec` function"));
+                }
                 let Some(eq) = self.spec_equations.get(&key).cloned() else {
-                    return Ok(format!("{home}.{name}#external"));
+                    return Err(Error::at(vp.span(), format!("primitive specification {home}.{name} has no equation")));
                 };
                 if self.top_equation_indices(home, name).len() > 1 {
                     return Err(Error::at(vp.span(), "a primitive specification must have a single equation"));

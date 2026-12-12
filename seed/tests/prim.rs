@@ -404,6 +404,8 @@ fn justified_prim_records_its_law_identity() {
     // plus the law identity (section 5), recorded in the manifest's
     // declared assumptions.
     let src = r#"
+module Main
+
 prim twice: U32 -> U32
   llvm {
     %s = add i32 %0, %0
@@ -411,7 +413,7 @@ prim twice: U32 -> U32
   } justify TwiceLaws/twiceLaw
 
 signature TwiceLaws
-  law twiceLaw: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
+  law twiceLaw: (x: U32) -> Eq (Main/twice x) (wrapping-add-u32 x x)
 
 main: Int
 main =
@@ -429,7 +431,7 @@ main =
     let changed = main_interface(&equivalent);
     assert_eq!(original.iface_hash(), changed.iface_hash());
     assert_ne!(original.body_hash(), changed.body_hash());
-    let other_equation = src.replace("Eq (twice x)", "Eq (wrapping-add-u32 x x)");
+    let other_equation = src.replace("Eq (Main/twice x)", "Eq (wrapping-add-u32 x x)");
     expect_err("wrong-primitive-law", &other_equation, "equation");
 }
 
@@ -1279,6 +1281,11 @@ main =
     // time with a concrete counterexample!
     let broken = src.replace("add i32 %0, %0", "add i32 %0, 1");
     expect_err("broken-verified-prim", &broken, "failed formal verification");
+
+    let ordinary = src.replace("spec twice-spec:", "twice-spec:");
+    expect_err("ordinary-prim-spec", &ordinary, "must name a `spec` function");
+    let ambiguous = src.replace("twice-spec x =", "twice-spec 0 = 1\ntwice-spec x =");
+    expect_err("multiple-prim-specs", &ambiguous, "must have a single equation");
 }
 
 #[test]
