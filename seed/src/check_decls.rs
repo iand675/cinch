@@ -20175,18 +20175,28 @@ impl Checker {
         }
     }
 
-    fn resolve_prim_spec(&self, _module: &str, spec_term: &ast::Term) -> Result<String> {
+    fn resolve_prim_spec(&mut self, _module: &str, spec_term: &ast::Term) -> Result<String> {
         match spec_term {
             ast::Term::Var(vp) => {
                 let v = self.resolve_var(vp, vp.span())?;
-                let target_mod = v.module.clone();
-                let key = (target_mod.clone(), vp.name.text.clone());
-                let eq_hash = self
-                    .spec_equations
-                    .get(&key)
-                    .map(|eq| crate::interface::content_hash(&format!("{:?}", eq.body)))
-                    .unwrap_or_else(|| "external".to_string());
-                Ok(format!("{target_mod}.{}#{eq_hash}", vp.name.text))
+                let key = (v.module, v.name);
+                let (home, name) = (&key.0, &key.1);
+                let Some(eq) = self.spec_equations.get(&key).cloned() else {
+                    return Ok(format!("{home}.{name}#external"));
+                };
+                let current = std::mem::take(&mut self.current_module);
+                let visible = std::mem::take(&mut self.visible);
+                let views = std::mem::take(&mut self.scope_views);
+                let prelude = std::mem::take(&mut self.prelude_module);
+                self.set_scope(home);
+                let hash = crate::native_wire::spec_equation_hash(home, &eq,
+                    &|kind, parts| native_reference(self, kind, parts));
+                self.current_module = current;
+                self.visible = visible;
+                self.scope_views = views;
+                self.prelude_module = prelude;
+                let hash = hash.map_err(|e| Error::at(vp.span(), format!("primitive specification {home}.{name}: {e}")))?;
+                Ok(format!("{home}.{name}#{hash}"))
             }
             ast::Term::Lam(_, body, _) => Ok(format!(
                 "inline#{}",
@@ -36732,7 +36742,12 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
     checked_prims.sort_unstable();
     packaged_prims.sort_unstable();
     if checked_prims != packaged_prims {
-        return Err(Error::plain(format!("{module}: replayed primitive proofs disagree with package receipts")));
+        let index = checked_prims.iter().zip(&packaged_prims).position(|(a, b)| a != b)
+            .unwrap_or(checked_prims.len().min(packaged_prims.len()));
+        return Err(Error::plain(format!(
+            "{module}: replayed primitive proofs disagree with package receipts: replayed {:?}, packaged {:?}",
+            checked_prims.get(index), packaged_prims.get(index)
+        )));
     }
     let replayed: HashMap<&str, &crate::interface::ValueExport> =
         checked.exports.values.iter().map(|v| (v.name.as_str(), v)).collect();

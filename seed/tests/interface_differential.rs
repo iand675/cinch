@@ -542,9 +542,18 @@ fn verified_primitive_checks_and_links_from_the_package() {
 module main
 import text/util
 main: Int
-main = if mask 42 == 42 then 42 else 1
+main = if mask 42 == 42 && twice 21 == 42 then 42 else 1
 ", "\
-export mask
+import prim/machine (wrapping-add-u32)
+export mask, twice
+spec twice-spec: U32 -> U32
+twice-spec x = wrapping-add-u32 x x
+prim twice: U32 -> U32 spec twice-spec
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify verify
+
 prim mask: U64 -> U64
   llvm {
     %r = and i64 %0, 255

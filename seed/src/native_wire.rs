@@ -783,6 +783,17 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
     })
 }
 
+/// Use the same identity-bound clause on both sides of a primitive
+/// receipt. Debug output includes spans and whether a name has already
+/// been resolved, neither of which is part of the specification.
+pub(crate) fn spec_equation_hash(home: &str, eq: &ast::Equation, resolve: Resolver<'_>) -> R<String> {
+    let encoder = Encoder {
+        home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
+        meta_body: Default::default(),
+    };
+    Ok(interface::content_hash(&encoder.equation(eq)?.to_canonical_string()))
+}
+
 /// One module's encoded rows, each with the spans recorded while encoding it
 /// and its position in source order; the members whose portable bodies could
 /// not be encoded; and the declarations whose headers could not.
