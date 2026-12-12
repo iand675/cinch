@@ -2690,6 +2690,51 @@ pub(crate) fn ecore_walk<'a>(e: &'a ECore, seen: &mut dyn FnMut(ESeen<'a>)) {
     }
 }
 
+/// The direct subterms of `e`: the nodes [`ecore_walk`] recurses into.
+pub(crate) fn ecore_each_child<'a>(e: &'a ECore, child: &mut dyn FnMut(&'a ECore)) {
+    match e {
+        ECore::MkClos { env, .. } => env.iter().for_each(|a| child(a)),
+        ECore::HandleEvidence { handler, body, .. } => {
+            child(handler);
+            child(body);
+        }
+        ECore::Perform { args, .. } | ECore::Jump { args, .. } => args.iter().for_each(|a| child(a)),
+        ECore::EffCheck(inner, _) | ECore::Demand(inner, _) | ECore::BoxGet(inner, _) | ECore::BoxClear(inner, _) => child(inner),
+        ECore::LitFold { body, .. } | ECore::At(_, body) | ECore::WithRepr { body, .. }
+            | ECore::Lam { body, .. } | ECore::PolyIntro { body, .. } => child(body),
+        ECore::DictProj(d, ..) | ECore::Proj(d, ..) => child(d),
+        ECore::InstDict(_, args, ..) => args.iter().for_each(|a| child(a)),
+        ECore::App(f, args) => {
+            child(f);
+            args.iter().for_each(|a| child(a));
+        }
+        ECore::Let(_, v, b) => {
+            child(v);
+            child(b);
+        }
+        ECore::Join { body, rest, .. } => {
+            child(body);
+            child(rest);
+        }
+        ECore::If(c, t, f) => {
+            child(c);
+            child(&t.body);
+            child(&f.body);
+        }
+        ECore::Case { scrut, alts } => {
+            child(scrut);
+            alts.iter().for_each(|a| child(&a.body));
+        }
+        ECore::LazyInit(_, v) | ECore::BoxInit(_, v, _) | ECore::RefSet(_, v, _) => child(v),
+        ECore::Quote { holes, body, .. } => {
+            holes.iter().for_each(|h| child(h));
+            child(body);
+        }
+        ECore::DeclsQuote { holes, .. } => holes.iter().for_each(|h| child(h)),
+        _ => {}
+    }
+}
+
 #[crate::grows_stack]
 fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
     match e {
@@ -7507,9 +7552,15 @@ struct Checker {
     /// codata literal) whose bodies the byte scan found touch no byte
     /// content, so running it cannot write a buffer (`note_deferred_run`).
     byte_free_deferred: HashSet<LocalId>,
+    /// Locals bound to a lambda whose body touches no byte content, with
+    /// its parameter count: a saturated call of one writes nothing.
+    byte_free_closures: HashMap<LocalId, usize>,
     /// The inline evidence handlers around the body being checked,
     /// innermost last.
     handler_bytes: Vec<HandlerBytes>,
+    /// Set while a `decide` is elaborated, so only the outermost one
+    /// attaches the origin of its evaluation (`infer_builtin_app`).
+    decide_origin_pending: bool,
     /// Binders whose class is fixed without a type: dictionaries,
     /// capability evidence and markers.
     local_cls: HashMap<LocalId, crate::repr::Class>,
@@ -7971,6 +8022,12 @@ struct Checker {
     native_source_proofs: NativeSourceProofs,
     native_pending_locals: HashMap<LocalId, usize>,
     native_live_evidence_types: HashSet<String>,
+    /// Data types none of whose fields can hold evidence or a closure,
+    /// their type arguments aside (`ty_may_hold_evidence`).
+    evidence_free_types: HashSet<String>,
+    /// Data types none of whose fields can hold a closure, their type
+    /// arguments aside (`ty_may_hold_closure`).
+    closure_free_types: HashSet<String>,
     /// Nested suffix checks observing whether ambient proof/refinement scope
     /// was consulted. This records dependencies, never proof decisions.
     pattern_scope_reads: RefCell<Vec<bool>>,
@@ -8584,7 +8641,9 @@ impl Checker {
             proof_pattern_values: HashSet::new(),
             quantified_value_locals: HashSet::new(),
             byte_free_deferred: HashSet::new(),
+            byte_free_closures: HashMap::new(),
             handler_bytes: Vec::new(),
+            decide_origin_pending: false,
             local_cls: HashMap::new(),
             capability_types: HashSet::new(),
             local_origin: HashMap::new(),
@@ -8752,6 +8811,8 @@ impl Checker {
             native_source_proofs: NativeSourceProofs::default(),
             native_pending_locals: HashMap::new(),
             native_live_evidence_types: HashSet::new(),
+            evidence_free_types: HashSet::new(),
+            closure_free_types: HashSet::new(),
             pattern_scope_reads: RefCell::new(Vec::new()),
             declaration_trace: checker_phase_clock(),
             ev_pre: HashMap::new(),
@@ -9269,6 +9330,7 @@ impl Checker {
         self.proof_pattern_values.retain(|k| k.0 < saved_next_local);
         self.quantified_value_locals.retain(|k| k.0 < saved_next_local);
         self.byte_free_deferred.retain(|k| k.0 < saved_next_local);
+        self.byte_free_closures.retain(|k, _| k.0 < saved_next_local);
         self.native_pending_locals.retain(|k, _| k.0 < saved_next_local);
         if let Some(m) = self.source_primitive_calls.as_mut() {
             m.retain(|k, _| k.0 < saved_next_local);
@@ -9509,6 +9571,7 @@ impl Checker {
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
         self.byte_free_deferred.clear();
+        self.byte_free_closures.clear();
         self.handler_bytes.clear();
         self.col_readings.clear();
         self.inline_cols.clear();
@@ -9593,58 +9656,118 @@ impl Checker {
         }
     }
 
-    /// A runtime field that can hold byte evidence keeps the derivation of
-    /// the value it is taken from, as an erased proof field does: a tuple,
-    /// record or constructor holding a decision is as old as the value, not
-    /// as fresh as the pattern that opens it.
+    /// A runtime field that can hold evidence keeps the derivation of the
+    /// value it is taken from, as an erased proof field does: a tuple,
+    /// record or constructor holding a decision or a closure is as old as
+    /// the value, not as fresh as the pattern that opens it.
     fn inherit_ev_fields(&mut self, scrutinee: &ECore, fields: &[LocalId], types: &[Ty]) {
-        let ECore::Var(package) = scrutinee else { return };
+        let Some(package) = self.ev_carrier_local(scrutinee) else { return };
         for (field, ty) in fields.iter().zip(types) {
-            if self.native_type_carries_byte_evidence(&self.uni.zonk(ty)) {
-                self.inherit_ev_derivation(*field, *package);
+            if self.ty_may_hold_evidence(&self.uni.zonk(ty)) {
+                self.inherit_ev_derivation(*field, package);
             }
         }
     }
 
+    /// Whether a value of this type can hold evidence: a proof, a decision,
+    /// or a closure or deferred computation that may capture one. Only
+    /// scalars (refined ones included) and data whose fields are all
+    /// evidence free, judged with its type arguments, cannot.
     #[crate::grows_stack]
-    fn ev_carrier_local(&self, core: &ECore, byte_branches: bool) -> Option<LocalId> {
-        let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
-            (Some(left), Some(right)) =>
-                Some(if self.ev_derivs[&left].0 <= self.ev_derivs[&right].0 { left } else { right }),
-            (left, right) => left.or(right),
+    fn ty_may_hold_evidence(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) => false,
+            Ty::Tuple(items) => items.iter().any(|item| self.ty_may_hold_evidence(item)),
+            Ty::Adt(head, arguments) => {
+                if let Some(RefineView { base: Some(base), .. }) = self.refine_view(ty) {
+                    return self.ty_may_hold_evidence(&self.uni.zonk(&base));
+                }
+                !self.evidence_free_types.contains(head.as_str())
+                    || arguments.iter().any(|argument| self.ty_may_hold_evidence(argument))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether a value of this type can hold a closure or deferred
+    /// computation, which a callee it is handed to may run.
+    #[crate::grows_stack]
+    fn ty_may_hold_closure(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) | Ty::Prp(_) => false,
+            Ty::Tuple(items) => items.iter().any(|item| self.ty_may_hold_closure(item)),
+            Ty::Adt(head, arguments) => {
+                if let Some(RefineView { base: Some(base), .. }) = self.refine_view(ty) {
+                    return self.ty_may_hold_closure(&self.uni.zonk(&base));
+                }
+                !self.closure_free_types.contains(head.as_str())
+                    || arguments.iter().any(|argument| self.ty_may_hold_closure(argument))
+            }
+            _ => true,
+        }
+    }
+
+    fn local_may_hold_evidence(&self, local: LocalId) -> bool {
+        self.local_tys.get(&local).is_none_or(|ty| self.ty_may_hold_evidence(&self.uni.zonk(ty)))
+    }
+
+    /// The oldest evidence carrier a value holds or captures. Every node
+    /// counts, whatever the value's type: each local it mentions that may
+    /// hold evidence, and every origin a producer or a caller attached, so
+    /// a fresher origin never hides an older carrier inside it. A closure
+    /// counts only what it captures, the locals bound before its
+    /// parameters: what its body binds is derived again each time it runs.
+    fn ev_carrier_local(&self, core: &ECore) -> Option<LocalId> {
+        self.ev_carrier_below(core, LocalId(self.next_local))
+    }
+
+    /// [`Self::ev_carrier_local`] counting only the locals bound before
+    /// `floor`: what a deferred body checked from there captures.
+    fn ev_carrier_below(&self, core: &ECore, floor: LocalId) -> Option<LocalId> {
+        if self.ev_derivs.is_empty() { return None; }
+        let mut oldest = None;
+        self.ev_oldest_in(core, floor, &mut oldest);
+        oldest
+    }
+
+    #[crate::grows_stack]
+    fn ev_oldest_in(&self, core: &ECore, floor: LocalId, oldest: &mut Option<LocalId>) {
+        let consider = |local: LocalId, oldest: &mut Option<LocalId>| {
+            if local.0 >= floor.0 { return; }
+            let Some(&(epoch, _)) = self.ev_derivs.get(&local) else { return };
+            if oldest.is_none_or(|current| epoch < self.ev_derivs[&current].0) {
+                *oldest = Some(local);
+            }
         };
         match core {
             ECore::Var(local) => {
                 let local = self.value_aliases.get(local).copied().unwrap_or(*local);
-                self.ev_derivs.contains_key(&local).then_some(local)
+                if self.local_may_hold_evidence(local) { consider(local, oldest); }
             }
-            ECore::Let(local, _, body) => self.ev_derivs.contains_key(local).then_some(*local)
-                .or_else(|| self.ev_carrier_local(body, byte_branches)),
-            ECore::App(head, arguments) => std::iter::once(&**head).chain(arguments)
-                .filter_map(|argument| self.ev_carrier_local(argument, byte_branches))
-                .fold(None, |left, right| oldest(left, Some(right))),
-            // Only the global byte epoch can conservatively merge branch
-            // carriers this way; independent region evidence keeps its
-            // existing derivation path.
-            ECore::If(condition, yes, no) if byte_branches =>
-                oldest(self.ev_carrier_local(condition, true),
-                    oldest(self.ev_carrier_local(&yes.body, true), self.ev_carrier_local(&no.body, true))),
-            ECore::Case { scrut, alts } if byte_branches => alts.iter()
-                .filter_map(|alt| self.ev_carrier_local(&alt.body, true))
-                .fold(self.ev_carrier_local(scrut, true), |left, right| oldest(left, Some(right))),
-            // A field that can hold evidence holds what the value held.
-            ECore::Proj(base, _, field, _) if self.native_type_carries_byte_evidence(&self.uni.zonk(field)) =>
-                self.ev_carrier_local(base, byte_branches),
-            _ => None,
+            ECore::Let(origin, value, _) if matches!(**value, ECore::Unit) => {
+                consider(*origin, oldest);
+                ecore_each_child(core, &mut |child| self.ev_oldest_in(child, floor, oldest));
+            }
+            ECore::Lam { params, body } => {
+                let floor = match params.iter().min_by_key(|param| param.0) {
+                    Some(first) if first.0 < floor.0 => *first,
+                    _ => floor,
+                };
+                self.ev_oldest_in(body, floor, oldest);
+            }
+            _ => ecore_each_child(core, &mut |child| self.ev_oldest_in(child, floor, oldest)),
         }
     }
 
     fn ev_carrier_derivation(&self, core: &ECore) -> Option<(usize, ast::Span)> {
-        self.ev_carrier_local(core, false).map(|local| self.ev_derivs[&local])
+        self.ev_carrier_local(core).map(|local| self.ev_derivs[&local])
     }
 
-    /// No metadata is allocated for ordinary data or immutable scalar lets.
+    /// A local bound to a value that holds or captures evidence is as old
+    /// as that evidence. A local whose type cannot hold any (a scalar)
+    /// carries none, whatever it was computed from.
     fn note_ev_carrier(&mut self, local: LocalId, core: &ECore) {
+        if !self.local_may_hold_evidence(local) { return; }
         if let Some(derivation) = self.ev_carrier_derivation(core) {
             self.ev_derivs.insert(local, derivation);
         }
@@ -9659,20 +9782,6 @@ impl Checker {
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
-    /// An origin derived now for a result that can carry byte evidence and
-    /// that code about to be noted as a write ran after: the result is no
-    /// fresher than that write.
-    fn result_origin(&mut self, result: &Ty, span: ast::Span) -> Option<LocalId> {
-        let result = self.uni.zonk(result);
-        if !matches!(result, Ty::Prp(_) | Ty::Meta(_)) && !self.native_type_carries_byte_evidence(&result) {
-            return None;
-        }
-        let origin = self.fresh_local();
-        self.note_local_ty(origin, &Ty::Unit);
-        self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
-        Some(origin)
-    }
-
     /// The oldest byte evidence passed into a call: the uses recorded while
     /// checking each argument whose type is a proof, can carry evidence, or
     /// is not known yet. The elaborated call names its runtime carriers
@@ -9684,7 +9793,7 @@ impl Checker {
         windows.iter()
             .filter(|(_, _, domain)| {
                 let domain = self.uni.zonk(domain);
-                matches!(domain, Ty::Prp(_) | Ty::Meta(_)) || self.native_type_carries_byte_evidence(&domain)
+                matches!(domain, Ty::Prp(_)) || self.ty_may_hold_evidence(&domain)
             })
             .flat_map(|(start, end, _)| {
                 let end = (*end).min(uses.len());
@@ -9701,8 +9810,7 @@ impl Checker {
     /// `w` it was handed, after every write the call made. Evidence the
     /// callee derived itself is only made older, never fresher.
     fn age_call_result(&mut self, call: ECore, result: &Ty, windows: &[(usize, usize, Ty)]) -> ECore {
-        let result = self.uni.zonk(result);
-        if !matches!(result, Ty::Prp(_) | Ty::Meta(_)) && !self.native_type_carries_byte_evidence(&result) {
+        if !self.ty_may_hold_evidence(&self.uni.zonk(result)) {
             return call;
         }
         let Some(passed) = self.passed_byte_evidence(windows) else { return call };
@@ -10806,6 +10914,11 @@ impl Checker {
         span: ast::Span,
         callee: &ECore,
     ) {
+        // A lambda whose body writes nothing writes nothing, whatever its
+        // still open effect row would allow.
+        if self.callee_runs_clean(callee) {
+            return;
+        }
         // The steps this call can perform, computed before any push.
         let mut targets: Vec<Option<String>> = Vec::new();
         if let Ty::Mut(r, _) = self.uni.zonk(dom) {
@@ -10908,12 +11021,27 @@ impl Checker {
                 _ => break,
             }
         }
+        if let ECore::Lam { params, body } = value {
+            let mut missing = false;
+            if !params.is_empty() && !self.native_core_effect(body, None, &mut missing, true) && !missing {
+                self.byte_free_closures.insert(local, params.len());
+            }
+            return;
+        }
         let ECore::App(head, arguments) = value else { return };
         let deferred = match &**head {
             ECore::Prim(PrimOp::Delay) | ECore::Ctor(..) => arguments.iter()
-                .map(|argument| match argument {
-                    ECore::Lam { params, body } if params.len() == 1 => Some(&**body),
-                    _ => None,
+                .map(|argument| {
+                    // A closure's capture origin wraps it.
+                    let mut argument = argument;
+                    while let ECore::Let(_, value, body) = argument {
+                        if !matches!(**value, ECore::Unit) { break; }
+                        argument = body;
+                    }
+                    match argument {
+                        ECore::Lam { params, body } if params.len() == 1 => Some(&**body),
+                        _ => None,
+                    }
                 })
                 .collect::<Option<Vec<_>>>(),
             _ => None,
