@@ -147,14 +147,34 @@ fn build_package(project: &Path, caches: &Path, name: &str, module: &str, source
 /// Build and run `main.cinch` in `dir` linking `objects`, checked from
 /// their interfaces: the run's exit code and the build's stderr.
 fn build_and_run(dir: &Path, caches: &Path, objects: &[&Path], scope: &str) -> (Option<i32>, String) {
+    let stderr = build_with_cache(dir, caches, objects, scope, false);
+    let run = Command::new(dir.join("bin")).output().expect("run the program");
+    (run.status.code(), stderr)
+}
+
+/// The same build, reusing and storing the query cache when `cache` holds:
+/// a second identical build then reuses its IR and the objects it linked.
+fn build_with_cache(dir: &Path, caches: &Path, objects: &[&Path], scope: &str, cache: bool) -> String {
     let mut args = vec!["build", "main.cinch", "-o", "bin"];
     for o in objects {
         args.extend(["--package-object", o.to_str().unwrap()]);
     }
     args.extend(["--dependency-checking", "interface", "--lowering-scope", scope]);
-    let stderr = ok(cinch(dir, caches, &args), "build the program");
-    let run = Command::new(dir.join("bin")).output().expect("run the program");
-    (run.status.code(), stderr)
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cinch"));
+    command.current_dir(dir).args(&args);
+    if !cache {
+        // The variable's presence alone switches the cache off.
+        command.env("CINCH_NO_QUERY_CACHE", "1");
+    }
+    let result = command
+        .env_remove("CINCH_BASE")
+        .env_remove("CINCH_STDLIB")
+        .env("CINCH_DEBUG_INSTANTIATION", "1")
+        .env("CINCH_SHARED_CACHE", caches.join("shared"))
+        .env("CINCH_STORE", caches.join("store"))
+        .output()
+        .expect("run cinch");
+    ok(result, "build the program")
 }
 
 /// The instantiation objects' directories in the cache, by key.
@@ -233,13 +253,13 @@ fn a_second_build_reuses_the_instantiation_object() {
     assert_eq!(code, Some(9), "{first}");
     assert!(first.contains("stored text/util.total@O"), "{first}");
     let objects = instantiations(caches.path());
-    let stamp = |dir: &PathBuf| std::fs::metadata(dir.join("instantiation.o")).unwrap().modified().unwrap();
-    let before: Vec<_> = objects.iter().map(stamp).collect();
+    let bytes = |dir: &PathBuf| std::fs::read(dir.join("instantiation.o")).unwrap();
+    let before: Vec<_> = objects.iter().map(bytes).collect();
     let (code, second) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{second}");
     assert!(second.contains("hit text/util.total@O") && !second.contains("miss"), "{second}");
-    assert_eq!(instantiations(caches.path()), objects);
-    assert_eq!(objects.iter().map(stamp).collect::<Vec<_>>(), before, "the object is not rebuilt");
+    assert_eq!(instantiations(caches.path()), objects, "the same object, not a new one");
+    assert_eq!(objects.iter().map(bytes).collect::<Vec<_>>(), before, "the object is not rebuilt");
 }
 
 #[test]
@@ -280,4 +300,59 @@ fn a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consume
     assert_eq!(code, Some(10), "the edited body runs: {stderr}");
     let after = instantiations(caches.path());
     assert!(after.iter().any(|object| !before.contains(object)), "a new instantiation object: {before:?} {after:?}");
+}
+
+/// A build that reuses its cached IR links the instantiation objects it
+/// recorded again, and that reuse is a use: their times are refreshed, so
+/// `cache gc` does not age out an object a consumer keeps asking for.
+#[test]
+fn a_consumer_cache_hit_refreshes_the_instantiation_object_time() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(9), "{first}");
+    assert!(first.contains("stored text/util.total@O"), "{first}");
+    let objects = instantiations(caches.path());
+    assert_eq!(objects.len(), 1, "one instantiation: {objects:?}");
+    let object = objects[0].join("instantiation.o");
+    // An object used a fortnight ago is old enough for the default
+    // `cache gc` age limit.
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(14 * 24 * 60 * 60);
+    let file = std::fs::OpenOptions::new().write(true).open(&object).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    // The second build reuses the cached IR and its recorded objects.
+    let second = build_with_cache(dir.path(), caches.path(), &[&util], "whole", true);
+    assert!(!second.contains("miss"), "the build reused its IR, so it instantiated nothing: {second}");
+    let code = Command::new(dir.path().join("bin")).output().expect("run the program").status.code();
+    assert_eq!(code, Some(9), "{second}");
+    assert_eq!(instantiations(caches.path()), objects, "no object is rebuilt");
+    let refreshed = std::fs::metadata(&object).unwrap().modified().unwrap();
+    assert!(refreshed > old, "the consumer's reuse refreshed the object's time");
+}
+
+/// An instantiation lookup that hits refreshes the object's time, the way
+/// the base artifact's `published` record does, so `cache gc` evicts an
+/// object nobody asks for rather than the oldest one still in use.
+#[test]
+fn an_instantiation_cache_hit_refreshes_the_object_time() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let (dir, util) = project(main, UTIL, &[], caches.path());
+    let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(9), "{first}");
+    let objects = instantiations(caches.path());
+    assert_eq!(objects.len(), 1, "one instantiation: {objects:?}");
+    let object = objects[0].join("instantiation.o");
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(14 * 24 * 60 * 60);
+    let file = std::fs::OpenOptions::new().write(true).open(&object).unwrap();
+    file.set_modified(old).unwrap();
+    drop(file);
+    let (code, second) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
+    assert_eq!(code, Some(9), "{second}");
+    assert!(second.contains("hit text/util.total@O") && !second.contains("miss"), "{second}");
+    assert_eq!(instantiations(caches.path()), objects, "no object is rebuilt");
+    let refreshed = std::fs::metadata(&object).unwrap().modified().unwrap();
+    assert!(refreshed > old, "the hit refreshed the object's time");
 }

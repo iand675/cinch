@@ -8878,14 +8878,23 @@ fn driver_with_profile_opts_impl(
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache hit (up-to-date)");
                         }
+                        // The recorded objects are this build's inputs, and
+                        // a reused build is a use of them: `cache gc` keeps
+                        // them as long as a consumer keeps building.
+                        crate::instantiate::touch_objects(&instantiated.unwrap_or_default());
                         return Ok(0);
                     }
                     crate::query_cache::CacheLookup::IrHit { ir_sha256 } if instantiated.is_some() => {
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache hit (ir-only)");
                         }
+                        // The build reuses objects it linked before: that
+                        // is a use of them, so `cache gc` does not age out
+                        // an instantiation a consumer keeps asking for.
+                        let instantiated = instantiated.unwrap_or_default();
+                        crate::instantiate::touch_objects(&instantiated);
                         let mut objects = object_paths(&opts.package_objects);
-                        objects.extend(object_paths(&instantiated.unwrap_or_default()));
+                        objects.extend(object_paths(&instantiated));
                         if use_base_artifact {
                             let artifact = crate::base_artifact::ensure(profile)?;
                             objects.push(artifact.object.display().to_string());
