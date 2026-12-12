@@ -130,6 +130,43 @@ main =
   if s == \"3\" && ([1, 2]: List Int) == [1, 2] then apply-all pipeline 1 + total [1, 2, 3] - 12 else 1
 ";
 
+/// A base foreign import (`effect/fs.buf-new`, behind `fs-list`) taken as a
+/// value: the program reaches its closure through the accessor the base
+/// object publishes for it.
+const FOREIGN_VALUE: &str = "\
+import data/path
+import effect/fs
+main: [IO r] Int
+main = case fs-list (path-from-string \".\") of
+  Ok b -> 0
+  Err e -> 1
+";
+
+/// Base `prim` units and a base constructor taken as values and passed
+/// through base list code, so they stay values after optimisation.
+const PRIM_AND_CONSTRUCTOR_VALUES: &str = "\
+import prim/machine
+import data/list
+import data/option
+
+pick: List (I64 -> I64) -> I64 -> I64
+pick fs x = case fs of
+  Nil -> x
+  Cons f rest -> pick rest (f x)
+
+firsts: List (Int -> Option Int) -> Int
+firsts fs = case fs of
+  Nil -> 0
+  Cons f rest -> case f 5 of
+    Some n -> n
+    None -> 1
+
+main: Int
+main =
+  let bits = pick (reverse [reverse-bits-i64, swap-bytes-i64, reverse-bits-i64, swap-bytes-i64]) 5 in
+  if bits == 5 then firsts (reverse [Some, \\x -> None]) + length (map Some [1, 2]) else 99
+";
+
 /// A program the checker refuses, for comparing diagnostics.
 const BROKEN: &str = "\
 main: Int
@@ -270,6 +307,39 @@ fn foreign_storage(ir: &str) -> BTreeSet<String> {
     named.difference(&defined).cloned().collect()
 }
 
+/// The `object-closure` accessors an LLVM module calls that neither it
+/// nor the base object defines. Every unit kind an object exports
+/// (function, `prim`, foreign import, dictionary factory, constructor)
+/// publishes its closure only through that accessor.
+fn unresolved_accessors(ir: &str, base_ir: &str) -> BTreeSet<String> {
+    let defined_in = |text: &str| -> BTreeSet<String> {
+        text.lines()
+            .filter(|l| l.starts_with("define "))
+            .filter_map(|l| {
+                let at = l.find("@\"")? + 2;
+                let end = l[at..].find('"')?;
+                Some(l[at..at + end].to_string())
+            })
+            .filter(|s| s.ends_with(".object-closure"))
+            .collect()
+    };
+    let defined: BTreeSet<String> = defined_in(ir).union(&defined_in(base_ir)).cloned().collect();
+    let mut called = BTreeSet::new();
+    for line in ir.lines().filter(|l| !l.starts_with("declare ") && !l.starts_with("define ")) {
+        let mut from = 0;
+        while let Some(at) = line[from..].find("@\"") {
+            let start = from + at + 2;
+            let Some(len) = line[start..].find('"') else { break };
+            let symbol = &line[start..start + len];
+            if symbol.ends_with(".object-closure") {
+                called.insert(symbol.to_string());
+            }
+            from = start + len + 1;
+        }
+    }
+    called.difference(&defined).cloned().collect()
+}
+
 #[test]
 fn an_artifact_is_found_by_its_content_and_rebuilt_when_the_base_changes() {
     let cache = tempfile::tempdir().unwrap();
@@ -377,6 +447,9 @@ fn agrees_with_the_closed_program(source: &str) -> (Outcome, String) {
     assert!(emitted_again.is_empty(), "units the artifact defines were emitted again: {emitted_again:?}");
     let foreign = foreign_storage(&ir);
     assert!(foreign.is_empty(), "the linked module names storage it does not define: {foreign:?}");
+    let base_ir = std::fs::read_to_string(dir.join("base.ll")).unwrap();
+    let unresolved = unresolved_accessors(&ir, &base_ir);
+    assert!(unresolved.is_empty(), "accessors neither the module nor base.o defines: {unresolved:?}");
     for exe in ["closed", "linked"] {
         let status = Command::new(project.path().join(exe)).status().unwrap();
         assert_eq!(status.code(), closed.code, "{exe}");
@@ -432,4 +505,27 @@ fn program_specialisations_and_lambda_set_constructors_link_against_the_artifact
     for kind in ["@\"#Defunc$", ".sp", "@\"data/core.Cons@"] {
         assert!(private.iter().any(|l| l.contains(kind)), "a private {kind} unit is linked");
     }
+}
+
+/// Whether `ir` calls the `object-closure` accessor of `unit`.
+fn calls_accessor(ir: &str, unit: &str) -> bool {
+    ir.contains(&format!("call i64 @\"{unit}.object-closure\"()"))
+}
+
+#[test]
+fn a_base_foreign_import_taken_as_a_value_links_through_its_accessor() {
+    let (ran, ir) = agrees_with_the_closed_program(FOREIGN_VALUE);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert!(calls_accessor(&ir, "effect/fs.buf-new"), "the foreign import is reached as a value");
+}
+
+#[test]
+fn base_prims_and_constructors_taken_as_values_link_through_their_accessors() {
+    let (ran, ir) = agrees_with_the_closed_program(PRIM_AND_CONSTRUCTOR_VALUES);
+    assert_eq!(ran.code, Some(3), "{}", ran.stderr);
+    assert!(calls_accessor(&ir, "prim/machine.reverse-bits-i64"), "a base prim is reached as a value");
+    assert!(
+        ir.lines().any(|l| l.contains("call i64 @\"data/core.Some") && l.contains(".object-closure\"()")),
+        "a base constructor is reached as a value"
+    );
 }
