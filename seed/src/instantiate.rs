@@ -214,8 +214,8 @@ pub(crate) fn bind_dictionary_slots(program: &mut Program, templates: &[FnDef]) 
                     repr: template.repr.clone(),
                     prim: None,
                     ctor: None,
-                    hints: Default::default(),
-                    meta: crate::core::FnMeta { pure: false, ..Default::default() },
+                    hints: template.hints,
+                    meta: crate::core::FnMeta { pure: false, ..template.meta.clone() },
                 });
             }
             *method = wrapper;

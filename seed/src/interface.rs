@@ -1746,6 +1746,14 @@ impl Iface {
         if let JsonValue::Obj(map) = &mut exports {
             for (k, v) in &self.exports.extra {
                 if contract && k == "typed_templates" { continue; }
+                if contract && k == "family_layout" {
+                    if let JsonValue::Obj(layout) = v {
+                        let mut projection = layout.clone();
+                        projection.remove("units");
+                        map.insert(k.clone(), JsonValue::Obj(projection));
+                        continue;
+                    }
+                }
                 // Non-Transparent bodies are implementation: the contract
                 // hash covers the table's headers (decision 3).
                 let v = if contract && k == "native_module" {

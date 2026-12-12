@@ -10712,6 +10712,24 @@ impl Checker {
     fn admit_imported_module(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
         self.build_scope(module, true);
         self.constructor_units(module, headers)?;
+        // An imported spec unfolds only for a proof which reaches it.
+        // Header collection has already built the transitive cohort from
+        // the identity-bound equations. Never install a proof by replay.
+        for group in self.top_group_check_order(module) {
+            let positions = &self.top_eqs_by_module[module].groups[group];
+            let key = (module.to_owned(), self.top_eqs[positions[0]].1.clone());
+            let id = fn_id(module, &key.1);
+            if !self.native_source_cohort.contains(&id) || self.checked_early.contains(&key)
+                || !self.logical.contains(&key) {
+                continue;
+            }
+            let Some(scheme) = self.top_schemes.get(&key).cloned() else { continue };
+            if Self::scheme_concludes_prop(&scheme) { continue; }
+            let clauses: Vec<_> = positions.iter().map(|&i| Arc::clone(&self.top_eqs[i].2)).collect();
+            let equations: Vec<_> = clauses.iter().map(Arc::as_ref).collect();
+            self.check_equations(&key.1, &id, &scheme, &equations, Vec::new())?;
+            self.checked_early.insert(key);
+        }
         for signature in &headers.defaults {
             for (method, equations) in &signature.defaults {
                 let body = self.portable_default_body(equations).ok_or_else(|| {
@@ -17635,7 +17653,10 @@ impl Checker {
             self.logical_refs_dirty = true;
             self.current_logical = None;
             self.cur_tparams = tparams;
-            if self.native_source_proofs.requests.iter().any(|proof| proof.request.owner == *id) {
+            // An erased spec reached from a later proof needs its checked
+            // body just as the proof owner does. Neither is runtime code.
+            if self.native_source_cohort.contains(id)
+                || self.native_source_proofs.requests.iter().any(|proof| proof.request.owner == *id) {
                 self.source_captures.insert(id.clone(),
                     crate::source_carriers::SourceCapture::logical_equation(
                         (self.current_module.clone(), name.to_owned()), value_params,
@@ -18743,8 +18764,7 @@ impl Checker {
     ) -> Result<()> {
         let source_calls = self.source_primitive_calls.take();
         let source_recursive_closures = self.source_recursive_closures.take();
-        let retain_erased_proof = erased && self.native_source_proofs.requests.iter()
-            .any(|proof| proof.request.owner == id);
+        let retain_erased_proof = erased && self.source_captures.contains_key(&id);
         self.check_pending_splices()?;
         let mut recs_pre = std::mem::take(&mut self.pending_rec);
         let fallback_span = self.uni.family_eq_span().unwrap_or_else(|| ast::Span::new(0, 0));
@@ -22306,7 +22326,9 @@ impl Checker {
         // before dictionary lowering, specialization or reachability pruning.
         program.certify_builtin_constructors()?;
         if self.native_source_proofs.requests.is_empty() && !self.retain_source_context {
-            self.source_captures.clear();
+            // A proof may have closed by simplification. Its captured
+            // dependencies still have to be erased by the source seal.
+            self.source_captures.retain(|_, source| source.is_proof_only());
         }
         crate::dictionary_values::lower(&mut program,
             (!self.source_captures.is_empty()).then_some(&self.source_captures))?;
@@ -36557,7 +36579,7 @@ struct BaseCheckpoint {
 /// and the globals it references. Every program check that continues from
 /// one checkpoint publishes the same table for each base module, so the
 /// base cache entry keeps them beside the checkpoint.
-type BaseNativeTable = (crate::interface::JsonValue, crate::native_wire::RowProvenance, Vec<String>);
+type BaseNativeTable = (crate::interface::JsonValue, crate::native_wire::RowProvenance, Vec<String>, templates::Tables);
 
 /// A base cache entry's payload: the encoded checkpoint's length, the
 /// checkpoint, then the base's native tables when a check has finished
@@ -37911,7 +37933,10 @@ fn check_program_multi_full_prepared_core(
         return Err(Error::plain("no modules to check"));
     }
     c.refuse_family_layout_uses()?;
-    let mut templates = templates::Tables::collect(&c)?;
+    let mut templates = templates::Tables::collect(&c, &cached_base_native)?;
+    for (module, (_, _, _, table)) in &mut cached_base_native {
+        templates.insert(module.clone(), std::mem::take(table));
+    }
     // P20: the group-level safety claims (`#[recursion]`, `#[stack]`)
     // verify against the checked program's D104 groups before any
     // interface is emitted (decisions D112-D114).
@@ -37996,7 +38021,8 @@ fn check_program_multi_full_prepared_core(
         };
         if let (Some(fresh), Some((_, _, base))) = (fresh_base_native.as_mut(), base_native_entry.as_ref()) {
             if base.contains(module) {
-                fresh.insert(module.to_string(), (table.clone(), provenance, refs.clone()));
+                let typed = templates.get(module).cloned().unwrap_or_default();
+                fresh.insert(module.to_string(), (table.clone(), provenance, refs.clone(), typed));
             }
         }
         native_refs.insert(module.to_string(), refs);
@@ -38016,7 +38042,7 @@ fn check_program_multi_full_prepared_core(
         if c.imported_modules.contains(module) {
             continue;
         }
-        if let Some((table, provenance, refs)) = cached_base_native.remove(module) {
+        if let Some((table, provenance, refs, _)) = cached_base_native.remove(module) {
             publish(module, provenance_file(&c, scx, module), table, provenance, Some(refs))?;
             continue;
         }
@@ -52516,20 +52542,22 @@ impl Checker {
         let mut flow_summaries_map: HashMap<String, Vec<crate::interface::FlowEdgeExport>> =
             self.dep_flow_summaries.clone();
         let mut known_summarized: HashSet<String> = self.dep_flow_summaries.keys().cloned().collect();
+        // A proof can cause an erased dependency to be retained until the
+        // source seal runs. It never belongs to the runtime call graph.
+        let summary_owner = |id: GlobalId| {
+            if self.source_captures.get(&id).is_some_and(|s| s.is_proof_only()) { return None; }
+            let owner = self.specialization_owners.get(&id).map(String::as_str)
+                .unwrap_or_else(|| id.0.as_str().rsplit_once('.').map(|(m, _)| m).unwrap_or(""));
+            (owner != "<builtin>" && !self.embedded_modules.contains(owner)).then_some(owner)
+        };
         for f in &self.fns {
-            let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
-            if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
-                continue;
-            }
+            if summary_owner(f.id).is_none() { continue; }
             known_summarized.insert(f.id.0.to_string());
         }
         for _pass in 0..4 {
             let mut changed = false;
             for f in &self.fns {
-                let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
-                if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
-                    continue;
-                }
+                if summary_owner(f.id).is_none() { continue; }
                 let param_locals: Vec<crate::core::LocalId> =
                     (0..f.params.len()).map(crate::core::LocalId).collect();
                 let mut f_edges = Vec::new();
@@ -52552,11 +52580,7 @@ impl Checker {
         }
 
         for f in &self.fns {
-            let fn_mod = self.specialization_owners.get(&f.id).map(String::as_str)
-                .unwrap_or_else(|| f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or(""));
-            if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
-                continue;
-            }
+            let Some(fn_mod) = summary_owner(f.id) else { continue };
             let param_locals: Vec<crate::core::LocalId> = (0..f.params.len())
                 .map(|i| crate::core::LocalId(i))
                 .collect();

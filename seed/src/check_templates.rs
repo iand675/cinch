@@ -250,14 +250,14 @@ impl Locals {
 }
 
 impl Template {
-    fn encode(def: &EvPolyDef) -> WireResult<Self> {
+    fn encode(def: &EvPolyDef, uni: &CheckerUnifier) -> WireResult<Self> {
         let mut slots = Slots::default();
         let params = slots.params(&def.param_ids);
         let body = slots.expr(&def.body)?;
         let lifted = def.hoisted.iter().map(|h| Ok(Lifted {
             id: h.id.0.to_string(), params: slots.params(&h.params), captures: h.capture_prefix,
             original: h.closure_original.map(|n| slots.slot(n)), body: slots.expr(&h.body)?,
-            extra: h.extra.clone(), poly: h.poly, result: h.result.as_ref().map(Type::encode).transpose()?,
+            extra: h.extra.clone(), poly: h.poly, result: h.result.as_ref().map(|t| Type::encode(&uni.zonk(t))).transpose()?,
         })).collect::<WireResult<_>>()?;
         let mut locals: Vec<_> = std::iter::repeat_with(|| (None, None)).take(slots.0.len()).collect();
         for (local, slot) in slots.0 {
@@ -285,14 +285,14 @@ impl Template {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, crate::Snap)]
 pub(super) struct Tables {
     dependent: BTreeSet<String>,
     bodies: BTreeMap<String, J>,
 }
 
 impl Tables {
-    pub(super) fn collect(c: &Checker) -> Result<HashMap<String, Self>> {
+    pub(super) fn collect(c: &Checker, cached: &BTreeMap<String, BaseNativeTable>) -> Result<HashMap<String, Self>> {
         let mut modules = HashMap::<String, Self>::new();
         // A method which reaches its own dictionary can become dependent
         // after a later method is checked. Only family_method_defs retains
@@ -302,10 +302,10 @@ impl Tables {
         });
         for (id, def) in c.ev_poly_defs.iter().chain(late_methods) {
             let owner = c.unit_owner(&id.0).ok_or_else(|| Error::plain(format!("specialized unit {} has no defining module", id.0)))?;
-            if c.imported_modules.contains(owner) { continue; }
+            if c.imported_modules.contains(owner) || cached.contains_key(owner) { continue; }
             let table = modules.entry(owner.to_string()).or_default();
             if c.family_layout_defs.contains_key(id) { table.dependent.insert(id.0.to_string()); }
-            let encoded = match Template::encode(def) {
+            let encoded = match Template::encode(def, &c.uni) {
                 Ok(template) => serde_json_to_iface_json(&serde_json::to_value(template).map_err(|e| Error::plain(e.to_string()))?),
                 Err(reason) => J::Str(reason),
             };

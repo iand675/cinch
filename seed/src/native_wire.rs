@@ -503,6 +503,9 @@ impl Encoder<'_> {
         }
         let mut functions: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
         let mut mutators = BTreeSet::new();
+        // Modifiers normally appear only on the signature. A clause
+        // without a modifier still belongs to the same transparent item.
+        let mut transparent = BTreeSet::new();
         for decl in declarations {
             let mut inner = decl;
             while let Decl::Attributed { attrs, inner: next } = inner {
@@ -517,12 +520,22 @@ impl Encoder<'_> {
                 }
                 inner = next;
             }
+            match inner {
+                Decl::ValueSig { modifier: Some(m), .. }
+                | Decl::Equation { modifier: Some(m), .. } if matches!(m.text.as_str(), "spec" | "stage" | "macro") => {
+                    if let Some(member) = declaration_member(inner) { transparent.insert(member); }
+                }
+                _ => {}
+            }
             if let Decl::Equation { eq, modifier: None } = inner { functions.entry(&eq.name.text).or_default().push(eq); }
         }
         let declaration_name = |member: &str| self.definition(member);
+        let mut clause_counts = BTreeMap::<&str, u64>::new();
         for decl in declarations {
+            let clause = declaration_member(decl).filter(|name| transparent.contains(name))
+                .map(|name| clause_counts.entry(name).or_default());
             self.header.set(true);
-            let header = self.header_row(decl);
+            let header = self.header_row(decl, clause);
             self.header.set(false);
             match header {
                 Ok(Some(row)) => emit(row, self.spans.take(), index)?,
@@ -543,6 +556,9 @@ impl Encoder<'_> {
             // Body rows: the portable bodies compile-time execution reads.
             // Their spans are not recorded yet (slice 6 of the design).
             let emitted: R<Option<J>> = (|| Ok(match inner {
+                Decl::ValueSig { name, .. } if transparent.contains(name.text.as_str()) => None,
+                Decl::Equation { eq, .. } if transparent.contains(eq.name.text.as_str()) => None,
+                Decl::Prop(_) => None,
                 Decl::ValueSig { modifier: None, .. } | Decl::Data(_) | Decl::Codata(_) if attributes_supported => None,
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {
@@ -740,6 +756,7 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
         Decl::Prim(d) => &d.name.text,
         Decl::OpaqueType(d) => &d.name.text,
         Decl::TypeFamily(d) => &d.name.text,
+        Decl::Prop(d) => &d.name.text,
         Decl::Attributed { inner, .. } => return declaration_member(inner),
         _ => return None,
     })
@@ -1049,6 +1066,7 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
     decoder.finish()?;
     let mut imports = Vec::with_capacity(header.imports);
     let mut decls = Vec::new();
+    let mut clause_counts = BTreeMap::<&str, u64>::new();
     for (index, row, spans) in rows {
         let (tag, _) = parts(row)?;
         if tag == "DModule" { return Err(err("duplicate module row")); }
@@ -1057,6 +1075,15 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
         if index <= header.imports {
             imports.push(decoder.import(row)?);
         } else {
+            let inner = match parts(row)? {
+                ("DAttributed", [_, inner]) => inner,
+                _ => row,
+            };
+            if let ("DTransparent", [def, J::Num(ordinal), ..]) = parts(inner)? {
+                let next = clause_counts.entry(text(def)?).or_default();
+                if *ordinal != *next { return Err(err("transparent clause order disagrees with provenance")); }
+                *next += 1;
+            }
             decls.push(decoder.header(home, row)?);
         }
         decoder.finish()?;

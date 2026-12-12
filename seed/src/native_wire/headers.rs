@@ -9,6 +9,8 @@
 //! DExport [XName name | XMember [segment] | XModule [segment]]
 //! DFixity assoc prec [op]
 //! DSig def modifier? type
+//! DTransparent def ordinal modifier? equation
+//! DProp def [binder] type
 //! DData def [binder] kind? [[def, [attr], type]]
 //! DOpenData def scope? [binder] kind? [ctor] [deriving]
 //! DExtend ref [ctor]
@@ -135,16 +137,28 @@ impl Encoder<'_> {
     /// The header row of one declaration, or `None` for a declaration with
     /// no header (an equation: its signature is the header).
     #[crate::grows_stack]
-    pub(super) fn header_row(&self, decl: &Decl) -> R<Option<J>> {
+    pub(super) fn header_row(&self, decl: &Decl, clause_count: Option<&mut u64>) -> R<Option<J>> {
         Ok(Some(match decl {
             Decl::Attributed { attrs, inner } => {
                 let attrs = self.attributes(attrs)?;
-                match self.header_row(inner)? {
+                match self.header_row(inner, clause_count)? {
                     Some(row) => node("DAttributed", [attrs, row]),
                     None => return Ok(None),
                 }
             }
-            Decl::Equation { .. } => return Ok(None),
+            Decl::Equation { eq, modifier } => {
+                let Some(count) = clause_count else { return Ok(None) };
+                // Rows are sorted for hashing. Clause order is semantic,
+                // unlike the source position retained in provenance.
+                let ordinal = *count;
+                *count += 1;
+                let modifier = match modifier { Some(m) => { self.at(m.span); J::from(m.text.as_str()) } None => J::Null };
+                node("DTransparent", [self.definition(&eq.name.text), J::Num(ordinal), modifier, self.equation(eq)?])
+            }
+            Decl::Prop(prop) => {
+                self.at(prop.span);
+                node("DProp", [self.named(&prop.name), self.params(&prop.params)?, self.ty(&prop.body)?])
+            }
             Decl::Import(import) => self.import_row(import)?,
             Decl::Export(export) => {
                 self.at(export.span);
@@ -386,6 +400,19 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
+        ("DTransparent", [def, J::Num(_), modifier, equation]) => {
+            let identity = raw(text(def)?)?;
+            let member = owned(home, &identity)?;
+            optional_text(modifier)?;
+            super::terms::equation_syntax(equation)?;
+            let ("Eq", [_, name, ..]) = parts(equation)? else { return Err(err("invalid transparent equation")) };
+            if text(name)? != member { return Err(err("transparent equation has the wrong head")); }
+        }
+        ("DProp", [def, params, body]) => {
+            define("proposition", def)?;
+            params_syntax(params)?;
+            type_syntax(body)?;
+        }
         ("DData", [def, params, kind, ctors, deriving])
         | ("DOpenData", [def, _, params, kind, ctors, deriving]) => {
             if let ("DOpenData", [_, scope, ..]) = parts(value)? { open_scope(scope)?; }
@@ -483,7 +510,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
         | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
-        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend")
+        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp")
 }
 
 fn deriving_syntax(value: &J) -> R<()> {
@@ -640,6 +667,17 @@ impl Decoder<'_> {
                 let name = self.definition(home, def)?;
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 Decl::ValueSig { name, modifier, ty: self.ty(ty)?, span }
+            }
+            ("DTransparent", [_, J::Num(_), modifier, equation]) => {
+                let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
+                let eq = std::sync::Arc::new(self.equation(equation)?);
+                Decl::Equation { eq, modifier }
+            }
+            ("DProp", [def, params, body]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                Decl::Prop(ast::PropDecl { name, params, body: self.ty(body)?, span })
             }
             ("DData", [def, params, kind, ctors, deriving]) => {
                 let span = self.span()?;

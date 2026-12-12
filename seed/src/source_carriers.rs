@@ -371,6 +371,8 @@ impl SourceCapture {
         Ok(())
     }
 
+    pub(crate) fn is_proof_only(&self) -> bool { self.proof_only }
+
     pub(crate) fn logical_equation(key: (String, String), values: Vec<LocalId>,
         positions: Vec<Option<usize>>, result_arrows: usize) -> Self {
         let mut capture = Self::equation(key, values, positions, result_arrows);

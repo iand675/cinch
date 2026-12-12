@@ -33,6 +33,9 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
     copy.remove("provenance");
     if let Some(Json::Object(exports)) = copy.get_mut("exports") {
         exports.remove("typed_templates");
+        if let Some(Json::Object(layout)) = exports.get_mut("family_layout") {
+            layout.remove("units");
+        }
         if let Some(Json::Object(table)) = exports.get_mut("native_module") {
             for key in ["source_hash", "bindings", "unsupported"] {
                 table.remove(key);

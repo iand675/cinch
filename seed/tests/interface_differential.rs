@@ -470,6 +470,46 @@ fn interface_checking_never_reads_the_dependency_s_source() {
     assert_eq!(program.status.code(), Some(5), "main is bump (area (Square 2))");
 }
 
+#[test]
+fn transparent_equations_keep_clause_order_and_definition_site() {
+    let util = "\
+export choose
+
+spec local-flag: Bool
+local-flag = True
+
+spec choose: Bool -> Bool
+choose True = local-flag
+choose _ = False
+";
+    let main = "\
+module main
+import text/util (choose)
+
+local-flag: Bool
+local-flag = False
+
+proof chosen: choose True == True
+chosen = by simp
+
+main: Int
+main = 42
+";
+    let (dir, object) = linked_with(main, util);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let stderr = &actual.iter().find(|(k, _)| k == "build stderr").unwrap().1;
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
+
+    std::fs::write(dir.path().join("main.cinch"), main.replace("choose True == True", "choose True == False")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(!refused.status.success(), "changing the claim must fail");
+}
+
 const OPEN_EVENTS: &str = "\
 open data Event (scope = world) | Click Int
 extend Event | Close
