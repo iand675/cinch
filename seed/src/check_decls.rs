@@ -38831,6 +38831,7 @@ fn check_program_multi_full_prepared_core(
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
     let mut built: HashMap<String, String> = HashMap::new(); // module -> iface_hash
+    let mut frozen_meta_inputs = std::mem::take(&mut c.frozen_meta_inputs);
     let members = InterfaceMembers::new(&c);
     for scc_plans in interface_module_order(
         &c,
@@ -38919,7 +38920,7 @@ fn check_program_multi_full_prepared_core(
                 ))
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
-            if let Some(inputs) = c.frozen_meta_inputs.remove(module) {
+            if let Some(inputs) = frozen_meta_inputs.remove(module) {
                 iface.exports.extra.insert("meta_snapshots".into(), crate::interface::JsonValue::Obj(inputs));
             }
             templates.remove(module).unwrap_or_default().publish(&mut iface);

@@ -1524,15 +1524,19 @@ fn replay_snapshot(
     let invalid = || Error::at(snap.span, format!("{}.{}: missing or invalid frozen snapshot rows", snap.module, snap.name));
     let Some(J::Obj(inputs)) = iface.exports.extra.get("meta_snapshots") else { return Err(invalid()) };
     let Some(J::Arr(rows)) = inputs.get(&snap.name) else { return Err(invalid()) };
-    let own = format!("user/{}/", snap.module);
     let leaf = format!("snapshot/{}", snap.name);
+    let explicit = snap.table.as_ref().map(|path| path.parts().join("/"));
     for row in rows {
         let J::Arr(parts) = row else { return Err(invalid()) };
         let [J::Str(table), J::Arr(cells)] = parts.as_slice() else { return Err(invalid()) };
         let tid = engine.registry.id_of(table).ok_or_else(invalid)?;
         let schema = engine.registry.get_by_id(tid).ok_or_else(invalid)?;
+        let owner = table.strip_prefix("user/").and_then(|p| p.rsplit_once('/')).map(|(m, _)| m);
         if schema.canonical_name != *table || cells.len() != schema.columns.len()
-            || (table != &leaf && !table.starts_with(&own)) {
+            || (table != &leaf && owner != Some(snap.module.as_str()))
+            || explicit.as_ref().is_some_and(|name| {
+                resolve_snapshot_target_table(engine.registry, &snap.module, name) != Some(tid)
+            }) {
             return Err(invalid());
         }
         let mut values = Vec::with_capacity(cells.len());
