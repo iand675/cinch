@@ -37573,7 +37573,7 @@ fn check_program_multi_full_prepared_core(
     };
     // The settings that name the program, for a checker that has checked
     // the base on its own (or is about to check both together).
-    let apply_program = |c: &mut Checker| {
+    let apply_program = |c: &mut Checker| -> Result<()> {
         c.entry_modules = scx.entry_modules.iter().cloned().collect();
         c.allow_world_root_scope = scx.is_root_target;
         c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
@@ -37581,6 +37581,12 @@ fn check_program_multi_full_prepared_core(
         c.fold_scx = Some(scx.clone());
         c.module_preludes = module_preludes.clone();
         c.imported_modules = scx.imported.keys().cloned().collect();
+        // A generator can demand an instance before the ordinary body
+        // pass. Install its world slots before any dictionary can be built.
+        for iface in scx.imported.values() {
+            let methods = crate::native_wire::world_methods(iface).map_err(Error::plain)?;
+            if !methods.is_empty() { c.world_methods.insert(iface.module.clone(), methods); }
+        }
         for dep in &scx.world_ifaces {
             for t in &dep.exports.types {
                 if let Some(scope_s) = &t.open_scope {
@@ -37594,6 +37600,7 @@ fn check_program_multi_full_prepared_core(
                 }
             }
         }
+        Ok(())
     };
     // `base_only` builds the checker for the base on its own: the settings
     // that name the program (its entry modules, files, packages and
@@ -37640,7 +37647,7 @@ fn check_program_multi_full_prepared_core(
             c.module_files = diagnostic_files(&base_files, &scx.display_files);
             c.fold_scx = Some(base_scx.clone());
         } else {
-            apply_program(&mut c);
+            apply_program(&mut c)?;
         }
         Ok(c)
     };
@@ -38074,7 +38081,7 @@ fn check_program_multi_full_prepared_core(
                 (c, completed)
             }
         };
-        apply_program(&mut c);
+        apply_program(&mut c)?;
         let base_set: HashSet<&str> = base_names.iter().map(String::as_str).collect();
         let is_base_unit = |id: &str| id.rsplit_once('.').is_some_and(|(m, _)| base_set.contains(m));
         // The base's bodies were checked before the program's headers
@@ -38417,8 +38424,6 @@ fn check_program_multi_full_prepared_core(
     for module in prelude.iter().chain(modules) {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
-            let methods = crate::native_wire::world_methods(iface).map_err(Error::plain)?;
-            if !methods.is_empty() { c.world_methods.insert(iface.module.clone(), methods); }
             c.import_iface_assertions(iface);
             for fact in &iface.sealed {
                 if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }

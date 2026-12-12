@@ -790,7 +790,23 @@ instance ScoreEvent: Score Event
   score (Click n) = n
   score _ = 40
 "#;
-    let (dir, object) = linked_with("module main\nimport text/util\nextend Event | Extra\nmain: Int\nmain = score Extra + bonus Extra Extra\n", util);
+    let (dir, object) = linked_with(r#"module main
+import text/util
+import meta/compiler (decl)
+extend Event | Extra
+
+meta selected: ValueDeclAst
+meta selected = if score Extra == 40 && bonus Extra Extra == 2
+  then quote-value { total: Int; total = score Extra + bonus Extra Extra }
+  else quote-value { total: Int; total = 1 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+
+main: Int
+main = total
+"#, util);
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
         .find(|(i, _)| i.module == "text/util").unwrap().0;
