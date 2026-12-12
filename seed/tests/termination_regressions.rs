@@ -1829,3 +1829,43 @@ fn a_guarded_literal_arm_excludes_nothing() {
         "termination proof failed",
     );
 }
+
+// ------------------------------------- the size-change fallback's vocabulary
+
+#[test]
+fn a_module_s_own_nat_sub_is_no_size_change() {
+    // With no annotation the size-change fallback reads the recursion. This
+    // `nat-sub` is the module's own and returns its first argument; read by
+    // its spelling as the base subtraction, `nat-sub n 1` was a strict
+    // descent and `walk 1` passed, though it never moves.
+    rejects(
+        "own-nat-sub-sct",
+        "nat-sub: Nat -> Nat -> Nat\n\
+         nat-sub a b = a\n\
+         \n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (nat-sub n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_module_s_own_nat_div_is_no_size_change() {
+    // The same for division: under the guard `0 < n` the base `nat-div n 2`
+    // halves `n`, but this one returns `n` unchanged.
+    rejects(
+        "own-nat-div-sct",
+        "nat-div: Nat -> Nat -> Nat\n\
+         nat-div a b = a\n\
+         \n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (nat-div n 2) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}

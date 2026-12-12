@@ -17649,7 +17649,7 @@ impl Checker {
                                 }
                             }
                             Err(err) => {
-                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[]);
+                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head| self.termination_vocab(&module, head));
                                 let display = format!("{module}.{name}");
                                 let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
                                     || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
@@ -25966,6 +25966,11 @@ struct FactWalk<'a> {
     eq: usize,
     foreign: &'a ForeignMarks,
     constructor_allocations: &'a [(ast::SyntaxNode, bool)],
+    /// The meaning of an unqualified head, by the definition it resolves to
+    /// (`Checker::termination_vocab`): the size changes and positivity
+    /// guards below are read only from the base library's definitions, so a
+    /// module's own `nat-sub` or `not` is an ordinary function.
+    vocab: &'a dyn Fn(&str) -> Option<&'static str>,
     facts: &'a mut BodyFacts,
 }
 
@@ -26196,18 +26201,25 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    /// A binary operation's canonical vocabulary name and its operands. The
+    /// head must resolve to the base library's definition: a module's own
+    /// `nat-sub a b = a` is an ordinary function, and reading it by its
+    /// spelling as a size change proved `walk (nat-sub n 1)` terminating
+    /// while it never moves. `&&` and `||` are syntax, not definitions.
     fn ast_binop<'b>(&self, t: &'b ast::Term) -> Option<(&'b str, &'b ast::Term, &'b ast::Term)> {
         match Self::unwrap_ast_value(t) {
             ast::Term::App(f, args, _) if args.len() == 2 => {
                 if let ast::Term::Var(p) = &**f {
                     if p.quals.is_empty() && !self.in_scope(&p.name.text) {
-                        return Some((p.name.text.as_str(), &args[0], &args[1]));
+                        return Some(((self.vocab)(&p.name.text)?, &args[0], &args[1]));
                     }
                 }
                 None
             }
             ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
-                Some((ops[0].text.as_str(), &terms[0], &terms[1]))
+                let op = ops[0].text.as_str();
+                let name = if matches!(op, "&&" | "||") { op } else { (self.vocab)(op)? };
+                Some((name, &terms[0], &terms[1]))
             }
             _ => None,
         }
@@ -26219,7 +26231,7 @@ impl<'a> FactWalk<'a> {
         if let ast::Term::App(f, args, _) = c {
             if args.len() == 1 {
                 if let ast::Term::Var(p) = &**f {
-                    if p.quals.is_empty() && p.name.text == "not" && !self.in_scope("not") {
+                    if p.quals.is_empty() && !self.in_scope(&p.name.text) && (self.vocab)(&p.name.text) == Some("not") {
                         let (t, f) = self.extract_ast_pos_guards(&args[0]);
                         return (f, t);
                     }
@@ -26942,6 +26954,7 @@ fn collect_body_facts(
     eqs: &[&ast::Equation],
     foreign: &ForeignMarks,
     constructor_allocations: &[(ast::SyntaxNode, bool)],
+    vocab: &dyn Fn(&str) -> Option<&'static str>,
 ) -> BodyFacts {
     let mut facts = BodyFacts::default();
     for (i, e) in eqs.iter().enumerate() {
@@ -26963,6 +26976,7 @@ fn collect_body_facts(
             eq: i,
             foreign,
             constructor_allocations,
+            vocab,
             facts: &mut facts,
         };
         for (pos, p) in e.pats.iter().enumerate() {
@@ -29832,7 +29846,7 @@ impl Checker {
         let display = format!("{module}.{name}");
         let exported = self.surface_value(module, name);
         let marks = self.foreign_marks();
-        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations);
+        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations, &|head| self.termination_vocab(module, head));
         facts.runtime_decides = std::mem::take(&mut self.cur_runtime_decides);
 
         // Opaque types of the signature (the `#[no-raw-ptr]` rule).

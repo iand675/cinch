@@ -196,12 +196,14 @@ impl Checker {
         let eq_refs: Vec<&ast::Equation> = claim.eqs.iter().collect();
         let doms: Vec<Ty> = claim.params.iter().map(|(_, t)| t.clone()).collect();
         let marks = self.foreign_marks();
+        let module = self.current_module.clone();
         let facts = collect_body_facts(
-            &self.current_module.clone(),
+            &module,
             id.0.rsplit_once('.').map(|(_, n)| n).unwrap_or(&id.0),
             &eq_refs,
             &marks,
             &[],
+            &|head| self.termination_vocab(&module, head),
         );
         if facts.self_calls.is_empty() {
             return Err(Error::at(
