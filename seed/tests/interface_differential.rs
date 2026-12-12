@@ -730,24 +730,47 @@ flip-twice b = not-not b
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stderr));
 }
 
-#[test]
-fn transparent_equations_keep_clause_order_and_definition_site() {
-    let util = "\
+const SPEC_HELPERS: &str = "\
 export choose
 
-spec local-flag: Bool
-local-flag = True
+private-flag: Bool -> Bool
+private-flag True = True
+private-flag False = False
+
+forward: Bool -> Bool
+forward value = private-flag value
 
 spec choose: Bool -> Bool
-choose True = local-flag
-choose _ = False
+choose value = forward value
+
+unrelated: Bool -> Bool
+unrelated _ = True
 ";
+
+#[test]
+fn transparent_dependencies_but_not_unrelated_helpers_change_the_contract() {
+    let contract = |source: &str| {
+        let ifaces = common::source_frontend::check_source_interfaces(source, "helper.cinch").unwrap();
+        ifaces.iter().find(|iface| iface.module == "helper").unwrap().iface_hash()
+    };
+    let original = contract(SPEC_HELPERS);
+    assert_ne!(original, contract(&SPEC_HELPERS.replace("private-flag True = True", "private-flag True = False")));
+    assert_eq!(original, contract(&SPEC_HELPERS.replace("unrelated _ = True", "unrelated _ = False")));
+    assert_eq!(original, contract(&format!("\n\n{SPEC_HELPERS}")));
+}
+
+#[test]
+fn transparent_equations_keep_clause_order_and_definition_site() {
+    let util = SPEC_HELPERS.replace("choose value = forward value",
+        "spec local-flag: Bool\nlocal-flag = forward True\nchoose True = local-flag\nchoose _ = False");
     let main = "\
 module main
 import text/util (choose)
 
 local-flag: Bool
 local-flag = False
+private-flag: Bool -> Bool
+private-flag _ = False
 
 proof chosen: choose True == True
 chosen = by simp
@@ -755,7 +778,7 @@ chosen = by simp
 main: Int
 main = 42
 ";
-    let (dir, object) = linked_with(main, util);
+    let (dir, object) = linked_with(main, &util);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
