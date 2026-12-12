@@ -765,14 +765,14 @@ fn transparent_equations_keep_clause_order_and_definition_site() {
         "spec local-flag: Bool\nlocal-flag = forward True\nchoose True = local-flag\nchoose _ = False");
     let main = "\
 module main
-import text/util (choose)
+import text/util as flags
 
 local-flag: Bool
 local-flag = False
 private-flag: Bool -> Bool
 private-flag _ = False
 
-proof chosen: choose True == True
+proof chosen: flags/choose True == True
 chosen = by simp
 
 main: Int

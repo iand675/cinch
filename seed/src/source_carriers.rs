@@ -410,6 +410,17 @@ impl SourceCapture {
         if original != actual { self.type_aliases.borrow_mut().insert(original, actual); }
     }
 
+    /// Distinguish naming introduced by call materialization from
+    /// user-written sequential lets whose operands can depend on each other.
+    pub(crate) fn names_call(&self, owner: &Self, result: LocalId, callee: LocalId) -> bool {
+        let projection = self.projection.borrow();
+        let Projection::Equation(map) = &*projection else { return false };
+        let Some(result) = map.locals.get(&result) else { return false };
+        owner.primitive_calls.borrow().as_ref()
+            .and_then(|calls| calls.get(result)?.ordinary.as_ref())
+            .is_some_and(|call| call.implicit == 0 && map.locals.get(&callee) == Some(&call.callee))
+    }
+
     pub(crate) fn lower(&self, definition: &FnDef, parameters: &[LocalId],
                        renumbered: &HashMap<LocalId, LocalId>,
                        locals: HashMap<LocalId, LocalId>, type_parameters: &[String]) -> Result<(), String> {

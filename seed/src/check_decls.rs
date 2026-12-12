@@ -52535,6 +52535,7 @@ impl Checker {
         let mut call_summaries: HashMap<String, crate::interface::CallSummaryExport> = HashMap::new();
 
         struct WalkCx<'a, 'reg> {
+            capture: Option<(&'a SourceCapture, &'a SourceCapture)>,
             caller_sym: &'a str,
             caller_mod: &'a str,
             param_locals: &'a [crate::core::LocalId],
@@ -52586,23 +52587,22 @@ impl Checker {
             }
         }
 
-        fn summary_call(e: &Core) -> Option<(&Core, Operands<'_>)> {
+        fn summary_call<'a>(mut e: &'a Core, capture: Option<(&SourceCapture, &SourceCapture)>)
+            -> Option<(&'a Core, Operands<'a>)>
+        {
+            let mut result = None;
+            while let Core::Let(id, _, value, body) = e {
+                if !matches!(&**body, Core::Var(ret) if ret == id) { break; }
+                result = Some(*id);
+                e = value;
+            }
             if let Core::App(head, args) = e {
                 return Some((head, Operands::Direct(args.iter())));
             }
             let Core::Let(callee, _, head, bindings) = e else { return None };
-            if !matches!(&**head, Core::Global(..) | Core::Var(_)) { return None; }
-            let mut tail = &**bindings;
-            while let Core::Let(_, _, _, next) = tail { tail = next; }
-            let Core::App(target, args) = tail else { return None };
-            if !matches!(&**target, Core::Var(id) if id == callee) { return None; }
-            let mut rest = &**bindings;
-            for arg in args {
-                let Core::Let(id, _, _, next) = rest else { return None };
-                if !matches!(arg, Core::Var(actual) if actual == id) { return None; }
-                rest = next;
-            }
-            std::ptr::eq(rest, tail).then_some((head, Operands::Named(bindings)))
+            let (source, owner) = capture?;
+            if !source.names_call(owner, result?, *callee) { return None; }
+            Some((head, Operands::Named(bindings)))
         }
 
         fn arg_passed_fn(e: &Core) -> Option<String> {
@@ -52625,8 +52625,7 @@ impl Checker {
         fn walk_core(cx: &mut WalkCx<'_, '_>, expr: &Core, is_tail: bool) {
             cx.core_nodes += 1;
             let sp = MetaValue::Span(1, 1);
-            let expr = summary_value(expr);
-            let call = summary_call(expr);
+            let call = summary_call(expr, cx.capture);
             match expr {
                 Core::Ctor(gid, _) => {
                     cx.alloc_sites += 1;
@@ -52934,9 +52933,13 @@ impl Checker {
                     }
                 }
                 Core::App(..) => unreachable!(),
-                Core::Let(_, _, rhs, body) => {
-                    walk_core(cx, rhs, false);
-                    walk_core(cx, body, is_tail);
+                Core::Let(id, _, rhs, body) => {
+                    if matches!(&**body, Core::Var(result) if result == id) {
+                        walk_core(cx, rhs, is_tail);
+                    } else {
+                        walk_core(cx, rhs, false);
+                        walk_core(cx, body, is_tail);
+                    }
                 }
                 Core::Join { body, rest, .. } => {
                     let prev_loop = cx.in_loop;
@@ -52986,11 +52989,16 @@ impl Checker {
             }
         }
 
+        struct FlowInputs<'a> {
+            known: &'a HashSet<String>,
+            capture: Option<(&'a SourceCapture, &'a SourceCapture)>,
+        }
+
         fn extract_flow_edges(
             expr: &Core,
             param_locals: &[crate::core::LocalId],
             fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
-            known_summarized: &HashSet<String>,
+            known_summarized: &FlowInputs<'_>,
             edges: &mut Vec<crate::interface::FlowEdgeExport>,
         ) {
             const K: usize = crate::meta_dataflow::DEFAULT_ACCESS_PATH_K;
@@ -53030,10 +53038,9 @@ impl Checker {
                 e: &Core,
                 env: &mut HashMap<crate::core::LocalId, Vec<TaintTuple>>,
                 fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
-                known_summarized: &HashSet<String>,
+                known_summarized: &FlowInputs<'_>,
             ) -> Vec<TaintTuple> {
-                let e = summary_value(e);
-                let call = summary_call(e);
+                let call = summary_call(e, known_summarized.capture);
                 match e {
                     Core::Var(lid) => env.get(lid).cloned().unwrap_or_default(),
                     Core::Proj(inner, pf) => {
@@ -53083,7 +53090,7 @@ impl Checker {
                         }
                         if let Core::Global(callee_gid, _) = head {
                             let callee_s = callee_gid.0.as_ref();
-                            if known_summarized.contains(callee_s) {
+                            if known_summarized.known.contains(callee_s) {
                                 let mut out = Vec::new();
                                 if let Some(cal_edges) = fn_summaries.get(callee_s) {
                                     for (arg_idx, a) in args.enumerate() {
@@ -53269,6 +53276,11 @@ impl Checker {
         let mut known_summarized: HashSet<String> = self.dep_flow_summaries.keys().cloned().collect();
         // A proof can cause an erased dependency to be retained until the
         // source seal runs. It never belongs to the runtime call graph.
+        let capture = |id: GlobalId| {
+            let source = self.source_captures.get(&id)?;
+            let owner = source.owner.as_ref().and_then(|id| self.source_captures.get(id)).unwrap_or(source);
+            Some((source, owner))
+        };
         let summary_owner = |id: GlobalId| {
             if self.source_captures.get(&id).is_some_and(|s| s.is_proof_only()) { return None; }
             let owner = self.specialization_owners.get(&id).map(String::as_str)
@@ -53290,7 +53302,7 @@ impl Checker {
                     &f.body,
                     &param_locals,
                     &flow_summaries_map,
-                    &known_summarized,
+                    &FlowInputs { known: &known_summarized, capture: capture(f.id) },
                     &mut f_edges,
                 );
                 let key = f.id.0.to_string();
@@ -53312,6 +53324,7 @@ impl Checker {
             let cs = call_summaries.entry(fn_mod.to_string()).or_default();
             let (alloc_sites, core_nodes) = {
                 let mut cx = WalkCx {
+                    capture: capture(f.id),
                     caller_sym: &f.id.0,
                     caller_mod: fn_mod,
                     param_locals: &param_locals,
