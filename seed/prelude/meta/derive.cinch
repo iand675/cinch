@@ -34,14 +34,18 @@ export fields-of, ctors-of, source-instance, has-instance, derived-constraints
 export derived-instance-name, unqualified-type-text, erased-fields, erased-field-error
 
 
--- One parameter of a derived type that the derived instance constrains:
--- the signature, the parameter's name and position, and the constraint
--- as written (`ToJson a`).
+-- One constraint of a derived instance's context: the signature, and
+-- either a parameter of the derived type (its name and position, with no
+-- subject) or a field type the parameters occur in that the instance
+-- constrains whole (its `subject`: `Col ctx Required I32`, a type family
+-- application), with the constraint as written (`ToJson a`,
+-- `Eq (Col ctx Required I32)`).
 data DerivedConstraint = {
   signature: Symbol,
   param: String,
   param_index: Nat,
   constraint: String,
+  subject: Option TypeExpr,
 }
 
 
@@ -76,8 +80,11 @@ meta has-instance scope sig ty = case scope of
 -- The context of the instance of `signature` derived for `ty`: one
 -- constraint per type parameter the instance needs, in parameter order,
 -- and none for a parameter only a phantom position or an unconstrained
--- instance mentions. It reads the converged `meta/ParamNeeds` lattice, so
--- the context is the least one every field's instance allows.
+-- instance mentions; then one per field type constrained whole (a type
+-- family application over the parameters, whose instance depends on
+-- what it reduces to), in text order. It reads the converged
+-- `meta/ParamNeeds` lattice and `meta/ContextNeeds`, so the context is the
+-- least one every field's instance allows.
 meta derived-constraints: Symbol -> Symbol -> Query (List DerivedConstraint)
 meta derived-constraints sig ty = do
   needed <- sort-by (.param_index) (do
@@ -85,7 +92,10 @@ meta derived-constraints sig ty = do
     need <- meta/ParamNeeds { signature = sig, type_name = t.symbol }
     guard need.needed
     pure (derived-constraint sig t.params need.param_index))
-  pure needed
+  whole <- sort-by (.constraint) (do
+    n <- meta/ContextNeeds { signature = sig, type_name = ty }
+    pure (subject-constraint sig n.subject))
+  pure (append-list needed whole)
 
 derived-constraint: Symbol -> List String -> Nat -> DerivedConstraint
 derived-constraint sig params index = DerivedConstraint {
@@ -93,6 +103,16 @@ derived-constraint sig params index = DerivedConstraint {
   param = param-name params index,
   param_index = index,
   constraint = string-concat (symbol-member (symbol-name sig)) (string-concat " " (param-name params index)),
+  subject = None,
+}
+
+subject-constraint: Symbol -> TypeExpr -> DerivedConstraint
+subject-constraint sig subject = DerivedConstraint {
+  signature = sig,
+  param = "",
+  param_index = 0,
+  constraint = string-concat-all [symbol-member (symbol-name sig), " (", unqualified-type-text subject, ")"],
+  subject = Some subject,
 }
 
 -- The name of type parameter `index`, or `a<index>` past the end.

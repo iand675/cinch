@@ -44351,7 +44351,19 @@ impl Checker {
                     return Err(Error::at(span, "compiler bug: a `DerivedConstraint` value without its signature and parameter"));
                 };
                 let class = ast::term_to_type_syntax(ast::Term::Sym(signature.clone(), span), span);
-                let constraint = ast::Type::App(Box::new(class), Box::new(ast::Type::Var(ast::Name::new(param, span), span)), span);
+                // A field type constrained whole (`Eq (Col ctx Required I32)`)
+                // is its `subject`; otherwise the parameter is.
+                let subject = match fields.get(4) {
+                    Some(Value::Adt { fields: some, .. }) if !some.is_empty() => {
+                        let text = some.first().and_then(crate::type_expr::text_of).ok_or_else(|| {
+                            Error::at(span, "compiler bug: a `DerivedConstraint` subject that is not a `TypeExpr`")
+                        })?;
+                        let fix = cx.fixities.get(&cx.origin).cloned().unwrap_or_default();
+                        crate::type_expr::read(&text, &fix, span, &self.meta_state.ast_payloads.type_handles)?
+                    }
+                    _ => ast::Type::Var(ast::Name::new(param, span), span),
+                };
+                let constraint = ast::Type::App(Box::new(class), Box::new(subject), span);
                 return Ok(CapturedTerm::new(
                     ast::Term::QuoteBlock {
                         kind: ast::QuoteKind::Type,
@@ -47543,6 +47555,12 @@ impl Checker {
                             }
                             spine.reverse();
                             match cur {
+                                // A type family application is constrained
+                                // whole (`meta/ContextNeeds`): what its
+                                // instance needs depends on what it reduces
+                                // to, not on its arguments.
+                                ast::Type::Con(cp, _)
+                                    if c.uni.is_type_family(&resolve_ast_type_sym(c, in_mod, cp)) => {}
                                 ast::Type::Con(cp, _) => {
                                     let target_sym = resolve_ast_type_sym(c, in_mod, cp);
                                     let sig_short = sig.rsplit(['.', '/']).next().unwrap_or(sig);
@@ -47669,6 +47687,75 @@ impl Checker {
                             break;
                         }
                     }
+                    // `meta/ContextNeeds`: the field types a derived instance
+                    // constrains whole, to a fixed point across derived types
+                    // in the package (a derived field type's own subjects,
+                    // its parameters replaced by the field's arguments).
+                    let mut subjects: HashMap<String, Vec<Ty>> = HashMap::new();
+                    let derived_fields: Vec<(String, Vec<String>, Vec<Ty>)> = all_types
+                        .iter()
+                        .filter_map(|(module, name, tk)| {
+                            let sym = format!("{module}.{name}");
+                            if !derived_for_sig.contains(&sym) {
+                                return None;
+                            }
+                            let params = source_type_params.get(&(module.clone(), name.clone()))?.clone();
+                            let fields = tk
+                                .ctors
+                                .iter()
+                                .filter_map(|(cname, _)| match &self.qualified.get(&(module.clone(), cname.clone()))?.kind {
+                                    ValueKind::Ctor { field_tys, .. } => Some(field_tys.clone()),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .collect();
+                            Some((sym, params, fields))
+                        })
+                        .collect();
+                    let derived_params: HashMap<&str, &[String]> =
+                        derived_fields.iter().map(|(sym, ps, _)| (sym.as_str(), ps.as_slice())).collect();
+                    for _ in 0..=derived_fields.len() {
+                        let mut changed = false;
+                        for (sym, params, fields) in &derived_fields {
+                            let mut found = Vec::new();
+                            for fty in fields {
+                                self.collect_context_subjects(
+                                    &sig,
+                                    fty,
+                                    params,
+                                    &source_inst_needs,
+                                    &type_needs,
+                                    &derived_params,
+                                    &subjects,
+                                    &mut found,
+                                );
+                            }
+                            if subjects.get(sym) != Some(&found) {
+                                subjects.insert(sym.clone(), found);
+                                changed = true;
+                            }
+                        }
+                        if !changed {
+                            break;
+                        }
+                    }
+                    if let Some(cn_tid) = engine.registry.id_of("meta/ContextNeeds") {
+                        for (_mn, type_sym, req_sig, ..) in &derive_reqs {
+                            if req_sig != &sig {
+                                continue;
+                            }
+                            for subject in subjects.get(type_sym).into_iter().flatten() {
+                                engine.insert_fact(
+                                    cn_tid,
+                                    &[
+                                        MetaValue::global_symbol(&sig),
+                                        MetaValue::global_symbol(type_sym),
+                                        MetaValue::TypeExpr(subject.to_string()),
+                                    ],
+                                );
+                            }
+                        }
+                    }
                     for (_mn, type_sym, req_sig, _attrs, sp) in &derive_reqs {
                         if req_sig != &sig {
                             continue;
@@ -47692,6 +47779,87 @@ impl Checker {
             }
         }
         Ok(())
+    }
+
+    /// The context subjects a field of type `ty` adds to the instance of
+    /// `sig` derived for a type with the parameters `params`: a type family
+    /// application its parameters occur in, constrained whole; through an
+    /// instance that constrains some of its head's arguments (a source
+    /// instance, or one derived in the package), only those arguments are
+    /// visited, and a derived head's own subjects follow with its
+    /// parameters replaced by the arguments.
+    #[crate::grows_stack]
+    #[allow(clippy::too_many_arguments)]
+    fn collect_context_subjects(
+        &self,
+        sig: &str,
+        ty: &Ty,
+        params: &[String],
+        source_inst_needs: &HashMap<(String, String), Vec<bool>>,
+        type_needs: &HashMap<String, Vec<bool>>,
+        derived_params: &HashMap<&str, &[String]>,
+        subjects: &HashMap<String, Vec<Ty>>,
+        out: &mut Vec<Ty>,
+    ) {
+        let mentions_param = |t: &Ty| params.iter().any(|p| t.mentions_param(p));
+        let mut push = |t: Ty, out: &mut Vec<Ty>| {
+            if !out.contains(&t) {
+                out.push(t);
+            }
+        };
+        let mut visit = |t: &Ty, out: &mut Vec<Ty>| {
+            self.collect_context_subjects(sig, t, params, source_inst_needs, type_needs, derived_params, subjects, out)
+        };
+        match ty {
+            Ty::Adt(id, args) => {
+                let head = id.to_string();
+                if self.uni.is_type_family(&head) {
+                    if mentions_param(ty) {
+                        push(ty.clone(), out);
+                    }
+                    return;
+                }
+                let sig_short = sig.rsplit(['.', '/']).next().unwrap_or(sig);
+                let head_short = head.rsplit(['.', '/']).next().unwrap_or(&head);
+                let source = source_inst_needs
+                    .get(&(sig.to_string(), head.clone()))
+                    .or_else(|| source_inst_needs.get(&(sig_short.to_string(), head.clone())))
+                    .or_else(|| source_inst_needs.get(&(sig.to_string(), head_short.to_string())))
+                    .or_else(|| source_inst_needs.get(&(sig_short.to_string(), head_short.to_string())));
+                if let Some(needs) = source.or_else(|| type_needs.get(&head)) {
+                    for (arg, &needed) in args.iter().zip(needs) {
+                        if needed {
+                            visit(arg, out);
+                        }
+                    }
+                    if let (Some(inner), Some(inner_params)) = (subjects.get(&head), derived_params.get(head.as_str())) {
+                        let map: HashMap<String, Ty> = inner_params.iter().cloned().zip(args.iter().cloned()).collect();
+                        for subject in inner {
+                            let subject = Self::subst_ty(subject, &map);
+                            if mentions_param(&subject) {
+                                push(subject, out);
+                            }
+                        }
+                    }
+                } else {
+                    for arg in args {
+                        visit(arg, out);
+                    }
+                }
+            }
+            Ty::Tuple(xs) => {
+                for x in xs {
+                    visit(x, out);
+                }
+            }
+            Ty::App(f, args) => {
+                visit(f, out);
+                for a in args {
+                    visit(a, out);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn resolve_meta_fn_target(&self, current_module: &str, fn_name: &str) -> Option<(String, String)> {

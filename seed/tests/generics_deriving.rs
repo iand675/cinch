@@ -283,6 +283,75 @@ main =
     );
 }
 
+/// A derived instance over a higher-kinded-data row constrains the field
+/// types its parameter occurs in under a type family (`Eq (Col ctx
+/// Required I32)`), not the parameter (`Eq ctx` has no instance at either
+/// context), so `Eq` and `Show` work at `ResultCtx` (plain values) and at
+/// `ExprCtx Unit` (column references); a row holding such rows takes their
+/// constraints with its own parameter, through `List`'s instance.
+#[test]
+fn derived_instances_over_a_family_typed_row_work_at_each_context() {
+    let row = r#"
+import data/option
+import data/string
+import relation/eq (Eq)
+import text/show (Show)
+
+data Nullity | Required | Optional
+data ResultCtx | ResultCtx
+data ExprCtx s | ExprCtx
+
+data ColRef s (n: Nullity) a = { column: String } deriving (Eq, Show)
+
+type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
+  Col ResultCtx Required a = a;
+  Col ResultCtx Optional a = Option a;
+  Col (ExprCtx s) n a = ColRef s n a
+}
+
+data Account ctx = {
+  id: Col ctx Required I32,
+  login: Col ctx Required String,
+  balance: Col ctx Required Int,
+}
+  deriving (Eq, Show)
+
+data Batch ctx = {
+  rows: List (Account ctx),
+  notes: List (Col ctx Optional String),
+}
+  deriving (Eq)
+
+export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Batch
+"#;
+    let main = r#"
+import data/option
+import data/string
+import relation/eq ((==), (/=))
+import text/show (show)
+import Row
+
+result: I32 -> Account ResultCtx
+result n = Account { id = n, login = "ada", balance = 3 }
+
+expr: String -> Account (ExprCtx Unit)
+expr c = Account { id = ColRef { column = c }, login = ColRef { column = "login" }, balance = ColRef { column = "balance" } }
+
+batch: I32 -> Option String -> Batch ResultCtx
+batch n note = Batch { rows = [result n], notes = [note] }
+
+main: Int
+main =
+  if result 7 /= result 7 || result 7 == result 8 then 1
+  else if show (result 7) == show (result 8) then 2
+  else if expr "id" /= expr "id" || expr "id" == expr "key" then 3
+  else if show (expr "id") == show (expr "key") then 4
+  else if batch 7 (Some "n") /= batch 7 (Some "n") || batch 7 None == batch 8 None then 5
+  else 0
+"#;
+    run_ok("hkd_row_deriving", &[("Row.cinch", row), ("main.cinch", main)]);
+}
+
 /// A derived `Generic` instance records the module that declares the
 /// type by its full slash path: `parent` for a file's implicit root
 /// module, `parent/child` for a module nested inside it.

@@ -3720,6 +3720,23 @@ impl TableRegistry {
             exported_to_world: false,
             span: None,
         });
+        // `meta/ContextNeeds`: a derived instance's context constraints on
+        // field types the type's parameters occur in that no instance
+        // reduces to the parameters themselves (`Eq (Col ctx Required I32)`
+        // for a type family application), beside `meta/ParamNeeds`.
+        add_set(
+            &mut r,
+            "meta/ContextNeeds",
+            TableStep::Step2ResolveDerive,
+            PopulationMode::Eager,
+            vec![
+                col("signature", MetaColType::Symbol, 0, true),
+                col("type_name", MetaColType::Symbol, 1, true),
+                col("subject", MetaColType::TypeExpr, 2, true),
+            ],
+            &["signature", "type_name", "subject"],
+            false,
+        );
         // `compiler/InstanceIndex` (`Const Symbol` lattice): coherent instance registry across
         // source + derived implicit instances (`E-META-CONFLICT` on duplicate `(signature, head_ty)`).
         r.register_schema(TableSchema {

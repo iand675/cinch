@@ -778,16 +778,18 @@ If a deriver directly queries the *growing* `meta/instances` table to decide *"o
    - **Base case (external / source instances):** if a field of `ty` has type `C args...` and `meta/source-instances` has `instance (Sig a_j, ...) => Sig (C a_0 ... a_n)`, then for each constrained `a_j`, every type parameter `p_i` of `ty` occurring in `args[j]` joins `ParamNeeds (sig, ty, i) = True`. If `C` has an *unconstrained* source instance (like `instance Eq (Ptr a)`), it joins **nothing**!
    - **Direct bare type parameter:** if a non-erased field of `ty` has bare type `p_i`, join `ParamNeeds (sig, ty, i) = True`.
    - **Propagate across derived types in the package (handles arbitrary `A a <-> B a` cycles!):** if a field of `ty` has type `Inner args...` where `Inner` also has a `DeriveRequest` for `sig`, and `ParamNeeds (sig, Inner, j) == True`, then every parameter `p_i` of `ty` occurring in `args[j]` joins `ParamNeeds (sig, ty, i) = True`!
+   - **Type family application:** a field type `F args...` where `F` is a type family joins nothing in `ParamNeeds`: what its instance needs depends on what it reduces to, so when a parameter occurs in it the instance constrains it whole. It is a row `(sig, ty, F args...)` of the table `meta/ContextNeeds`, reached the way parameters are (only through the arguments a source or derived instance constrains, so `List (Col ctx Required Int)` contributes `Col ctx Required Int`), and a derived field type `Inner args...` contributes `Inner`'s own subjects with `Inner`'s parameters replaced by `args`.
    - Because `ParamNeeds` only ever grows (`False -> True`), it converges to the **exact minimal least fixed point** in one monotone pass—even across mutually recursive parameterized types!
 
 2. **Stratum B (deriver consumption — one line in every library!):**
-   Every library deriver simply calls `ctx <- derived-constraints 'ToJson ty`, which reads the **already-converged** `ParamNeeds` lattice and formats the exact minimal `List ConstraintAst` in `Scheme::quantifiers` order—then emits `compiler/InstanceDecl` **exactly once**!
+   Every library deriver simply calls `ctx <- derived-constraints 'ToJson ty`, which reads the **already-converged** `ParamNeeds` lattice (then the `meta/ContextNeeds` subjects) and formats the exact minimal `List ConstraintAst` in `Scheme::quantifiers` order—then emits `compiler/InstanceDecl` **exactly once**!
 
 **Exact results (all provably minimal and conflict-free):**
 - `data Phantom tag a = { val: a } deriving (Eq)` → `instance Eq a => Eq (Phantom tag a)` (never constrains `tag`).
 - `data Node a = { next: Ptr a } deriving (Eq)` → `instance Eq (Node a)` (zero superfluous `Eq a`).
 - `data Box a = { tag: Int } deriving (ToJson)` + `data Wrap a = { b: Box a } deriving (ToJson)` → `instance ToJson (Box a)` AND `instance ToJson (Wrap a)` (neither constrains `a`, zero spurious conflict!).
 - `data Tree a = { val: a, kids: List (Tree a) } deriving (Eq)` → `instance Eq a => Eq (Tree a)`.
+- `data Account ctx = { id: Col ctx Required I32, login: Col ctx Required String } deriving (Eq)`, `Col` a type family → `instance (Eq (Col ctx Required I32), Eq (Col ctx Required String)) => Eq (Account ctx)` (never `Eq ctx`), which resolves at `Account ResultCtx` and at `Account (ExprCtx s)` alike.
 
 ### 6.4 Cross-module `#[json(flatten)]`, `deriving newtype`, `#[delegate]`, and optics
 
