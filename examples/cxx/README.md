@@ -7,16 +7,16 @@ A direct-only specification needs no header and emits only a `.cinch` module:
 
 ```json
 {
-  "module": "Native",
+  "module": "native",
   "imports": [{
     "name": "add",
     "symbol": "_ZN6direct3addExx",
-    "signature": "I64 -> I64 ->{Foreign Cxx, IO} I64"
+    "signature": "I64 -> I64 -> [Foreign Cxx, IO] I64"
   }]
 }
 ```
 
-This generates `foreign import ccall "_ZN6direct3addExx" add` with the declared
+This generates `native.cinch` with `foreign import ccall "_ZN6direct3addExx" add` and the declared
 signature. The call resolves straight to the library's existing C++ symbol;
 there is no generated C++ entry point. The exact symbol chooses the overload.
 Use the symbol spelling expected by the linker, rather than a demangled name
@@ -39,11 +39,11 @@ library. From `examples/cxx/direct`, using a compiler with the Itanium C++ ABI
 cinch cxx bindings.json --out-dir .
 c++ -std=c++17 -fPIC -c Native.cpp -o Native.o
 ar rcs libnative.a Native.o
-cinch run ./Main.cinch
+cinch run main.cinch
 ```
 
 `Native.cpp` here is the authored library implementation, not generated output.
-On macOS change `stdc++` to `c++` in `.cinchpkg`. A method's signature includes
+On macOS change `stdc++` to `c++` in `package.toml`. A method's signature includes
 its explicit `this` pointer; the example's `D0` symbol is the Itanium deleting
 destructor, which both destroys the object and frees its allocation. A complete
 object destructor (`D1`) alone would not free a factory's heap allocation.
@@ -64,9 +64,9 @@ From this directory, with `cinch`, a C++17 compiler, and `ar` on PATH:
 
 ```sh
 cinch cxx bindings.json --out-dir .
-c++ -std=c++17 -fPIC -I. -c Counter.cpp -o Counter.o
-ar rcs libcounter.a Counter.o
-cinch run ./Main.cinch
+c++ -std=c++17 -fPIC -I. -c counter.cpp -o counter.o
+ar rcs libcounter.a counter.o
+cinch run main.cinch
 ```
 
 The program constructs a C++ object, calls a mutating method, deletes the
@@ -78,8 +78,9 @@ implementations must also be included in the archive or linked libraries.
 
 `cinch cxx` reads an explicit JSON selection of a header's API and emits a
 normal Cinch module and a C++ translation unit. It does not parse or guess
-arbitrary header layouts. `module` chooses the generated module (qualified
-names create subdirectories); `header` is an include path interpreted by the
+arbitrary header layouts. `module` is the generated module's path: lowercase
+segments separated by `/`, so `native/math` writes `native/math.cinch` with no
+module header; `header` is an include path interpreted by the
 C++ compiler. A function specifies its Cinch `name`, qualified C++ `cpp` name,
 `params` (default `[]`), and `result`. A class specifies its opaque Cinch
 `name`, qualified C++ `cpp` name, `constructor` and `destructor` binding names,
@@ -88,21 +89,23 @@ functions; `cpp` is an unqualified member name. Binding names must be unique
 within the module. Unknown JSON fields are errors.
 
 Supported values are `I8/U8`, `I16/U16`, `I32/U32`, `I64/U64`, `F32/F64`, and
-`Unit` results. Empty argument lists become a Cinch `Unit` argument.
+`Unit` results. A function without parameters is a computation called without
+an argument (`liveCount: [Foreign Cxx, IO] I64`); its C entry takes none.
 C++ resolves overloads from the declared scalar arguments. A template
 instantiation can be exposed through a qualified C++ type alias in the header.
 Constructors allocate with `new`; the paired destructor uses `delete` on the
 same concrete type, so C++ handles layout, inheritance, and member destruction.
 Methods take a call-scoped `Borrowed` receiver, never a copied C++ object.
 
-The constructor returns `Owned <module-and-class-allocator> <opaque-type>`.
+The constructor returns `Owned <module-and-class-allocator> <opaque-type>`; the
+allocator is the module path and the class in PascalCase (`CounterCounterHeap`).
 The destructor consumes that owner. Cinch's existing linear ownership checker
 requires consumption and rejects double destruction. Call the generated
 destructor explicitly after the final method call, including on each branch.
 There is no GC finalizer or automatic scope-exit destruction in this slice.
 The owner cannot be silently forgotten just because it was borrowed by a method.
 
-All generated calls declare `Foreign Cxx`, `IO`, and `Diverge`. Wrappers are
+All generated calls declare `Foreign Cxx` and `IO`. Wrappers are
 `noexcept` and catch every C++ exception, including allocation failure, before
 calling `std::terminate`. For recoverable errors, expose a nonthrowing scalar
 status API in the header. Native contracts remain trusted: bindings do not

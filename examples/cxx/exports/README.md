@@ -4,9 +4,9 @@ Build the shared library and its public headers in one step:
 
 ```sh
 cinch cxx build bindings.json --out-dir build
-c++ -std=c++17 host.cpp -Ibuild -Lbuild -lHostApi -Wl,-rpath,"$PWD/build" -o build/host
+c++ -std=c++17 host.cpp -Ibuild -Lbuild -lhost-api -Wl,-rpath,"$PWD/build" -o build/host
 ./build/host
-cc host.c -Ibuild -Lbuild -lHostApi -Wl,-rpath,"$PWD/build" -o build/c-host
+cc host.c -Ibuild -Lbuild -lhost-api -Wl,-rpath,"$PWD/build" -o build/c-host
 ./build/c-host
 ```
 
@@ -16,11 +16,14 @@ observes each Cinch destructor hook once. It also calls a Cinch function that
 builds and consumes a heap list, exercising library runtime initialization.
 The C host uses the generated allocation, method, and deletion entry points.
 
-`HostApi.h` declares the C ABI. `HostApi.hpp` defines ordinary C++ classes and
-convenience functions. `HostApi.cpp` implements the native accessors and class
-factories. `HostApiExports.cinch` contains checked export entries forwarding
-to the authored implementation modules. `HostApiLibrary.cinch` is the complete
-source compilation assembled by the build command. The resulting library
+`host-api.h` declares the C ABI. `host-api.hpp` defines ordinary C++ classes and
+convenience functions. `host-api.cpp` implements the native accessors and class
+factories. `host-api.cinch` is the generated bindings module, and
+`host-api/exports.cinch` contains checked export entries forwarding to the
+authored implementation modules. The build copies each source to its module
+path in the output directory, byte for byte, and `host-api-library.cinch` is
+the entry of the source compilation: it imports the export entries, which
+import everything else. The resulting library
 initializes its own runtime layouts when loaded. Linux libraries bind their
 own runtime internally; loading another Cinch library does not replace that
 table. Shared-library replacement is atomic, including after a failed link.
@@ -34,11 +37,14 @@ manifest. These flags support native Linux and macOS. Use `.dylib` on macOS.
 
 ## Export specification
 
-`exports` entries name a C++ convenience function, the qualified Cinch
-implementation (`Module.function`), `params`, `result`, and optional `effects`.
-An empty `params` list means the Cinch implementation takes `Unit`. Empty
-`effects` means pure. Effects belong to the final arrow and must account for
-the implementation. C ABI symbols default to `cinch_export_<module>_<name>`. Optional `symbol`
+`exports` entries name a C++ convenience function, the Cinch implementation
+(`module/function`, such as `logic/add`), `params`, `result`, and optional
+`effects`. An empty `params` list means the implementation takes no argument:
+it is a value or a computation (`destroyed: [Foreign Cxx, IO] I64`), and its C
+entry takes none. Empty `effects` means pure. Effects belong to the final arrow
+and must account for the implementation. C ABI symbols default to
+`cinch_export_<module>_<name>`, with the module path's `/` and `-` written `_`
+(`cinch_export_host_api_add`). Optional `symbol`
 selects an exact C identifier; in that case the public header declares the
 chosen symbol directly, without a convenience alias.
 
@@ -48,7 +54,7 @@ chosen symbol directly, without a convenience alias.
 - `cpp`: the qualified C++ class name.
 - `fields`: numeric instance fields with `name`, `type`, and optional numeric
   `initial` (default zero). Initializers must fit the declared type.
-- `methods`: the C++ `name`, qualified Cinch `function`, explicit `params`,
+- `methods`: the C++ `name`, Cinch `function`, explicit `params`,
   `result`, and `effects`. Cinch receives a leading `Borrowed <class>` receiver.
 - Optional `constructor` and `destructor` hooks, each with `function` and
   `effects`. They take `Borrowed <class>` and return `Unit`.
@@ -71,7 +77,8 @@ Godot output also supports strings, vectors, Variants, collections, signals,
 and attached editor scripts; see the [Godot example](../../godot/README.md).
 
 `sources` lists the authored Cinch files in the compilation, including any
-project modules they import. `native_sources` optionally lists C++ source
+project modules they import; each one sits at its module path (`logic.cinch`
+is the module `logic`). `native_sources` optionally lists C++ source
 files; `libraries` lists additional native libraries. Paths are relative to
 `bindings.json`. Build output must use a separate generated directory. The
 command preserves authored package manifests, records native input hashes,

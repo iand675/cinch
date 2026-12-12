@@ -1,10 +1,10 @@
 # Godot development in Cinch
 
 This project builds a Godot 4 GDExtension containing native Cinch classes and
-an editor scripting language. `Mover.cinch` attaches to ordinary `Node2D`
-nodes; `Tool.cinch` runs in the editor; `ResourceLogic.cinch` attaches to
-reference-counted resources. `GameLogic.cinch` implements a native
-`CinchSpinner` class. `ValueLogic.cinch` exercises the value bridge.
+an editor scripting language. `mover.cinch` attaches to ordinary `Node2D`
+nodes; `tool.cinch` runs in the editor; `resource-logic.cinch` attaches to
+reference-counted resources. `game-logic.cinch` implements a native
+`CinchSpinner` class. `value-logic.cinch` exercises the value bridge.
 
 GDExtensions run in a normal Godot installation. Changing Godot's engine source
 means compiling a custom engine and is a separate integration.
@@ -28,7 +28,7 @@ the specification. The SDK must be 4.5 or newer; its API version becomes the
 minimum compatible Godot version. Builds target the host's Linux or macOS
 architecture and the standard single-precision Godot ABI.
 
-Open `Mover.cinch` in Godot's Script workspace to edit it with Cinch syntax
+Open `mover.cinch` in Godot's Script workspace to edit it with Cinch syntax
 highlighting. It recognizes keywords, types, numbers, operators, strings,
 characters, tick names, line comments, and nested block comments. Attach it to
 a `Node2D` through the Inspector, or open `mover.tscn`. Its exported properties
@@ -51,7 +51,7 @@ is disabled while instances can retain native callbacks.
 ## Attached scripts and native classes
 
 Both use `export_classes` in [bindings.json](bindings.json). Set
-`"script": "Mover.cinch"` to make a class an attached script. This path is
+`"script": "mover.cinch"` to make a class an attached script. This path is
 relative to the project containing `bindings.json`, must stay inside it, and
 must identify a unique `.cinch` file. It is automatically included in the
 compilation. The other `sources` contain additional implementation modules. These also open

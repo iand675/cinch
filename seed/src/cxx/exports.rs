@@ -1,5 +1,8 @@
 //! C-callable exports and C++ classes whose implementations live in Cinch.
-use super::{cpp_name, direct_declaration, fail, identifier, scalar, Bindings, DirectImport};
+use super::{
+    cpp_name, direct_declaration, fail, file_stem, function_type, heap_name, identifier,
+    module_path, scalar, symbol_stem, Bindings, DirectImport, NATIVE_CALL,
+};
 use crate::Result;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -140,35 +143,22 @@ fn cap(name: &str) -> String {
         chars.as_str()
     )
 }
-fn qualified_function(name: &str) -> Result<String> {
-    let Some((module, function)) = name.rsplit_once('.') else {
-        return Err(fail("an exported implementation must be Module.function"));
+/// Split an implementation reference `module/function` into its module path
+/// and its function name.
+fn qualified_function(name: &str) -> Result<(String, String)> {
+    let Some((module, function)) = name.rsplit_once('/') else {
+        return Err(fail("an exported implementation must be module/function"));
     };
-    let word = |s: &str, upper: bool| {
-        crate::lexer::lex(s)
-            .ok()
-            .is_some_and(|tokens| match tokens.first().map(|t| &t.tok) {
-                Some(crate::lexer::Tok::ConId(text)) if upper => text == s,
-                Some(crate::lexer::Tok::VarId(text)) if !upper => text == s,
-                _ => false,
-            })
-    };
-    if !module.split('/').all(|n| word(n, false) || word(n, true)) || !word(function, false) {
+    let is_function = crate::lexer::lex(function).ok().is_some_and(|tokens| {
+        matches!(
+            tokens.first().map(|t| &t.tok),
+            Some(crate::lexer::Tok::VarId(text)) if text == function
+        )
+    });
+    if !module_path(module) || !is_function {
         return Err(fail(format!("invalid Cinch implementation `{name}`")));
     }
-    Ok(module.into())
-}
-fn signature(params: &[String], result: &str, effects: &[String]) -> String {
-    let params = if params.is_empty() {
-        "Unit".into()
-    } else {
-        params.join(" -> ")
-    };
-    if effects.is_empty() {
-        format!("{params} -> {result}")
-    } else {
-        format!("{params} -> [{}] {result}", effects.join(", "))
-    }
+    Ok((module.into(), function.into()))
 }
 
 struct Context {
@@ -197,10 +187,10 @@ impl Context {
         effects: &[String],
     ) -> Result<()> {
         self.reserve(symbol)?;
-        let module = qualified_function(target)?;
-        let next_alias = format!("ExportModule{}", self.imports.len());
+        let (module, function) = qualified_function(target)?;
+        let next_alias = format!("export-module{}", self.imports.len());
         let alias = self.imports.entry(module).or_insert(next_alias);
-        let target = format!("{alias}.{}", target.rsplit('.').next().unwrap());
+        let target = format!("{alias}/{function}");
         let mapped = self.godot
             && (params.iter().any(|t| super::godot::rich(t)) || super::godot::rich(result));
         let native_params = params
@@ -220,13 +210,20 @@ impl Context {
         };
         let mut native_effects = effects.to_vec();
         if mapped {
-            for effect in ["Foreign Cxx", "IO"] {
+            for effect in NATIVE_CALL {
                 if !native_effects.iter().any(|e| e == effect) {
                     native_effects.push(effect.into());
                 }
             }
         }
-        let ty = signature(&native_params, &native_result, &native_effects);
+        // The C entry takes no argument when the implementation takes none;
+        // the Cinch side of that boundary is a `Unit` parameter.
+        let entry_params = if native_params.is_empty() {
+            vec!["Unit".to_string()]
+        } else {
+            native_params.clone()
+        };
+        let ty = function_type(&entry_params, &native_result, &native_effects);
         direct_declaration(&DirectImport {
             name: "probe".into(),
             symbol: symbol.into(),
@@ -234,7 +231,7 @@ impl Context {
         })?;
         let proxy = format!("export{}", self.next);
         self.next += 1;
-        let args = (0..params.len().max(1))
+        let args = (0..entry_params.len())
             .map(|i| format!("a{i}"))
             .collect::<Vec<_>>();
         let mut body = String::new();
@@ -250,16 +247,23 @@ impl Context {
                 pass.push(args[i].clone());
             }
         }
-        if params.is_empty() {
-            pass.push("a0".into());
-        }
-        body.push_str(&format!("let result = {target} {} in ", pass.join(" ")));
+        // An implementation without parameters is a value or a computation,
+        // used as it is.
+        let call = if pass.is_empty() {
+            target
+        } else {
+            format!("{target} {}", pass.join(" "))
+        };
+        body.push_str(&format!("let result = {call} in "));
         body.push_str(&if self.godot {
             super::godot::write(result, "result")
         } else {
             "result".into()
         });
-        self.proxies.push_str(&format!("  {proxy} : {ty}\n  {proxy} {} = {body}\n  foreign export ccall \"{symbol}\" {proxy} : {ty}\n",args.join(" ")));
+        self.proxies.push_str(&format!(
+            "{proxy}: {ty}\n{proxy} {} = {body}\nforeign export ccall \"{symbol}\" {proxy}: {ty}\n",
+            args.join(" ")
+        ));
         let params = native_params
             .iter()
             .filter(|t| t.as_str() != "Unit")
@@ -314,7 +318,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             ));
         }
     }
-    let prefix = format!("cinch_export_{}", b.module.replace(['.', '/'], "_"));
+    let prefix = format!("cinch_export_{}", symbol_stem(&b.module));
     let mut cx = Context {
         imports: BTreeMap::new(),
         proxies: String::new(),
@@ -383,16 +387,10 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             godot_bases.insert(header);
         }
         g.names.push((c.name.clone(), true));
-        g.api
-            .push_str(&format!("  opaque type {} : Type\n", c.name));
+        g.api.push_str(&format!("opaque type {}: Type\n", c.name));
         let borrowed = format!("Borrowed {}", c.name);
         if b.godot.is_none() {
-            let owner = format!(
-                "Owned {}{}Heap {}",
-                b.module.replace('/', ""),
-                c.name,
-                c.name
-            );
+            let owner = format!("Owned {} {}", heap_name(&b.module, &c.name), c.name);
             for delete in [false, true] {
                 let verb = if delete { "delete" } else { "new" };
                 let name = format!("{verb}{}", c.name);
@@ -408,11 +406,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
                 g.api.push_str(&direct_declaration(&DirectImport {
                     name,
                     symbol: symbol.clone(),
-                    signature: signature(
-                        &params,
-                        result,
-                        &["Foreign Cxx".into(), "IO".into()],
-                    ),
+                    signature: function_type(&params, result, &NATIVE_CALL),
                 })?);
                 if delete {
                     cx.prototypes.push_str(&format!(
@@ -581,7 +575,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             // A Borrowed receiver promises not to capture its address, including
             // in the return value. Resolve its engine identity in a separate call
             // rather than returning a base pointer that aliases a native receiver.
-            g.api.push_str(&format!("  {owner_name} : {borrowed} -> [Foreign Cxx, IO] MaybeNull (RawPtr GDObject)\n  {owner_name} self = gdObjectFromId ({identity_name} self)\n"));
+            g.api.push_str(&format!("{owner_name}: {borrowed} -> [Foreign Cxx, IO] MaybeNull (RawPtr GDObject)\n{owner_name} self = gdObjectFromId ({identity_name} self)\n"));
             let owner = if c.script.is_some() {
                 format!("static_cast<{}*>(a0)->_cinch_owner", c.cpp)
             } else {
@@ -695,7 +689,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             bodies.push_str("}\n");
         }
     }
-    let stem = b.module.replace(['.', '/'], "_");
+    let stem = file_stem(&b.module);
     let mut includes = String::from("#pragma once\n#include <cstdint>\n");
     for header in &b.export_headers {
         if header.is_empty()
@@ -767,13 +761,14 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
         g.cpp.push_str("if(level==godot::MODULE_INITIALIZATION_LEVEL_EDITOR)cinch_scripts::terminate_editor();\nif(level==godot::MODULE_INITIALIZATION_LEVEL_SCENE)cinch_scripts::terminate();\n");
         g.cpp.push_str(&format!("}}\nextern \"C\" GDExtensionBool GDE_EXPORT {}(GDExtensionInterfaceGetProcAddress get_proc, GDExtensionClassLibraryPtr library, GDExtensionInitialization* initialization) {{\n  godot::GDExtensionBinding::InitObject init(get_proc, library, initialization);\n  init.register_initializer(cinch_godot_initialize);\n  init.register_terminator(cinch_godot_terminate);\n  init.set_minimum_library_initialization_level(godot::MODULE_INITIALIZATION_LEVEL_SCENE);\n  return init.init();\n}}\n", godot.entry_symbol));
     }
+    // The export entries are their own module, `<module>/exports`, named by
+    // its file path.
     g.exports = format!(
-        "-- Generated native export entries.\nmodule {}/exports\n  import {}\n",
-        b.module, b.module
+        "-- Generated native export entries.\nimport {}\n",
+        b.module
     );
     for (import, alias) in cx.imports {
-        g.exports
-            .push_str(&format!("  import {import} as {alias}\n"));
+        g.exports.push_str(&format!("import {import} as {alias}\n"));
     }
     g.exports.push_str(&cx.proxies);
     Ok(g)
@@ -849,8 +844,9 @@ pub fn extra_files(b: &Bindings) -> Result<BTreeMap<String, String>> {
     let g = generate(b)?;
     let mut files = BTreeMap::new();
     if !g.header.is_empty() {
-        files.insert(format!("{}.h", b.module.replace('/', "_")), g.c_header);
-        files.insert(format!("{}.hpp", b.module.replace('/', "_")), g.header);
+        let stem = file_stem(&b.module);
+        files.insert(format!("{stem}.h"), g.c_header);
+        files.insert(format!("{stem}.hpp"), g.header);
         files.insert(
             format!("{}/exports.cinch", b.module),
             g.exports,
@@ -872,7 +868,7 @@ fn api_import(
         g.api.push_str(&direct_declaration(&DirectImport {
             name: name.into(),
             symbol: symbol.into(),
-            signature: signature(params, result, &["Foreign Cxx".into(), "IO".into()]),
+            signature: function_type(params, result, &NATIVE_CALL),
         })?);
         return Ok(());
     }
@@ -886,14 +882,14 @@ fn api_import(
     g.api.push_str(&direct_declaration(&DirectImport {
         name: raw.clone(),
         symbol: symbol.into(),
-        signature: signature(&native, &nr, &["Foreign Cxx".into(), "IO".into()]),
+        signature: function_type(&native, &nr, &NATIVE_CALL),
     })?);
     let logical = params
         .iter()
         .map(|p| super::godot::logical(p, false))
         .collect::<Vec<_>>();
     let lr = super::godot::logical(result, true);
-    let args = (0..params.len().max(1))
+    let args = (0..params.len())
         .map(|i| format!("a{i}"))
         .collect::<Vec<_>>();
     let mut pass = Vec::new();
@@ -916,10 +912,12 @@ fn api_import(
             pass.push(args[i].clone());
         }
     }
-    if params.is_empty() {
-        pass.push("()".into());
-    }
-    body.push_str(&format!("let nativeResult = {raw} {} in ", pass.join(" ")));
+    let call = if pass.is_empty() {
+        raw
+    } else {
+        format!("{raw} {}", pass.join(" "))
+    };
+    body.push_str(&format!("let nativeResult = {call} in "));
     if super::godot::needs_copy(result) {
         body.push_str(&format!(
             "let result = {} in let dropResult = gd{}Delete nativeResult in ",
@@ -935,14 +933,10 @@ fn api_import(
         body.push_str(&delete);
     }
     body.push_str("result");
+    let head = std::iter::once(name.to_string()).chain(args).collect::<Vec<_>>().join(" ");
     g.api.push_str(&format!(
-        "  {name} : {}\n  {name} {} = {body}\n",
-        signature(
-            &logical,
-            &lr,
-            &["Foreign Cxx".into(), "IO".into()]
-        ),
-        args.join(" ")
+        "{name}: {}\n{head} = {body}\n",
+        function_type(&logical, &lr, &NATIVE_CALL)
     ));
     Ok(())
 }

@@ -1,8 +1,8 @@
 -- Generated native bindings; direct imports use the declared ABI contract.
 export Counter, addCounter, deleteCounter, getCounter, liveCount, newCounter
-foreign import ccall "cinch_cxx_Counter_liveCount" liveCount: [Foreign Cxx, IO] I64
+foreign import ccall "cinch_cxx_counter_liveCount" liveCount: [Foreign Cxx, IO] I64
 opaque type Counter: Type
-foreign import ccall "cinch_cxx_Counter_newCounter" newCounter: I64 -> [Foreign Cxx, IO] Owned CounterCounterHeap Counter
-foreign import ccall "cinch_cxx_Counter_deleteCounter" deleteCounter: Owned CounterCounterHeap Counter -> [Foreign Cxx, IO] Unit
-foreign import ccall "cinch_cxx_Counter_addCounter" addCounter: Borrowed Counter -> I64 -> [Foreign Cxx, IO] I64
-foreign import ccall "cinch_cxx_Counter_getCounter" getCounter: Borrowed Counter -> [Foreign Cxx, IO] I64
+foreign import ccall "cinch_cxx_counter_newCounter" newCounter: I64 -> [Foreign Cxx, IO] Owned CounterCounterHeap Counter
+foreign import ccall "cinch_cxx_counter_deleteCounter" deleteCounter: Owned CounterCounterHeap Counter -> [Foreign Cxx, IO] Unit
+foreign import ccall "cinch_cxx_counter_addCounter" addCounter: Borrowed Counter -> I64 -> [Foreign Cxx, IO] I64
+foreign import ccall "cinch_cxx_counter_getCounter" getCounter: Borrowed Counter -> [Foreign Cxx, IO] I64

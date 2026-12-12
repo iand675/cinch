@@ -2,18 +2,18 @@
 #include <cstdint>
 #include <exception>
 #include "counter.hpp"
-extern "C" std::int64_t cinch_cxx_Counter_liveCount() noexcept {
+extern "C" std::int64_t cinch_cxx_counter_liveCount() noexcept {
   try { return demo::live_count(); } catch (...) { std::terminate(); }
 }
-extern "C" void* cinch_cxx_Counter_newCounter(std::int64_t a0) noexcept {
+extern "C" void* cinch_cxx_counter_newCounter(std::int64_t a0) noexcept {
   try { return new demo::Counter(a0); } catch (...) { std::terminate(); }
 }
-extern "C" void cinch_cxx_Counter_deleteCounter(void* self) noexcept {
+extern "C" void cinch_cxx_counter_deleteCounter(void* self) noexcept {
   try { delete static_cast<demo::Counter*>(self); } catch (...) { std::terminate(); }
 }
-extern "C" std::int64_t cinch_cxx_Counter_addCounter(void* self, std::int64_t a0) noexcept {
+extern "C" std::int64_t cinch_cxx_counter_addCounter(void* self, std::int64_t a0) noexcept {
   try { return static_cast<demo::Counter*>(self)->add(a0); } catch (...) { std::terminate(); }
 }
-extern "C" std::int64_t cinch_cxx_Counter_getCounter(void* self) noexcept {
+extern "C" std::int64_t cinch_cxx_counter_getCounter(void* self) noexcept {
   try { return static_cast<demo::Counter*>(self)->get(); } catch (...) { std::terminate(); }
 }

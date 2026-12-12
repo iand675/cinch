@@ -1,11 +1,11 @@
 //! Repeatable native library builds for generated imports and exports.
-use super::{exports, fail, Bindings};
+use super::{exports, fail, file_stem, module_path, Bindings};
 use crate::{
     driver::{self, DriverOptions, Mode},
     Result,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -50,6 +50,52 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
+/// The entry of a native library's source compilation, relative to the
+/// output directory.
+pub fn library_entry(module: &str) -> String {
+    format!("{}-library.cinch", file_stem(module))
+}
+
+/// Every file of a native library's source compilation, by path relative to
+/// the output directory: the generated bindings module, its export entries
+/// and headers, the C++ adapter, each implementation source copied to its
+/// module path, and the entry importing the export entries. The copies are
+/// byte for byte, so a diagnostic in one names the authored line.
+pub fn library_files(spec: &Bindings, root: &Path) -> Result<BTreeMap<String, String>> {
+    let (api, cpp) = super::generate(spec)?;
+    let mut files = exports::extra_files(spec)?;
+    files.insert(format!("{}.cinch", spec.module), api);
+    files.insert(format!("{}.cpp", file_stem(&spec.module)), cpp);
+    files.insert(
+        library_entry(&spec.module),
+        format!(
+            "-- Generated native library compilation: the export entries and what they import.\nimport {}/exports\n",
+            spec.module
+        ),
+    );
+    for source in &spec.sources {
+        if !source
+            .strip_suffix(".cinch")
+            .is_some_and(module_path)
+        {
+            return Err(fail(format!(
+                "source `{source}` must be a .cinch file at its module path (`logic.cinch`, `game/rules.cinch`)"
+            )));
+        }
+        // Compile exactly the source revision embedded in each script descriptor.
+        let text = match spec.script_sources.get(source) {
+            Some(snapshot) => snapshot.clone(),
+            None => io(std::fs::read_to_string(root.join(source)))?,
+        };
+        if files.insert(source.clone(), text).is_some() {
+            return Err(fail(format!(
+                "source `{source}` has the path of a generated file"
+            )));
+        }
+    }
+    Ok(files)
+}
+
 /// Generate, compile C++ glue, check Cinch implementation modules, and link
 /// one self-contained shared library. No shell interpolation or hand linking.
 pub fn build(args: &[String]) -> Result<PathBuf> {
@@ -60,9 +106,7 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
     }
     let spec_path = io(std::fs::canonicalize(&args[0]))?;
     let root = spec_path.parent().unwrap();
-    let mut spec: Bindings = serde_json::from_str(&io(std::fs::read_to_string(&spec_path))?)
-        .map_err(|e| fail(e.to_string()))?;
-    super::script::load_sources(&mut spec, root)?;
+    let spec = super::load(&spec_path)?;
     if spec.exports.is_empty() && spec.export_classes.is_empty() {
         return Err(fail("cxx build needs exported functions or classes"));
     }
@@ -88,18 +132,7 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
         return Err(fail("--godot-cpp requires Godot output"));
     }
     // Validate every artifact before creating the output directory.
-    let (api, cpp) = super::generate(&spec)?;
-    let extra = exports::extra_files(&spec)?;
-    let mut implementations = String::new();
-    for source in &spec.sources {
-        // Compile exactly the source revision embedded in each script descriptor.
-        let text = match spec.script_sources.get(source) {
-            Some(snapshot) => snapshot.clone(),
-            None => io(std::fs::read_to_string(root.join(source)))?,
-        };
-        implementations.push_str(&text);
-        implementations.push('\n');
-    }
+    let files = library_files(&spec, root)?;
     io(std::fs::create_dir_all(&args[2]))?;
     let out = io(std::fs::canonicalize(&args[2]))?;
     if out == root {
@@ -120,24 +153,14 @@ pub fn build(args: &[String]) -> Result<PathBuf> {
             return Err(fail("output directory contains an authored package manifest; choose a generated build directory"));
         }
     }
-    let stem = spec.module.replace(['.', '/'], "_");
-    for (path, text) in &extra {
+    let stem = file_stem(&spec.module);
+    for (path, text) in &files {
         let path = out.join(path);
         io(std::fs::create_dir_all(path.parent().unwrap()))?;
         io(std::fs::write(path, text))?;
     }
-    let export_source = extra
-        .get(&format!("{}/exports.cinch", spec.module))
-        .ok_or_else(|| fail("missing generated export module"))?;
-    // The explicit source set forms one checked compilation; the source files
-    // stay authored and error locations in this generated unit are inspectable.
-    let library_source = out.join(format!("{stem}Library.cinch"));
-    io(std::fs::write(
-        &library_source,
-        format!("{api}\n{implementations}\n{export_source}"),
-    ))?;
+    let library_source = out.join(library_entry(&spec.module));
     let cpp_path = out.join(format!("{stem}.cpp"));
-    io(std::fs::write(&cpp_path, cpp))?;
     let cxx = std::env::var("CINCH_CXX").unwrap_or_else(|_| "c++".into());
     let mut includes = vec![out.clone(), root.to_path_buf()];
     let mut cpp_defines = Vec::<String>::new();

@@ -1,7 +1,7 @@
 {
-  "module": "HostApi",
+  "module": "host-api",
   "sources": [
-    "Logic.cinch"
+    "logic.cinch"
   ],
   "native_sources": [
     "Lifecycle.cpp"
@@ -9,7 +9,7 @@
   "exports": [
     {
       "name": "add",
-      "function": "Logic.add",
+      "function": "logic/add",
       "params": [
         "I64",
         "I64"
@@ -18,7 +18,7 @@
     },
     {
       "name": "destroyed",
-      "function": "Logic.destroyed",
+      "function": "logic/destroyed",
       "result": "I64",
       "effects": [
         "Foreign Cxx",
@@ -27,14 +27,11 @@
     },
     {
       "name": "heapLength",
-      "function": "Logic.heap-length",
+      "function": "logic/heap-length",
       "params": [
         "I64"
       ],
-      "result": "I64",
-      "effects": [
-        "Diverge"
-      ]
+      "result": "I64"
     }
   ],
   "export_classes": [
@@ -59,14 +56,14 @@
         }
       ],
       "constructor": {
-        "function": "Logic.created",
+        "function": "logic/created",
         "effects": [
           "Foreign Cxx",
           "IO"
         ]
       },
       "destructor": {
-        "function": "Logic.destroy",
+        "function": "logic/destroy",
         "effects": [
           "Foreign Cxx",
           "IO"
@@ -75,7 +72,7 @@
       "methods": [
         {
           "name": "add",
-          "function": "Logic.increment",
+          "function": "logic/increment",
           "params": [
             "I64"
           ],
@@ -87,7 +84,7 @@
         },
         {
           "name": "value",
-          "function": "Logic.value",
+          "function": "logic/value",
           "result": "I64",
           "effects": [
             "Foreign Cxx",

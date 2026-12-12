@@ -1,5 +1,5 @@
 {
-  "module": "Counter",
+  "module": "counter",
   "header": "counter.hpp",
   "functions": [
     {"name": "liveCount", "cpp": "demo::live_count", "result": "I64"}

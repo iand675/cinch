@@ -1,8 +1,8 @@
 {
-  "module": "GameApi",
+  "module": "game-api",
   "sources": [
-    "GameLogic.cinch",
-    "ValueLogic.cinch"
+    "game-logic.cinch",
+    "value-logic.cinch"
   ],
   "native_sources": [
     "Lifecycle.cpp"
@@ -21,14 +21,14 @@
         }
       ],
       "constructor": {
-        "function": "GameLogic.created",
+        "function": "game-logic/created",
         "effects": [
           "Foreign Cxx",
           "IO"
         ]
       },
       "destructor": {
-        "function": "GameLogic.destroy",
+        "function": "game-logic/destroy",
         "effects": [
           "Foreign Cxx",
           "IO"
@@ -37,7 +37,7 @@
       "methods": [
         {
           "name": "advance",
-          "function": "GameLogic.advance",
+          "function": "game-logic/advance",
           "params": [
             "I64"
           ],
@@ -49,7 +49,7 @@
         },
         {
           "name": "destructions",
-          "function": "GameLogic.destructions",
+          "function": "game-logic/destructions",
           "result": "I64",
           "effects": [
             "Foreign Cxx",
@@ -58,7 +58,7 @@
         },
         {
           "name": "_process",
-          "function": "GameLogic.tick",
+          "function": "game-logic/tick",
           "params": [
             "F64"
           ],
@@ -136,189 +136,175 @@
       "methods": [
         {
           "name": "echoString",
-          "function": "ValueLogic.echoString",
+          "function": "value-logic/echoString",
           "params": [
             "String"
           ],
           "result": "String",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoStringName",
-          "function": "ValueLogic.echoStringName",
+          "function": "value-logic/echoStringName",
           "params": [
             "StringName"
           ],
           "result": "StringName",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoBool",
-          "function": "ValueLogic.echoBool",
+          "function": "value-logic/echoBool",
           "params": [
             "Bool"
           ],
           "result": "Bool",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector2",
-          "function": "ValueLogic.echoVector2",
+          "function": "value-logic/echoVector2",
           "params": [
             "Vector2"
           ],
           "result": "Vector2",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector3",
-          "function": "ValueLogic.echoVector3",
+          "function": "value-logic/echoVector3",
           "params": [
             "Vector3"
           ],
           "result": "Vector3",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector4",
-          "function": "ValueLogic.echoVector4",
+          "function": "value-logic/echoVector4",
           "params": [
             "Vector4"
           ],
           "result": "Vector4",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector2i",
-          "function": "ValueLogic.echoVector2i",
+          "function": "value-logic/echoVector2i",
           "params": [
             "Vector2i"
           ],
           "result": "Vector2i",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector3i",
-          "function": "ValueLogic.echoVector3i",
+          "function": "value-logic/echoVector3i",
           "params": [
             "Vector3i"
           ],
           "result": "Vector3i",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVector4i",
-          "function": "ValueLogic.echoVector4i",
+          "function": "value-logic/echoVector4i",
           "params": [
             "Vector4i"
           ],
           "result": "Vector4i",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoColor",
-          "function": "ValueLogic.echoColor",
+          "function": "value-logic/echoColor",
           "params": [
             "Color"
           ],
           "result": "Color",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoVariant",
-          "function": "ValueLogic.echoVariant",
+          "function": "value-logic/echoVariant",
           "params": [
             "Variant"
           ],
           "result": "Variant",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoArray",
-          "function": "ValueLogic.echoArray",
+          "function": "value-logic/echoArray",
           "params": [
             "Array"
           ],
           "result": "Array",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoDictionary",
-          "function": "ValueLogic.echoDictionary",
+          "function": "value-logic/echoDictionary",
           "params": [
             "Dictionary"
           ],
           "result": "Dictionary",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "echoObject",
-          "function": "ValueLogic.echoObject",
+          "function": "value-logic/echoObject",
           "params": [
             "Object"
           ],
           "result": "Object",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "arrayAppend",
-          "function": "ValueLogic.arrayAppend",
+          "function": "value-logic/arrayAppend",
           "params": [
             "Array",
             "Variant"
@@ -326,13 +312,12 @@
           "result": "Array",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "callObject",
-          "function": "ValueLogic.callObject",
+          "function": "value-logic/callObject",
           "params": [
             "Object",
             "String",
@@ -341,13 +326,12 @@
           "result": "Variant",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "getObject",
-          "function": "ValueLogic.getObject",
+          "function": "value-logic/getObject",
           "params": [
             "Object",
             "String"
@@ -355,13 +339,12 @@
           "result": "Variant",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "setObject",
-          "function": "ValueLogic.setObject",
+          "function": "value-logic/setObject",
           "params": [
             "Object",
             "String",
@@ -370,44 +353,40 @@
           "result": "Unit",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "exerciseCollections",
-          "function": "ValueLogic.exerciseCollections",
+          "function": "value-logic/exerciseCollections",
           "result": "I64",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "duplicateDictionary",
-          "function": "ValueLogic.duplicateDictionary",
+          "function": "value-logic/duplicateDictionary",
           "params": [
             "Dictionary"
           ],
           "result": "Dictionary",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "emitVariant",
-          "function": "ValueLogic.emitVariant",
+          "function": "value-logic/emitVariant",
           "params": [
             "Variant"
           ],
           "result": "Unit",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         }
       ],
@@ -424,7 +403,7 @@
       "name": "CinchMover",
       "cpp": "demo::MoverState",
       "base": "godot::Node2D",
-      "script": "Mover.cinch",
+      "script": "mover.cinch",
       "fields": [
         {
           "name": "count",
@@ -460,51 +439,47 @@
         }
       ],
       "constructor": {
-        "function": "Mover.created",
+        "function": "mover/created",
         "effects": [
           "Foreign Cxx",
-          "IO",
-          "Diverge"
+          "IO"
         ]
       },
       "destructor": {
-        "function": "Mover.destroy",
+        "function": "mover/destroy",
         "effects": [
           "Foreign Cxx",
-          "IO",
-          "Diverge"
+          "IO"
         ]
       },
       "methods": [
         {
           "name": "advance",
-          "function": "Mover.advance",
+          "function": "mover/advance",
           "params": [
             "I64"
           ],
           "result": "I64",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "_process",
-          "function": "Mover.tick",
+          "function": "mover/tick",
           "params": [
             "F64"
           ],
           "result": "Unit",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "connect_changed",
-          "function": "Mover.connectChanged",
+          "function": "mover/connectChanged",
           "params": [
             "Object",
             "String",
@@ -513,13 +488,12 @@
           "result": "I64",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         },
         {
           "name": "disconnect_changed",
-          "function": "Mover.disconnectChanged",
+          "function": "mover/disconnectChanged",
           "params": [
             "Object",
             "String"
@@ -527,8 +501,7 @@
           "result": "I64",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         }
       ],
@@ -547,7 +520,7 @@
       "name": "CinchTool",
       "cpp": "demo::ToolState",
       "base": "godot::Node2D",
-      "script": "Tool.cinch",
+      "script": "tool.cinch",
       "tool": true,
       "fields": [
         {
@@ -557,7 +530,7 @@
         }
       ],
       "constructor": {
-        "function": "Tool.created",
+        "function": "tool/created",
         "effects": [
           "Foreign Cxx",
           "IO"
@@ -566,7 +539,7 @@
       "methods": [
         {
           "name": "_ready",
-          "function": "Tool.ready",
+          "function": "tool/ready",
           "result": "Unit",
           "effects": [
             "Foreign Cxx",
@@ -575,7 +548,7 @@
         },
         {
           "name": "advance",
-          "function": "Tool.advance",
+          "function": "tool/advance",
           "params": [
             "I64"
           ],
@@ -591,7 +564,7 @@
       "name": "CinchResource",
       "cpp": "demo::ResourceState",
       "base": "godot::Resource",
-      "script": "ResourceLogic.cinch",
+      "script": "resource-logic.cinch",
       "fields": [
         {
           "name": "label",
@@ -600,7 +573,7 @@
         }
       ],
       "destructor": {
-        "function": "ResourceLogic.destroy",
+        "function": "resource-logic/destroy",
         "effects": [
           "Foreign Cxx",
           "IO"
@@ -609,15 +582,14 @@
       "methods": [
         {
           "name": "echo",
-          "function": "ResourceLogic.echo",
+          "function": "resource-logic/echo",
           "params": [
             "String"
           ],
           "result": "String",
           "effects": [
             "Foreign Cxx",
-            "IO",
-            "Diverge"
+            "IO"
           ]
         }
       ]

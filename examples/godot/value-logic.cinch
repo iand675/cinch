@@ -72,7 +72,7 @@ setObject self object key value = gdObjectSet object key value
 #[diverges]
 exerciseCollections: Borrowed CinchValues -> [Foreign Cxx, IO] I64
 exerciseCollections self =
-  let dict = gdDictionaryNew () in
+  let dict = gdDictionaryNew in
   let key = gdValueString "answer λ" in
   let value = gdVariantInt 42 in
   let insert = gdDictionarySet dict key value in
@@ -82,7 +82,7 @@ exerciseCollections self =
   let firstKey = gdArrayGet keys 0 in
   let got = gdDictionaryGet dict firstKey in
   let n = gdVariantAsInt got in
-  let array = gdArrayNew () in
+  let array = gdArrayNew in
   let append = gdArrayAppend array got in
   let update = gdArraySet array 0 value in
   let copy = gdArrayDuplicate array in

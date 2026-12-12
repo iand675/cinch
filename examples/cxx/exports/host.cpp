@@ -1,4 +1,4 @@
-#include "HostApi.hpp"
+#include "host-api.hpp"
 #include <type_traits>
 #include <cmath>
 static_assert(!std::is_copy_constructible_v<demo::Counter>);

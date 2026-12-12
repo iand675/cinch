@@ -9,6 +9,17 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+pub use build::{library_entry, library_files};
+
+/// Read a bindings specification and the Godot script sources it names,
+/// both relative to the specification's directory.
+pub fn load(path: &Path) -> Result<Bindings> {
+    let input = std::fs::read_to_string(path).map_err(|e| fail(e.to_string()))?;
+    let mut spec: Bindings = serde_json::from_str(&input).map_err(|e| fail(e.to_string()))?;
+    script::load_sources(&mut spec, path.parent().unwrap_or(Path::new(".")))?;
+    Ok(spec)
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bindings {
@@ -95,6 +106,68 @@ fn identifier(s: &str, upper: bool) -> bool {
         })
 }
 
+/// A module path as the surface spells it: lowercase segments separated by
+/// `/` (`counter`, `host-api`, `native/math`), each one variable identifier.
+fn module_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.split('/').all(|segment| {
+            segment.starts_with(|c: char| c.is_ascii_lowercase())
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && crate::lexer::lex(segment).ok().is_some_and(|tokens| {
+                    matches!(
+                        tokens.first().map(|t| &t.tok),
+                        Some(crate::lexer::Tok::VarId(text)) if text == segment
+                    )
+                })
+        })
+}
+
+/// The C identifier stem a module path contributes to generated symbols.
+fn symbol_stem(module: &str) -> String {
+    module.replace(['/', '-'], "_")
+}
+
+/// The stem of the generated C and C++ files and of the built library.
+fn file_stem(module: &str) -> String {
+    module.replace('/', "_")
+}
+
+/// The allocator identity of a class's owned handles: the module path in
+/// PascalCase, then the class (`host-api` and `Counter` give
+/// `HostApiCounterHeap`).
+fn heap_name(module: &str, class: &str) -> String {
+    let mut name = String::new();
+    for word in module.split(['/', '-']) {
+        let mut chars = word.chars();
+        if let Some(first) = chars.next() {
+            name.push(first.to_ascii_uppercase());
+            name.push_str(chars.as_str());
+        }
+    }
+    format!("{name}{class}Heap")
+}
+
+/// A native function type: the parameters, then the effect row and the
+/// result. Without parameters it is the computation `[E] T`.
+fn function_type<P: AsRef<str>, E: AsRef<str>>(params: &[P], result: &str, effects: &[E]) -> String {
+    let mut ty = String::new();
+    for param in params {
+        ty.push_str(param.as_ref());
+        ty.push_str(" -> ");
+    }
+    if !effects.is_empty() {
+        let row = effects.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", ");
+        ty.push_str(&format!("[{row}] "));
+    }
+    ty.push_str(result);
+    ty
+}
+
+/// The effect row of every generated native call.
+const NATIVE_CALL: [&str; 2] = ["Foreign Cxx", "IO"];
+
 // No arbitrary C++ expressions: templates can be given a qualified alias in
 // the included header. This also keeps generated includes and symbols literal.
 fn cpp_name(s: &str) -> bool {
@@ -176,11 +249,10 @@ fn direct_declaration(import: &DirectImport) -> Result<String> {
     // identity literal, including decorated C++ names, quotes and backslashes.
     let symbol = serde_json::to_string(&import.symbol).map_err(|e| fail(e.to_string()))?;
     let decl = format!(
-        "  foreign import ccall {symbol} {} : {}\n",
+        "foreign import ccall {symbol} {}: {}\n",
         import.name, import.signature
     );
-    let snippet = format!("module direct\n{decl}");
-    let tokens = crate::layout::layout(crate::lexer::lex(&snippet)?)?;
+    let tokens = crate::layout::layout(crate::lexer::lex(&decl)?)?;
     let parsed = crate::parser::parse_module(&tokens, &crate::parser::FixityTable::default())?;
     // Parse the full native signature, but never allow it to introduce more
     // source declarations. ABI admissibility stays with the ordinary checker.
@@ -201,12 +273,10 @@ fn direct_declaration(import: &DirectImport) -> Result<String> {
 /// catch exceptions; direct imports require a no-unwind contract.
 #[crate::grows_stack]
 pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
-    if !bindings
-        .module
-        .split('/')
-        .all(|s| identifier(s, false) || identifier(s, true))
-    {
-        return Err(fail("module must be a qualified Cinch module name"));
+    if !module_path(&bindings.module) {
+        return Err(fail(
+            "module must be a lowercase slash-separated Cinch module path",
+        ));
     }
     let needs_cpp = !bindings.functions.is_empty() || !bindings.classes.is_empty();
     if (needs_cpp && bindings.header.is_empty())
@@ -225,7 +295,7 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         return Err(fail("at least one import, function or class is required"));
     }
     let exported = exports::generate(bindings)?;
-    let prefix = format!("cinch_cxx_{}", bindings.module.replace('/', "_"));
+    let prefix = format!("cinch_cxx_{}", symbol_stem(&bindings.module));
     let mut names = BTreeSet::new();
     let mut register = |name: &str, upper: bool| -> Result<()> {
         if !identifier(name, upper) || !names.insert(name.to_string()) {
@@ -255,13 +325,17 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
     for (name, upper) in &exported.names {
         register(name, *upper)?;
     }
-    let mut cinch = format!("-- Generated native bindings; direct imports use the declared ABI contract.\nmodule {}\n", bindings.module);
+    // The generated file is the module named by its path: no header, every
+    // declaration at column 1.
+    let mut cinch = String::from(
+        "-- Generated native bindings; direct imports use the declared ABI contract.\n",
+    );
     if bindings.godot.is_some() {
-        cinch.push_str("  import data/string as GodotString\n");
+        cinch.push_str("import data/string as godot-string\n");
     }
     if !names.is_empty() {
         cinch.push_str(&format!(
-            "  export {}\n",
+            "export {}\n",
             names.into_iter().collect::<Vec<_>>().join(", ")
         ));
     }
@@ -271,18 +345,16 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         cpp.clear();
     }
     for name in &bindings.opaque_types {
-        cinch.push_str(&format!("  opaque type {name} : Type\n"));
+        cinch.push_str(&format!("opaque type {name}: Type\n"));
     }
     for import in &bindings.imports {
         cinch.push_str(&direct_declaration(import)?);
     }
     let declare = |out: &mut String, name: &str, params: &[String], result: &str| {
-        let args = if params.is_empty() {
-            "Unit".to_string()
-        } else {
-            params.join(" -> ")
-        };
-        out.push_str(&format!("  foreign import ccall \"{prefix}_{name}\" {name} : {args} -> [Foreign Cxx, IO] {result}\n"));
+        out.push_str(&format!(
+            "foreign import ccall \"{prefix}_{name}\" {name}: {}\n",
+            function_type(params, result, &NATIVE_CALL)
+        ));
     };
     let wrapper = |out: &mut String, name: &str, result: &str, params: &[String], expr: &str| {
         out.push_str(&format!("extern \"C\" {result} {prefix}_{name}({}) noexcept {{\n  try {{ {expr}; }} catch (...) {{ std::terminate(); }}\n}}\n", params.join(", ")));
@@ -305,13 +377,8 @@ pub fn generate(bindings: &Bindings) -> Result<(String, String)> {
         if !cpp_name(&c.cpp) {
             return Err(fail("invalid qualified C++ class name"));
         }
-        cinch.push_str(&format!("  opaque type {} : Type\n", c.name));
-        let owned = format!(
-            "Owned {}{}Heap {}",
-            bindings.module.replace('/', ""),
-            c.name,
-            c.name
-        );
+        cinch.push_str(&format!("opaque type {}: Type\n", c.name));
+        let owned = format!("Owned {} {}", heap_name(&bindings.module, &c.name), c.name);
         let (args, values) = arguments(&c.params)?;
         wrapper(
             &mut cpp,
@@ -367,20 +434,13 @@ pub fn cli(args: &[String]) -> i32 {
         if args.len() != 3 || args[1] != "--out-dir" {
             return Err(fail("usage: cinch cxx bindings.json --out-dir DIR"));
         }
-        let input = std::fs::read_to_string(&args[0]).map_err(|e| fail(e.to_string()))?;
-        let mut spec: Bindings = serde_json::from_str(&input).map_err(|e| fail(e.to_string()))?;
-        script::load_sources(
-            &mut spec,
-            Path::new(&args[0]).parent().unwrap_or(Path::new(".")),
-        )?;
+        let spec = load(Path::new(&args[0]))?;
         let (cinch, cpp) = generate(&spec)?;
         let dir = Path::new(&args[2]);
-        // Qualified module names map to the same module tree as authored Cinch.
-        let module_path = dir
-            .join(&spec.module)
-            .with_extension("cinch");
-        std::fs::create_dir_all(module_path.parent().unwrap()).map_err(|e| fail(e.to_string()))?;
-        std::fs::write(module_path, cinch).map_err(|e| fail(e.to_string()))?;
+        // The module path names its file, as for authored Cinch.
+        let module_file = dir.join(format!("{}.cinch", spec.module));
+        std::fs::create_dir_all(module_file.parent().unwrap()).map_err(|e| fail(e.to_string()))?;
+        std::fs::write(module_file, cinch).map_err(|e| fail(e.to_string()))?;
         for (path, text) in exports::extra_files(&spec)? {
             let path = dir.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| fail(e.to_string()))?;
@@ -388,7 +448,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
         if !cpp.is_empty() {
             std::fs::write(
-                dir.join(format!("{}.cpp", spec.module.replace('/', "_"))),
+                dir.join(format!("{}.cpp", file_stem(&spec.module))),
                 cpp,
             )
             .map_err(|e| fail(e.to_string()))?;

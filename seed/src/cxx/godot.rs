@@ -1,5 +1,7 @@
 //! Godot values cross the C ABI through scoped borrows and linear owners.
-use super::{direct_declaration, fail, Bindings, DirectImport};
+use super::{
+    direct_declaration, fail, function_type, symbol_stem, Bindings, DirectImport, NATIVE_CALL,
+};
 use crate::Result;
 
 #[derive(Clone, Copy)]
@@ -329,15 +331,10 @@ impl Bridge {
         cret: &str,
     ) -> Result<()> {
         self.names.push((name.into(), false));
-        let sig = if params.is_empty() {
-            "Unit".into()
-        } else {
-            params.join(" -> ")
-        };
         self.api.push_str(&direct_declaration(&DirectImport {
             name: name.into(),
             symbol: format!("{prefix}_{name}"),
-            signature: format!("{sig} -> [Foreign Cxx, IO] {result}"),
+            signature: function_type(params, result, &NATIVE_CALL),
         })?);
         self.cpp.push_str(&format!(
             "extern \"C\" {cret} {prefix}_{name}({cparams}) noexcept {{ {body} }}\n"
@@ -346,13 +343,9 @@ impl Bridge {
     }
     fn function(&mut self, name: &str, params: &[&str], result: &str, body: &str) {
         self.names.push((name.into(), false));
-        let sig = if params.is_empty() {
-            "Unit".into()
-        } else {
-            params.join(" -> ")
-        };
         self.api.push_str(&format!(
-            "  {name} : {sig} -> [Foreign Cxx, IO] {result}\n  {body}\n"
+            "{name}: {}\n{body}\n",
+            function_type(params, result, &NATIVE_CALL)
         ));
     }
 }
@@ -361,14 +354,13 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
     if b.godot.is_none() {
         return Ok(g);
     }
-    let prefix = format!("cinch_gd_{}", b.module.replace('/', "_"));
+    let prefix = format!("cinch_gd_{}", symbol_stem(&b.module));
     g.cpp=String::from("\n#include <godot_cpp/variant/variant.hpp>\n#include <godot_cpp/variant/string.hpp>\n#include <godot_cpp/variant/string_name.hpp>\n#include <godot_cpp/variant/array.hpp>\n#include <godot_cpp/variant/dictionary.hpp>\n#include <godot_cpp/variant/utility_functions.hpp>\n#include <godot_cpp/core/object.hpp>\n#include <godot_cpp/classes/object.hpp>\n#include <godot_cpp/variant/callable.hpp>\n#include <cstdint>\n#include <vector>\n#include <limits>\nextern \"C\" [[noreturn]] void cinch_panic(const unsigned char*, int64_t);\nnamespace cinch_gd_bridge {\n[[noreturn]] inline void fault() { static const unsigned char msg[]=\"Godot bridge: invalid type, index, or object\"; cinch_panic(msg,sizeof(msg)-1); }\ntemplate<class T> T& ref(void* p) { if(!p) fault(); return *static_cast<T*>(p); }\ninline void index(int64_t i,int64_t n) { if(i<0||i>=n) fault(); }\ninline godot::Variant& variant(void* p, godot::Variant::Type t) { auto& v=ref<godot::Variant>(p); if(v.get_type()!=t) fault(); return v; }\n}\n");
     g.names.push(("GDObject".into(), true));
-    g.api.push_str("  opaque type GDObject : Type\n");
+    g.api.push_str("opaque type GDObject: Type\n");
     for t in TYPES {
         g.names.push((t.handle.into(), true));
-        g.api
-            .push_str(&format!("  opaque type {} : Type\n", t.handle));
+        g.api.push_str(&format!("opaque type {}: Type\n", t.handle));
         let owned = format!("Owned GDHeap {}", t.handle);
         let borrowed = format!("Borrowed {}", t.handle);
         let stem = format!("gd{}", t.name);
@@ -400,10 +392,12 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
             };
             let record = format!("GD{}", t.name);
             g.names.push((record.clone(), true));
-            g.api.push_str(&format!("  record {record}\n"));
-            for c in &comps {
-                g.api.push_str(&format!("    {c} : {scalar}\n"));
-            }
+            let fields = comps
+                .iter()
+                .map(|c| format!("{c}: {scalar}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            g.api.push_str(&format!("data {record} = {{ {fields} }}\n"));
             let params = vec![scalar; comps.len()];
             let cparams = comps
                 .iter()
@@ -434,7 +428,12 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
             for c in &comps {
                 read_body.push_str(&format!("let {c} = {stem}{} p in ", c.to_uppercase()));
             }
-            read_body.push_str(&format!("{record} {}", comps.join(" ")));
+            let inits = comps
+                .iter()
+                .map(|c| format!("{c} = {c}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            read_body.push_str(&format!("{record} {{ {inits} }}"));
             g.function(
                 &format!("gdRead{}", t.name),
                 &[&borrowed],
@@ -478,9 +477,10 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
     )?;
     g.foreign(&prefix,"gdStringChar",&["Borrowed GDString","I64"],"Char","auto& s=cinch_gd_bridge::ref<godot::String>(p); cinch_gd_bridge::index(i,s.length()); uint32_t c=s.unicode_at(i); return c>0x10ffff||(c>=0xd800&&c<=0xdfff)?0xfffd:c;","void* p,int64_t i","uint32_t")?;
     g.foreign(&prefix,"gdStringAppend",&["Borrowed GDString","Char"],"Unit","auto& s=cinch_gd_bridge::ref<godot::String>(p); if(c>0x10ffff||(c>=0xd800&&c<=0xdfff)) cinch_gd_bridge::fault(); int64_t n=s.length(); if(s.resize(n+2)!=godot::OK)cinch_gd_bridge::fault(); auto* data=s.ptrw(); data[n]=c; data[n+1]=0;","void* p,uint32_t c","void")?;
-    g.function("gdReadString",&["Borrowed GDString"],"String","gdReadString p = let n = gdStringLength p in let cs = gdReadChars p 0 n in GodotString.pack cs");
-    g.function("gdReadChars",&["Borrowed GDString","I64","I64"],"List Char","gdReadChars p i n = if i == n then Nil else let c = gdStringChar p i in let cs = gdReadChars p (wrapping-add-i64 i 1) n in Cons c cs");
-    g.function("gdWriteString",&["String"],"Owned GDHeap GDString","gdWriteString text = let p = gdStringNew () in let u = gdWriteChars p (GodotString.unpack text) in p");
+    // Reads from the end, so the countdown to zero is the termination measure.
+    g.function("gdReadString",&["Borrowed GDString"],"String","gdReadString p = let n = gdStringLength p in let cs = gdReadChars p n Nil in godot-string/pack cs");
+    g.function("gdReadChars",&["Borrowed GDString","I64","List Char"],"List Char","gdReadChars p i acc = if i <= 0 then acc else let j = wrapping-sub-i64 i 1 in let c = gdStringChar p j in gdReadChars p j (Cons c acc)");
+    g.function("gdWriteString",&["String"],"Owned GDHeap GDString","gdWriteString text = let p = gdStringNew in let u = gdWriteChars p (godot-string/unpack text) in p");
     g.function("gdWriteChars",&["Borrowed GDString","List Char"],"Unit","gdWriteChars p cs = case cs of { Nil -> (); Cons c rest -> let u = gdStringAppend p c in gdWriteChars p rest }");
     g.foreign(
         &prefix,
@@ -504,7 +504,7 @@ pub fn bridge(b: &Bindings) -> Result<Bridge> {
     g.function("gdWriteStringName",&["String"],"Owned GDHeap GDStringName","gdWriteStringName s = let text = gdWriteString s in let p = gdStringNameFromString text in let u = gdStringDelete text in p");
     g.names
         .extend([("gdBoolWord".into(), false), ("gdWordBool".into(), false)]);
-    g.api.push_str("  gdBoolWord : Bool -> I32\n  gdBoolWord b = if b then 1 else 0\n  gdWordBool : I32 -> Bool\n  gdWordBool n = if n == 0 then False else True\n");
+    g.api.push_str("gdBoolWord: Bool -> I32\ngdBoolWord b = if b then 1 else 0\ngdWordBool: I32 -> Bool\ngdWordBool n = if n == 0 then False else True\n");
     g.foreign(
         &prefix,
         "gdVariantType",
