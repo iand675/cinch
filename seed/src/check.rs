@@ -6645,10 +6645,19 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
                         | ConcOp::RunBlocking
                         | ConcOp::RunBlockingWithCancel,
                 )) => {
-                    // The computation is built inside an argument; it runs
-                    // once and is joined.
-                    if core_mentions_local(core, local) {
-                        out.push(CoreParamUse::TaskBuiltin);
+                    // A task runs its computation once. A direct `Var c`
+                    // argument is the computation itself, so the task forces
+                    // it exactly once (the prelude's `spawn s f`). Any other
+                    // argument builds the computation, and how it *uses* the
+                    // parameter inside is what decides: walk it as a one-shot
+                    // body (`spawn s (worker-body work)` reaches
+                    // `worker-body`, `spawn s (Ok (both c))` reaches `both`).
+                    for a in &flat {
+                        if matches!(a, ECore::Var(l) if *l == local) {
+                            out.push(CoreParamUse::TaskBuiltin);
+                        } else {
+                            core_one_shot_uses_in_oneshot(a, local, out);
+                        }
                     }
                 }
                 _ => opaque_below(core, out),
@@ -6658,11 +6667,13 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
             if matches!(**scrut, ECore::Var(l) if l == local) {
                 // A `case` on a *function* value aliases it; the domain check
                 // at the definition site only records thunks, so a scrutinee
-                // here is a forced thunk.
+                // here is a forced thunk. The arms bind its result, but a
+                // second occurrence of the parameter inside one is still a
+                // use, so walk them too.
                 out.push(CoreParamUse::Force);
-                return;
+            } else {
+                core_one_shot_uses_in(scrut, local, out);
             }
-            core_one_shot_uses_in(scrut, local, out);
             for alt in alts {
                 core_one_shot_uses_in(&alt.body, local, out);
             }
@@ -6696,6 +6707,13 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
 fn core_one_shot_uses_in_oneshot(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
     match core {
         ECore::Lam { body, .. } => core_one_shot_uses_in_oneshot(body, local, out),
+        // `delay (\() -> e)` builds the thunk a one-shot position forces
+        // once, so its body is walked as a one-shot body too.
+        ECore::App(head, args) if matches!(&**head, ECore::Prim(PrimOp::Delay)) => {
+            for a in args {
+                core_one_shot_uses_in_oneshot(a, local, out);
+            }
+        }
         ECore::At(_, inner) | ECore::EffCheck(inner, _) => core_one_shot_uses_in_oneshot(inner, local, out),
         ECore::Let(_, value, body) => {
             core_one_shot_uses_in_oneshot(value, local, out);

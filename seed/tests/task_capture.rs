@@ -505,6 +505,75 @@ main = 0
     );
 }
 
+/// A task builtin runs its computation once, but that is not proof the
+/// parameter is *forced* once inside it. A `%1` capture laundered through a
+/// `%many` position inside a spawned task or a blocking offload must still
+/// refuse; a direct computation argument (`spawn s f`) stays accepted.
+#[test]
+fn a_task_body_that_launders_its_capture_is_refused() {
+    const CONSUME: &str = "\
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+";
+    const BOTH: &str = "\
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+";
+    refused(
+        "spawned-task-launders",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int Nat
+work x = fwd (consume x)
+#[diverges]
+fwd: forall r e. Concurrent e => ( [..e] Nat) %1 -> [Async r, IO r, Cancel r, ..e] Result Int Nat
+fwd c = withScope $ \\s -> do
+  h <- spawn s (Ok (both c))
+  joinAllOrCancel s h
+{BOTH}\
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    refused(
+        "blocking-offload-launders",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (consume x)
+#[diverges]
+fwd: forall r e. Concurrent e => ( [..e] Nat) %1 -> [Async r, IO r, Cancel r, ..e] Nat
+fwd c = run-blocking (both c)
+{BOTH}\
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    // A task that receives the computation directly forces it once.
+    checks(
+        "direct-computation-argument",
+        &format!(
+            "{CONSUME}\
+fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) %1 -> [Async r, ..e] Task s x a
+fork scope body = spawn scope body
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int Nat
+work x = withScope $ \\s -> do
+  h <- fork s (Ok (consume x))
+  joinAllOrCancel s h
+main: Int
+main = 0
+"
+        ),
+    );
+}
+
 /// A `%1` computation parameter grants the one-shot promise only when the
 /// definition hands it to a *saturated* task position. A partial application
 /// yields a closure that re-runs the callee, and a `case` on a function value
