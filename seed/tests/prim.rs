@@ -1352,6 +1352,12 @@ main = case 2 + 2 of
         prim_verify: PrimVerifyMode::Lax,
         ..TargetProfile::native()
     };
+    let proof_instead = compiled_in_jpl.replace(
+        "spec id-spec: U32 -> U32\nid-spec x = x",
+        "proof id-spec: (x: U32) -> x == x\nid-spec x = by simp",
+    );
+    expect_err_profile("proof-is-not-a-spec", &proof_instead, &lax_profile,
+        "must name a `spec` function", &[]);
     let m_jpl_lax = manifest_of("jpl-lax-compiled", compiled_in_jpl, &lax_profile);
     assert!(m_jpl_lax.contains("\"prim_verify\":\"lax\""), "{m_jpl_lax}");
     assert!(m_jpl_lax.contains("\"tier\":\"verified\""), "{m_jpl_lax}");

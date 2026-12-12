@@ -7404,6 +7404,8 @@ struct Checker {
     /// total fragment, checked for termination and never emitted
     /// (core specification sections 3 and 8).
     logical: std::collections::HashSet<(String, String)>,
+    /// Only explicit `spec` definitions can supply primitive equations.
+    specification_functions: HashSet<(String, String)>,
     /// `corec` declarations: definitions whose recursion must be
     /// productive (core language specification section 9).
     corec: std::collections::HashSet<(String, String)>,
@@ -8591,6 +8593,7 @@ impl Checker {
             declared_parameter_kinds: RefCell::new(Vec::new()),
             in_kind_annotation: Cell::new(false),
             logical: std::collections::HashSet::new(),
+            specification_functions: HashSet::new(),
             corec: std::collections::HashSet::new(),
             corec_proofs: std::collections::HashSet::new(),
             allow_eval: true,

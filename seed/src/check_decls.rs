@@ -4968,6 +4968,9 @@ impl Checker {
         if logical.is_some() || evidence {
             self.logical.insert((module.clone(), name.text.clone()));
         }
+        if logical == Some("spec") {
+            self.specification_functions.insert((module.clone(), name.text.clone()));
+        }
         if matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("corec" | "corec proof")) {
             self.corec.insert((module.clone(), name.text.clone()));
         }
@@ -20233,7 +20236,7 @@ impl Checker {
                 vp.name.record_binding(ast::RefKind::Value, &v.module, &v.name);
                 let key = (v.module, v.name);
                 let (home, name) = (&key.0, &key.1);
-                if !self.logical.contains(&key) {
+                if !self.specification_functions.contains(&key) {
                     return Err(Error::at(vp.span(), "prim `spec` must name a `spec` function"));
                 }
                 let Some(eq) = self.spec_equations.get(&key).cloned() else {
@@ -36559,10 +36562,12 @@ pub fn check_program_multi_full_recorded(
         &HashMap::new(),
         false,
     )?;
-    report.staged_body_reads = prepared.checker.staged_body_reads.clone();
+    let mut prepared = prepared;
+    report.staged_body_reads = std::mem::take(&mut prepared.checker.staged_body_reads);
     // A relational read can range over every module's Core, including
     // definitions with no direct call edge to the rule's owner.
-    if prepared.checker.record_call_spans_demand || prepared.checker.step3_demand.materialize_all {
+    let demand = &prepared.checker.step3_demand;
+    if prepared.checker.record_call_spans_demand || demand.any_core() || demand.any_machine_graph() || demand.elab_info {
         report.staged_body_reads.extend(modules.iter().map(|m| m.name.text.clone()));
     }
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
