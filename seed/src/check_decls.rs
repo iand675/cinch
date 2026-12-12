@@ -35337,6 +35337,16 @@ impl Checker {
     ) -> crate::interface::Iface {
         use crate::interface::*;
         let mut iface = Iface::new(module, "");
+        if let Some(claims) = self.machine_contracts.get(module) {
+            for claim in claims {
+                for a in &claim.assumptions {
+                    iface.assumptions.declared.push(format!(
+                        "temporal {} on {module}.{}: {a}", claim.kind, claim.name
+                    ));
+                }
+                iface.contracts.push(claim.clone());
+            }
+        }
         // The export surface (surface grammar local amendments section
         // 11): with `export` declarations exactly the names their items
         // resolve to, re-exports included; the declared names as before
@@ -36838,6 +36848,16 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
         if !package.assumptions.declared.contains(assumption) {
             return Err(disagree("declared assumption", "missing", assumption));
         }
+    }
+    // A seal authenticates neither the checker nor the input graph.
+    // Compare the claims against this checker's completed exploration.
+    let machine_claims = |iface: &crate::interface::Iface| {
+        let mut claims = iface.contracts.iter().filter(|c| c.kind.starts_with("machine/")).cloned().collect::<Vec<_>>();
+        claims.sort_unstable();
+        claims
+    };
+    if machine_claims(checked) != machine_claims(package) {
+        return Err(Error::plain(format!("{module}: replayed machine contracts disagree with package receipts")));
     }
     let mut checked_prims = checked.prim_proofs.iter().collect::<Vec<_>>();
     let mut packaged_prims = package.prim_proofs.iter().collect::<Vec<_>>();

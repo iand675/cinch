@@ -798,6 +798,10 @@ machine Gate
   init = False
   actions = [advance]
   max_states = 4
+
+#[invariant(Gate)]
+valid-state: Bool -> Bool
+valid-state _ = True
 ";
 
 #[test]
@@ -808,6 +812,7 @@ fn machine_body_commits_the_transition_kernel_and_not_source_positions() {
     };
     let original = contract(MACHINE_UTIL);
     assert_ne!(original, contract(&MACHINE_UTIL.replace("max_states = 4", "max_states = 8")));
+    assert_ne!(original, contract(&MACHINE_UTIL.replace("valid-state _ = True", "valid-state b = if b then True else True")));
     assert_ne!(original, contract(&MACHINE_UTIL.replace("next-state _ = True", "next-state _ = False")));
     assert_eq!(original, contract(&format!("\n{MACHINE_UTIL}")));
 }
@@ -828,11 +833,20 @@ main = case gate/advance False of
   _ -> 0
 ";
     let (dir, object) = linked_with(main, MACHINE_UTIL);
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert!(iface.contracts.iter().any(|c| c.kind == "machine/Invariant" && c.name == "valid-state"
+        && c.formula == "text/util.Gate: always (valid-state)"));
+    assert!(iface.sealed.iter().any(|f| f.name == "text/util.valid-state" && f.kind == "contract" && f.sealed));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");
     assert_same(&expected, &actual);
     assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+    let consumer = cinch::interface::read_package(&dir.path().join("build/main.cpk")).unwrap();
+    let iface = &consumer.iter().find(|(i, _)| i.module == "main").unwrap().0;
+    assert!(iface.contracts.iter().any(|c| c.name == "safe" && c.formula == "text/util.Gate: always (safe)"));
     std::fs::write(dir.path().join("main.cinch"), main.replace("safe _ = True", "safe state = if state then False else True")).unwrap();
     let cache = tempfile::tempdir().unwrap();
     let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",

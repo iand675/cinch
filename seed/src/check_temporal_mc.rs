@@ -1467,6 +1467,9 @@ impl Checker {
             }
         }
         for attr in &temporal_attrs {
+            self.set_scope(&attr.module);
+            self.machine_refs.entry(attr.module.clone()).or_default()
+                .push((attr.module.clone(), attr.function.clone()));
             let res = match &attr.kind {
                 TemporalAttrKind::Invariant => self.check_invariant_attr(&mut explored, &order, attr),
                 TemporalAttrKind::DeadlockFree => {
@@ -1559,15 +1562,16 @@ impl Checker {
             result: detail,
             assumptions,
         });
-        self.contract_facts
-            .entry(display)
-            .or_default()
-            .push(crate::interface::ContractFact {
+        // Inspection reports include partial searches. A partial graph
+        // cannot establish a property over all reachable states.
+        if !machine.capped {
+            self.machine_contracts.entry(attr.module.clone()).or_default().push(crate::interface::ContractFact {
                 name: attr.function.clone(),
-                kind: kind.to_string(),
-                formula,
+                kind: format!("machine/{kind}"),
+                formula: format!("{display}: {formula}"),
                 assumptions: sorted,
             });
+        }
     }
 
     /// Record a failed contract on the machine (so non-fail-fast inspection
@@ -2227,6 +2231,15 @@ impl Checker {
             &attr.function,
             explored,
         )?;
+        if report.passed && !explored[&conc_key].capped && !explored[&abs_key].capped {
+            self.machine_contracts.entry(attr.module.clone()).or_default().push(crate::interface::ContractFact {
+                name: attr.function.clone(),
+                kind: "machine/Refines".to_string(),
+                formula: format!("{}.{} refines {}.{} via {} (measure: {})",
+                    conc_key.0, conc_key.1, abs_key.0, abs_key.1, attr.function, report.has_measure),
+                assumptions: Vec::new(),
+            });
+        }
         if let Some(m) = explored.get_mut(&conc_key) {
             m.refines_reports.push(report);
         }

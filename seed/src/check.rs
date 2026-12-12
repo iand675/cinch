@@ -7942,6 +7942,9 @@ struct Checker {
     /// The verified temporal contract facts per definition, for the
     /// interface's contract rows (like the P20 assertion facts).
     contract_facts: HashMap<String, Vec<crate::interface::ContractFact>>,
+    /// Machine claims belong to the declaring predicate's module, not
+    /// to a same-named value or to a machine in another package.
+    machine_contracts: HashMap<String, Vec<crate::interface::ContractFact>>,
     /// The verified temporal contract rows for the artifact manifest
     /// (core specification section 10).
     temporal_rows: Vec<TemporalRow>,
@@ -8792,6 +8795,7 @@ impl Checker {
             safety_records: Vec::new(),
             safety_facts: HashMap::new(),
             contract_facts: HashMap::new(),
+            machine_contracts: HashMap::new(),
             temporal_rows: Vec::new(),
             cur_definition_recurrences: Vec::new(),
             machine_reports: Vec::new(),
