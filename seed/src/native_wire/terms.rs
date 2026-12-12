@@ -245,6 +245,16 @@ impl Encoder<'_> {
                     node("EG", [self.reference_value(&ast::ConPath { segments })?])
                 }
             }
+            // A bare registry relation in a rule is parsed as a
+            // constructor, unlike a keyed query. Preserve its namespace
+            // for the same table resolution the source rule uses.
+            Term::Con(path) if self.meta_body.get()
+                && path.segments.first().is_some_and(|n| matches!(n.text.as_str(),
+                    "compiler" | "meta" | "attr" | "snapshot" | "world" | "package" | "local"))
+                && path.segments.len() > 1
+                && path.segments.iter().all(|n| n.resolved_binding().is_none()
+                    && n.local_binding().is_none() && n.declaration_binding().is_none()) =>
+                node("ERelation", [self.segments(&path.segments)]),
             Term::Con(path) => node("EC", [self.reference_value(path)?]),
             Term::Unit(span) => { self.at(*span); node("EUnit", []) }
             Term::App(head, args, span) => {
@@ -427,6 +437,7 @@ fn local_syntax(value: &J) -> R<()> {
 pub(super) fn term_syntax(value: &J) -> R<()> {
     match parts(value)? {
         (tag @ ("EQuery" | "EProbe"), [table, args]) => super::meta::query_syntax(tag, table, args)?,
+        ("ERelation", [path]) => super::meta::path_syntax(path)?,
         ("EInstance", [params, bounds, target, methods]) => {
             #[crate::grows_stack]
             fn quoted_type(value: &J) -> R<()> {
@@ -636,6 +647,7 @@ impl Decoder<'_> {
                 Term::QuoteBlock { kind: ast::QuoteKind::Instance, body: ast::QuoteBody::Instance(Box::new(inst)), span }
             }
             (tag @ ("EQuery" | "EProbe"), [table, args]) => self.query(tag, table, args)?,
+            ("ERelation", [path]) => Term::Con(ast::ConPath { segments: self.segments(path)? }),
             ("EBoundRecord", [path, fields]) => {
                 let span = self.span()?;
                 let con = Some(self.value_path(path)?);
