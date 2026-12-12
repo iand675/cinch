@@ -18,6 +18,31 @@ pub fn content_hash(data: &[u8]) -> String {
     result.to_string()
 }
 
+/// Mirror the seed's native declaration projection. Only direct body
+/// rows disappear. Attributes remain attached to the contract they wrap.
+fn contract_row(row: &mut Json, schema12: bool) -> bool {
+    let Json::Array(fields) = row else { return true };
+    if matches!(fields.first(), Some(Json::Str(tag)) if tag == "DFun" || (schema12 && tag == "DWorld")) {
+        return false;
+    }
+    if !schema12 { return true; }
+    let mut inner = fields;
+    while let [Json::Str(tag), _, Json::Array(child)] = inner.as_mut_slice() {
+        if tag != "DAttributed" { return true; }
+        inner = child;
+    }
+    if let [Json::Str(tag), _, _, _, Json::Array(bodies)] = inner.as_mut_slice() {
+        if tag == "DPrim" && bodies.iter().all(|body| matches!(body, Json::Array(items)
+            if matches!(items.as_slice(), [Json::Str(kind), _, _, Json::Bool(false), _, proof, _, _]
+                if kind == "PrimBody" && !matches!(proof, Json::Null)))) {
+            for body in bodies {
+                if let Json::Array(items) = body { items[2] = Json::Null; }
+            }
+        }
+    }
+    true
+}
+
 pub fn interface_hash(doc: &Json) -> Result<String, String> {
     let mut copy = doc
         .as_object()
@@ -31,6 +56,12 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
     // bodies, their schemes, its unsupported list and source hash are its
     // implementation, covered by the body hash instead.
     copy.remove("provenance");
+    let schema12 = matches!(copy.get("schema"), Some(Json::Int(12)));
+    if schema12 {
+        if let Some(Json::Object(summary)) = copy.get_mut("call_summary") {
+            summary.retain(|key, _| key == "summary_digest");
+        }
+    }
     if let Some(Json::Object(exports)) = copy.get_mut("exports") {
         exports.remove("typed_templates");
         exports.remove("prim_evidence");
@@ -42,11 +73,30 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
                 table.remove(key);
             }
             if let Some(Json::Array(rows)) = table.get_mut("declarations") {
-                rows.retain(|row| !matches!(row, Json::Array(items) if matches!(items.first(), Some(Json::Str(tag)) if tag == "DFun")));
+                rows.retain_mut(|row| contract_row(row, schema12));
             }
         }
     }
     Ok(content_hash(canonical(&Json::Object(copy)).as_bytes()))
+}
+
+#[test]
+fn seed_contract_preserves_trust_but_not_checked_target_fragments() {
+    let source = r#"{"schema":12,"call_summary":{"summary_digest":"digest","calls":["call"]},
+        "exports":{"native_module":{"declarations":[["DWorld","make",0,null,"world body"],
+        ["DAttributed",[],["DPrim","twice","type","spec",
+        [["PrimBody","llvm","fragment",false,[],"proof",[],[]]]]]]}}}"#;
+    let hash = |s: &str| interface_hash(&json::parse_unique(s).unwrap()).unwrap();
+    let contract = hash(source);
+    for (from, to) in [("world body", "new body"), ("fragment", "other"), ("\"call\"", "\"other\"")] {
+        assert_eq!(contract, hash(&source.replace(from, to)));
+    }
+    for (from, to) in [("\"digest\"", "\"new\""), ("proof", "other"), ("spec", "different")] {
+        assert_ne!(contract, hash(&source.replace(from, to)));
+    }
+    for assumed in [source.replace("false", "true"), source.replace("\"proof\"", "null")] {
+        assert_ne!(hash(&assumed), hash(&assumed.replace("fragment", "other")));
+    }
 }
 
 pub fn read_contract(path: &Path) -> Result<Json, String> {
