@@ -2924,7 +2924,9 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
     let mut local_names: HashSet<String> = HashSet::new();
     // Every package name the project already has, from its own manifests or
     // an installed `vendor/` copy: a path dependency that names one of these
-    // is the copy already loaded, not a second one.
+    // is the copy already loaded, not a second one. Names reached by path
+    // are kept apart (`followed`) so that a second path for the same name is
+    // compared with the first instead of being taken for the installed copy.
     let mut names: HashSet<String> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut pending: Vec<PathDependency> = Vec::new();
@@ -2960,8 +2962,27 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
     // so discovery does not depend on the order the declarations appear in.
     let mut dependencies: Vec<(PathBuf, Package)> = Vec::new();
     let mut pending = pending;
+    // The directory each followed name resolved to: one version per package
+    // name, as `pkg::LocalPlanner` enforces, so two paths that disagree are
+    // refused instead of the first one silently winning.
+    let mut followed: HashMap<String, PathBuf> = HashMap::new();
     while let Some(dependency) = pending.pop() {
         let declared = &dependency.declared;
+        let canonical = std::fs::canonicalize(&dependency.dir)
+            .unwrap_or_else(|_| dependency.dir.clone());
+        // The same name reached twice by path: one directory is one package,
+        // two are two contents for one name, which `pkg::LocalPlanner`
+        // refuses and so does this.
+        if let Some(previous) = followed.get(declared) {
+            if *previous == canonical {
+                continue;
+            }
+            return Err(Error::plain(format!(
+                "one version per package name: {declared} resolves to two different directories ({} and {}); keep one release of a package name in a closure",
+                previous.display(),
+                canonical.display()
+            )));
+        }
         // An installed copy of the same package is already loaded: its
         // manifest is the one `cinch pkg install` wrote, and the origin
         // path it was installed from may not exist here any more. The name
@@ -2983,9 +3004,7 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
             }
             continue;
         }
-        let canonical = std::fs::canonicalize(&dependency.dir)
-            .unwrap_or_else(|_| dependency.dir.clone());
-        if !seen.insert(canonical) {
+        if !seen.insert(canonical.clone()) {
             continue;
         }
         let text = std::fs::read_to_string(&manifest_path)
@@ -3011,7 +3030,7 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
             is_vendor: true,
         };
         queue_path_dependencies(&entry, &pkg, false, &mut pending)?;
-        names.insert(pkg.name.clone());
+        followed.insert(pkg.name.clone(), canonical);
         vendored.insert(entry.package_dir.clone());
         dependencies.push((entry.package_dir, pkg));
     }
@@ -12310,6 +12329,55 @@ modules = [{ path = "main.cinch" }]
         };
         let text = err.to_string();
         assert!(text.contains("acme/util") && text.contains("acme/other"), "{text}");
+    }
+
+    /// One version per package name: two traversed paths that name the same
+    /// package but resolve to different directories are refused, as
+    /// `pkg::LocalPlanner` refuses two contents for one name, instead of
+    /// whichever the traversal reached first winning.
+    #[test]
+    fn two_paths_naming_one_package_in_different_directories_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/a\" = { path = \"../libs/a\" }\n\"acme/b\" = { path = \"../libs/b\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import a\nmain = one\n").unwrap();
+        // `a` and `b` both depend on `acme/util`, at two different packages.
+        for (name, other) in [("a", "util-one"), ("b", "util-two")] {
+            std::fs::create_dir_all(root.join(format!("libs/{name}"))).unwrap();
+            std::fs::write(
+                root.join(format!("libs/{name}/package.toml")),
+                format!("schema = 2\nname = \"acme/{name}\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{{ path = \"{name}.cinch\", exposed = true }}]\n\n[dependencies]\n\"acme/util\" = {{ path = \"../{other}\" }}\n"),
+            )
+            .unwrap();
+            std::fs::write(root.join(format!("libs/{name}/{name}.cinch")), format!("export one\none: Int\none = 1\n")).unwrap();
+        }
+        for other in ["util-one", "util-two"] {
+            std::fs::create_dir_all(root.join(format!("libs/{other}"))).unwrap();
+            std::fs::write(
+                root.join(format!("libs/{other}/package.toml")),
+                "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+            )
+            .unwrap();
+            std::fs::write(root.join(format!("libs/{other}/util.cinch")), "export answer\nanswer = 42\n").unwrap();
+        }
+        let err = match load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        ) {
+            Ok(_) => panic!("two directories for one package name must be refused"),
+            Err(e) => e,
+        };
+        let text = err.to_string();
+        assert!(text.contains("one version per package name") && text.contains("acme/util"), "{text}");
+        assert!(text.contains("util-one") && text.contains("util-two"), "both directories are named: {text}");
     }
 }
 
