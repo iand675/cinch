@@ -1136,8 +1136,19 @@ pub(crate) fn split_implementation(table: &J) -> (J, J) {
                 body.insert(key.clone(), value.clone());
             }
             ("declarations", J::Arr(rows)) => {
-                let (bodies, headers): (Vec<J>, Vec<J>) =
-                    rows.iter().cloned().partition(|row| matches!(parts(row), Ok(("DFun" | "DWorld", _))));
+                let mut headers = Vec::new();
+                let mut bodies = Vec::new();
+                for row in rows {
+                    if matches!(parts(row), Ok(("DFun" | "DWorld", _))) {
+                        bodies.push(row.clone());
+                        continue;
+                    }
+                    let mut header = row.clone();
+                    if project_primitive(&mut header) {
+                        bodies.push(row.clone());
+                    }
+                    headers.push(header);
+                }
                 contract.insert(key.clone(), J::Arr(headers));
                 body.insert(key.clone(), J::Arr(bodies));
             }
@@ -1147,6 +1158,27 @@ pub(crate) fn split_implementation(table: &J) -> (J, J) {
         }
     }
     (J::Obj(contract), J::Obj(body))
+}
+
+/// Target fragments are implementation for a justified or verified
+/// primitive. Keep the target, conditions, ABI and justification in the
+/// contract. An assumed plan (including a verification downgrade) also
+/// records its body digest in assumptions.primitives.
+fn project_primitive(row: &mut J) -> bool {
+    let J::Arr(fields) = row else { return false };
+    match fields.as_mut_slice() {
+        [J::Str(tag), _, inner] if tag == "DAttributed" => project_primitive(inner),
+        [J::Str(tag), _, _, _, J::Arr(bodies)] if tag == "DPrim" => {
+            if !bodies.iter().all(|body| matches!(parts(body),
+                Ok(("PrimBody", [_, _, J::Bool(false), _, proof, _, _])) if !matches!(proof, J::Null)
+            )) { return false; }
+            for body in bodies {
+                if let J::Arr(items) = body { items[2] = J::Null; }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The interface's provenance table: the module's display path and, for

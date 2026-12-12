@@ -408,7 +408,7 @@ prim twice: U32 -> U32
   llvm {
     %s = add i32 %0, %0
     ret i32 %s
-  } justify TwiceLaws.twiceLaw
+  } justify twiceLaw
 
 signature TwiceLaws
   law twiceLaw: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
@@ -426,7 +426,9 @@ main =
     assert!(original.assumptions.declared.iter().any(|law| law == "Main.twiceLaw"));
     assert!(original.assumptions.primitives.is_empty());
     let equivalent = src.replace("add i32 %0, %0", "shl i32 %0, 1");
-    assert_eq!(original.iface_hash(), main_interface(&equivalent).iface_hash());
+    let changed = main_interface(&equivalent);
+    assert_eq!(original.iface_hash(), changed.iface_hash());
+    assert_ne!(original.body_hash(), changed.body_hash());
     let other_equation = src.replace("Eq (twice x)", "Eq (wrapping-add-u32 x x)");
     expect_err("wrong-primitive-law", &other_equation, "equation");
 }
@@ -1269,7 +1271,9 @@ main =
     // Replacing the LLVM body with a different, formally equivalent implementation
     // (`shl i32 %0, 1`) keeps the exact same `.cinchif` contract `iface_hash`!
     let equivalent = src.replace("add i32 %0, %0", "shl i32 %0, 1");
-    assert_eq!(original.iface_hash(), main_interface(&equivalent).iface_hash());
+    let changed = main_interface(&equivalent);
+    assert_eq!(original.iface_hash(), changed.iface_hash());
+    assert_ne!(original.body_hash(), changed.body_hash());
 
     // Replacing the LLVM body with a non-equivalent implementation fails at compile
     // time with a concrete counterexample!
