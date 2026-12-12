@@ -7556,6 +7556,11 @@ struct Checker {
     /// runs once, at the first demand, so the value it derives is dated
     /// there and every later demand reuses that age (`note_memo_demand`).
     memo_cells: HashSet<LocalId>,
+    /// Deferred bodies (a memo body, a `delay` thunk) that write a `Mut`
+    /// region: running one is an opaque write, which invalidates region
+    /// evidence even though the body's own write was journaled where it
+    /// was checked.
+    region_writing_deferred: HashSet<LocalId>,
     /// Locals bound to a lambda whose body touches no byte content, with
     /// its parameter count: a saturated call of one writes nothing.
     byte_free_closures: HashMap<LocalId, usize>,
@@ -8646,6 +8651,7 @@ impl Checker {
             quantified_value_locals: HashSet::new(),
             byte_free_deferred: HashSet::new(),
             memo_cells: HashSet::new(),
+            region_writing_deferred: HashSet::new(),
             byte_free_closures: HashMap::new(),
             handler_bytes: Vec::new(),
             decide_origin_pending: false,
@@ -9336,6 +9342,7 @@ impl Checker {
         self.quantified_value_locals.retain(|k| k.0 < saved_next_local);
         self.byte_free_deferred.retain(|k| k.0 < saved_next_local);
         self.memo_cells.retain(|k| k.0 < saved_next_local);
+        self.region_writing_deferred.retain(|k| k.0 < saved_next_local);
         self.byte_free_closures.retain(|k, _| k.0 < saved_next_local);
         self.native_pending_locals.retain(|k, _| k.0 < saved_next_local);
         if let Some(m) = self.source_primitive_calls.as_mut() {
@@ -9578,6 +9585,7 @@ impl Checker {
         self.ev_pre.clear();
         self.byte_free_deferred.clear();
         self.memo_cells.clear();
+        self.region_writing_deferred.clear();
         self.byte_free_closures.clear();
         self.handler_bytes.clear();
         self.col_readings.clear();
@@ -11098,6 +11106,29 @@ impl Checker {
         self.note_ev_write(Some(BYTE_CONTENT_EPOCH.to_owned()), span);
     }
 
+    /// [`Self::note_deferred_run`] for running the deferred code `local`
+    /// names: a body that writes a `Mut` region is replayed here as an
+    /// opaque write, so region evidence derived before the run is stale
+    /// (`let ~x = (refSet m 9 in 7)` demanded after `decide (copyOut m < 5)`).
+    fn note_deferred_run_of_core(&mut self, core: &ECore, span: ast::Span) {
+        if let ECore::Var(local) = core {
+            self.note_deferred_run_of(*local, span);
+        } else {
+            self.note_deferred_run(span);
+        }
+    }
+
+    fn note_deferred_run_of(&mut self, local: LocalId, span: ast::Span) {
+        self.note_deferred_run(span);
+        if self.ev_derivs.is_empty() || self.ev_erased_depth != 0 || self.current_logical.is_some() {
+            return;
+        }
+        let local = self.value_aliases.get(&local).copied().unwrap_or(local);
+        if self.region_writing_deferred.contains(&local) {
+            self.note_ev_write_opaque(span);
+        }
+    }
+
     /// Whether deferred code touches no byte content (the scan footprints
     /// trust): running it from `cell` then cannot write a buffer.
     fn note_deferred_body(&mut self, cell: LocalId, body: &ECore) {
@@ -11105,6 +11136,24 @@ impl Checker {
         if !self.native_core_effect(body, None, &mut missing, true) && !missing {
             self.byte_free_deferred.insert(cell);
         }
+        if Self::core_writes_region(body) {
+            self.region_writing_deferred.insert(cell);
+        }
+    }
+
+    /// Whether a deferred body writes a `Mut` region (`refSet`), whose
+    /// effect a run must replay at the run point.
+    #[crate::grows_stack]
+    fn core_writes_region(core: &ECore) -> bool {
+        let mut found = false;
+        ecore_walk(core, &mut |seen| {
+            if let ESeen::Node(node) = seen {
+                if matches!(node, ECore::RefSet(..)) {
+                    found = true;
+                }
+            }
+        });
+        found
     }
 
     /// A local bound to a `delay`ed closure or a codata literal holds code
@@ -11122,6 +11171,9 @@ impl Checker {
             let mut missing = false;
             if !params.is_empty() && !self.native_core_effect(body, None, &mut missing, true) && !missing {
                 self.byte_free_closures.insert(local, params.len());
+            }
+            if Self::core_writes_region(body) {
+                self.region_writing_deferred.insert(local);
             }
             return;
         }
@@ -11147,6 +11199,9 @@ impl Checker {
         let mut missing = false;
         if bodies.iter().all(|body| !self.native_core_effect(body, None, &mut missing, true)) && !missing {
             self.byte_free_deferred.insert(local);
+        }
+        if bodies.iter().any(|body| Self::core_writes_region(body)) {
+            self.region_writing_deferred.insert(local);
         }
     }
 

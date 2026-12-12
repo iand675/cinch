@@ -1588,7 +1588,7 @@ impl Checker {
                     })?;
                     self.perform(&eff)?;
                     let core = ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone());
-                    if !self.byte_free_deferred.contains(&l) { self.note_deferred_run(p.span()); }
+                    if !self.byte_free_deferred.contains(&l) { self.note_deferred_run_of(l, p.span()); }
                     // Date the cell after this demand's own run record, so
                     // the run it performs is not counted as a write that
                     // invalidates the value it just produced.
@@ -2012,7 +2012,7 @@ impl Checker {
         if let Ty::Thunk { eff, inner } = ty_z {
             self.check_performed_blocking(&eff, term.span())?;
             self.perform(&eff)?;
-            if !self.deferred_runs_clean(&core) { self.note_deferred_run(term.span()); }
+            if !self.deferred_runs_clean(&core) { self.note_deferred_run_of_core(&core, term.span()); }
             return Ok((app_spine(ECore::Prim(PrimOp::Force), vec![core]), *inner));
         }
         Ok((core, ty))
@@ -4412,7 +4412,7 @@ impl Checker {
                     if let Ty::Thunk { eff, inner } = self.uni.zonk(&ty) {
                         self.check_performed_blocking(&eff, term.span())?;
                         self.perform(&eff)?;
-                        if !self.deferred_runs_clean(&core) { self.note_deferred_run(term.span()); }
+                        if !self.deferred_runs_clean(&core) { self.note_deferred_run_of_core(&core, term.span()); }
                         core = app_spine(ECore::Prim(PrimOp::Force), vec![core]);
                         ty = *inner;
                     }
@@ -5594,7 +5594,7 @@ impl Checker {
                     })?;
                 self.check_performed_blocking(&eff, span)?;
                 self.perform(&eff)?;
-                if !self.deferred_runs_clean(&arg) { self.note_deferred_run(span); }
+                if !self.deferred_runs_clean(&arg) { self.note_deferred_run_of_core(&arg, span); }
                 Ok((app_spine(ECore::Prim(PrimOp::Force), vec![arg]), inner))
             }
             "demand" => {
@@ -5629,7 +5629,7 @@ impl Checker {
                         })?;
                         self.perform(&eff)?;
                         if !self.deferred_runs_clean(&arg) {
-                            self.note_deferred_run(span);
+                            self.note_deferred_run_of_core(&arg, span);
                         }
                         Ok((
                             ECore::Demand(Box::new(arg), (*inner).clone()),
@@ -8759,6 +8759,18 @@ impl Checker {
     /// itself. A resumption `k` a clause calls runs the rest of the handled
     /// body, whose own writes that body records; the caller rules out a
     /// resumption called twice or kept past the handler.
+    /// Whether any clause of an evidence handler writes a `Mut` region.
+    /// The clause body runs at each perform (or after a resumption), so a
+    /// region write inside it invalidates evidence derived before the
+    /// handler even though the write was journaled at its check position.
+    fn handler_clauses_write_region(&self, handler: &ECore) -> bool {
+        let ECore::App(_, closures) = handler else { return false };
+        closures.iter().any(|closure| match closure {
+            ECore::Lam { body, .. } => Self::core_writes_region(body),
+            _ => false,
+        })
+    }
+
     fn handler_clauses_byte_free(&self, handler: &ECore, resume: &[LocalId]) -> bool {
         let ECore::App(_, closures) = handler else { return false };
         let mut missing = false;
@@ -23261,6 +23273,9 @@ impl Checker {
             let (core, ty) = self.infer(env, h_term)?;
             (core, ty, Vec::new(), false, None, None)
         };
+        let clauses_write_region = ev_handler.as_ref()
+            .is_some_and(|info| self.handler_clauses_write_region(&info.ev_core))
+            || self.handler_clauses_write_region(&hcore);
         let (label, input, output, clause_eff) = match self.uni.zonk(&hty) {
             Ty::Handler { label, input, output, eff, .. } => {
                 (label, *input, *output, eff)
@@ -23316,6 +23331,12 @@ impl Checker {
                 // sees through the handle).
                 if !byte_free {
                     self.note_deferred_run(span);
+                }
+                // A clause that writes a `Mut` region runs here, at each
+                // perform (or after a resumption), so region evidence
+                // derived before the handler is stale after it.
+                if clauses_write_region {
+                    self.note_ev_write_opaque(span);
                 }
                 if all_exact_once {
                     self.active_exact_labels.pop();
@@ -23436,6 +23457,11 @@ impl Checker {
         self.extents.pop();
         // The clauses' code after a resumption runs once the body is done.
         self.note_deferred_run(span);
+        // A clause that writes a `Mut` region runs here too, so region
+        // evidence derived before the handler is stale after it.
+        if clauses_write_region {
+            self.note_ev_write_opaque(span);
+        }
         self.cont_depth -= 1;
         let ecode = ecode?;
         let pe = self.exit_perf(saved);
