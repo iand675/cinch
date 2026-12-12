@@ -10849,6 +10849,24 @@ impl Checker {
         Ok(())
     }
 
+    /// A forward reference (including an import cycle) can reveal a new
+    /// assumption after a caller has already supplied a simp rule. Refuse
+    /// the build rather than retroactively changing the rule's authority.
+    fn check_assumption_order(&self) -> Result<()> {
+        if self.assumed_proofs.is_empty() { return Ok(()); }
+        let edge = self.logical_refs.iter()
+            .filter(|(caller, _)| self.logical.contains(*caller) && !self.assumed_proofs.contains(*caller))
+            .flat_map(|(caller, refs)| refs.iter().map(move |target| (caller, target)))
+            .filter(|(_, target)| self.assumed_proofs.contains(*target))
+            .min();
+        if let Some(((m, name), (home, lemma))) = edge {
+            return Err(Error::plain(format!(
+                "`{m}.{name}` references `{home}.{lemma}` before its assumption is known; declare the assumed lemma first"
+            )));
+        }
+        Ok(())
+    }
+
     fn register_checked_proof(&mut self, key: (String, String), scheme: &Scheme) {
         let simplify = self.pending_simp_proofs.contains(&key)
             || self.pending_rewrite_attrs.iter().any(|(module, name, target, _)| {
@@ -10937,7 +10955,7 @@ impl Checker {
             // grant optimizer or sealed-proof authority based on the text
             // of a todo's user-supplied reason.
             let proof = self.logical.contains(&key) && Self::scheme_concludes_prop(&scheme);
-            if proof && !self.assumed_proofs.is_empty() {
+            if self.logical.contains(&key) && !self.assumed_proofs.is_empty() {
                 if let Some((home, lemma)) = self.logical_refs.get(&key).into_iter().flatten()
                     .find(|target| self.assumed_proofs.contains(*target)) {
                     self.proof_todos.push((module.to_string(),
@@ -10945,7 +10963,7 @@ impl Checker {
                 }
             }
             let has_todo = self.proof_todos.len() != todos_before;
-            if proof && has_todo {
+            if self.logical.contains(&key) && has_todo {
                 self.assumed_proofs.insert(key.clone());
             }
             if proof && !has_todo {
@@ -37889,6 +37907,7 @@ fn check_program_multi_full_prepared_core(
         .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers,
         if probe.is_none() { BodyRelease::All } else { BodyRelease::Program })?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
+    c.check_assumption_order()?;
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {
@@ -38234,9 +38253,11 @@ fn check_program_multi_full_prepared_core(
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
             templates.remove(module).unwrap_or_default().publish(&mut iface);
-            iface.seal_items(|symbol| symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.'))
-                .is_some_and(|name| c.checked_proofs.contains(&(module.to_string(), name.to_string()))))
-                .map_err(Error::plain)?;
+            iface.seal_items(|symbol, proof| {
+                let Some(name) = symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.')) else { return false };
+                let key = (module.to_string(), name.to_string());
+                !c.assumed_proofs.contains(&key) && (!proof || c.checked_proofs.contains(&key))
+            }).map_err(Error::plain)?;
             iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {
                 iface.exports.extra.insert(

@@ -234,6 +234,11 @@ main = 0
         let fact = main.sealed.iter().find(|f| f.name == id).unwrap();
         assert!(!fact.sealed, "{id} depends on an assumption");
     }
+    refuses(r#"
+  proof first: (n: Nat) -> n + 1 == 0
+  first n = later n
+  axiom later: (n: Nat) -> n + 1 == 0
+"#, "declare the assumed lemma first");
 }
 
 #[test]

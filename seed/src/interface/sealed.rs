@@ -88,18 +88,18 @@ impl Iface {
     /// Produce the inventory from the declaration statements and the
     /// checker's actual verdicts. A proof may have no runtime value or
     /// public name, so enumerating only exports would lose private lemmas.
-    pub(crate) fn seal_items(&mut self, checked: impl Fn(&str) -> bool) -> Result<(), String> {
+    pub(crate) fn seal_items(&mut self, checked: impl Fn(&str, bool) -> bool) -> Result<(), String> {
         self.sealed = self.item_facts(checked)?;
         Ok(())
     }
 
-    fn item_facts(&self, checked: impl Fn(&str) -> bool) -> Result<Vec<SealedFact>, String> {
+    fn item_facts(&self, checked: impl Fn(&str, bool) -> bool) -> Result<Vec<SealedFact>, String> {
         let mut facts = Vec::new();
         let table = self.exports.extra.get("native_module").ok_or_else(|| format!("{}: missing declarations", self.module))?;
         let mut statements = BTreeMap::new();
         crate::native_wire::logical_statements(table, |id, kind, statement| {
             let proof = matches!(kind, "proof" | "corec proof");
-            let sealed = !proof || checked(&id);
+            let sealed = checked(&id, proof);
             let tier = if sealed { "checked" } else { "assumed" };
             let mut tcb = vec!["cinch-checker".to_string()];
             if !sealed {
@@ -148,7 +148,7 @@ impl Iface {
     pub(crate) fn admit_seals(&self) -> Result<(), String> {
         let mut proofs = BTreeSet::new();
         for fact in &self.sealed {
-            if matches!(fact.kind.as_str(), "proof" | "corec proof") {
+            if matches!(fact.kind.as_str(), "proof" | "corec proof" | "spec" | "corec") {
                 if !fact.sealed { return Err(format!("{}: proof is not sealed", fact.name)); }
                 proofs.insert(fact.name.as_str());
             }
@@ -156,7 +156,7 @@ impl Iface {
         if let Some(todo) = self.assumptions.declared.iter().find(|a| a.starts_with("proof-todo ")) {
             return Err(format!("{}: unsealed assumption {todo}", self.module));
         }
-        let expected = self.item_facts(|id| proofs.contains(id))?;
+        let expected = self.item_facts(|id, _| proofs.contains(id))?;
         if expected != self.sealed {
             let first = expected.iter().zip(&self.sealed).position(|(a, b)| a != b)
                 .unwrap_or(expected.len().min(self.sealed.len()));
