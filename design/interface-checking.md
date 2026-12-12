@@ -413,6 +413,8 @@ The importer can run dependency rules over packaged declarations and facts. Decl
 
 A deriving clause activates the package's scoped rule without a separate `use meta`. The rule can quote an instance of its signature for the consumer's type. Its constraint splice reads the type's parameters, so deriving for `Box a` can require an instance for `a` without imposing that requirement on phantom parameters. The generated instance belongs to the consumer.
 
+A quote introduces its own names. Each splice returns to the surrounding expression, including its meta operators. A private function referenced by the generated code keeps its defining identity and checked numeric closure without becoming a public name. If the generated declaration fails to check, the diagnostic reports the template location in the original package and its expansion site. Reading the package does not require the producer's source files.
+
 ### 6.6 Selecting an installed base
 
 Set `CINCH_BASE` to the installation directory or its `base.o`. The directory also needs `build/package.cpk`. The seed checks the object digest, compiler, profile and module inventory, reads the manifest and fixities from the package, and orders replay by dependency edges. It still compares each required interface hash with the admitted dependency. It does not load a source prelude or a checker snapshot.
