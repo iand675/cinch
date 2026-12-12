@@ -181,7 +181,8 @@ impl Encoder<'_> {
                         self.at(path.span());
                         self.term(term, &[])?
                     }
-                    _ => return Err(err("inline primitive specification requires a portable lambda")),
+                    Some(term @ ast::Term::Lam(..)) => self.carried_term(term, &[])?,
+                    _ => return Err(err("primitive specification must name a function or be a lambda")),
                 };
                 let bodies = primitive.bodies.iter().map(|body| self.primitive_body(body)).collect::<R<Vec<_>>>()?;
                 node("DPrim", [def, ty, spec, J::Arr(bodies)])
@@ -450,7 +451,13 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
         ("DPrim", [def, ty, spec, bodies]) => {
             define("value-definition", def)?;
             type_syntax(ty)?;
-            if !matches!(spec, J::Null) { super::expression(spec, &std::collections::BTreeSet::new())?; }
+            if !matches!(spec, J::Null) {
+                match parts(spec)? {
+                    ("ELam", _) => super::terms::term_syntax(spec)?,
+                    ("EVar", [_]) => super::expression(spec, &std::collections::BTreeSet::new())?,
+                    _ => return Err(err("unsupported primitive specification")),
+                }
+            }
             let bodies = array(bodies)?;
             if bodies.is_empty() { return Err(err("primitive has no target body")); }
             for body in bodies { super::primitive_body(body)?; }
@@ -766,6 +773,8 @@ impl Decoder<'_> {
                 let ty = self.ty(ty)?;
                 let spec = if matches!(spec, J::Null) {
                     None
+                } else if matches!(parts(spec)?, ("ELam", _)) {
+                    Some(self.term(spec)?)
                 } else {
                     let ("EVar", [symbol]) = parts(spec)? else { return Err(err("unsupported primitive specification")) };
                     let name = super::types::bound_name(ast::RefKind::Value, text(symbol)?, self.span()?)?;

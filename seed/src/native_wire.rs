@@ -794,6 +794,16 @@ pub(crate) fn spec_equation_hash(home: &str, eq: &ast::Equation, resolve: Resolv
     Ok(interface::content_hash(&encoder.equation(eq)?.to_canonical_string()))
 }
 
+/// Include the binder order in the specification identity. Swapping the
+/// two arguments of a subtraction changes its meaning without editing the body.
+pub(crate) fn inline_spec_hash(home: &str, lambda: &ast::Term, resolve: Resolver<'_>) -> R<String> {
+    let encoder = Encoder {
+        home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
+        meta_body: Default::default(),
+    };
+    Ok(interface::content_hash(&encoder.carried_term(lambda, &[])?.to_canonical_string()))
+}
+
 /// The checked body selects world templates after ordinary declarations
 /// have been encoded (and may already have been spilled to disk).
 pub(crate) fn add_world_equations<'a>(

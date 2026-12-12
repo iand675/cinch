@@ -20214,7 +20214,7 @@ impl Checker {
         }
     }
 
-    fn resolve_prim_spec(&mut self, _module: &str, spec_term: &ast::Term) -> Result<String> {
+    fn resolve_prim_spec(&mut self, module: &str, spec_term: &ast::Term) -> Result<String> {
         match spec_term {
             ast::Term::Var(vp) => {
                 let v = self.resolve_var(vp, vp.span())?;
@@ -20237,10 +20237,12 @@ impl Checker {
                 let hash = hash.map_err(|e| Error::at(vp.span(), format!("primitive specification {home}.{name}: {e}")))?;
                 Ok(format!("{home}.{name}#{hash}"))
             }
-            ast::Term::Lam(_, body, _) => Ok(format!(
-                "inline#{}",
-                crate::interface::content_hash(&format!("{:?}", body))
-            )),
+            ast::Term::Lam(..) => {
+                let hash = crate::native_wire::inline_spec_hash(module, spec_term,
+                    &|kind, parts| native_reference(self, kind, parts))
+                    .map_err(|e| Error::at(spec_term.span(), format!("inline primitive specification: {e}")))?;
+                Ok(format!("inline#{hash}"))
+            }
             other => Err(Error::at(
                 other.span(),
                 "prim `spec` must name a spec function or inline lambda `\\x ... -> ...`",
