@@ -1182,7 +1182,7 @@ main = 0
 /// descends over the instance's own argument, so it is admitted. This is the
 /// positive half, and it must not be refused by the fail-closed rule.
 #[test]
-#[ignore = "open (finding 7): a source-removed dependency has no dispatch summary in its interface, so the fail-closed rule cannot distinguish a descending instance from a diverging one; carrying (class, slots) per dictionary parameter in the package interface would make this precise"]
+#[ignore = "open: the imported dispatch summary now names the reached method and the propagated edge carries an identity argument mapping, but the supplier's own callback edge (run p n = ... call-through q n) records no strict descent on the instance method's argument, so the cycle verifies as non-descending; the remaining work is to record that descent at the callback"]
 fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),

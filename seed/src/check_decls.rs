@@ -13225,6 +13225,34 @@ impl Checker {
 
     /// Import divergence opacity and cancellation assertions from an external
     /// module interface (M1.2c cross-module `"diverges=uncancellable"` opacity).
+    /// Admit an imported module's dictionary-parameter dispatch summaries: for
+    /// each exported definition, the class and method slots it dispatches
+    /// through each dictionary position. A caller that supplies a concrete
+    /// instance to such a callee can then read which methods are actually
+    /// reached, instead of failing closed on every supplied instance.
+    ///
+    /// The summary is bound to the *checked* method identities at use time
+    /// (`propagate_param_dispatches` resolves each slot through the instance's
+    /// own class signature), never trusted as a caller-chosen claim.
+    pub(crate) fn import_iface_dispatch(&mut self, iface: &crate::interface::Iface) {
+        for fact in &iface.dispatch {
+            let key = (iface.module.clone(), fact.name.clone());
+            let slots: Vec<usize> = fact.slots.iter().map(|s| *s as usize).collect();
+            let mut table = self.param_dispatch.borrow_mut();
+            let entry = table.entry(key).or_default();
+            match entry.iter_mut().find(|(_, class, _)| *class == fact.class) {
+                Some((_, _, existing)) => {
+                    for slot in slots {
+                        if !existing.contains(&slot) {
+                            existing.push(slot);
+                        }
+                    }
+                }
+                None => entry.push((LocalId(usize::MAX), fact.class.clone(), slots)),
+            }
+        }
+    }
+
     pub(crate) fn import_iface_assertions(&mut self, iface: &crate::interface::Iface) {
         for fact in &iface.assertions {
             let id = fn_id(&iface.module, &fact.name);
@@ -18420,7 +18448,7 @@ impl Checker {
                 return;
             }
             let mut changed = false;
-            let mut added: Vec<((String, String), (String, String))> = Vec::new();
+            let mut added: Vec<((String, String), (String, String), usize)> = Vec::new();
             // Every supplied call, from the row when present and from the
             // transported actuals otherwise: a rowless supplier's call is
             // still a call whose callee dispatches through the dictionary.
@@ -18459,9 +18487,25 @@ impl Checker {
                             continue;
                         }
                         let actuals = self.site_actuals(caller, &site);
-                        for actual in &actuals {
-                            for (owner, member) in self.instance_methods(actual) {
-                                added.push((site.callee.clone(), (owner, member)));
+                        // An imported callee that declared its dispatch in its
+                        // interface names exactly the methods it reaches; bind
+                        // each to the supplied instance's checked method rather
+                        // than refusing every method of the class.
+                        let imported_dispatch = summary.get(&site.callee);
+                        for (position, actual) in actuals.iter().enumerate() {
+                            match imported_dispatch.and_then(|d| d.get(position)) {
+                                Some((_, class, slots)) => {
+                                    for (owner, member) in self.instance_methods_at(actual, class, slots) {
+                                        let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
+                                        added.push((site.callee.clone(), (owner, member), arity));
+                                    }
+                                }
+                                None => {
+                                    for (owner, member) in self.instance_methods(actual) {
+                                        let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
+                                        added.push((site.callee.clone(), (owner, member), arity));
+                                    }
+                                }
                             }
                         }
                         continue;
@@ -18497,17 +18541,24 @@ impl Checker {
                             }
                             DictActual::Instance(_, _) => {
                                 for (owner, member) in self.instance_methods_at(actual, class, slots) {
-                                    added.push((site.callee.clone(), (owner, member)));
+                                    let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
+                                    added.push((site.callee.clone(), (owner, member), arity));
                                 }
                             }
                         }
                     }
                 }
             }
-            for (caller, callee) in added {
+            for (caller, callee, arity) in added {
                 if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
                     if !sites.iter().any(|site| site.callee == callee) {
-                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
+                        // The propagated edge maps each of the callee's
+                        // parameters to itself (`Le`), so a supplier's own
+                        // strict descent on that parameter composes through
+                        // it to a strict descent on the cycle.
+                        let args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> =
+                            (0..arity).map(|i| (false, vec![(i, crate::sct::SizeRel::Le)])).collect();
+                        sites.push(LogicalCallSite { callee, args, dict_actuals: Vec::new(), span: None });
                         changed = true;
                     }
                 } else {
@@ -36276,6 +36327,23 @@ impl Checker {
                         // facts (attribute annotations specification
                         // section 10; decision D112): recorded exactly
                         // like `repr` facts, hashed into `iface_hash`.
+                        // The dictionary-parameter dispatch summary: which
+                        // method slots this definition dispatches through each
+                        // of its dictionary parameters. A source-removed
+                        // dependency needs it so a caller can tell a descending
+                        // instance from a diverging one.
+                        if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
+                            for (position, (_, class, slots)) in dispatch.iter().enumerate() {
+                                let mut slots = slots.clone();
+                                slots.sort_unstable();
+                                iface.dispatch.push(crate::interface::DispatchFact {
+                                    name: local.clone(),
+                                    position: position as u32,
+                                    class: class.clone(),
+                                    slots: slots.into_iter().map(|s| s as u32).collect(),
+                                });
+                            }
+                        }
                         if let Some(facts) =
                             self.safety_facts.get(fn_id(&d.module, &d.name).0.as_str())
                         {
@@ -39233,6 +39301,7 @@ fn check_program_multi_full_prepared_core(
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
             c.import_iface_assertions(iface);
+            c.import_iface_dispatch(iface);
             for fact in &iface.sealed {
                 if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }
                 let name = fact.name.strip_prefix(&iface.module).and_then(|s| s.strip_prefix('.'))

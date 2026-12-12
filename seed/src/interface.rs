@@ -1844,6 +1844,22 @@ impl Iface {
             // exactly like the `repr` facts above, hashed into
             // `iface_hash`.
             (
+                "dispatch",
+                JsonValue::arr(&{
+                    let mut rows = self.dispatch.clone();
+                    rows.sort_by(|a, b| (a.name.as_str(), a.position, a.class.as_str())
+                        .cmp(&(b.name.as_str(), b.position, b.class.as_str())));
+                    rows
+                }, |d| {
+                    JsonValue::obj([
+                        ("name", (&d.name).into()),
+                        ("position", JsonValue::Num(d.position as u64)),
+                        ("class", (&d.class).into()),
+                        ("slots", JsonValue::arr(&d.slots, |s| JsonValue::Num(*s as u64))),
+                    ])
+                }),
+            ),
+            (
                 "assertions",
                 JsonValue::arr(&assertions, |a| {
                     JsonValue::obj([
@@ -2400,6 +2416,20 @@ impl Iface {
                 meta_reachable,
             });
         }
+        let mut dispatch = Vec::new();
+        if let Ok(rows) = get("dispatch") {
+            for item in rows.as_array()? {
+                let o = item.as_object().map_err(|_| ParseError("dispatch entry".into()))?;
+                dispatch.push(DispatchFact {
+                    name: field_str(o, "name")?,
+                    position: field_num(o, "position")? as u32,
+                    class: field_str(o, "class")?,
+                    slots: o.get("slots").and_then(|v| v.as_array().ok())
+                        .map(|a| a.iter().filter_map(|v| v.as_num().ok().map(|n| n as u32)).collect())
+                        .unwrap_or_default(),
+                });
+            }
+        }
         let mut assertions = Vec::new();
         for item in get("assertions")?.as_array()? {
             let o = item.as_object().map_err(|_| ParseError("assertion entry".into()))?;
@@ -2493,7 +2523,7 @@ impl Iface {
             },
             layouts,
             assertions,
-            dispatch: Vec::new(),
+            dispatch,
             contracts,
             laws,
             prim_proofs,
