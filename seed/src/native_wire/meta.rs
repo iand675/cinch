@@ -71,9 +71,17 @@ impl Encoder<'_> {
                 let alias = match alias { Some(n) => { self.at(n.span); n.text.as_str().into() } None => J::Null };
                 node("Use", [path, args, alias])
             }
-            // A snapshot must be read from the producer's frozen data,
-            // never by opening the dependency's path on the consumer.
-            M::Snapshot { .. } => return Err(err("snapshot requires frozen data")),
+            M::Snapshot { name, options, table, .. } => {
+                // The input expression runs only at the producer. Replay
+                // uses the typed rows frozen beside this declaration.
+                let name = self.named(name);
+                let options = options.iter().map(|(key, value)| {
+                    self.at(key.span);
+                    Ok(J::Arr(vec![key.text.as_str().into(), self.carried_term(value, &[])?]))
+                }).collect::<R<Vec<_>>>()?;
+                let table = table.as_ref().map_or(J::Null, |t| self.segments(&t.segments));
+                node("Snapshot", [name, J::Arr(options), table])
+            }
         };
         Ok(row)
     }
@@ -147,6 +155,15 @@ pub(super) fn declaration_syntax(row: &J, mut define: impl FnMut(&'static str, &
                 _ => return Err(err("malformed fact payload")),
             }
         }
+        ("Snapshot", [def, options, table]) => {
+            define("meta-snapshot", def)?;
+            for option in array(options)? {
+                let [key, value] = array(option)? else { return Err(err("malformed snapshot option")) };
+                local(text(key)?)?;
+                term_syntax(value)?;
+            }
+            if !matches!(table, J::Null) { path_syntax(table)?; }
+        }
         ("Use", [path, args, alias]) => {
             path_syntax(path)?;
             for arg in array(args)? { term_syntax(arg)?; }
@@ -203,6 +220,18 @@ impl Decoder<'_> {
                     _ => return Err(err("malformed fact payload")),
                 };
                 M::Fact { scoped: boolean(scoped)?, table, payload, span }
+            }
+            ("Snapshot", [def, options, table]) => {
+                let name = self.definition(home, def)?;
+                let options = array(options)?.iter().map(|option| {
+                    let [key, value] = array(option)? else { return Err(err("malformed snapshot option")) };
+                    Ok((self.name(key)?, self.term(value)?))
+                }).collect::<R<Vec<_>>>()?;
+                let table = match table {
+                    J::Null => None,
+                    path => Some(ast::ConPath { segments: self.segments(path)? }),
+                };
+                M::Snapshot { name, options, table, source: None, span }
             }
             ("Use", [path, args, alias]) => M::UseMeta {
                 path: ast::ModPath { segments: self.segments(path)? }, args: self.terms(args)?,

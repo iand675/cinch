@@ -551,6 +551,41 @@ choose False n = private-step n
 }
 
 #[test]
+fn meta_snapshot_replays_the_producers_rows_not_the_consumers_file() {
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = bump 41\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/rows.json", r#"[{"label":"frozen","unused":"not-published"}]"#),
+        ("vendor/acme/util/0.1.0/text/util.cinch", r#"export bump
+meta table SeedRow = { label: String }
+meta table DerivedRow = { label: String }
+snapshot items into SeedRow = "rows.json"
+meta rule copy-row = do
+  r <- local/SeedRow { label = "frozen" }
+  insert DerivedRow { label = r.label }
+bump: Int -> Int
+bump x = x + 1
+"#),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(package.join("text/util.cinch")).unwrap();
+    std::fs::write(package.join("text/rows.json"), r#"[{"label":"replacement"}]"#).unwrap();
+    std::fs::write(dir.path().join("rows.json"), r#"[{"label":"local"}]"#).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+    let interfaces = cinch::interface::read_package(&dir.path().join("build/main.cpk")).unwrap();
+    let iface = &interfaces.iter().find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert!(!iface.to_json().contains("not-published"));
+    assert!(interfaces.iter().flat_map(|(i, _)| &i.meta_facts)
+        .any(|fact| fact.table.ends_with("DerivedRow") && fact.rows_serde().iter()
+            .any(|row| row.to_string().contains("frozen"))), "missing frozen derived row");
+}
+
+#[test]
 fn meta_tables_facts_and_rules_survive_removing_the_dependency_source() {
     let (dir, object) = linked_with("\
 module main

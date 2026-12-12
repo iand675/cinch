@@ -38919,6 +38919,9 @@ fn check_program_multi_full_prepared_core(
                 ))
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
+            if let Some(inputs) = c.frozen_meta_inputs.remove(module) {
+                iface.exports.extra.insert("meta_snapshots".into(), crate::interface::JsonValue::Obj(inputs));
+            }
             templates.remove(module).unwrap_or_default().publish(&mut iface);
             if let Some(evidence) = c.prim_evidence.borrow_mut().remove(module) {
                 iface.exports.extra.insert("prim_evidence".into(), crate::interface::JsonValue::Obj(evidence));
@@ -52244,7 +52247,9 @@ impl Checker {
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
         engine.visibility = self.meta_visibility(scx);
         self.populate_meta_step1(scx, &mut engine);
-        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &scx.files, &mut engine)?;
+        self.frozen_meta_inputs = crate::meta_driver::populate_snapshot_tables(
+            &eff_meta_state, &scx.workdir, &scx.files, &scx.imported, &mut engine,
+        )?;
         crate::meta_driver::insert_declared_facts(
             &eff_meta_state,
             &mut engine,

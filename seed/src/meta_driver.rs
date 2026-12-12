@@ -1493,13 +1493,69 @@ fn serde_json_to_meta_value(v: &serde_json::Value, col_ty: &MetaColType) -> Meta
 /// that module (`decl/in row.snapshot_module ...`).
 pub const SNAPSHOT_MODULE_COLUMN: &str = "snapshot_module";
 
-fn insert_typed_json_rows(
+pub(crate) type FrozenInputs = HashMap<String, std::collections::BTreeMap<String, crate::interface::JsonValue>>;
+
+/// Record just the cells supplied by this input. Copying an engine table
+/// would include unrelated producers and rules. Copying the raw file
+/// would expose ignored fields and let consumer schemas reinterpret it.
+struct SnapshotWriter<'a, 'reg> {
+    engine: &'a mut MetaEngine<'reg>,
+    rows: &'a mut Vec<crate::interface::JsonValue>,
+}
+
+impl SnapshotWriter<'_, '_> {
+    fn insert_fact(&mut self, tid: crate::meta_tables::TableId, values: &[MetaValue]) {
+        use crate::interface::{JsonValue as J, serde_json_to_iface_json};
+        use crate::meta_tables::MetaData;
+        let schema = self.engine.registry.get_by_id(tid).expect("resolved snapshot table");
+        let cells = values.iter().map(|v| serde_json_to_iface_json(&v.to_canonical_json())).collect();
+        self.rows.push(J::Arr(vec![schema.canonical_name.as_str().into(), J::Arr(cells)]));
+        self.engine.insert_fact(tid, values);
+    }
+}
+
+fn replay_snapshot(
+    snap: &CollectedMetaSnapshot,
+    iface: &crate::interface::Iface,
     engine: &mut MetaEngine<'_>,
+) -> Result<()> {
+    use crate::interface::{JsonValue as J, iface_json_to_serde_json};
+    use crate::meta_tables::MetaData;
+    let invalid = || Error::at(snap.span, format!("{}.{}: missing or invalid frozen snapshot rows", snap.module, snap.name));
+    let Some(J::Obj(inputs)) = iface.exports.extra.get("meta_snapshots") else { return Err(invalid()) };
+    let Some(J::Arr(rows)) = inputs.get(&snap.name) else { return Err(invalid()) };
+    let own = format!("user/{}/", snap.module);
+    let leaf = format!("snapshot/{}", snap.name);
+    for row in rows {
+        let J::Arr(parts) = row else { return Err(invalid()) };
+        let [J::Str(table), J::Arr(cells)] = parts.as_slice() else { return Err(invalid()) };
+        let tid = engine.registry.id_of(table).ok_or_else(invalid)?;
+        let schema = engine.registry.get_by_id(tid).ok_or_else(invalid)?;
+        if schema.canonical_name != *table || cells.len() != schema.columns.len()
+            || (table != &leaf && !table.starts_with(&own)) {
+            return Err(invalid());
+        }
+        let mut values = Vec::with_capacity(cells.len());
+        for (cell, column) in cells.iter().zip(&schema.columns) {
+            let value = MetaValue::from_canonical_json(&iface_json_to_serde_json(cell)).map_err(|_| invalid())?;
+            if column.name == SNAPSHOT_MODULE_COLUMN && column.col_type == MetaColType::ModulePath
+                && !matches!(&value, MetaValue::ModulePath(module) if module == &snap.module) {
+                return Err(invalid());
+            }
+            values.push(value);
+        }
+        engine.insert_fact(tid, &values);
+    }
+    Ok(())
+}
+
+fn insert_typed_json_rows(
+    engine: &mut SnapshotWriter<'_, '_>,
     target_tid: crate::meta_tables::TableId,
     items: &[serde_json::Value],
     snapshot_module: &str,
 ) {
-    let Some(cols): Option<Vec<(String, MetaColType)>> = engine
+    let Some(cols): Option<Vec<(String, MetaColType)>> = engine.engine
         .registry
         .get_by_id(target_tid)
         .map(|s| s.columns.iter().map(|c| (c.name.clone(), c.col_type.clone())).collect())
@@ -1551,13 +1607,24 @@ fn insert_typed_json_rows(
 /// Populate snapshot leaf tables purely from env vars (`CINCH_META_SNAPSHOT_<NAME>`)
 /// or confined file sources under the declaring module/package or `workdir`
 /// (supporting typed `snapshot <name> into <MetaTable> = ...` and multi-table JSON bundles).
-pub fn populate_snapshot_tables(
+pub(crate) fn populate_snapshot_tables(
     state: &MetaState,
     workdir: &Path,
     module_files: &HashMap<String, String>,
+    imported: &HashMap<String, crate::interface::Iface>,
     engine: &mut MetaEngine<'_>,
-) -> Result<()> {
+) -> Result<FrozenInputs> {
+    use crate::interface::JsonValue as J;
+    let mut frozen = FrozenInputs::new();
     for snap in &state.snapshots {
+        // This branch precedes even the environment and path lookups.
+        // Missing and explicitly empty snapshots are different contracts.
+        if let Some(iface) = imported.get(&snap.module) {
+            replay_snapshot(snap, iface, engine)?;
+            continue;
+        }
+        let input = frozen.entry(snap.module.clone()).or_default().entry(snap.name.clone());
+        let J::Arr(rows) = input.or_insert_with(|| J::Arr(Vec::new())) else { unreachable!() };
         let snap_tid = engine
             .registry
             .id_of(&format!("snapshot/{}", snap.name))
@@ -1605,6 +1672,7 @@ pub fn populate_snapshot_tables(
         };
 
         let Some(payload) = raw_payload else { continue };
+        let engine = &mut SnapshotWriter { engine, rows };
         let trimmed = payload.trim();
         if trimmed.starts_with('[') || trimmed.starts_with('{') {
             if let Ok(jval) = serde_json::from_str::<serde_json::Value>(trimmed) {
@@ -1634,7 +1702,7 @@ pub fn populate_snapshot_tables(
                             for (k, v) in &map {
                                 if let serde_json::Value::Array(items) = v {
                                     if let Some(ttid) = resolve_snapshot_target_table(
-                                        engine.registry,
+                                        engine.engine.registry,
                                         &snap.module,
                                         k,
                                     ) {
@@ -1678,7 +1746,7 @@ pub fn populate_snapshot_tables(
             }
         }
     }
-    Ok(())
+    Ok(frozen)
 }
 
 /// Extract the head type constructor name from an AST `Type` expression for orphan checking.

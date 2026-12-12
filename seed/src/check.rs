@@ -8146,6 +8146,7 @@ struct Checker {
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
     meta_state: crate::meta_driver::MetaState,
     /// M1.3b: v11 per-module exported meta payloads & Step 3 lemma/proof/call-summary facts.
+    frozen_meta_inputs: crate::meta_driver::FrozenInputs,
     meta_exported_schemas: HashMap<String, Vec<crate::interface::MetaSchemaExport>>,
     meta_exported_facts: HashMap<String, Vec<crate::interface::MetaFactExport>>,
     meta_exported_rules: HashMap<String, Vec<crate::interface::MetaRuleExport>>,
@@ -8873,6 +8874,7 @@ impl Checker {
             entry_modules: HashSet::new(),
             cancellable_scope_callees: Vec::new(),
             meta_state: crate::meta_driver::MetaState::default(),
+            frozen_meta_inputs: HashMap::new(),
             meta_exported_schemas: HashMap::new(),
             meta_exported_facts: HashMap::new(),
             meta_exported_rules: HashMap::new(),
