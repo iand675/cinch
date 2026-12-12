@@ -744,10 +744,11 @@ fn emit_module_cow(
     // A program with `foreign export` entries may be linked as a library
     // with the C side supplying `main` (foreign function interface
     // specification section 1; decision D65).
+    let owns_entry = |plan: &ForeignPlan| plan.export && emitted_symbol(&plan.unit, &shipped_modules);
     let main_exit: Option<crate::core::GlobalId> = match &program.main {
         Some(m) => Some(m.clone()),
         None if object || shared => None,
-        None if program.foreigns.values().any(|p| p.export) => None,
+        None if program.foreigns.values().any(owns_entry) => None,
         None => {
             return err(format!(
                 "this program has no `main`; `emit-ir`, `build`, and `run` need `main :: Int` in the entry module"
@@ -1855,7 +1856,7 @@ fn emit_module_cow(
     for plan in reg.foreigns.values() {
         // The contract is visible to every consumer, but only the
         // artifact shipping the defining module owns the C entry.
-        if plan.export && emitted_symbol(&plan.unit, &shipped_modules) {
+        if owns_entry(plan) {
             export_entry(&mut out, plan, &reg, &cx)?;
         }
     }
