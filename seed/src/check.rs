@@ -9848,8 +9848,16 @@ impl Checker {
             // or a clause after a resumption invalidates it. The origin is
             // attached after the call's own write record, so the call is
             // not stale by its own execution.
+            // A call's result that can hold byte evidence (a decision, a
+            // refinement that observes a buffer, a record or tuple or
+            // option holding one, a closure capturing one) is evidence
+            // made where the call runs: the result is as old as this point
+            // in the caller, so a later argument's write, a clause after a
+            // resumption, or a pattern binding the value after a write
+            // leaves it stale.
             None => {
-                if !self.result_evidence_observes_bytes(result) || self.ev_carrier_derivation(&call).is_some() {
+                if !self.native_type_carries_byte_evidence(&self.uni.zonk(result))
+                    || self.ev_carrier_derivation(&call).is_some() {
                     return call;
                 }
                 (self.ev_writes.len(), ast::Span::new(0, 0))
