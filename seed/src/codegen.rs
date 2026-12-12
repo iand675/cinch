@@ -1484,6 +1484,12 @@ fn emit_module_cow(
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!("declare i64 @{}({params})\n", quote(&name)));
+            // A dictionary factory is a unit like any other: its object
+            // publishes an `object-closure` accessor for it.
+            out.push_str(&format!(
+                "declare i64 @{}()\n",
+                quote(&format!("{name}.object-closure"))
+            ));
         }
         for (name, plan) in &reg.foreigns {
             if plan.export || emitted_symbol(name, emit_modules) || !declared.insert(name.clone()) {
@@ -1494,6 +1500,13 @@ fn emit_module_cow(
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push_str(&format!("declare i64 @{}({params})\n", quote(name)));
+            // A foreign import's wrapper is a unit of its module, so the
+            // defining object publishes its closure through the same
+            // accessor (`unit_value` reaches it there).
+            out.push_str(&format!(
+                "declare i64 @{}()\n",
+                quote(&format!("{name}.object-closure"))
+            ));
         }
         out.push('\n');
     }
