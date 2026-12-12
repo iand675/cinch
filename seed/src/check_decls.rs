@@ -4886,7 +4886,12 @@ impl Checker {
         // Prop bypasses the logical termination checks and forges evidence.
         let evidence = matches!(conclusion, Ty::Prp(_))
             && !matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("stage" | "macro"));
-        self.remember_interface_scheme(&module, &name.text, ty, &s, &[]);
+        let subject = if matches!(logical, Some("proof" | "corec proof")) {
+            SchemeSubject::Proof
+        } else {
+            SchemeSubject::Value
+        };
+        self.remember_source_scheme(&module, &name.text, ty, &s, &[], None, subject);
         if logical == Some("proof") {
             // A `proof` declaration constructs erased
             // evidence: its type is a proposition or a chain
@@ -9505,7 +9510,7 @@ impl Checker {
                         if let Some(mut contract) = contract {
                             contract.con_params.extend(higher_kinded_parameters(&info.params, &info.param_kinds));
                             self.remember_source_scheme(&module, &format!("{}.{}", sig.name.text, name.text),
-                                source, &contract, &sig.params, Some(&info), false);
+                                source, &contract, &sig.params, Some(&info), SchemeSubject::Value);
                         }
                     }
                 }

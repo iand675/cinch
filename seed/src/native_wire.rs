@@ -1710,6 +1710,23 @@ mod tests {
     }
 
     #[test]
+    fn native_wire_sealed_equalities_keep_global_heads_and_type_arguments() {
+        for (module, name, heads) in [
+            ("data/bool", "not-not", &["data/bool.not", "== b"][..]),
+            ("data/bool", "and-false-left", &["data/bool.and", "False"][..]),
+            ("data/list", "head-cons", &["data/list.head", "data/core.Cons", "data/core.Some", "@(a)"][..]),
+            ("data/result", "either-err", &["data/result.either", "data/core.Err", "(f err)"][..]),
+        ] {
+            let owner = iface(module);
+            let value = owner.exports.values.iter().find(|v| v.name == name).unwrap();
+            let contract = value.resolved.as_ref().unwrap_or_else(|| panic!("{module}.{name}: {}", value.scheme));
+            assert!(heads.iter().all(|head| contract.scheme.contains(head)) && !contract.scheme.contains("$a"),
+                "{}", contract.scheme);
+            assert!(owner.sealed.iter().any(|fact| fact.name == value.symbol && fact.sealed && fact.kind == "proof"));
+        }
+    }
+
+    #[test]
     fn native_wire_meta_order_cannot_be_changed_by_provenance() {
         let reflect = iface("data/reflect");
         let native = table("data/reflect");

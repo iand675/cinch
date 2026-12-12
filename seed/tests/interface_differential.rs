@@ -546,12 +546,16 @@ import text/util
 
 proof use-same: (n: Nat) -> n == n
 use-same n = same n
+proof use-flip: (b: Bool) -> not (not b) == b
+use-flip b = flip-twice b
 main: Int
 main = 42
 ", "\
-export same
+export same, flip-twice
 proof same: (n: Nat) -> n == n
 same n = by simp
+proof flip-twice: (b: Bool) -> not (not b) == b
+flip-twice b = not-not b
 ");
     let package = object.parent().unwrap().join("build/package.cpk");
     let iface = cinch::interface::read_package(&package).unwrap().into_iter()
@@ -766,8 +770,8 @@ project row = row.cell
 
 #[test]
 fn a_contract_the_importer_cannot_validate_is_refused_naming_the_value() {
-    // A proposition-typed value: its contract has no resolved scheme yet
-    // (slice 4).
+    // An unmarked proposition has no explicit proof receipt. Supporting
+    // sealed equalities must not admit its unsealed counterpart.
     let util = format!("{UTIL}\nflip-flip: (b: Bool) -> (not (not b)) == b\nflip-flip b = not-not b\n").replace("export bump,", "export flip-flip, bump,");
     let (dir, object) = linked_with("module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n", &util);
     let caches = tempfile::tempdir().expect("cache dir");

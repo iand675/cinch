@@ -28,6 +28,9 @@ struct DefinitionInstanceHeader {
 // arithmetic is an opaque computation and cannot be serialized as exact +/−/*.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InterfaceIndexSort { Mathematical, Machine, Ieee, Bytes }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SchemeSubject { Value, Proof, Instance }
 #[derive(Default)]
 struct InterfaceIndexScope {
     locals: std::collections::BTreeMap<String, InterfaceIndexSort>,
@@ -197,7 +200,7 @@ impl Checker {
         &mut self, module: &str, name: &str, source: &ast::Type,
         scheme: &Scheme, inherited: &[ast::TypeBinder],
     ) {
-        self.remember_source_scheme(module, name, source, scheme, inherited, None, false);
+        self.remember_source_scheme(module, name, source, scheme, inherited, None, SchemeSubject::Value);
     }
 
     fn remember_interface_constructor(
@@ -207,7 +210,7 @@ impl Checker {
         // A constructor-local binder may be existential. Publishing it as
         // an ordinary universal would let a pattern's witness escape.
         if matches!(source, ast::Type::Forall(..)) { return }
-        self.remember_source_scheme(module, name, source, scheme, inherited, None, false);
+        self.remember_source_scheme(module, name, source, scheme, inherited, None, SchemeSubject::Value);
     }
 
     fn remember_interface_instance(&mut self, source: &ast::InstDecl, info: &InstanceInfo, resolved: &ResolvedInstanceHeader) {
@@ -224,7 +227,7 @@ impl Checker {
         {
             let head = Scheme::mono(Ty::Adt(info.target.class.clone().into(), info.target.args.clone()));
             self.remember_source_scheme(&info.module, &format!("@conditional-head:{}", info.name),
-                &source.target, &head, &[], None, true);
+                &source.target, &head, &[], None, SchemeSubject::Instance);
         }
         if info.base || !info.method_obligs.is_empty()
             || info.ctx.iter().any(|c| matches!(c, InstCtx::Oblig(_))) { return }
@@ -243,7 +246,7 @@ impl Checker {
             ast::Type::Constraint(source.ctx.clone(), Box::new(source.target.clone()), source.span)
         };
         self.remember_source_scheme(&info.module, &format!("@instance:{}", info.name),
-            &ty, &scheme, &resolved.binders, None, true);
+            &ty, &scheme, &resolved.binders, None, SchemeSubject::Instance);
     }
 
     fn checked_conditional_method(
@@ -263,8 +266,9 @@ impl Checker {
 
     fn remember_source_scheme(
         &mut self, module: &str, name: &str, source: &ast::Type,
-        scheme: &Scheme, inherited: &[ast::TypeBinder], class: Option<&SigInfo>, class_target: bool,
+        scheme: &Scheme, inherited: &[ast::TypeBinder], class: Option<&SigInfo>, subject: SchemeSubject,
     ) {
+        let class_target = subject == SchemeSubject::Instance;
         if !scheme.evidence_params.is_empty() || !scheme.idx_params.is_empty()
             || scheme.val_params.iter().any(|(_, ty)| !matches!(ty, Ty::Nat | Ty::Int | Ty::Bytes)) { return }
         let mut references = std::collections::BTreeSet::new();
@@ -373,6 +377,13 @@ impl Checker {
         context.extend(predicates);
         let text = if class_target { self.resolved_source_class_type(body, scheme, &vars, &mut references) }
             else { self.resolved_checked_source_type(body, &scheme.ty, scheme, &vars, &mut references, &[], false) };
+        // Equality over ordinary functions is a statement, not an
+        // arithmetic refinement. Only explicit proofs carry a receipt for
+        // that statement; never turn a call into a numeric measure here.
+        let text = text.or_else(|| {
+            if subject != SchemeSubject::Proof { return None }
+            self.resolved_proof_equality(body, scheme, &vars, &mut references)
+        });
         let Some(text) = text else { return };
         // Proof obligations use the existing positional display renderer.
         // Plain value displays share the checked owners and quantified kinds
@@ -430,6 +441,103 @@ impl Checker {
         self.interface_source_schemes.insert((module.to_string(), name.to_string()), DefinitionScheme {
             text, display, references, con_params: scheme.con_params.clone(), measure_calls, instance_header, quantifiers,
         });
+    }
+
+    fn resolved_proof_equality(
+        &self, mut source: &ast::Type, scheme: &Scheme, vars: &[String],
+        references: &mut std::collections::BTreeSet<(String, String)>,
+    ) -> Option<String> {
+        let mut checked = &scheme.ty;
+        let mut scope = vars.to_vec();
+        let mut args = Vec::new();
+        let mut text = String::new();
+        while let ast::Type::DepFun(name, domain, mult, result, _) = source {
+            if scope.contains(&name.text) { return None }
+            let (dom, usage, row, cod) = match checked {
+                Ty::Fun(dom, usage, row, cod) | Ty::Pi { dom, mult: usage, eff: row, cod, .. } =>
+                    (dom, usage, row, cod),
+                _ => return None,
+            };
+            if !row.is_pure() { return None }
+            let ty = self.resolved_checked_source_type(domain, dom, scheme, &scope, references, &args, false)?;
+            let arrow = interface_arrow(mult.as_deref(), Some(*usage), "")?;
+            text.push_str(&format!("(({}: {ty}) {arrow} ", name.text));
+            scope.push(name.text.clone());
+            args.push((Some(name.text.clone()), (**dom).clone()));
+            checked = cod;
+            source = result;
+        }
+        let Ty::Prp(predicate) = checked else { return None };
+        let (left, right, prefix) = match &**predicate {
+            PTerm::Cmp(crate::types::IdxCmp::Eq, a, b) => (a, b, false),
+            PTerm::Eq(a, b) => (a, b, true),
+            _ => return None,
+        };
+        let parameters = scheme.params.iter().map(|name| crate::interface::ParameterExport {
+            name: name.clone(), kind: "Type".into(), implicit: false,
+        }).collect::<Vec<_>>();
+        let names = &scope[vars.len()..];
+        if prefix { text.push_str("Eq "); }
+        self.write_proof_operand(left, names, &parameters, references, &mut text)?;
+        text.push_str(if prefix { " " } else { " == " });
+        self.write_proof_operand(right, names, &parameters, references, &mut text)?;
+        for _ in names { text.push(')'); }
+        Some(text)
+    }
+
+    #[crate::grows_stack]
+    fn write_proof_operand(
+        &self, term: &ITerm, names: &[String], parameters: &[crate::interface::ParameterExport],
+        references: &mut std::collections::BTreeSet<(String, String)>, out: &mut String,
+    ) -> Option<()> {
+        let global = |id: &str, out: &mut String| {
+            match id {
+                "True" | "<builtin>.True" => out.push_str("True"),
+                "False" | "<builtin>.False" => out.push_str("False"),
+                _ => {
+                    let (module, _) = id.split_once('.')?;
+                    if module == "<builtin>" { return None }
+                    let value = self.lookup_qualified_by_fn_id(id)?;
+                    if value_index_id(value) != id { return None }
+                    out.push_str(id);
+                }
+            }
+            Some(())
+        };
+        match term {
+            ITerm::Var(var) => {
+                let name = var.as_str();
+                if let Some(index) = name.strip_prefix("$a") {
+                    out.push_str(names.get(index.parse::<usize>().ok()?)?);
+                } else if names.iter().any(|n| n == name) {
+                    out.push_str(name);
+                } else { return None }
+            }
+            ITerm::Num(n) => out.push_str(n.as_str()),
+            ITerm::Fn(id) => global(id.as_str(), out)?,
+            ITerm::Inst(call) if call.dictionaries.is_empty() && call.arguments.is_empty() => {
+                let IndexHead::Function(id) = &call.head else { return None };
+                out.push('(');
+                global(id, out)?;
+                for ty in &call.types {
+                    out.push_str(" @(");
+                    out.push_str(&self.interface_usage_field_refs(ty, parameters, true, references)?);
+                    out.push(')');
+                }
+                out.push(')');
+            }
+            ITerm::App(head, arguments) => {
+                out.push('(');
+                self.write_proof_operand(head, names, parameters, references, out)?;
+                for argument in arguments {
+                    out.push(' ');
+                    self.write_proof_operand(argument, names, parameters, references, out)?;
+                }
+                out.push(')');
+            }
+            _ => return None,
+        }
+        Some(())
     }
 
     #[crate::grows_stack]
