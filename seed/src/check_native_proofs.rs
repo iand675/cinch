@@ -441,6 +441,27 @@ impl Checker {
         Ok(())
     }
 
+    /// Record the use of every proof-typed local free in a call argument's
+    /// source term, resolved to its `LocalId`. The argument's proof erases
+    /// from the elaborated core (`(Yes w)` holds `w` erased), so the core
+    /// names no carrier: the use must be taken from the source term before
+    /// erasure. A callee that writes and then uses the argument
+    /// (`pass2 b x f = write; f x`) invalidates these uses after its write.
+    fn record_source_proof_uses(&self, term: &ast::Term, env: &Env, span: ast::Span) {
+        let mut names: Vec<String> = Vec::new();
+        collect_term_var_names(term, &mut names);
+        let mut seen: Vec<LocalId> = Vec::new();
+        for name in names {
+            let Some((_, local, scheme)) = env.locals.iter().rev()
+                .find(|(bound, _, _)| *bound == name) else { continue };
+            if !matches!(self.uni.zonk(&scheme.ty), Ty::Prp(_)) { continue; }
+            let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+            if seen.contains(&local) { continue; }
+            seen.push(local);
+            self.record_ev_carrier_use(local, span);
+        }
+    }
+
     fn record_ev_carrier_use(&self, local: LocalId, span: ast::Span) {
         if self.ev_derivs.contains_key(&local) {
             self.note_pattern_scope_read();
@@ -786,5 +807,61 @@ impl Checker {
             }
         }
         Ok(self.retain_native_proof_argument(checked, bindings))
+    }
+}
+
+/// Collect the variable names a term mentions (a conservative over-approximation:
+/// bound names may appear, but every name collected inside a call argument is
+/// genuinely passed to the callee). Covers the shapes that carry proof
+/// arguments: variables, application spines, constructors, tuples, lists,
+/// annotations, projections, and the bodies of conditionals, cases, lets and
+/// lambdas.
+fn collect_term_var_names(term: &ast::Term, out: &mut Vec<String>) {
+    use ast::Term;
+    match term {
+        Term::Var(p) => {
+            if p.quals.is_empty() { out.push(p.name.text.clone()); }
+        }
+        Term::App(f, args, _) => {
+            collect_term_var_names(f, out);
+            for a in args { collect_term_var_names(a, out); }
+        }
+        Term::Con(_) | Term::Int(..) | Term::Float(..) | Term::Str(..) | Term::Char(..)
+        | Term::Sym(..) | Term::Unit(..) | Term::Hole(..) => {}
+        Term::Lam(_, body, _) => collect_term_var_names(body, out),
+        Term::Let(decls, body, _) | Term::Letrec(decls, body, _) => {
+            for d in decls {
+                match d {
+                    ast::LocalDecl::Sig { .. } => {}
+                    ast::LocalDecl::Eq { body, .. }
+                    | ast::LocalDecl::Bind { body, .. }
+                    | ast::LocalDecl::Lazy { body, .. } => collect_term_var_names(body, out),
+                }
+            }
+            collect_term_var_names(body, out);
+        }
+        Term::If { cond, then, els, .. } => {
+            collect_term_var_names(cond, out);
+            collect_term_var_names(then, out);
+            collect_term_var_names(els, out);
+        }
+        Term::Case(scrut, alts, _) => {
+            collect_term_var_names(scrut, out);
+            for alt in alts {
+                match alt {
+                    ast::Alt::Arm(arm) => {
+                        if let Some(guard) = &arm.guard { collect_term_var_names(guard, out); }
+                        collect_term_var_names(&arm.body, out);
+                    }
+                    ast::Alt::Splice(inner, _) => collect_term_var_names(inner, out),
+                }
+            }
+        }
+        Term::Ann(inner, _, _) | Term::Neg(inner, _) => collect_term_var_names(inner, out),
+        Term::Tuple(items, _) | Term::List(items, _) => {
+            for item in items { collect_term_var_names(item, out); }
+        }
+        Term::Proj(base, _, _) => collect_term_var_names(base, out),
+        _ => {}
     }
 }

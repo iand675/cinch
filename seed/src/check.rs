@@ -8018,6 +8018,14 @@ struct Checker {
     /// carrier is invalidated by a write to any of them. Absent means the
     /// byte-content epoch alone, the conservative default.
     ev_footprints: HashMap<LocalId, Vec<String>>,
+    /// Definitions whose checked body writes memory directly (a `Bytes` set
+    /// or a `refSet`), recorded where the body is live.
+    def_writes_direct: HashSet<GlobalId>,
+    /// Definitions and the global functions their checked bodies call,
+    /// recorded where the body is live. A call to a definition that reaches
+    /// a write (directly or through forwarding) may use an argument after
+    /// that write (tv1).
+    def_calls: HashMap<GlobalId, Vec<GlobalId>>,
     /// Evidence uses recorded during elaboration (a stale check is deferred
     /// until regions unify, since a call's effect-row region may only
     /// resolve during constraint solving). Each is the evidence local, the
@@ -8824,6 +8832,8 @@ impl Checker {
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
             ev_footprints: HashMap::new(),
+            def_writes_direct: HashSet::new(),
+            def_calls: HashMap::new(),
             ev_uses: RefCell::new(Vec::new()),
             tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
@@ -9957,7 +9967,7 @@ impl Checker {
     /// earlier proof/decision argument before the callee reads it. Each
     /// argument's recorded uses are replayed at the current epoch so the
     /// staleness check sees that write.
-    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)]) {
+    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)], callee_writes: bool) {
         let uses = self.ev_uses.borrow();
         let at = self.ev_writes.len();
         // An argument wrote iff its own check advanced the write epoch:
@@ -9969,7 +9979,14 @@ impl Checker {
             // An earlier argument's evidence is used again at the call
             // point only when a later argument actually wrote: the callee
             // then reads the earlier argument after that write.
-            if !(index + 1..windows.len()).any(wrote) { continue; }
+            // A later argument wrote, or the callee writes and then uses
+            // the argument. The callee-use case is restricted to an
+            // argument at a type variable (tv1's `x: a`): the callee may
+            // apply it to a callback after its write. A concrete or proof
+            // argument is not replayed here, so a closure that captures
+            // nothing and a dropped proof stay accepted.
+            let type_variable = matches!(self.uni.zonk(&windows[index].2), Ty::Param(_) | Ty::Meta(_));
+            if !(index + 1..windows.len()).any(wrote) && !(callee_writes && type_variable) { continue; }
             let end = (*end).min(uses.len());
             for (local, footprint, _, span) in &uses[(*start).min(end)..end] {
                 fresh.push((*local, footprint.clone(), at, *span));
@@ -11204,6 +11221,56 @@ impl Checker {
     /// Whether a deferred body writes a `Mut` region (`refSet`), whose
     /// effect a run must replay at the run point.
     #[crate::grows_stack]
+    /// Whether a call's callee body actually writes memory (a `Bytes` set or
+    /// a `refSet`), scanned over its checked body, descending closure
+    /// bodies. Distinct from an unknown callee (one that applies a function
+    /// value), which writes nothing itself.
+    fn callee_body_writes(&self, callee: &ECore) -> bool {
+        let mut head = callee;
+        loop {
+            match head {
+                ECore::At(_, inner) | ECore::EffCheck(inner, _) => head = inner,
+                ECore::Let(_, value, body) if matches!(**value, ECore::Unit) => head = body,
+                ECore::App(inner, _) => head = inner,
+                _ => break,
+            }
+        }
+        let ECore::Global(id, _) = head else { return false };
+        // Reachability over recorded call edges: a definition that reaches
+        // a direct write (through forwarding) may use an argument after it.
+        let mut stack = vec![id.clone()];
+        let mut seen: Vec<GlobalId> = Vec::new();
+        while let Some(id) = stack.pop() {
+            if seen.contains(&id) { continue; }
+            if self.def_writes_direct.contains(&id) { return true; }
+            seen.push(id.clone());
+            if let Some(callees) = self.def_calls.get(&id) {
+                stack.extend(callees.iter().cloned());
+            }
+        }
+        false
+    }
+
+    /// Whether a checked body writes memory (a `Bytes` set or a `refSet`),
+    /// descending closure bodies.
+    pub(crate) fn core_has_write(core: &ECore) -> bool {
+        let mut writes = false;
+        ecore_walk(core, &mut |seen| {
+            if let ESeen::Node(node) = seen {
+                match node {
+                    ECore::RefSet(..) => writes = true,
+                    ECore::Prim(PrimOp::Bytes(op)) if !matches!(op,
+                        BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                        | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                        | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                        | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New) => writes = true,
+                    _ => {}
+                }
+            }
+        });
+        writes
+    }
+
     fn core_writes_region(core: &ECore) -> bool {
         let mut found = false;
         ecore_walk(core, &mut |seen| {

@@ -18853,6 +18853,24 @@ impl Checker {
             || self.self_instance.is_some()
             || self.current_logical.is_some()
             || self.interface_total_bodies.contains_key(id.0.as_str());
+        // Record the definition's direct writes and its called globals
+        // before the body is released: a call that reaches a write (through
+        // forwarding) may use an argument after that write (tv1).
+        if !is_diverges && prim.is_none() && ctor.is_none() {
+            if Checker::core_has_write(&body) { self.def_writes_direct.insert(id.clone()); }
+            let mut callees: Vec<GlobalId> = Vec::new();
+            ecore_walk(&body, &mut |seen| {
+                if let ESeen::Node(node) = seen {
+                    let callee = match node {
+                        ECore::Global(g, _) => Some(g.clone()),
+                        ECore::App(head, _) => match &**head { ECore::Global(g, _) => Some(g.clone()), _ => None },
+                        _ => None,
+                    };
+                    if let Some(g) = callee { if !callees.contains(&g) { callees.push(g); } }
+                }
+            });
+            self.def_calls.insert(id.clone(), callees);
+        }
         if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
             self.erasure_type_params.insert(id.clone(), definition_tparams.clone());

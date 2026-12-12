@@ -1561,3 +1561,35 @@ main = 0
     expect_refused("mut-decision-across-write", &source("refSet m 9"), &["stale evidence"]);
     expect_checks("mut-decision-no-write", &source("()"));
 }
+
+/// A type-variable parameter applied to a callback after the callee's own
+/// write is used after that write: the decision passed at the parameter is
+/// stale. The obligation is derived at the definition (the callee writes
+/// and then applies the parameter) and checked at the call, including when
+/// the argument is forwarded through another definition. A callee that does
+/// not write leaves the same call fresh.
+#[test]
+fn a_type_variable_argument_used_after_the_callees_write_is_stale() {
+    let head = "use-dec: (b: Bytes) -> Dec (rd0 b <= 3) -> Nat
+use-dec b d = case d of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+pass2: forall a. (b: Bytes) -> a -> (a -> Nat) -> Nat
+pass2 b x f = {body}";
+    let probe = "probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> {call}
+  No _ -> 0";
+    let writing = "(let u = (if 0 < bytes-len b then bytes-set b 0 200 else ()) in f x)";
+    let clean = "f x";
+    // Direct: the callee writes then applies the argument.
+    let direct = format!("{head}\n{probe}").replace("{body}", writing).replace("{call}", "pass2 b (Yes w) (use-dec b)");
+    expect_refused("typevar-arg-after-write", &probe_source(&direct, ""), &["stale evidence", "`$byte-content`"]);
+    let direct_clean = format!("{head}\n{probe}").replace("{body}", clean).replace("{call}", "pass2 b (Yes w) (use-dec b)");
+    expect_checks("typevar-arg-no-write", &probe_source(&direct_clean, ""));
+    // Forwarding: `forward` passes the argument to the writing `pass2`.
+    let fwd = format!("{head}\nforward: forall a. (b: Bytes) -> a -> (a -> Nat) -> Nat\nforward b x f = pass2 b x f\n{probe}")
+        .replace("{body}", writing).replace("{call}", "forward b (Yes w) (use-dec b)");
+    expect_refused("typevar-arg-forwarded", &probe_source(&fwd, ""), &["stale evidence", "`$byte-content`"]);
+}

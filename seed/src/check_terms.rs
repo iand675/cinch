@@ -2484,6 +2484,11 @@ impl Checker {
                             call_args.push((reading, self.uni.zonk(&dom), a.span()));
                             if let Some(argument) = &c {
                                 self.record_ev_value_use(argument, &dom, a.span());
+                                // The proof locals in the argument's source
+                                // term erase from the core; record their
+                                // uses here so a callee that writes and then
+                                // uses the argument makes them stale.
+                                self.record_source_proof_uses(a, env, a.span());
                                 if self.ty_may_hold_closure(&self.uni.zonk(&dom)) {
                                     callback_carriers.extend(self.ev_carrier_local(argument).map(|local| (local, a.span())));
                                 }
@@ -2524,6 +2529,11 @@ impl Checker {
                             };
                             if let Some(argument) = &c {
                                 self.record_ev_value_use(argument, &dom, a.span());
+                                // The proof locals in the argument's source
+                                // term erase from the core; record their
+                                // uses here so a callee that writes and then
+                                // uses the argument makes them stale.
+                                self.record_source_proof_uses(a, env, a.span());
                                 if self.ty_may_hold_closure(&self.uni.zonk(&dom)) {
                                     callback_carriers.extend(self.ev_carrier_local(argument).map(|local| (local, a.span())));
                                 }
@@ -2572,6 +2582,12 @@ impl Checker {
                         }
                     };
                     evidence_windows.push((uses_start, self.ev_uses.borrow().len(), arg_dom.clone(), writes_start, self.ev_writes.len()));
+                    // Proof locals in the argument's source term erase from
+                    // the core; record their uses by resolved LocalId so a
+                    // callee that writes then uses the argument (tv1) makes
+                    // them stale. Recording here covers every argument
+                    // branch, including an unsolved type variable.
+                    self.record_source_proof_uses(a, env, a.span());
                     if forwarder && position == 1 {
                         let Some((_, scope_ty, _)) = call_args.first() else {
                             return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
@@ -2854,8 +2870,10 @@ impl Checker {
                 }
                 let call = wrap_lets(call_binds, core);
                 // Every argument's evidence is used again where the call
-                // runs, after the last argument's writes.
-                self.reuse_passed_evidence(&evidence_windows);
+                // runs: after the last argument's writes, or after the
+                // callee's own write when it uses the argument then (tv1).
+                let callee_writes = self.callee_body_writes(&call);
+                self.reuse_passed_evidence(&evidence_windows, callee_writes);
                 Ok((self.age_call_result(call, &ty, &evidence_windows), ty))
             }
             ast::Term::Lam(_, _, _) => {
