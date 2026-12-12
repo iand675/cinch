@@ -301,6 +301,7 @@ impl Tables {
             c.family_layout_defs.contains_key(*id) && !c.ev_poly_defs.contains_key(*id)
         });
         for (id, def) in c.ev_poly_defs.iter().chain(late_methods) {
+            if c.source_captures.get(id).is_some_and(|s| s.is_proof_only()) { continue; }
             let owner = c.unit_owner(&id.0).ok_or_else(|| Error::plain(format!("specialized unit {} has no defining module", id.0)))?;
             if c.imported_modules.contains(owner) || cached.contains_key(owner) { continue; }
             let table = modules.entry(owner.to_string()).or_default();

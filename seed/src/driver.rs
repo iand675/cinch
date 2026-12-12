@@ -2153,6 +2153,9 @@ fn scan_source_tokens_inner(
 struct ImportedPackages {
     ifaces: HashMap<String, crate::interface::Iface>,
     headers: HashMap<String, crate::ast::Module>,
+    // Retain the other products of the same verified read for this build.
+    world: HashMap<PathBuf, Vec<crate::interface::Iface>>,
+    templates: HashMap<PathBuf, Vec<crate::core::FnDef>>,
 }
 
 impl ImportedPackages {
@@ -2240,8 +2243,13 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
                 profile.name, profile.triple
             )));
         }
-        for (iface, _) in crate::interface::read_package(&cpk)? {
+        let (interfaces, abi) = crate::package_interfaces::read_interfaces_with_abi(&cpk)?;
+        let table = crate::ifaceopt::from_verified_package(&cpk, &interfaces, abi.as_ref())?;
+        imported.templates.insert(cpk.clone(), table.templates);
+        let world = imported.world.entry(cpk.clone()).or_default();
+        for (iface, _) in interfaces {
             if !provided.contains(&iface.module) {
+                world.push(iface);
                 continue;
             }
             let compiler = env!("CARGO_PKG_VERSION");
@@ -2270,6 +2278,7 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
             let header = crate::native_wire::decode_module(table, provenance, parent).map_err(refuse)?;
             iface.admit_seals().map_err(refuse)?;
             imported.headers.insert(iface.module.clone(), header.module);
+            world.push(iface.clone());
             imported.ifaces.insert(iface.module.clone(), iface);
         }
     }
@@ -7985,10 +7994,10 @@ pub trait ProductionProofAttachment {
 
 /// Whether this compile links the base library from its artifact
 /// (`crate::base_artifact`) instead of emitting the base units it reaches.
-/// That is a native build or run of an ordinary program: one that links no
-/// other package objects, installs no WIT adapters into the prelude,
+/// That is a native build or run of an ordinary program, with or without
+/// package objects, that installs no WIT adapters into the prelude,
 /// shadows no base module, and asks for no inspection output (core dumps,
-/// per-module IR, interface optimisations, proof attachments) that reads
+/// per-module IR, proof attachments) that reads
 /// the whole closed program. `CINCH_BASE_ARTIFACT=0` (or `no`, `off`,
 /// `false`) switches it off.
 #[allow(clippy::too_many_arguments)]
@@ -8009,10 +8018,7 @@ fn base_artifact_eligible(
         || proof_attachment
         || opts.shared
         || !opts.emit_modules.is_empty()
-        || !opts.package_objects.is_empty()
         || !opts.lent_objects.is_empty()
-        || !opts.object_roots.is_empty()
-        || opts.interface_optimisations.is_some()
         || opts.emit_interface_optimisations
         || opts.dump_core.is_some()
         || opts.per_module
@@ -8770,7 +8776,8 @@ fn driver_with_profile_opts_impl(
         &project.module_preludes,
         proof_attachment.is_some(),
     );
-    if use_base_artifact {
+    if use_base_artifact && opts.package_objects.is_empty() {
+        // Package selection above has already excluded linked modules.
         emit_modules = project.order.clone();
     }
     let query_cache_eligible = matches!(mode, Mode::Build | Mode::EmitIr)
@@ -8816,13 +8823,19 @@ fn driver_with_profile_opts_impl(
             &project.module_preludes,
             &parse_tokens,
         ) {
-            let epoch_key = crate::query_cache::compute_epoch_key(
+            let mut epoch_key = crate::query_cache::compute_epoch_key(
                 profile,
                 stage_mode,
                 opts,
                 &emit_modules,
                 &adapters,
             );
+            // With package objects the module selection alone no longer
+            // distinguishes IR which references the base from inline IR.
+            if use_base_artifact {
+                epoch_key.push_str(":base:");
+                epoch_key.push_str(&crate::base_artifact::key(profile));
+            }
             let link_plan_desc = link_plan.describe();
             if mode == Mode::EmitIr {
                 if crate::query_cache::lookup_emit_ir(
@@ -9060,13 +9073,17 @@ fn driver_with_profile_opts_impl(
     let mut world_ifaces: Vec<crate::interface::Iface> = Vec::new();
     let mut world_seen: HashSet<String> = HashSet::new();
     let mut push_world_cpk = |cpk_path: &Path| {
-        if cpk_path.is_file() {
-            if let Ok(loaded) = crate::package_interfaces::read_interfaces(cpk_path) {
-                for (iface, _h) in loaded {
-                    if world_seen.insert(iface.module.clone()) {
-                        world_ifaces.push(iface);
-                    }
-                }
+        let loaded = if let Some(ifaces) = imported.world.remove(cpk_path) {
+            ifaces
+        } else if cpk_path.is_file() {
+            let Ok(rows) = crate::package_interfaces::read_interfaces(cpk_path) else { return };
+            rows.into_iter().map(|(iface, _)| iface).collect()
+        } else {
+            return;
+        };
+        for iface in loaded {
+            if world_seen.insert(iface.module.clone()) {
+                world_ifaces.push(iface);
             }
         }
     };
@@ -9252,6 +9269,21 @@ fn driver_with_profile_opts_impl(
     drop(project.module_file);
     drop(project.module_preludes);
     drop(project.packages);
+    // Keep only the names needed to enforce the lowering boundary. The
+    // checked world documents can be released with the staging context.
+    let mut package_exports = HashSet::new();
+    if !opts.package_objects.is_empty() && effective_lowering_scope(opts)? != crate::interface::LoweringScope::Whole {
+        let mut packages = HashSet::new();
+        for object in &opts.package_objects {
+            packages.extend(package_object_modules(object)?);
+        }
+        for iface in scx.world_ifaces.iter().filter(|i| packages.contains(&i.module)) {
+            package_exports.extend(iface.exports.values.iter().map(|value| value.symbol.clone()));
+            for class in &iface.exports.signatures {
+                package_exports.extend(class.methods.iter().map(|method| format!("{}.{}.{}.default", iface.module, class.name, method.name)));
+            }
+        }
+    }
     drop(scx);
     trim_allocator();
     let hashes = iface_hashes;
@@ -9461,11 +9493,14 @@ fn driver_with_profile_opts_impl(
         let mut seen = HashSet::new();
         let mut templates = Vec::new();
         for object in &opts.package_objects {
-            if let Ok(table) = crate::ifaceopt::load_package(&package_execution_path(object)) {
-                templates.extend(table.templates.into_iter().filter(|t| {
-                    crate::core::symbol_has_module_prefix(&t.id.0, &packages) && seen.insert(t.id.0.to_string())
-                }));
-            }
+            let path = package_execution_path(object);
+            let units = match imported.templates.remove(&path) {
+                Some(units) => units,
+                None => crate::ifaceopt::load_package(&path)?.templates,
+            };
+            templates.extend(units.into_iter().filter(|t| {
+                crate::core::symbol_has_module_prefix(&t.id.0, &packages) && seen.insert(t.id.0.to_string())
+            }));
         }
         templates
     };
@@ -9482,15 +9517,10 @@ fn driver_with_profile_opts_impl(
         // does checked from the interface.
         let (_, provided) = package_lss_and_units(&opts.package_objects)?;
         let mut packages = HashSet::new();
-        let mut own: HashSet<String> = provided.into_keys().collect();
+        let mut own = package_exports;
+        own.extend(provided.into_keys());
         for object in &opts.package_objects {
             packages.extend(package_object_modules(object)?);
-            for (iface, _) in crate::interface::read_package(&package_execution_path(object))? {
-                own.extend(iface.exports.values.iter().map(|value| value.symbol.clone()));
-                for class in &iface.exports.signatures {
-                    own.extend(class.methods.iter().map(|method| format!("{}.{}.{}.default", iface.module, class.name, method.name)));
-                }
-            }
         }
         program.fns.retain(|f| {
             let unit = f.id.0.as_ref();
@@ -10084,7 +10114,11 @@ fn driver_with_profile_opts_impl(
         let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
         present.extend(program.instances.iter().map(|i| format!("{}.mk", i.id.0)));
         present.extend(program.prims.iter().map(|p| p.unit.clone()));
-        program.imported_units.retain(|symbol, _| present.contains(symbol));
+        // A package or instantiation can be referenced without a local
+        // definition. Only prune base declarations by local reachability.
+        let external: HashSet<&str> = program.external_modules.iter().map(String::as_str).collect();
+        program.imported_units.retain(|symbol, _| present.contains(symbol)
+            || crate::core::symbol_in_modules(symbol, &external));
     }
     trace_driver_phase(phase_trace, "artifacts.begin");
     let optimisation_metadata = write_artifacts(

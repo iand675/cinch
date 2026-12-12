@@ -1288,6 +1288,16 @@ pub struct ForeignTable {
 /// contracts before exposing bodies to the inliner.
 pub fn load_package(path: &std::path::Path) -> crate::Result<ForeignTable> {
     let (interfaces, metadata) = crate::package_interfaces::read_interfaces_with_abi(path)?;
+    from_verified_package(path, &interfaces, metadata.as_ref())
+}
+
+/// Reuse the contracts validated for header admission rather than
+/// decoding the same package again for its templates.
+pub(crate) fn from_verified_package(
+    path: &std::path::Path,
+    interfaces: &[(Iface, String)],
+    metadata: Option<&JsonValue>,
+) -> crate::Result<ForeignTable> {
     let mut table = ForeignTable { bodies: Vec::new(), templates: Vec::new(), modules: BTreeSet::new() };
     let Some(JsonValue::Obj(metadata)) = metadata else {
         return Ok(table);
@@ -1299,11 +1309,8 @@ pub fn load_package(path: &std::path::Path) -> crate::Result<ForeignTable> {
     // Unfoldings are bodies, so each artifact is pinned to its module's
     // implementation key (contract and body hash), not the contract alone.
     let mut contracts: BTreeMap<_, _> = interfaces
-        .into_iter()
-        .map(|(iface, hash)| {
-            let pin = iface.implementation_key(&hash);
-            (iface.module, pin)
-        })
+        .iter()
+        .map(|(iface, hash)| (iface.module.clone(), iface.implementation_key(hash)))
         .collect();
     // A private compiler-owned module can supply implementation evidence
     // to its object consumer without entering the public module directory.

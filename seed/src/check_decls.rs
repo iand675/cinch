@@ -18962,7 +18962,7 @@ impl Checker {
             // A generalisation site (a rank-n argument) is generic over its
             // own skolems even inside a definition with no type parameters.
             let generalises = hoisted.iter().any(|h| !h.extra.is_empty());
-            if !self.compile_time && (!tparams.is_empty() || generalises) && self.uni.has_type_families() {
+            if !erased && !self.compile_time && (!tparams.is_empty() || generalises) && self.uni.has_type_families() {
                 let mut locals: HashSet<LocalId> = param_ids.iter().copied().collect();
                 collect_ecore_locals(&body, &mut locals);
                 let mut bodies = vec![&body];
@@ -18986,7 +18986,7 @@ impl Checker {
                     self.family_layout_defs.insert(id.clone(), reason);
                 }
             }
-            if !self.compile_time && !tparams.is_empty() {
+            if !erased && !self.compile_time && !tparams.is_empty() {
                 // A family-layout dependent definition runs as a copy
                 // specialized at the types of each use, which reduce its
                 // family applications, as an effect-polymorphic one does;
@@ -19029,7 +19029,7 @@ impl Checker {
                     }
                 }
             }
-            if !self.compile_time && !self.ev_poly_defs.is_empty() {
+            if !erased && !self.compile_time && !self.ev_poly_defs.is_empty() {
                 let mut body_mut = body;
                 self.specialize_ev_poly_ecore(&mut body_mut)?;
                 let mut hoisted_mut = hoisted;
@@ -20360,6 +20360,28 @@ impl Checker {
     /// boundary: a law over samplable carriers whose equations evaluate
     /// is checked at its samples; anything else is reported as not
     /// checked, never claimed as verified.
+    // Large preservation witnesses exercise the interpreter's per-call
+    // frames. On WASI the compiler worker already owns the stack.
+    fn check_laws_on_worker(&mut self) -> Result<()> {
+        if self.law_obligations.is_empty() && self.pres_obligations.is_empty()
+            && self.transfer_obligs.get_mut().is_empty() {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "wasi"))]
+        {
+            std::thread::scope(|s| {
+                std::thread::Builder::new()
+                    .stack_size(512 * 1024 * 1024)
+                    .spawn_scoped(s, || self.check_laws())
+                    .map_err(|e| Error::plain(format!("starting law checks: {e}")))?
+                    .join()
+                    .map_err(|_| Error::plain("internal error: the law layer's sample evaluation panicked"))?
+            })
+        }
+        #[cfg(target_os = "wasi")]
+        self.check_laws()
+    }
+
     fn check_laws(&mut self) -> Result<()> {
         // The law machinery resolves classes and dictionaries across the
         // whole program: every collected module is visible here.
@@ -36675,10 +36697,16 @@ fn base_split_refusal(
     if !wit.is_empty() {
         return Some("WIT adapters install into the prelude's scope");
     }
-    if !scx.world_ifaces.is_empty() {
+    let base: HashSet<&str> = prelude.iter().map(|m| m.name.text.as_str()).collect();
+    // Only a contribution to a base type can affect base layouts. All
+    // other world facts are applied after the isolated base phase.
+    let base_type = |id: &str| id.rsplit_once('.').is_some_and(|(owner, _)| base.contains(owner));
+    if scx.world_ifaces.iter().any(|iface| {
+        iface.open_variants.iter().any(|v| base_type(&v.type_identity))
+            || iface.exports.types.iter().any(|t| t.open_scope.is_some() && base_type(&t.identity))
+    }) {
         return Some("dependency interfaces can extend the base's open types");
     }
-    let base: HashSet<&str> = prelude.iter().map(|m| m.name.text.as_str()).collect();
     if module_preludes.keys().any(|m| base.contains(m.as_str())) {
         return Some("a package setting names a base module");
     }
@@ -37449,6 +37477,12 @@ fn check_program_multi_full_prepared_core(
                         // equations.
                         BodyRelease::None,
                     )?;
+                    // A closed dependency's laws must use its own instance
+                    // environment. Check them once, before publishing the
+                    // checkpoint, and retain the resulting report rows.
+                    let visible = std::mem::take(&mut c.visible);
+                    c.check_laws_on_worker()?;
+                    c.visible = visible;
                     Ok((c, completed))
                 })();
                 let (mut c, completed) = match checked {
@@ -37889,31 +37923,7 @@ fn check_program_multi_full_prepared_core(
     trace_checker_phase(phase_trace, "prepare", "prims.end", None);
     log_phase_mem("prims.end");
     trace_checker_phase(phase_trace, "prepare", "laws.begin", None);
-    // The law tier evaluates the instances' real method code over
-    // sample values whose shapes follow the predicate's bounds (a
-    // preservation witness at `length xs <= 200` is a 200-element
-    // list): the interpreter's per-call frames size the stack it runs
-    // on, not the default one.
-    #[cfg(not(target_os = "wasi"))]
-    let law = std::thread::scope(|s| {
-        std::thread::Builder::new()
-            .stack_size(512 * 1024 * 1024)
-            .spawn_scoped(s, || c.check_laws())
-            .expect("the law layer's thread")
-            .join()
-    });
-    #[cfg(not(target_os = "wasi"))]
-    match law {
-        Ok(r) => r?,
-        Err(_) => {
-            return Err(Error::plain(
-                "internal error: the law layer's sample evaluation panicked",
-            ))
-        }
-    }
-    // WASI runs the same checks on the compiler worker’s WebAssembly stack.
-    #[cfg(target_os = "wasi")]
-    c.check_laws()?;
+    c.check_laws_on_worker()?;
     trace_checker_phase(phase_trace, "prepare", "laws.end", None);
     log_phase_mem("laws.end");
     c.check_machines_and_refines_mode(!scx.machine_inspect_only, scx.machine_trace_query.as_ref())?;

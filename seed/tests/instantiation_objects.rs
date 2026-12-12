@@ -78,6 +78,8 @@ fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
         .env_remove("CINCH_STDLIB")
         .env("CINCH_NO_QUERY_CACHE", "1")
         .env("CINCH_DEBUG_INSTANTIATION", "1")
+        .env_remove("CINCH_BASE_ARTIFACT")
+        .env("CINCH_DEBUG_BASE_ARTIFACT", "1")
         .env("CINCH_SHARED_CACHE", caches.join("shared"))
         .env("CINCH_STORE", caches.join("store"))
         .output()
@@ -232,12 +234,14 @@ fn a_second_build_reuses_the_instantiation_object() {
     let (code, first) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{first}");
     assert!(first.contains("stored text/util.total@O"), "{first}");
+    assert!(first.contains("cinch: base artifact: miss "), "{first}");
     let objects = instantiations(caches.path());
     let stamp = |dir: &PathBuf| std::fs::metadata(dir.join("instantiation.o")).unwrap().modified().unwrap();
     let before: Vec<_> = objects.iter().map(stamp).collect();
     let (code, second) = build_and_run(dir.path(), caches.path(), &[&util], "whole");
     assert_eq!(code, Some(9), "{second}");
     assert!(second.contains("hit text/util.total@O") && !second.contains("miss"), "{second}");
+    assert!(second.contains("cinch: base artifact: hit "), "{second}");
     assert_eq!(instantiations(caches.path()), objects);
     assert_eq!(objects.iter().map(stamp).collect::<Vec<_>>(), before, "the object is not rebuilt");
 }

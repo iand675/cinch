@@ -522,7 +522,7 @@ impl Encoder<'_> {
             }
             match inner {
                 Decl::ValueSig { modifier: Some(m), .. }
-                | Decl::Equation { modifier: Some(m), .. } if matches!(m.text.as_str(), "spec" | "stage" | "macro") => {
+                | Decl::Equation { modifier: Some(m), .. } if matches!(m.text.as_str(), "spec" | "stage") => {
                     if let Some(member) = declaration_member(inner) { transparent.insert(member); }
                 }
                 _ => {}
