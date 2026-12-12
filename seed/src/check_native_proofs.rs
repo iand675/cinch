@@ -508,7 +508,6 @@ impl Checker {
     fn captured_ev_derivation(&self, env: &Env, uses_start: usize, locals_start: LocalId) -> Option<(usize, ast::Span)> {
         let uses = self.ev_uses.borrow();
         uses[uses_start.min(uses.len())..].iter()
-            .filter(|(_, footprint, _, _)| footprint.iter().any(|item| Self::native_live_byte_location(item)))
             .filter_map(|(local, _, _, _)| {
                 let derivation = *self.ev_derivs.get(local)?;
                 let resolved = self.value_aliases.get(local).unwrap_or(local);
@@ -521,11 +520,33 @@ impl Checker {
 
     /// A closure is as old as the evidence its body uses from outside:
     /// that evidence is used again whenever the closure runs.
+    /// The union of the footprints of the uses captured since `uses_start`
+    /// from outside the deferred body: what a closure or memo cell is about,
+    /// regions included (a `Dec (copyOut m < 5)` captured by a closure makes
+    /// the closure as old as that region evidence).
+    fn captured_footprint(&self, env: &Env, uses_start: usize, locals_start: LocalId) -> Vec<String> {
+        let uses = self.ev_uses.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for (local, footprint, _, _) in uses[uses_start.min(uses.len())..].iter() {
+            let Some(derivation) = self.ev_derivs.get(local) else { continue };
+            let resolved = self.value_aliases.get(local).unwrap_or(local);
+            let outer = local.0 < locals_start.0 || resolved.0 < locals_start.0
+                || env.locals.iter().any(|(_, scoped, _)| self.ev_derivs.get(scoped) == Some(derivation));
+            if !outer { continue; }
+            for f in footprint {
+                if !out.contains(f) { out.push(f.clone()); }
+            }
+        }
+        out
+    }
+
     fn capture_ev_closure(&mut self, core: ECore, env: &Env, uses_start: usize, locals_start: LocalId) -> ECore {
         let Some(derivation) = self.captured_ev_derivation(env, uses_start, locals_start) else { return core };
+        let footprint = self.captured_footprint(env, uses_start, locals_start);
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, derivation);
+        if !footprint.is_empty() { self.ev_footprints.insert(origin, footprint); }
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
@@ -535,13 +556,19 @@ impl Checker {
         let held = self.ev_carrier_below(body, locals_start).map(|local| self.ev_derivs[&local]);
         let used = self.captured_ev_derivation(env, uses_start, locals_start);
         if let Some(derivation) = held.into_iter().chain(used).min_by_key(|(epoch, _)| *epoch) {
+            let footprint = self.captured_footprint(env, uses_start, locals_start);
             self.ev_derivs.insert(cell, derivation);
+            if !footprint.is_empty() { self.ev_footprints.insert(cell, footprint); }
             return;
         }
-        // The body derives its own byte evidence (a `decide` or a call) and
-        // runs once, at the first demand. The value it hands over is dated
-        // there; every later demand reuses that age (`note_memo_demand`).
-        if self.local_tys.get(&cell).is_none_or(|ty| self.native_type_carries_byte_evidence(&self.uni.zonk(ty))) {
+        // The body derives its own byte or region evidence (a `decide` or a
+        // call) and runs once, at the first demand. The value it hands over
+        // is dated there; every later demand reuses that age.
+        let carries = self.local_tys.get(&cell).is_none_or(|ty| {
+            let ty = self.uni.zonk(ty);
+            self.native_type_carries_byte_evidence(&ty) || !self.ty_evidence_footprint(&ty, env).is_empty()
+        });
+        if carries {
             self.memo_cells.insert(cell);
         }
     }

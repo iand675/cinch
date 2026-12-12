@@ -9676,9 +9676,12 @@ impl Checker {
         let function = matches!(binding_ty, Ty::Fun(..) | Ty::Pi { .. });
         let original = self.value_aliases.get(&l).unwrap_or(&l);
         let known_closure = self.local_closure_captures.contains_key(original);
-        if matches!(binding_ty, Ty::Prp(_)) || live_refinement
-            || (self.native_type_carries_byte_evidence(&binding_ty) && (!function || !known_closure)) {
+        let carries = self.native_type_carries_byte_evidence(&binding_ty)
+            || !self.ty_evidence_footprint(&binding_ty, env).is_empty();
+        if matches!(binding_ty, Ty::Prp(_)) || live_refinement || (carries && (!function || !known_closure)) {
             self.ev_derivs.entry(l).or_insert((self.ev_writes.len(), span));
+            let footprint = self.ty_evidence_footprint(&binding_ty, env);
+            if !footprint.is_empty() { self.ev_footprints.entry(l).or_insert(footprint); }
             let origin = self.value_aliases.get(&l)
                 .and_then(|original| self.proof_value_scopes.get(original)).cloned()
                 .unwrap_or_else(|| env.locals.iter().map(|(n, local, _)| (n.clone(), *local)).collect());
@@ -9899,9 +9902,25 @@ impl Checker {
                 let end = (*end).min(uses.len());
                 uses[(*start).min(end)..end].iter()
             })
-            .filter(|(_, footprint, _, _)| footprint.iter().any(|location| Self::native_live_byte_location(location)))
             .filter_map(|(local, _, _, _)| self.ev_derivs.get(local).copied())
             .min_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// The union of the footprints of the uses in `windows`: what a call's
+    /// result is about, regions included (a `Dec (copyOut m < 5)` passed in
+    /// makes the result as old as that region evidence).
+    fn passed_footprint(&self, windows: &[(usize, usize, Ty, usize, usize)]) -> Vec<String> {
+        let uses = self.ev_uses.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for (start, end, _, _, _) in windows {
+            let end = (*end).min(uses.len());
+            for (_, footprint, _, _) in &uses[(*start).min(end)..end] {
+                for f in footprint {
+                    if !out.contains(f) { out.push(f.clone()); }
+                }
+            }
+        }
+        out
     }
 
     /// A call's result holds nothing but what the call was given and what
@@ -9935,17 +9954,31 @@ impl Checker {
             // resumption, or a pattern binding the value after a write
             // leaves it stale.
             None => {
-                if !self.native_type_carries_byte_evidence(&self.uni.zonk(result))
-                    || self.ev_carrier_derivation(&call).is_some() {
+                let carries = self.result_carries_evidence(result);
+                if !carries || self.ev_carrier_derivation(&call).is_some() {
                     return call;
                 }
                 (self.ev_writes.len(), ast::Span::new(0, 0))
             }
         };
+        let mut footprint = self.passed_footprint(windows);
+        if footprint.is_empty() {
+            let ty = self.uni.zonk(result);
+            footprint = self.ty_evidence_footprint(&ty, &Env::default());
+        }
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, derivation);
+        if !footprint.is_empty() { self.ev_footprints.insert(origin, footprint); }
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(call))
+    }
+
+    /// Whether a call result carries evidence about a buffer or a `Mut`
+    /// region: a decision, a byte-observing refinement, or a container of
+    /// one, or a refinement whose predicate observes a region.
+    fn result_carries_evidence(&self, result: &Ty) -> bool {
+        let ty = self.uni.zonk(result);
+        self.native_type_carries_byte_evidence(&ty) || !self.ty_evidence_footprint(&ty, &Env::default()).is_empty()
     }
 
     /// Whether a call's result is evidence made where the call runs: a

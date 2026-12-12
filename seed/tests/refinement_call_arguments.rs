@@ -1604,3 +1604,25 @@ probe b = case decide (rd0 b <= 3) of
         .replace("{call}", "forward b (Yes w) (use-dec b)");
     expect_checks("typevar-arg-forwarded-dropped", &probe_source(&fwd_dropped, ""));
 }
+
+/// A closure that captures a decision about a `Mut` region is as old as
+/// that region evidence: applying it after a `refSet` is stale, even
+/// though the closure's own body writes nothing.
+#[test]
+fn a_closure_capturing_a_region_decision_does_not_survive_a_write() {
+    let source = |write: &str| format!("module Main
+
+small: (x < 5) => (x: Nat) -> Nat
+small x = x
+
+probe: forall region. Mut region Nat -> Nat
+probe m = case decide (copyOut m < 5) of
+  Yes bound -> (let g = (\\v -> small (copyOut m)) in let u = {write} in g ())
+  No _ -> 0
+
+main: Int
+main = 0
+");
+    expect_refused("closure-captured-region-across-write", &source("refSet m 9"), &["stale evidence"]);
+    expect_checks("closure-captured-region-no-write", &source("()"));
+}
