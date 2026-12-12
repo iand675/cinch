@@ -97,8 +97,6 @@ fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
         .env_remove("CINCH_STDLIB")
         .env("CINCH_NO_QUERY_CACHE", "1")
         .env("CINCH_DEBUG_INSTANTIATION", "1")
-        .env_remove("CINCH_BASE_ARTIFACT")
-        .env("CINCH_DEBUG_BASE_ARTIFACT", "1")
         .env("CINCH_SHARED_CACHE", caches.join("shared"))
         .env("CINCH_STORE", caches.join("store"))
         .output()
@@ -204,6 +202,8 @@ fn build_with_cache(dir: &Path, caches: &Path, objects: &[&Path], scope: &str, c
     let result = command
         .env_remove("CINCH_BASE")
         .env_remove("CINCH_STDLIB")
+        .env_remove("CINCH_BASE_ARTIFACT")
+        .env("CINCH_DEBUG_BASE_ARTIFACT", "1")
         .env("CINCH_DEBUG_INSTANTIATION", "1")
         .env("CINCH_SHARED_CACHE", caches.join("shared"))
         .env("CINCH_STORE", caches.join("store"))
@@ -221,25 +221,30 @@ fn instantiations(caches: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// How many times `object` defines `symbol`, and whether it references
-/// `symbol` or one of its entries (`symbol.object-closure`) undefined.
+/// Count linked copies, not entry points. With dead stripping, two
+/// callers of the closure accessor can keep the worker but not the
+/// direct entry. A second definition of any entry is still a duplicate.
 fn symbol_rows(object: &Path, symbol: &str) -> (usize, bool) {
     let listing = Command::new("nm").arg(object).output().expect("nm");
+    assert!(listing.status.success(), "nm: {}", String::from_utf8_lossy(&listing.stderr));
     let text = String::from_utf8_lossy(&listing.stdout);
-    let entry = format!("{symbol}.");
-    let mut defined = 0;
+    let mut definitions = std::collections::BTreeMap::<&str, usize>::new();
     let mut undefined = false;
     for line in text.lines() {
         let mut parts = line.split_whitespace().rev();
         let (Some(name), Some(kind)) = (parts.next(), parts.next()) else { continue };
         let name = name.trim_start_matches('_');
-        if kind == "U" && (name == symbol || name.starts_with(&entry)) {
+        let Some(entry) = name.strip_prefix(symbol) else { continue };
+        if !entry.is_empty() && !entry.starts_with(['.', '#']) { continue; }
+        assert!(matches!(entry, "" | "#tail" | "#cc" | ".app" | ".tapp" | ".object-closure" | ".clo" | ".clo#h"),
+            "unrecognized entry {name} in {}", object.display());
+        if kind == "U" {
             undefined = true;
-        } else if kind != "U" && name == symbol {
-            defined += 1;
+        } else if !matches!(entry, ".clo" | ".clo#h") {
+            *definitions.entry(entry).or_default() += 1;
         }
     }
-    (defined, undefined)
+    (definitions.values().copied().max().unwrap_or(0), undefined)
 }
 
 #[test]
@@ -275,6 +280,11 @@ fn two_packages_demanding_one_copy_link_exactly_one() {
     // 9 + 8 + 61.
     let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a, &b], "whole");
     assert_eq!(code, Some(78), "{stderr}");
+    for copy in ["text/util.total@O", "text/util.total@T"] {
+        let providers: usize = instantiations(caches.path()).iter()
+            .map(|dir| symbol_rows(&dir.join("instantiation.o"), copy).0).sum();
+        assert_eq!(providers, 1, "one instantiation object supplies {copy}");
+    }
     assert_eq!(symbol_rows(&dir.path().join("bin"), "text/util.total@O").0, 1, "the program links one copy of the packages' demand");
     assert_eq!(symbol_rows(&dir.path().join("bin"), "text/util.total@T").0, 1, "and one of its own");
 }
