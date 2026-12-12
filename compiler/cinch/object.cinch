@@ -229,7 +229,7 @@ unit-root-fields doc = case doc of
         (case value of JArrEnd -> Ok more; other -> Err "explicit dictionary and method specialization roots are not implemented")
       else Err "unknown object roots field"
   other -> Err "object roots must be a JSON object"
-read-object-unit-roots: forall r. (io: Io r) => String -> [IO r] Result String (List (String, List Nat))
+read-object-unit-roots: forall r. String -> [IO r] Result String (List (String, List Nat))
 read-object-unit-roots path = case fs-read (path-from-string path) of
   Err error -> Err "cannot read object roots"
   Ok bytes -> case parse-json path bytes of
@@ -1043,7 +1043,7 @@ carve-contracts validated src = let table = contract-table src in
 
 -- The build driver supplies cryptographic identities for both artifacts.
 -- Paths remain individual words; no shell expansion participates in loading.
-read-runtime-object: forall r. (io: Io r, seq: ResultSequencing String) => List LoadedInterface -> String -> [IO r] Result String RuntimeObject
+read-runtime-object: forall r. (seq: ResultSequencing String) => List LoadedInterface -> String -> [IO r] Result String RuntimeObject
 read-runtime-object interfaces path = do
   loaded <- read-runtime-object-document interfaces path
   case loaded of
@@ -1051,9 +1051,9 @@ read-runtime-object interfaces path = do
 
 -- Keep the manifest and object bytes from the same authenticated read.
 -- Object production must not reopen unchecked metadata after admission.
-read-runtime-object-document: forall r. (io: Io r) => List LoadedInterface -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+read-runtime-object-document: forall r. List LoadedInterface -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 read-runtime-object-document = read-runtime-object-mode True
-read-runtime-object-mode: forall r. (io: Io r, seq: ResultSequencing String) => Bool -> List LoadedInterface -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+read-runtime-object-mode: forall r. (seq: ResultSequencing String) => Bool -> List LoadedInterface -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 read-runtime-object-mode reclaim interfaces path = do
   configuration <- read-runtime-object-config path
   admit-runtime-object-mode reclaim interfaces configuration
@@ -1062,13 +1062,13 @@ read-runtime-object-mode reclaim interfaces path = do
 -- embedded contract when the read was carved, which is all a client asks
 -- of it (its target). A library build, which writes the closure back out,
 -- uses `read-runtime-object-document`.
-read-runtime-object-client-mode: forall r. (io: Io r, seq: ResultSequencing String) => Bool -> ValidatedInterfaces -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+read-runtime-object-client-mode: forall r. (seq: ResultSequencing String) => Bool -> ValidatedInterfaces -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 read-runtime-object-client-mode reclaim interfaces path = do
   configuration <- read-runtime-object-config path
   admit-runtime-object-client-mode reclaim interfaces configuration
 
 -- Object publication needs the original rows, including the private root.
-read-runtime-object-publication: forall r. (io: Io r, seq: ResultSequencing String) => ValidatedInterfaces -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+read-runtime-object-publication: forall r. (seq: ResultSequencing String) => ValidatedInterfaces -> String -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 read-runtime-object-publication validated path = do
   configuration <- read-runtime-object-config path
   admit-runtime-object-artifacts (Some validated) False True validated.interfaces-members configuration
@@ -1083,7 +1083,7 @@ data RuntimeObjectConfig = {
 }
 runtime-object-input-files: RuntimeObjectConfig -> List String
 runtime-object-input-files configuration = [configuration.object-file, configuration.object-metadata-file] <> (case configuration.runtime-file of Some file -> [file]; None -> [])
-read-runtime-object-config: forall r. (io: Io r) => String -> [IO r] Result String RuntimeObjectConfig
+read-runtime-object-config: forall r. String -> [IO r] Result String RuntimeObjectConfig
 read-runtime-object-config path = case fs-read (path-from-string path) of
   Err error -> Err "cannot read runtime object configuration"
   Ok bytes -> case parse-json path bytes of
@@ -1093,7 +1093,7 @@ read-runtime-object-config path = case fs-read (path-from-string path) of
       other -> Err "malformed runtime object configuration")
     other -> Err "runtime object configuration is not valid JSON"
 
-read-object-runtime-artifact: forall r. (io: Io r) => TargetProfile -> RuntimeObjectConfig -> [IO r] Option SelectedRuntimeArtifact
+read-object-runtime-artifact: forall r. TargetProfile -> RuntimeObjectConfig -> [IO r] Option SelectedRuntimeArtifact
 read-object-runtime-artifact profile configuration = case configuration.runtime-file of
   Some file -> read-selected-runtime-artifact profile file
   None -> None
@@ -1109,7 +1109,7 @@ data PackedClient = {
   package: Bytes,
 
 }
-read-packed-client: forall r. (io: Io r) => RuntimeObjectConfig -> [IO r] Result String PackedClient
+read-packed-client: forall r. RuntimeObjectConfig -> [IO r] Result String PackedClient
 read-packed-client configuration = case configuration of
   RuntimeObjectConfig triple object-file package-file object-hash package-hash runtime-file ->
     case read-package-source package-file of
@@ -1136,12 +1136,12 @@ admit-packed-client packed reclaim = case packed of
             Err message -> Err ("bootstrap.object: " <> message)
             Ok (provider, document, path, bytes) -> Ok (checked, provider, document)
 
-admit-runtime-object: forall r. (io: Io r) => List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object: forall r. List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object = admit-runtime-object-mode True
-admit-runtime-object-mode: forall r. (io: Io r) => Bool -> List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object-mode: forall r. Bool -> List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object-mode reclaim interfaces configuration = admit-runtime-object-artifacts None False reclaim interfaces configuration
 
-admit-runtime-object-artifacts: forall r. (io: Io r) => Option ValidatedInterfaces -> Bool -> Bool -> List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object-artifacts: forall r. Option ValidatedInterfaces -> Bool -> Bool -> List LoadedInterface -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object-artifacts validated carve reclaim interfaces configuration = case configuration of
   RuntimeObjectConfig expected-triple object-file metadata-file object-hash metadata-hash runtime-file ->
     (case (fs-read (path-from-string object-file), fs-read (path-from-string metadata-file)) of
@@ -1179,11 +1179,11 @@ parsed-runtime-interface reclaim triple interfaces object-file code artifact con
   provider <- parse-runtime-object-contracts reclaim triple interfaces code artifact contracts
   Ok (provider, artifact, object-file, code)
 
-admit-runtime-object-client-mode: forall r. (io: Io r) => Bool -> ValidatedInterfaces -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object-client-mode: forall r. Bool -> ValidatedInterfaces -> RuntimeObjectConfig -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object-client-mode reclaim validated configuration =
   admit-runtime-object-artifacts (Some validated) True reclaim (validated.interfaces-members) configuration
 
-admit-runtime-object-package-client: forall r. (io: Io r) => Bool -> ValidatedInterfaces -> RuntimeObjectConfig -> PackageSnapshot -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
+admit-runtime-object-package-client: forall r. Bool -> ValidatedInterfaces -> RuntimeObjectConfig -> PackageSnapshot -> [IO r] Result String (RuntimeObject, Json, String, Bytes)
 admit-runtime-object-package-client reclaim validated configuration package-snapshot = case configuration of
   RuntimeObjectConfig expected-triple object-file metadata-file object-hash metadata-hash runtime-file ->
     (case fs-read (path-from-string object-file) of

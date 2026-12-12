@@ -20,7 +20,8 @@ import data/option (Option, None, Some)
 import data/string
 import algebra/semigroup
 
-export PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots, op-name-of
+export PBad, POk, Ps, bytes-to-string, is-colon-t, is-deriving-arg-start, is-proj-dot-t, is-punct-t
+export is-qual-slash-t, join-dots, op-name-of
 export parse-bounds, parse-enclosed-param, parse-params, parse-path, parse-scheme, parse-type
 export parse-type-app, parse-type-atom, parse-type-infix, sp-of, starts-type-atom, with-dots
 

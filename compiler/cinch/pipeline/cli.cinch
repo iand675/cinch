@@ -162,12 +162,12 @@ refusal-path ir = path-from-string (string-concat (path-to-string ir) ".diagnost
 
 -- Write a refusal's text and answer with the stage's code; a write that
 -- itself fails is its own code, because then the evidence is missing.
-write-failure: forall r. (io: Io r) => Path -> String -> Int -> [IO r] Int
+write-failure: forall r. Path -> String -> Int -> [IO r] Int
 write-failure ir text code = write-runtime-output ir (failure-output text code)
 
 -- A refusal the caller reads where the artifact would have gone: the
 -- diagnostic file beside the IR path, with the stage's code.
-report-target-refusal: forall r. (io: Io r) => Path -> String -> [IO r] Int
+report-target-refusal: forall r. Path -> String -> [IO r] Int
 report-target-refusal ir message = write-failure ir message pipeline-bad-args
 
 -- The four argument words, or None when the caller gave fewer.
@@ -183,13 +183,13 @@ four-words ws = case ws of
 --
 -- The selected profile controls source conditions and the target of the
 -- emitted runtime module, including its parallel runtime entry points.
-compile-source: forall r. (io: Io r) => Bool -> Bool -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source: forall r. Bool -> Bool -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source inlining reclaim source ir exe report = compile-source-mode-at inlining reclaim None CompileAndRun source ir exe report
 
-compile-source-mode: forall r. (io: Io r) => Bool -> Bool -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-mode: forall r. Bool -> Bool -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-mode inlining reclaim mode source ir exe report = compile-source-mode-at inlining reclaim None mode source ir exe report
 
-compile-source-mode-at: forall r. (io: Io r) => Bool -> Bool -> Option String -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-mode-at: forall r. Bool -> Bool -> Option String -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-mode-at inlining reclaim wanted mode source ir exe report =
   compile-source-profile-mode inlining reclaim (target-profile wanted) mode source ir exe report
 effective-inlining: CompileTuning -> Bool -> Bool
@@ -207,10 +207,10 @@ parse-for-tuning tuning name src headers =
     Parsed program [] | tuning-is-release tuning -> Parsed (strip-test-declarations program) []
     other -> other
 
-compile-source-profile-mode: forall r. (io: Io r) => Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-profile-mode: forall r. Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-profile-mode inlining reclaim selection mode source ir exe report =
   compile-source-profile-mode-tuned default-tuning inlining reclaim selection mode source ir exe report
-compile-source-profile-mode-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-profile-mode-tuned: forall r. CompileTuning -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-profile-mode-tuned tuning inlining reclaim selection mode source ir exe report = case selection of
   Err message -> write-failure ir message pipeline-bad-args
   Ok profile -> case mode of
@@ -221,19 +221,19 @@ compile-source-profile-mode-tuned tuning inlining reclaim selection mode source 
       Err e -> pipeline-read-failed
       Ok src -> after-parse-tuned tuning (effective-inlining tuning inlining) reclaim profile mode source src (parse-for-tuning tuning source src hash-map-empty) ir exe report
 
-compile-source-with-manifest: forall r. (io: Io r) => Bool -> Bool -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-with-manifest: forall r. Bool -> Bool -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-with-manifest inlining reclaim manifest source ir exe report = compile-source-with-manifest-mode-at inlining reclaim None CompileAndRun manifest source ir exe report
 
-compile-source-with-manifest-mode: forall r. (io: Io r) => Bool -> Bool -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-with-manifest-mode: forall r. Bool -> Bool -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-with-manifest-mode inlining reclaim mode manifest source ir exe report = compile-source-with-manifest-mode-at inlining reclaim None mode manifest source ir exe report
 
-compile-source-with-manifest-mode-at: forall r. (io: Io r) => Bool -> Bool -> Option String -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-source-with-manifest-mode-at: forall r. Bool -> Bool -> Option String -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-source-with-manifest-mode-at inlining reclaim wanted mode manifest source ir exe report =
   compile-manifest-profile-mode inlining reclaim (target-profile wanted) mode manifest source ir exe report
-compile-manifest-profile-mode: forall r. (io: Io r) => Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-manifest-profile-mode: forall r. Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-manifest-profile-mode inlining reclaim selection mode manifest source ir exe report =
   compile-manifest-profile-mode-tuned default-tuning inlining reclaim selection mode manifest source ir exe report
-compile-manifest-profile-mode-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
+compile-manifest-profile-mode-tuned: forall r. CompileTuning -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> Path -> Path -> Path -> [IO r, Diverge] Int
 compile-manifest-profile-mode-tuned tuning inlining reclaim selection mode manifest source ir exe report = case selection of
   Err message -> write-failure ir message pipeline-bad-args
   Ok profile -> if interface-output-conflict mode ir manifest then pipeline-bad-args else case read-validated-interfaces manifest of
@@ -253,20 +253,20 @@ compile-manifest-profile-mode-tuned tuning inlining reclaim selection mode manif
 -- `reclaim` is the other half of the same choice (`--no-reclaim`): with
 -- it off no ownership operation is emitted at all and the program leaks.
 -- `inlining` selects unit copying; `--no-inline` turns it off.
-compile-source-with-object: forall r. (io: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-source-with-object: forall r. Bool -> Bool -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-source-with-object inlining debug reclaim manifest object-config source ir = compile-source-object inlining debug reclaim None False manifest object-config source ir
-compile-source-with-object-interfaces: forall r. (io: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-source-with-object-interfaces: forall r. Bool -> Bool -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-source-with-object-interfaces inlining debug reclaim manifest object-config source ir = compile-source-object inlining debug reclaim None True manifest object-config source ir
-compile-source-object: forall r. (io: Io r) => Bool -> Bool -> Bool -> Option String -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-source-object: forall r. Bool -> Bool -> Bool -> Option String -> Bool -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-source-object inlining debug reclaim wanted publish manifest object-config source ir =
   compile-source-object-mode inlining debug reclaim wanted (if publish then EmitWithInterfaces else EmitOnly) manifest object-config source ir
-compile-source-object-mode: forall r. (io: Io r) => Bool -> Bool -> Bool -> Option String -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-source-object-mode: forall r. Bool -> Bool -> Bool -> Option String -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-source-object-mode inlining debug reclaim wanted mode manifest object-config source ir =
   compile-object-profile-mode inlining debug reclaim (target-profile wanted) mode manifest object-config source ir
-compile-object-profile-mode: forall r. (io: Io r) => Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-object-profile-mode: forall r. Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-object-profile-mode inlining debug reclaim selection mode manifest object-config source ir =
   compile-object-profile-mode-tuned default-tuning inlining debug reclaim selection mode manifest object-config source ir
-compile-object-profile-mode-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+compile-object-profile-mode-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 compile-object-profile-mode-tuned tuning inlining debug reclaim selection mode manifest object-config source ir = case selection of
   Err message -> write-failure ir message pipeline-bad-args
   Ok profile -> case mode of
@@ -276,10 +276,10 @@ compile-object-profile-mode-tuned tuning inlining debug reclaim selection mode m
     IrOnly -> emit-admitted-object-client-tuned tuning (effective-inlining tuning inlining) debug reclaim profile IrOnly manifest object-config source ir
     EmitOnly -> emit-admitted-object-client-tuned tuning (effective-inlining tuning inlining) debug reclaim profile EmitOnly manifest object-config source ir
     other -> pipeline-bad-args
-emit-admitted-object-client: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+emit-admitted-object-client: forall r. Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 emit-admitted-object-client inlining debug reclaim profile mode manifest object-config source ir =
   emit-admitted-object-client-tuned default-tuning inlining debug reclaim profile mode manifest object-config source ir
-emit-admitted-object-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
+emit-admitted-object-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, MVar, Diverge] Int
 emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode manifest object-config source ir =
   let arena = arena-new phase-arena-first-chunk in
   let status = (case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
@@ -294,7 +294,7 @@ emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode man
         _ -> emit-object-client-tuned tuning inlining debug reclaim profile mode checked provider source ir) in
   case arena-leave arena of _ -> status
 
-load-object-client: forall r. (io: Io r) => Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> [IO r] Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
+load-object-client: forall r. Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> [IO r] Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
 load-object-client reclaim references configuration = case references of
   Err message -> Err ("bootstrap.interfaces: " <> message)
   Ok inputs ->
@@ -315,7 +315,7 @@ data IncrementalStep
   | StepSuccess: RuntimeOutput -> IncrementalSession -> String -> Nat -> Nat -> Nat -> Nat -> IncrementalStep
   | StepFailure: RuntimeOutput -> IncrementalSession -> String -> Int -> IncrementalStep
 
-write-stream-text: forall r. (io: Io r) => Bool -> String -> [IO r] Unit
+write-stream-text: forall r. Bool -> String -> [IO r] Unit
 write-stream-text enabled text =
   if enabled then case ioWrite (string-to-bytes text) of _ -> ()
   else ()
@@ -338,7 +338,7 @@ data ServeEnv = {
 -- --serve-stream). Uses REAPER item fingerprinting + INCR body-only recheck
 -- + LINK per-unit IR cache reuse when the surface holds, and falls back
 -- cleanly to the parallel full build on surface/proof/overlay changes.
-run-incremental-request-env: forall r. (io: Io r) => Bool -> CompileTuning -> ServeEnv -> Bytes -> IncrementalSession -> [IO r, Diverge] IncrementalStep
+run-incremental-request-env: forall r. Bool -> CompileTuning -> ServeEnv -> Bytes -> IncrementalSession -> [IO r, Diverge] IncrementalStep
 run-incremental-request-env streaming tuning env src incoming-session = case env of
   ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source target-cache-key ->
     let session = session-for-target target-cache-key incoming-session in
@@ -417,10 +417,10 @@ run-incremental-request-env streaming tuning env src incoming-session = case env
 -- Each newline on stdin requests an IR build from the current source
 -- file. Stdout carries a readiness line followed by one status per
 -- request. EOF ends the session.
-serve-object-client: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
+serve-object-client: forall r. Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
 serve-object-client inlining debug reclaim profile manifest object-config source ir =
   serve-object-client-tuned default-tuning inlining debug reclaim profile manifest object-config source ir
-serve-object-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
+serve-object-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
 serve-object-client-tuned requested-tuning inlining debug reclaim profile manifest object-config source ir =
   let tuning = profile-tuning profile requested-tuning in
   let references = read-interface-inputs manifest in
@@ -443,7 +443,7 @@ serve-object-client-tuned requested-tuning inlining debug reclaim profile manife
       case ioWrite (string-to-bytes "ready\n") of
         _ -> serve-object-builds (string-to-bytes "\n") (path-from-string source) ir tuning env None empty-incremental-session
 
-serve-object-builds: forall r. (io: Io r) => Bytes -> Path -> Path -> CompileTuning -> ServeEnv -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r, Diverge] Int
+serve-object-builds: forall r. Bytes -> Path -> Path -> CompileTuning -> ServeEnv -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r, Diverge] Int
 serve-object-builds newline source ir tuning env previous session = case ioRead 1 of
   None -> pipeline-ok
   Some token -> if bytes-compare token newline /= 0 then pipeline-bad-args else
@@ -466,7 +466,7 @@ serve-object-builds newline source ir tuning env previous session = case ioRead 
               status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
                 _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
 
-read-stdin-line: forall r. (io: Io r) => Bytes -> Bytes -> List String -> [IO r, Diverge] Option String
+read-stdin-line: forall r. Bytes -> Bytes -> List String -> [IO r, Diverge] Option String
 read-stdin-line newline cr acc = case ioRead 1 of
   None -> case acc of
     [] -> None
@@ -487,7 +487,7 @@ read-stdin-line newline cr acc = case ioRead 1 of
 --   "invalidate"          -> drop incremental caches
 --   "stats"               -> emit current session cache and tuning stats
 --   "quit" or EOF         -> exit cleanly
-serve-stream-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
+serve-stream-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
 serve-stream-client-tuned requested-tuning inlining debug reclaim profile manifest object-config source ir =
   let tuning = profile-tuning profile requested-tuning in
   let references = read-interface-inputs manifest in
@@ -510,7 +510,7 @@ serve-stream-client-tuned requested-tuning inlining debug reclaim profile manife
       case ioWrite (string-to-bytes (render-ready-event tuning)) of
         _ -> serve-stream-loop (string-to-bytes "\n") (string-to-bytes "\r") (path-from-string source) ir env inlining tuning None empty-incremental-session
 
-serve-stream-loop: forall r. (io: Io r) => Bytes -> Bytes -> Path -> Path -> ServeEnv -> Bool -> CompileTuning -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r, Diverge] Int
+serve-stream-loop: forall r. Bytes -> Bytes -> Path -> Path -> ServeEnv -> Bool -> CompileTuning -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r, Diverge] Int
 serve-stream-loop newline cr source ir env inlining tuning previous session =
   case read-stdin-line newline cr [] of
     None -> pipeline-ok
@@ -577,10 +577,10 @@ serve-stream-loop newline cr source ir env inlining tuning previous session =
         case ioWrite (string-to-bytes (render-error-event (session.revision) pipeline-bad-args ("unknown stream command: " <> cmd))) of
           _ -> serve-stream-loop newline cr source ir env inlining tuning previous session
 
-publish-object-client: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
+publish-object-client: forall r. Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
 publish-object-client inlining debug reclaim profile manifest object-config source ir =
   publish-object-client-tuned default-tuning inlining debug reclaim profile manifest object-config source ir
-publish-object-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
+publish-object-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> [IO r, Diverge] Int
 publish-object-client-tuned tuning inlining debug reclaim profile manifest object-config source ir =
   let arena = arena-new phase-arena-first-chunk in
   let status = (
@@ -613,19 +613,19 @@ object-input-overlaps outputs inputs = case inputs of
 
 build-manifest-path: Path -> Path
 build-manifest-path ir = path-from-string (path-to-string ir <> ".manifest.json")
-emit-object-client: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> RuntimeObject -> String -> Path -> [IO r, Diverge] Int
+emit-object-client: forall r. Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> RuntimeObject -> String -> Path -> [IO r, Diverge] Int
 emit-object-client inlining debug reclaim profile mode admitted provider source ir =
   emit-object-client-tuned default-tuning inlining debug reclaim profile mode admitted provider source ir
-emit-object-client-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> RuntimeObject -> String -> Path -> [IO r, Diverge] Int
+emit-object-client-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> RuntimeObject -> String -> Path -> [IO r, Diverge] Int
 emit-object-client-tuned tuning inlining debug reclaim profile mode admitted provider source ir =
   let interfaces = admitted.interfaces-members in
   let headers = module-name-index (interface-fixity-headers interfaces) in
   emit-object-client-using-tuned tuning inlining debug reclaim profile mode interfaces provider
     (\name src -> parse-for-tuning tuning name src headers) (\bytes program -> check-object-client-tuned tuning profile bytes program admitted) source ir
-emit-object-client-using: forall r. (io: Io r) => Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r, Diverge] Int
+emit-object-client-using: forall r. Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r, Diverge] Int
 emit-object-client-using inlining debug reclaim profile mode interfaces provider parse check source ir =
   emit-object-client-using-tuned default-tuning inlining debug reclaim profile mode interfaces provider parse check source ir
-emit-object-client-using-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r, Diverge] Int
+emit-object-client-using-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r, Diverge] Int
 emit-object-client-using-tuned tuning inlining debug reclaim profile mode interfaces provider parse check source ir =
   case fs-read (path-from-string source) of
     Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
@@ -650,11 +650,11 @@ checked-object-bytes profile parse check source src = case parse source src of
   Parsed program errors -> Err (render-bundle (Bundle source src errors), pipeline-parse-failed)
 
 -- Interface publication and ordinary compilation share the same checked rows.
-after-object-client-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path -> [IO r, Diverge] Int
+after-object-client-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path -> [IO r, Diverge] Int
 after-object-client-tuned tuning profile inlining debug reclaim publish admitted provider checked entry exported ir =
   let hashed = case exported of Err msg -> Err msg; Ok rows -> Ok (map object-package-row rows) in
   after-object-client-hashed-tuned tuning profile inlining debug reclaim publish admitted provider checked entry hashed ir
-after-object-client-hashed-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, String, Json)) -> Path -> [IO r, Diverge] Int
+after-object-client-hashed-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, String, Json)) -> Path -> [IO r, Diverge] Int
 after-object-client-hashed-tuned tuning profile inlining debug reclaim publish admitted provider checked entry exported ir =
   case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
     _ ->
@@ -873,13 +873,13 @@ check-object-client-using profile interfaces check source program = case object-
     Err errors -> Err (render-source-diagnostics source errors)
     Ok result -> Ok result
 
-compile-source-interfaces-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
+compile-source-interfaces-tuned: forall r. CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
 compile-source-interfaces-tuned tuning profile interfaces source prefix =
   if interface-output-conflict InterfacesOnly prefix source then pipeline-bad-args else
   case invalidate-interface-package (interface-output-path prefix) of
     Err message -> write-failure prefix ("bootstrap.export: " <> message) pipeline-write-failed
     Ok ready -> emit-source-interfaces-tuned tuning profile interfaces source prefix
-emit-source-interfaces-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
+emit-source-interfaces-tuned: forall r. CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path -> [IO r, Diverge] Int
 emit-source-interfaces-tuned tuning profile interfaces source prefix = case fs-read (path-from-string source) of
   Err error -> write-failure prefix "bootstrap.export: cannot read source" pipeline-read-failed
   Ok src -> case parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces)) of
@@ -906,20 +906,20 @@ interface-output-conflict mode prefix input = case mode of
     object-path-member (normalize-name input)
       (map normalize-name [path-to-string prefix, path-to-string (refusal-path prefix), package])
   other -> False
-invalidate-interface-package: forall r. (io: Io r) => Path -> [IO r] Result String Unit
+invalidate-interface-package: forall r. Path -> [IO r] Result String Unit
 invalidate-interface-package path = case fs-metadata path of
   Err absent -> Ok ()
   Ok previous -> replace-object-package path (string-to-bytes "")
-write-interface-package: forall r. (io: Io r) => Path -> List (String, String, Json) -> [IO r, Diverge] Result String Unit
+write-interface-package: forall r. Path -> List (String, String, Json) -> [IO r, Diverge] Result String Unit
 write-interface-package path rows = case encode-interface-package rows of
   Err message -> Err message
   Ok bytes -> replace-object-package path bytes
 
-write-interface-output: forall r. (io: Io r) => Path -> Result String (List (String, Json)) -> [IO r, Diverge] Int
+write-interface-output: forall r. Path -> Result String (List (String, Json)) -> [IO r, Diverge] Int
 write-interface-output prefix output = case output of
   Err message -> write-failure prefix (string-concat "bootstrap.export: " message) pipeline-emit-refused
   Ok rows -> write-interface-output-hashed prefix (Ok (map object-package-row rows))
-write-interface-output-hashed: forall r. (io: Io r) => Path -> Result String (List (String, String, Json)) -> [IO r, Diverge] Int
+write-interface-output-hashed: forall r. Path -> Result String (List (String, String, Json)) -> [IO r, Diverge] Int
 write-interface-output-hashed prefix output = case output of
   Err message -> write-failure prefix (string-concat "bootstrap.export: " message) pipeline-emit-refused
   Ok rows -> case (case rows of
@@ -935,7 +935,7 @@ write-interface-output-hashed prefix output = case output of
 -- only a clean parse: a recovered one stops the pipeline and writes the
 -- recoverable errors beside the module, because handing a half-understood
 -- tree to the checker would be the silent drop the ladder forbids.
-after-parse-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-parse-tuned: forall r. CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-parse-tuned tuning inlining reclaim profile mode name src outcome ir exe report = case outcome of
   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
   Parsed prog [] -> case target-view-program profile prog of
@@ -943,7 +943,7 @@ after-parse-tuned tuning inlining reclaim profile mode name src outcome ir exe r
     Ok view -> after-resolve-tuned tuning profile inlining reclaim mode src view ir exe report
   Parsed prog recoverable -> write-failure ir (render-bundle (Bundle name src recoverable)) pipeline-parse-failed
 
-after-parse-with-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-parse-with-tuned: forall r. CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-parse-with-tuned tuning inlining reclaim profile mode admitted name src outcome ir exe report = case outcome of
   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
   Parsed prog [] -> let interfaces = admitted.interfaces-members in case target-view-program profile prog of
@@ -984,7 +984,7 @@ checks-only mode = case mode of
 -- `<entry>.cpk` and the target and module identities in
 -- `<entry>.manifest.json`. A checked source module supersedes the
 -- admitted interface of the same name.
-after-check-artifacts-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> String -> Bytes -> List LoadedInterface -> List (String, Json) -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-check-artifacts-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> String -> Bytes -> List LoadedInterface -> List (String, Json) -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-check-artifacts-tuned tuning profile inlining reclaim mode name src interfaces replaced result ir exe report = case (mode, result) of
   (InterfacesOnly, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
   (ObjectOnly, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
@@ -1031,7 +1031,7 @@ foreign import ccall "cinch.runtime.arenaExitPhase" arena-exit-phase: I64 -> I64
 -- `CINCH_ARENA=1` enables the scope; unset makes both entries no-ops,
 -- so the same build measures the same phase with every block back on
 -- the counted heap.
-write-proof-cache-files: forall r. (io: Io r) => String -> List (String, String, String) -> [IO r, Diverge] Unit
+write-proof-cache-files: forall r. String -> List (String, String, String) -> [IO r, Diverge] Unit
 write-proof-cache-files dir entries = case entries of
   [] -> ()
   (gh, prv, payload) : rest ->
@@ -1039,7 +1039,7 @@ write-proof-cache-files dir entries = case entries of
     case fs-write (path-from-string (dir <> "/" <> gh <> ".lrat_v1.json")) (canonical-bytes doc) of
       _ -> write-proof-cache-files dir rest
 
-write-proof-cache-entries: forall r. (io: Io r) => TargetProfile -> List (String, String, String) -> [IO r, Diverge] Unit
+write-proof-cache-entries: forall r. TargetProfile -> List (String, String, String) -> [IO r, Diverge] Unit
 write-proof-cache-entries profile entries = case (profile.proof-cache, profile.replay-only, entries) of
   (Some dir, False, first : rest) ->
     case process-run (command (path-from-string "mkdir") ["-p", dir]) "" of
@@ -1047,13 +1047,13 @@ write-proof-cache-entries profile entries = case (profile.proof-cache, profile.r
       other -> ()
   other -> ()
 
-emit-proof-todo-warnings: forall r. (io: Io r) => List (String, String) -> [IO r] Unit
+emit-proof-todo-warnings: forall r. List (String, String) -> [IO r] Unit
 emit-proof-todo-warnings items = case items of
   [] -> ()
   (_, entry) : rest -> case ioWrite (string-to-bytes ("warning: unfinished proof (`by todo`): " <> entry <> " (assumed, not proved)\n")) of
     _ -> emit-proof-todo-warnings rest
 
-serialize-exported-hashed: forall r. (io: Io r) => CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> Result String (List (String, String, Json)) -> [IO r, Diverge] Unit
+serialize-exported-hashed: forall r. CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> Result String (List (String, String, Json)) -> [IO r, Diverge] Unit
 serialize-exported-hashed checked profile entry admitted replaced exported =
   case emit-proof-todo-warnings (elaboration-proof-todos (checked.elaboration)) of
     _ -> case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
@@ -1061,10 +1061,10 @@ serialize-exported-hashed checked profile entry admitted replaced exported =
         Err message -> ()
         Ok rows -> serialize-artifacts-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) (elaboration-repr-sites (checked.elaboration)) profile entry admitted (replaced <> rows)
 
-serialize-artifacts: forall r. (io: Io r) => List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r, Diverge] Unit
+serialize-artifacts: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, Json) -> [IO r, Diverge] Unit
 serialize-artifacts generated primitives temporal repr-sites profile entry admitted rows =
   serialize-artifacts-hashed generated primitives temporal repr-sites profile entry admitted (map object-package-row rows)
-serialize-artifacts-hashed: forall r. (io: Io r) => List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r, Diverge] Unit
+serialize-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r, Diverge] Unit
 serialize-artifacts-hashed generated primitives temporal repr-sites profile entry admitted rows =
   let arena = arena-new arena-first-chunk in
   let written = ignore-artifact-outcome (write-build-artifacts-hashed generated primitives temporal repr-sites profile entry admitted rows) in
@@ -1078,7 +1078,7 @@ ignore-artifact-outcome outcome = case outcome of
   Err message -> ()
   Ok done -> ()
 
-write-build-artifacts-hashed: forall r. (io: Io r) => List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r, Diverge] Result String Unit
+write-build-artifacts-hashed: forall r. List (String, List String) -> Json -> Json -> List (String, String) -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> [IO r, Diverge] Result String Unit
 write-build-artifacts-hashed generated primitives temporal repr-sites profile entry interfaces rows =
   case process-run (command (path-from-string "mkdir") ["-p", "build"]) "" of
     Ok (0, output) -> (case write-interface-package (path-from-string ("build/" <> entry <> ".cpk"))
@@ -1135,7 +1135,7 @@ emit-target-program-tuned: CompileTuning -> TargetProfile -> Bool -> Bool -> Boo
 emit-target-program-tuned tuning profile inlining debug reclaim checked provider =
   emit-runtime-program-for-profile-tuned tuning profile inlining debug reclaim checked provider
 
-after-resolve-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Program -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-resolve-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Program -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-resolve-tuned tuning profile inlining reclaim mode src prog ir exe report = after-check-tuned tuning profile inlining reclaim mode src (check-source-phase-tuned tuning profile [] resolve-program prog) ir exe report
 
 -- The dense body artifact: every checked definition, each with its own
@@ -1145,12 +1145,12 @@ dense-bodies-document checked = case dense-claims-verified (elaboration-core (ch
   Some bodies -> Some (JObj "schema" (JNum 1) (JObj "bodies" bodies JObjEnd))
   None -> None
 
-finish-check: forall r. (io: Io r) => Path -> [IO r] Int
+finish-check: forall r. Path -> [IO r] Int
 finish-check ir = case fs-write (refusal-path ir) (string-to-bytes "") of
   Ok written -> pipeline-ok
   Err e -> pipeline-write-failed
 
-after-check-tuned: forall r. (io: Io r) => CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-check-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-check-tuned tuning profile inlining reclaim mode src result ir exe report = case result of
   Ok prog -> case mode of
     TypesOnly -> finish-check ir
@@ -1165,7 +1165,7 @@ after-check-tuned tuning profile inlining reclaim mode src result ir exe report 
     other -> after-emit mode (emit-checked-diagnostics prog) prog ir exe report
   Err found -> write-failure ir (render-source-diagnostics src found) pipeline-check-refused
 
-after-emit: forall r. (io: Io r) => PipelineMode -> List Diagnostic -> CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
+after-emit: forall r. PipelineMode -> List Diagnostic -> CheckedProgram -> Path -> Path -> Path -> [IO r, Diverge] Int
 after-emit mode found prog ir exe report = case found of
   [] -> write-module mode ir (emit-checked-program prog) exe report
   d : rest -> write-failure ir (render-diagnostics found) pipeline-emit-refused
@@ -1182,20 +1182,20 @@ data RuntimeOutput = {
 failure-output: String -> Int -> RuntimeOutput
 failure-output text status = RuntimeOutput (string-to-bytes "") (string-to-bytes text) status
 
-write-runtime-output: forall r. (io: Io r) => Path -> RuntimeOutput -> [IO r] Int
+write-runtime-output: forall r. Path -> RuntimeOutput -> [IO r] Int
 write-runtime-output ir (RuntimeOutput code diagnostics status) = case fs-write ir code of
   Err error -> pipeline-write-failed
   Ok done -> case fs-write (refusal-path ir) diagnostics of
     Err error -> pipeline-write-failed
     Ok cleared -> status
 
-stream-ir-to-file: forall (r: Region). (io: Io r) => Path -> String -> [IO r] Bool
+stream-ir-to-file: forall (r: Region). Path -> String -> [IO r] Bool
 stream-ir-to-file ir text =
   case with-string-sink-file (path-to-string ir) 65536 (\sink -> sb-sink-push-str sink text) of
     Err _ -> False
     Ok _ -> True
 
-write-runtime-module-with-stats: forall r. (io: Io r) => Path -> Result (List Diagnostic) (String, LssStats) -> [IO r] Int
+write-runtime-module-with-stats: forall r. Path -> Result (List Diagnostic) (String, LssStats) -> [IO r] Int
 write-runtime-module-with-stats ir result = case result of
   Err found -> write-runtime-output ir (failure-output (render-diagnostics found) pipeline-emit-refused)
   Ok (text, stats) -> if not (stream-ir-to-file ir text) then pipeline-write-failed
@@ -1205,7 +1205,7 @@ write-runtime-module-with-stats ir result = case result of
         _ <- ioWrite (string-to-bytes (string-concat (lss-stats-summary stats) "\n"))
         pipeline-ok
 
-compile-object-lss-stats-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, Diverge] Int
+compile-object-lss-stats-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path -> [IO r, Diverge] Int
 compile-object-lss-stats-tuned tuning inlining debug reclaim selection mode manifest object-config source ir = case selection of
   Err message -> write-failure ir message pipeline-bad-args
   Ok profile ->
@@ -1225,7 +1225,7 @@ compile-object-lss-stats-tuned tuning inlining debug reclaim selection mode mani
               Ok (_, prog) -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim prog (Some provider))) in
     case arena-leave arena of _ -> status
 
-compile-source-lss-stats-tuned: forall r. (io: Io r) => CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> Path -> [IO r, Diverge] Int
+compile-source-lss-stats-tuned: forall r. CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> Path -> [IO r, Diverge] Int
 compile-source-lss-stats-tuned tuning inlining reclaim selection source ir = case selection of
   Err message -> write-failure ir message pipeline-bad-args
   Ok profile -> case fs-read (path-from-string source) of
@@ -1240,7 +1240,7 @@ compile-source-lss-stats-tuned tuning inlining reclaim selection source ir = cas
             Err found -> write-failure ir (render-source-diagnostics src found) pipeline-check-refused
             Ok checked -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) False reclaim checked None)
 
-write-runtime-module: forall r. (io: Io r) => Path -> Result (List Diagnostic) String -> [IO r] Int
+write-runtime-module: forall r. Path -> Result (List Diagnostic) String -> [IO r] Int
 write-runtime-module ir result = case result of
   Err found -> write-runtime-output ir (failure-output (render-diagnostics found) pipeline-emit-refused)
   Ok text -> if not (stream-ir-to-file ir text) then pipeline-write-failed
@@ -1250,7 +1250,7 @@ write-runtime-module ir result = case result of
 
 -- Output paths are caller-owned. Check the bytes before treating a repeat
 -- as done, so a deleted or replaced artifact is restored by the next request.
-refresh-resident-file: forall r. (io: Io r) => Path -> Bytes -> Bytes -> [IO r] Result FsError Unit
+refresh-resident-file: forall r. Path -> Bytes -> Bytes -> [IO r] Result FsError Unit
 refresh-resident-file path previous content =
   if bytes-compare previous content /= 0 then fs-write path content else
     case fs-metadata path of
@@ -1263,7 +1263,7 @@ refresh-resident-file path previous content =
         other -> fs-write path content)
       Err error -> fs-write path content
 
-write-resident-output: forall r. (io: Io r) => Path -> Option (Bytes, RuntimeOutput) -> RuntimeOutput -> [IO r] Int
+write-resident-output: forall r. Path -> Option (Bytes, RuntimeOutput) -> RuntimeOutput -> [IO r] Int
 write-resident-output ir previous output = case (previous, output) of
   (Some (source, RuntimeOutput old-code old-diagnostics old-status), RuntimeOutput code diagnostics status) ->
     (case refresh-resident-file ir old-code code of
@@ -1275,7 +1275,7 @@ write-resident-output ir previous output = case (previous, output) of
 
 -- The last stage: the module lands, then the driver rung links it, runs
 -- the artifact and writes the report the caller reads.
-write-module: forall r. (io: Io r) => PipelineMode -> Path -> String -> Path -> Path -> [IO r, Diverge] Int
+write-module: forall r. PipelineMode -> Path -> String -> Path -> Path -> [IO r, Diverge] Int
 write-module mode ir text exe report = if not (stream-ir-to-file ir text) then pipeline-write-failed
   else case mode of
     CompileOnly -> link-only-and-report ir exe report
@@ -1311,7 +1311,7 @@ object-path-member: String -> List String -> Bool
 object-path-member path paths = case paths of [] -> False; first : rest -> path == first || object-path-member path rest
 -- Each writer owns a fresh staging directory on the destination volume.
 -- Another writer can never truncate an inode already published to readers.
-replace-object-package: forall r. (io: Io r) => Path -> Bytes -> [IO r] Result String Unit
+replace-object-package: forall r. Path -> Bytes -> [IO r] Result String Unit
 replace-object-package path bytes =
   let entropy = package-stage-entropy 16 in
   let parent = path-from-string (path-dirname path) in
@@ -1337,7 +1337,7 @@ object-package-row (name, doc) = (name, interface-hash doc, doc)
 -- Hydrates `CompilerDb` from `<ir>.query-cache.json`, verifies dependencies
 -- with span-free `ItemTree` early cutoff under `tuning-lowering-scope`,
 -- writes the resulting IR to `ir`, and persists the updated `CompilerDb`.
-compile-source-with-query-cache: forall r. (io: Io r)
+compile-source-with-query-cache: forall r. ()
   => CompileTuning
   -> String
   -> List String
@@ -1384,7 +1384,7 @@ query-cache-config-epoch tuning profile inlining debug reclaim package-hash obje
 -- duplicating or JSON-escaping the `.ll` text). On a Salsa hit, `ir` on disk
 -- is verified against that digest; if missing or damaged, it cleanly
 -- regenerates from source.
-emit-object-client-query-cached-core: forall r. (io: Io r)
+emit-object-client-query-cached-core: forall r. ()
   => String
   -> CompileTuning
   -> TargetProfile
@@ -1461,7 +1461,7 @@ emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug rec
         Some (exact-msg, status) -> (failure-output exact-msg status, False)
         None -> (failure-output msg pipeline-check-refused, False)
 
-emit-object-client-query-cached: forall r. (io: Io r)
+emit-object-client-query-cached: forall r. ()
   => String
   -> CompileTuning
   -> TargetProfile
@@ -1480,7 +1480,7 @@ emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim 
 -- | `--emit-ir-only` driver backed by the metadata-only Salsa query cache.
 -- When `ir` on disk already matches the verified cache digest, skips
 -- checking, IR emission, and rewriting `ir` (preserving its mtime).
-emit-object-client-ir-only-query-cached: forall r. (io: Io r)
+emit-object-client-ir-only-query-cached: forall r. ()
   => String
   -> CompileTuning
   -> TargetProfile

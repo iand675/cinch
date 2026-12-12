@@ -88,6 +88,7 @@ word address at = u32-to-nat (load-word address (package-offset at))
 hold-package-source: forall a. Bytes -> a -> a
 hold-package-source source result = case bytes-len source of _ -> result
 
+#[decreases(end - at)]
 read-region-words: I64 -> Nat -> Nat -> List Nat -> Array Nat
 read-region-words address at end backwards =
   if at + 4 > end then array-from-list (reverse backwards)
@@ -100,30 +101,36 @@ extract-region-words source region = case region of
       hold-package-source source (read-region-words (bytes-data source) start (start + size) [])
     else array-from-list []
 
-extract-signature-callees: Bytes -> Array PackedSignature -> Nat -> List (Option (List String)) -> Array (Option (List String))
-extract-signature-callees source signatures at backwards = case array-get signatures at of
+#[decreases(end - at)]
+extract-signature-callees: Bytes -> Array PackedSignature -> Nat -> Nat -> List (Option (List String)) -> Array (Option (List String))
+extract-signature-callees source signatures at end backwards =
+  if at >= end then array-from-list (reverse backwards) else
+  (case array-get signatures at of
   None -> array-from-list (reverse backwards)
   Some (PackedSignature identity parameters result root (Region start length)) ->
     let calls =
           if start + length <= bytes-len source && length % 4 == 0 then
             hold-package-source source (packed-callees (bytes-data source) signatures start (start + length) [])
           else None in
-    extract-signature-callees source signatures (at + 1) (calls : backwards)
+    extract-signature-callees source signatures (at + 1) end (calls : backwards))
 
 -- Package alone validates the sections before handing them to this view.
 retain-checked-body-table: Bytes -> Array String -> Region -> Region -> Array PackedSignature -> CheckedBodyTable
 retain-checked-body-table source strings nodes operands signatures =
   let node-words = extract-region-words source nodes in
   let operand-words = extract-region-words source operands in
-  let callees = extract-signature-callees source signatures 0 [] in
+  let callees = extract-signature-callees source signatures 0 (array-length signatures) [] in
   let identity = hold-package-source source (bytes-data source) in
-  CheckedBodyTable identity (bytes-len source) strings node-words operand-words signatures callees (index-packed-signatures signatures 0 hash-map-empty)
+  CheckedBodyTable identity (bytes-len source) strings node-words operand-words signatures callees (index-packed-signatures signatures 0 (array-length signatures) hash-map-empty)
 
-index-packed-signatures: Array PackedSignature -> Nat -> HashMap String Nat -> HashMap String Nat
-index-packed-signatures signatures at indexed = case array-get signatures at of
+#[decreases(end - at)]
+index-packed-signatures: Array PackedSignature -> Nat -> Nat -> HashMap String Nat -> HashMap String Nat
+index-packed-signatures signatures at end indexed =
+  if at >= end then indexed else
+  (case array-get signatures at of
   None -> indexed
   Some (PackedSignature name parameters result root edges) ->
-    index-packed-signatures signatures (at + 1) (hash-map-insert name at indexed)
+    index-packed-signatures signatures (at + 1) end (hash-map-insert name at indexed))
 
 checked-body-id: CheckedBodyTable -> String -> Option Nat
 checked-body-id (CheckedBodyTable identity size strings nodes operands signatures callees indexed) name = hash-map-lookup name indexed
@@ -141,9 +148,10 @@ checked-definition table id = case table of
       Some (name, parameters, result, PackedTerm table root, calls)
     other -> None)
 
+#[decreases(end - at)]
 packed-callees: I64 -> Array PackedSignature -> Nat -> Nat -> List String -> Option (List String)
 packed-callees address signatures at end backwards =
-  if at == end then Some (reverse backwards) else
+  if at >= end then Some (reverse backwards) else
     (case array-get signatures (word address at) of
       Some (PackedSignature name parameters result root edges) ->
         packed-callees address signatures (at + 4) end (name : backwards)

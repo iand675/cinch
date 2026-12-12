@@ -820,7 +820,7 @@ bytes-to-lossy-string b = case string-from-bytes b of
   Some s -> s
   None -> "<non-utf8 output: " <> nat-to-string (bytes-len b) <> " bytes>"
 
-drain-stream: forall r. (io: Io r) => Child -> Stream -> List String -> [IO r, Diverge] String
+drain-stream: forall r. Child -> Stream -> List String -> [IO r, Diverge] String
 drain-stream c s acc = case child-read c s 8192 of
   Err _ -> string-concat-all (reverse acc)
   Ok chunk ->
@@ -852,10 +852,10 @@ build-test-command-env exe-path cfg t timeout-ms additions =
             else Nil in
   command-with-env exe-path args (additions <> env)
 
-spawn-one-test: forall r. (io: Io r) => Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat -> [IO r] SpawnedTest
+spawn-one-test: forall r. Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat -> [IO r] SpawnedTest
 spawn-one-test exe-path cfg t attempt max-att = spawn-one-test-env exe-path cfg t attempt max-att []
 
-spawn-one-test-env: forall r. (io: Io r) => Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat -> List (String, String) -> [IO r] SpawnedTest
+spawn-one-test-env: forall r. Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat -> List (String, String) -> [IO r] SpawnedTest
 spawn-one-test-env exe-path cfg t attempt max-att additions =
   let to-ms = effective-timeout-ms cfg t in
   let cmd = build-test-command-env exe-path cfg t to-ms additions in
@@ -865,7 +865,7 @@ spawn-one-test-env exe-path cfg t attempt max-att additions =
       Ok child -> case child-close-stdin child of
         _ -> MkSpawnedTest t (Some child) t0 to-ms attempt max-att
 
-spawn-wave: forall r. (io: Io r) => Path -> TestCliConfig -> List DiscoveredTest -> [IO r] List SpawnedTest
+spawn-wave: forall r. Path -> TestCliConfig -> List DiscoveredTest -> [IO r] List SpawnedTest
 spawn-wave exe-path cfg ts = case ts of
   Nil -> Nil
   Cons t rest ->
@@ -893,7 +893,7 @@ classify-attempt cfg t exit-code elapsed-ms to-ms attempt max-att out-s err-s =
     else OutcomeFail (describe-exit exit-code)) in
   MkTestResult t outcome elapsed-ms attempt max-att slow exit-code out-s err-s
 
-reap-spawned: forall r. (io: Io r) => TestCliConfig -> SpawnedTest -> [IO r, Diverge] TestResult
+reap-spawned: forall r. TestCliConfig -> SpawnedTest -> [IO r, Diverge] TestResult
 reap-spawned cfg s = case s of
   MkSpawnedTest t None t0 to-ms att max-att ->
     MkTestResult t (OutcomeFail "failed to spawn isolated test process") 0 att max-att False 127 "" ""
@@ -910,7 +910,7 @@ reap-spawned cfg s = case s of
                   Ok code ->
                     classify-attempt cfg t code elapsed-ms to-ms att max-att out-s err-s
 
-retry-loop: forall r. (io: Io r) => Path -> TestCliConfig -> TestResult -> [IO r, Diverge] TestResult
+retry-loop: forall r. Path -> TestCliConfig -> TestResult -> [IO r, Diverge] TestResult
 retry-loop exe-path cfg res =
   if outcome-is-failure (result-outcome res) && result-attempts res < result-max-attempts res then
     let t = result-test res in
@@ -960,7 +960,7 @@ render-captured-block name out-s err-s =
   let s2 = if string-length err-s > 0 then "  --- STDERR: " <> name <> " ---\n" <> err-s <> (if string-ends-with "\n" err-s then "" else "\n") else "" in
   s1 <> s2
 
-report-retry-line: forall r. (io: Io r) => TestCliConfig -> TestResult -> [IO r] Unit
+report-retry-line: forall r. TestCliConfig -> TestResult -> [IO r] Unit
 report-retry-line cfg res =
   if not (should-show-status cfg 2) then ()
   else
@@ -969,7 +969,7 @@ report-retry-line cfg res =
     let line = string-concat-all [tag, " [", format-duration-s (result-ms res), "] (try ", nat-to-string (result-attempts res), "/", nat-to-string (result-max-attempts res), ") ", test-display-name (result-test res), "\n"] in
     case ioWrite (string-to-bytes line) of _ -> ()
 
-report-result-line: forall r. (io: Io r) => TestCliConfig -> TestResult -> [IO r] Unit
+report-result-line: forall r. TestCliConfig -> TestResult -> [IO r] Unit
 report-result-line cfg res =
   let col = config-color cfg in
   let name = test-display-name (result-test res) in
@@ -1012,7 +1012,7 @@ report-result-line cfg res =
         let extra = if should-print-immediate (config-failure-output cfg) then render-captured-block name (result-stdout res) (result-stderr res) else "" in
         case ioWrite (string-to-bytes (line <> extra)) of _ -> ()
 
-reap-wave: forall r. (io: Io r) => Path -> TestCliConfig -> List SpawnedTest -> Nat -> List TestResult -> [IO r, Diverge] (List TestResult, Nat)
+reap-wave: forall r. Path -> TestCliConfig -> List SpawnedTest -> Nat -> List TestResult -> [IO r, Diverge] (List TestResult, Nat)
 reap-wave exe-path cfg spawned fails acc = case spawned of
   Nil -> (reverse acc, fails)
   Cons sp rest ->
@@ -1028,7 +1028,7 @@ max-fail-reached cfg fails = case config-max-fail cfg of
   None -> False
   Some limit -> fails >= limit
 
-run-waves: forall r. (io: Io r) => Path -> TestCliConfig -> Nat -> List DiscoveredTest -> Nat -> List TestResult -> [IO r, Diverge] (List TestResult, Nat)
+run-waves: forall r. Path -> TestCliConfig -> Nat -> List DiscoveredTest -> Nat -> List TestResult -> [IO r, Diverge] (List TestResult, Nat)
 run-waves exe-path cfg wave-size remaining fails acc =
   if max-fail-reached cfg fails then (acc, fails)
   else case remaining of
@@ -1057,7 +1057,7 @@ partition-runnable mode ts = case ts of
       else
         (Cons t pars, sers, skips)
 
-report-skips: forall r. (io: Io r) => TestCliConfig -> List TestResult -> [IO r] Unit
+report-skips: forall r. TestCliConfig -> List TestResult -> [IO r] Unit
 report-skips cfg skips = case skips of
   Nil -> ()
   Cons r rest -> case report-result-line cfg r of _ -> report-skips cfg rest
@@ -1245,7 +1245,7 @@ render-json-report sm compile-ms total-ms results = case sm of
       Some s -> string-to-bytes (s <> "\n")
       None -> canonical-bytes doc
 
-write-optional-reports: forall r. (io: Io r) => TestCliConfig -> RunSummary -> Nat -> Nat -> List TestResult -> [IO r] Unit
+write-optional-reports: forall r. TestCliConfig -> RunSummary -> Nat -> Nat -> List TestResult -> [IO r] Unit
 write-optional-reports cfg sm compile-ms total-ms results =
   case (case config-junit-path cfg of
     None -> ()
@@ -1258,7 +1258,7 @@ write-optional-reports cfg sm compile-ms total-ms results =
 -- Top-level suite execution entry point
 -- ------------------------------------------------------------------
 
-run-test-suite: forall r. (io: Io r) => TestCliConfig -> String -> Nat -> List DiscoveredTest -> [IO r, Diverge] Int
+run-test-suite: forall r. TestCliConfig -> String -> Nat -> List DiscoveredTest -> [IO r, Diverge] Int
 run-test-suite cfg executable compile-ms all-tests =
   case parse-all-filter-exprs (config-filter-exprs cfg) Nil of
     Err msg -> case ioWrite (string-to-bytes ("cinch test: filter error: " <> msg <> "\n")) of _ -> 2
@@ -1303,20 +1303,20 @@ mutation-cases ids tests = case ids of
   [] -> []
   ident : rest -> map (\test -> (ident, test)) tests <> mutation-cases rest tests
 
-spawn-mutation-wave: forall r. (io: Io r) => Path -> TestCliConfig -> List (Nat, DiscoveredTest) -> [IO r] List (Nat, SpawnedTest)
+spawn-mutation-wave: forall r. Path -> TestCliConfig -> List (Nat, DiscoveredTest) -> [IO r] List (Nat, SpawnedTest)
 spawn-mutation-wave executable cfg cases = case cases of
   [] -> []
   (ident, test) : rest ->
     case spawn-one-test-env executable cfg test 1 1 [("CINCH_MUTANT_ID", nat-to-string ident)] of
       child -> (ident, child) : spawn-mutation-wave executable cfg rest
 
-reap-mutation-wave: forall r. (io: Io r) => TestCliConfig -> List (Nat, SpawnedTest) -> [IO r, Diverge] List (Nat, TestResult)
+reap-mutation-wave: forall r. TestCliConfig -> List (Nat, SpawnedTest) -> [IO r, Diverge] List (Nat, TestResult)
 reap-mutation-wave cfg children = case children of
   [] -> []
   (ident, child) : rest -> case reap-spawned cfg child of
     result -> (ident, result) : reap-mutation-wave cfg rest
 
-mutation-waves: forall r. (io: Io r) => Path -> TestCliConfig -> Nat -> List (Nat, DiscoveredTest) -> [IO r, Diverge] List (Nat, TestResult)
+mutation-waves: forall r. Path -> TestCliConfig -> Nat -> List (Nat, DiscoveredTest) -> [IO r, Diverge] List (Nat, TestResult)
 mutation-waves executable cfg width cases = case cases of
   [] -> []
   _ -> case split-at (if width == 0 then 1 else width) cases of
@@ -1345,7 +1345,7 @@ mutation-statuses ids results = case ids of
   [] -> []
   ident : rest -> (ident, mutation-status ident results "survived") : mutation-statuses rest results
 
-run-mutation-suite: forall r. (io: Io r) => TestCliConfig -> Path -> List Nat -> List DiscoveredTest -> [IO r, Diverge] List (Nat, String)
+run-mutation-suite: forall r. TestCliConfig -> Path -> List Nat -> List DiscoveredTest -> [IO r, Diverge] List (Nat, String)
 run-mutation-suite cfg executable ids tests =
   let (parallel, serial, skipped) = partition-runnable (config-run-ignored cfg) tests in
   if list-count parallel + list-count serial == 0 then map (\ident -> (ident, "error")) ids

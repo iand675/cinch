@@ -592,7 +592,7 @@ list-benchmarks-output cfg all-benches =
 -- Child process execution and wire-protocol parsing
 -- ------------------------------------------------------------------
 
-drain-pipe: forall r. (io: Io r) => Child -> Stream -> List String -> [IO r, Diverge] String
+drain-pipe: forall r. Child -> Stream -> List String -> [IO r, Diverge] String
 drain-pipe c s acc = case child-read c s 8192 of
   Err _ -> string-concat-all (reverse acc)
   Ok bs ->
@@ -723,7 +723,7 @@ parse-protocol-lines b bcfg lines cur acc = case lines of
         NoActiveRecord -> parse-protocol-lines b bcfg rest NoActiveRecord acc
     else parse-protocol-lines b bcfg rest cur acc
 
-execute-one-bench: forall r. (io: Io r) => Path -> BenchCliConfig -> DiscoveredBench -> [IO r, Diverge] Result String (List BenchOutcome)
+execute-one-bench: forall r. Path -> BenchCliConfig -> DiscoveredBench -> [IO r, Diverge] Result String (List BenchOutcome)
 execute-one-bench exe-path cfg b =
   let bcfg = resolve-bench-config cfg (bench-spec b) in
   let (wm, mm, ss, nr, qf) = case bcfg of
@@ -787,7 +787,7 @@ outcomes-baseline-json os = case os of
   Nil -> JArrEnd
   Cons o rest -> JArr (outcome-baseline-json o) (outcomes-baseline-json rest)
 
-save-baseline-file: forall r. (io: Io r) => BenchCliConfig -> String -> List BenchOutcome -> [IO r] Result String Unit
+save-baseline-file: forall r. BenchCliConfig -> String -> List BenchOutcome -> [IO r] Result String Unit
 save-baseline-file cfg name outcomes =
   let dir = bench-cfg-baseline-dir cfg in
   let _ = bench-fs-mkdir (string-to-bytes dir) True in
@@ -831,7 +831,7 @@ index-baseline-entries arr acc = case arr of
     index-baseline-entries rest next
   other -> acc
 
-load-baseline-file: forall r. (io: Io r) => BenchCliConfig -> String -> [IO r] Result String (HashMap String (List BenchSample))
+load-baseline-file: forall r. BenchCliConfig -> String -> [IO r] Result String (HashMap String (List BenchSample))
 load-baseline-file cfg name =
   let path = baseline-file-path cfg name in
   case fs-read (path-from-string path) of
@@ -1194,14 +1194,14 @@ count-cmp-changes rs acc = case rs of
         other -> count-cmp-changes rest (imp, reg)
       None -> count-cmp-changes rest (imp, reg)
 
-emit-human-results: forall r. (io: Io r) => Bool -> List BenchEntryResult -> [IO r] Unit
+emit-human-results: forall r. Bool -> List BenchEntryResult -> [IO r] Unit
 emit-human-results col rs = case rs of
   Nil -> ()
   Cons r rest ->
     case ioWrite (string-to-bytes (render-human-entry col r)) of
       _ -> emit-human-results col rest
 
-run-benches-seq: forall r. (io: Io r)
+run-benches-seq: forall r. ()
   => Path -> BenchCliConfig -> Option (HashMap String (List BenchSample)) -> List DiscoveredBench -> List BenchEntryResult -> Nat
   -> [IO r, Diverge] (List BenchEntryResult, Nat)
 run-benches-seq exe-path cfg base-opt remaining acc errors = case remaining of
@@ -1220,7 +1220,7 @@ run-benches-seq exe-path cfg base-opt remaining acc errors = case remaining of
         let _ = if show-progress then emit-human-results (bench-cfg-color cfg) paired else () in
         run-benches-seq exe-path cfg base-opt rest (acc <> paired) errors
 
-write-optional-reports: forall r. (io: Io r) => BenchCliConfig -> Nat -> Nat -> Nat -> Nat -> Nat -> List BenchEntryResult -> [IO r] Unit
+write-optional-reports: forall r. BenchCliConfig -> Nat -> Nat -> Nat -> Nat -> Nat -> List BenchEntryResult -> [IO r] Unit
 write-optional-reports cfg compile-ms total-ms imp reg skip results =
   let _ = case bench-cfg-json-report cfg of
         None -> ()
@@ -1232,7 +1232,7 @@ write-optional-reports cfg compile-ms total-ms imp reg skip results =
     None -> ()
     Some p -> case fs-write (path-from-string p) (string-to-bytes (render-html-report compile-ms total-ms results)) of _ -> ()
 
-run-benchmark-suite: forall r. (io: Io r) => BenchCliConfig -> String -> Nat -> List DiscoveredBench -> [IO r, Diverge] Int
+run-benchmark-suite: forall r. BenchCliConfig -> String -> Nat -> List DiscoveredBench -> [IO r, Diverge] Int
 run-benchmark-suite cfg executable compile-ms all-benches =
   case parse-all-filter-exprs (bench-cfg-filter-exprs cfg) Nil of
     Err msg -> case ioWrite (string-to-bytes ("cinch bench: filter error: " <> msg <> "\n")) of _ -> 2

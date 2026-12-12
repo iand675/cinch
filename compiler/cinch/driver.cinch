@@ -105,7 +105,7 @@ driver-args argv = case parse-args driver-specs argv of
 
 -- ------------------------------------------------------- the argv reader
 
-read-argv: forall r. (io: Io r) => [IO r] Result Diagnostic (List String)
+read-argv: forall r. [IO r] Result Diagnostic (List String)
 read-argv u = case process-args u of
   Ok words -> Ok words
   Err _ -> Err (diagnostic "could not read process arguments")
@@ -114,7 +114,7 @@ read-argv u = case process-args u of
 
 -- Drain one of a child's output pipes to its end, counting the bytes
 -- (the child must not block on a full pipe the caller never reads).
-drain: forall r. (io: Io r, seq: ResultSequencing ProcessError) => Child -> Stream -> Nat -> [IO r] Result ProcessError Nat
+drain: forall r. (seq: ResultSequencing ProcessError) => Child -> Stream -> Nat -> [IO r] Result ProcessError Nat
 drain c s acc = do
   b <- child-read c s 4096
   if bytes-len b == 0 then Ok acc else drain c s (acc + bytes-len b)
@@ -123,7 +123,7 @@ drain c s acc = do
 -- for the link and report the exit code. `clang -x ir - -o OUT` reads
 -- the module from stdin (the `-` input), which is why the module is read
 -- by this program first rather than left for clang to open.
-spawn-clang: forall r. (io: Io r, seq: ResultSequencing ProcessError) => Bytes -> Path -> [IO r] Result ProcessError U64
+spawn-clang: forall r. (seq: ResultSequencing ProcessError) => Bytes -> Path -> [IO r] Result ProcessError U64
 spawn-clang ir output = do
   let args = ["-x", "ir", "-", "-o", path-to-string output]
   let cmd = command (path-from-string "clang") args
@@ -138,7 +138,7 @@ spawn-clang ir output = do
 
 -- Run the executable clang produced and report its exit code (the
 -- artifact's behaviour, from the artifact's own mouth).
-run-artifact: forall r. (io: Io r, seq: ResultSequencing ProcessError) => Path -> [IO r] Result ProcessError U64
+run-artifact: forall r. (seq: ResultSequencing ProcessError) => Path -> [IO r] Result ProcessError U64
 run-artifact exe = do
   c <- process-spawn None (command exe [])
   _ <- child-close-stdin c
@@ -157,12 +157,12 @@ render-report clang-code artifact-code =
     , "artifact-exit: ", string-from-u64 artifact-code, "\n"
     ]
 
-write-report: forall r. (io: Io r) => Path -> U64 -> U64 -> [IO r] Result FsError Unit
+write-report: forall r. Path -> U64 -> U64 -> [IO r] Result FsError Unit
 write-report report clang-code artifact-code =
   fs-write report (string-to-bytes (render-report clang-code artifact-code))
 
 -- Link without running. The report contains only the actual linker exit.
-link-only-and-report: forall r. (io: Io r) => Path -> Path -> Path -> [IO r] Int
+link-only-and-report: forall r. Path -> Path -> Path -> [IO r] Int
 link-only-and-report input output report = case fs-read input of
   Err _ -> exit-read-failed
   Ok ir -> case spawn-clang ir output of
@@ -172,7 +172,7 @@ link-only-and-report input output report = case fs-read input of
       Ok _ -> if code == 0 then exit-ok else exit-clang-failed
 
 -- Read, link, run and report both exit codes for the original ladder.
-link-and-report: forall r. (io: Io r) => Path -> Path -> Path -> [IO r, Diverge] Int
+link-and-report: forall r. Path -> Path -> Path -> [IO r, Diverge] Int
 link-and-report input output report = case fs-read input of
   Err _ -> exit-read-failed
   Ok ir -> case spawn-clang ir output of
@@ -185,7 +185,7 @@ link-and-report input output report = case fs-read input of
           Ok _ -> exit-ok
 
 -- The rung's whole behaviour: parse the words, then drive the link.
-driver-run: forall r. (io: Io r) => List String -> [IO r, Diverge] Int
+driver-run: forall r. List String -> [IO r, Diverge] Int
 driver-run argv = case driver-args argv of
   Err d -> do
     _ <- ioWrite (string-to-bytes (render-diagnostic d))

@@ -962,7 +962,7 @@ attach-package-bodies bodies (PackageContract name declared doc computed previou
 -- Read one bounded snapshot when the contracts and object ABI have
 -- the same path. Publishers rename a new inode so readers can keep
 -- using the original mapping after publication and descriptor close.
-read-package-snapshot: forall r. (io: Io r) => String -> [IO r] Result String (List PackageContract, PackageSnapshot)
+read-package-snapshot: forall r. String -> [IO r] Result String (List PackageContract, PackageSnapshot)
 read-package-snapshot path = case read-package-source path of
   Err message -> Err message
   Ok source -> decode-package-snapshot source
@@ -972,7 +972,7 @@ decode-package-snapshot source = case hold-package-source source (decode-package
   Err message -> Err message
   Ok (rows, table, texts, abi) -> Ok (rows, PackageSnapshot source table texts abi)
 
-read-package-source: forall r. (io: Io r) => String -> [IO r] Result String Bytes
+read-package-source: forall r. String -> [IO r] Result String Bytes
 read-package-source path = case sys-open-read path of
   Err error -> Err (string-concat-all ["cannot open interface package ", path, ": ", package-sys-error error])
   Ok fd -> case read-package-bytes fd of
@@ -997,7 +997,7 @@ package-number value = if value < 0 then
   string-concat "-" (u64-decimal (wrapping-i64-to-u64 (wrapping-sub-i64 0 value)))
   else u64-decimal (wrapping-i64-to-u64 value)
 
-read-package-bytes: forall r. (io: Io r) => I64 -> [IO r] Result String Bytes
+read-package-bytes: forall r. I64 -> [IO r] Result String Bytes
 read-package-bytes fd = case sys-lseek fd 0 sys-seek-end of
   Ok length | length > 0 && length <= 4294967295 ->
     (case map-package-bytes fd length of
@@ -1014,7 +1014,7 @@ read-package-bytes fd = case sys-lseek fd 0 sys-seek-end of
   Ok length -> Err (string-concat "invalid interface package length: " (package-number length))
   Err error -> Err (string-concat "lseek(SEEK_END): " (package-sys-error error))
 
-fill-package-buffer: forall r. (io: Io r) => I64 -> Bytes -> I64 -> I64 -> [IO r] Result String Bytes
+fill-package-buffer: forall r. I64 -> Bytes -> I64 -> I64 -> [IO r] Result String Bytes
 fill-package-buffer fd bytes length used =
   if used == length then Ok bytes else
     (case sys-read fd bytes used (wrapping-sub-i64 length used) of
@@ -1024,7 +1024,7 @@ fill-package-buffer fd bytes length used =
       Err error -> Err (string-concat-all ["read after ", package-number used,
         " of ", package-number length, " bytes: ", package-sys-error error]))
 
-read-package-documents: forall r. (io: Io r) => String -> [IO r] Result String (List PackageContract)
+read-package-documents: forall r. String -> [IO r] Result String (List PackageContract)
 read-package-documents path = case read-package-snapshot path of
   Ok (rows, package-snapshot) -> Ok rows
   Err message -> Err message
