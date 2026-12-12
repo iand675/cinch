@@ -1537,7 +1537,6 @@ escape: Bytes -> Bool -> Bytes
 escape b newlines = bytes-concat (reverse (escape-from b newlines 0 Nil))
 
 -- | Escape from an offset; pieces gather in reverse.
-#[diverges]
 escape-from: Bytes -> Bool -> Nat -> List Bytes -> List Bytes
 escape-from b newlines i acc =
   if i >= bytes-len b then acc
