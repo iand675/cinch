@@ -15569,6 +15569,11 @@ impl Checker {
         } else {
             bcore
         };
+        // A lambda's body result goes to its caller, who takes it as made
+        // when the lambda runs: returning it is a use, after every write
+        // the body made. A projection (`r.d`) is caught here, not only a
+        // variable.
+        self.record_ev_result_use(&bcore, &rz, span);
         let core = if params.is_empty() {
             ECore::Lam { params: Vec::new(), body: Box::new(bcore) }
         } else {
