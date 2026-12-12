@@ -148,6 +148,7 @@ impl Checker {
                 )))
             }
             ValueKind::TopFn
+            | ValueKind::StageFn
             | ValueKind::Ctor { .. }
             | ValueKind::Foreign { .. }
             | ValueKind::Prim(_)
