@@ -1514,6 +1514,30 @@ impl SnapshotWriter<'_, '_> {
     }
 }
 
+/// The same cell shapes as `serde_json_to_meta_value`. Internal
+/// reflection handles and arbitrary ADTs are not snapshot inputs.
+#[crate::grows_stack]
+fn snapshot_cell_matches(ty: &MetaColType, value: &MetaValue) -> bool {
+    match (ty, value) {
+        (MetaColType::Unit, MetaValue::Unit)
+        | (MetaColType::Bool, MetaValue::Bool(_))
+        | (MetaColType::Int, MetaValue::Int(_))
+        | (MetaColType::Nat, MetaValue::Nat(_))
+        | (MetaColType::Symbol, MetaValue::Symbol(_))
+        | (MetaColType::ModulePath, MetaValue::ModulePath(_)) => true,
+        (MetaColType::Option(inner), MetaValue::Option(v)) =>
+            v.as_ref().is_none_or(|item| snapshot_cell_matches(inner, item)),
+        (MetaColType::List(inner), MetaValue::List(items))
+        | (MetaColType::Set(inner), MetaValue::Set(items)) =>
+            items.iter().all(|item| snapshot_cell_matches(inner, item)),
+        (MetaColType::Unit | MetaColType::Bool | MetaColType::Int | MetaColType::Nat
+            | MetaColType::Symbol | MetaColType::ModulePath | MetaColType::Option(_)
+            | MetaColType::List(_) | MetaColType::Set(_), _) => false,
+        (_, MetaValue::String(_)) => true,
+        _ => false,
+    }
+}
+
 fn replay_snapshot(
     snap: &CollectedMetaSnapshot,
     iface: &crate::interface::Iface,
@@ -1542,6 +1566,7 @@ fn replay_snapshot(
         let mut values = Vec::with_capacity(cells.len());
         for (cell, column) in cells.iter().zip(&schema.columns) {
             let value = MetaValue::from_canonical_json(&iface_json_to_serde_json(cell)).map_err(|_| invalid())?;
+            if !snapshot_cell_matches(&column.col_type, &value) { return Err(invalid()); }
             if column.name == SNAPSHOT_MODULE_COLUMN && column.col_type == MetaColType::ModulePath
                 && !matches!(&value, MetaValue::ModulePath(module) if module == &snap.module) {
                 return Err(invalid());

@@ -346,6 +346,10 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str, scope: &str) -> Vec
     }
     out.push(("build/main.manifest.json".to_string(), serde_json::to_vec(&manifest).unwrap()));
     let run = Command::new(dir.join("bin")).output();
+    if let Err(error) = &run {
+        let build = out.iter().find(|(k, _)| k == "build stderr").unwrap();
+        eprintln!("{checking} ({scope}): could not execute bin: {error}\n{}", String::from_utf8_lossy(&build.1));
+    }
     out.push(("run status".to_string(), format!("{:?}", run.ok().and_then(|r| r.status.code())).into_bytes()));
     out
 }
@@ -570,6 +574,10 @@ bump x = x + 1
     ]);
     let package = dir.path().join("vendor/acme/util/0.1.0");
     let object = build_util(&package, &cinch::core::TargetProfile::native());
+    let producer = cinch::interface::read_package(&package.join("build/package.cpk")).unwrap();
+    let input = &producer.iter().find(|(i, _)| i.module == "text/util").unwrap().0;
+    let rows = input.exports.extra.get("meta_snapshots").expect("snapshot data survives the package codec");
+    assert!(rows.to_canonical_string().contains("frozen"));
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(package.join("text/util.cinch")).unwrap();
     std::fs::write(package.join("text/rows.json"), r#"[{"label":"replacement"}]"#).unwrap();
