@@ -319,23 +319,43 @@ xml-sax-decoder input =
   SaxProlog (XmlDecoder input (space input offset) Nil Nil None 0)
 
 -- | Read an event, preserving CDATA and each source prefix.
-#[diverges]
 xml-sax-next: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
-xml-sax-next cursor = case sax-next-event cursor True of
-  Ok (Some (SaxSkipped, next)) -> xml-sax-next next
+xml-sax-next cursor = sax-next-unskipped cursor (sax-input-length cursor)
+
+-- | The next event past skipped directives. A skipped directive consumes bytes of the same
+-- input, so no more of them follow one another than the input has bytes: `skips` starts at
+-- the input's length and never runs out, and the error for running out is unreachable.
+sax-next-unskipped: XmlSaxDecoder -> Nat -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
+sax-next-unskipped cursor skips = case sax-next-event cursor True of
+  Ok (Some (SaxSkipped, next)) ->
+    if skips == 0 then Err (XmlSyntaxError "XML directives did not advance the input" 1)
+    else sax-next-unskipped next (skips - 1)
   outcome -> outcome
 
 -- | Read an event and its source byte interval. A synthetic close has an empty interval.
-#[diverges]
 xml-sax-next-span: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, Nat, Nat, XmlSaxDecoder))
-xml-sax-next-span cursor = case sax-next-event cursor True of
+xml-sax-next-span cursor = sax-span-unskipped cursor (sax-input-length cursor)
+
+-- | The next event and its interval past skipped directives, bounded as in `sax-next-unskipped`.
+sax-span-unskipped: XmlSaxDecoder -> Nat -> Result XmlError (Option (XmlSaxEvent, Nat, Nat, XmlSaxDecoder))
+sax-span-unskipped cursor skips = case sax-next-event cursor True of
   Err error -> Err error
   Ok None -> Ok None
-  Ok (Some (SaxSkipped, next)) -> xml-sax-next-span next
+  Ok (Some (SaxSkipped, next)) ->
+    if skips == 0 then Err (XmlSyntaxError "XML directives did not advance the input" 1)
+    else sax-span-unskipped next (skips - 1)
   Ok (Some (event, next)) ->
     let start = sax-offset cursor in
     let finish = case next of SaxFinished -> start; _ -> sax-offset next in
     Ok (Some (event, start, finish, next))
+
+-- | The length of the input a cursor reads.
+sax-input-length: XmlSaxDecoder -> Nat
+sax-input-length cursor = case cursor of
+  SaxProlog (XmlDecoder input _ _ _ _ _) -> bytes-len input
+  SaxAfterDeclaration (XmlDecoder input _ _ _ _ _) -> bytes-len input
+  SaxContent (XmlDecoder input _ _ _ _ _) _ _ _ -> bytes-len input
+  SaxFinished -> 0
 
 -- | The source offset at which the next event begins.
 sax-offset: XmlSaxDecoder -> Nat
@@ -401,23 +421,23 @@ sax-prolog decoder = case decoder of
     else Ok (Some (XmlStartDocument None, SaxContent decoder Nil 1048576 True))
 
 -- | Read the quoted declaration fields using XML whitespace and name rules.
-#[diverges]
+#[decreases(bytes-len input - offset)]
 sax-declaration: Bytes -> Nat -> String -> Option String -> Option Bool -> Result XmlError XmlDeclaration
 sax-declaration input offset version encoding standalone =
   let start = space input offset in
   if start >= bytes-len input then Ok (XmlDecl version encoding standalone)
   else case name input start of
     Err error -> Err error
-    Ok None -> syntax input start "expected an XML declaration field"
-    Ok (Some (field, end)) ->
+    Ok (Some (field, end)) | start < end ->
       let equal = space input end in
       let open = space input (equal + 1) in
       let quote = at input open in
       if not (at input equal == 61 && (quote == 34 || quote == 39)) then
         syntax input equal "expected a quoted XML declaration value"
-      else case find-byte input quote (open + 1) of
-        None -> syntax input open "unterminated XML declaration value"
-        Some close ->
+      else
+        let close = find-byte-from input quote (open + 1) in
+        if close >= bytes-len input then syntax input open "unterminated XML declaration value"
+        else
           let value = text-of (slice input (open + 1) close) in
           let next = close + 1 in
           case field of
@@ -432,6 +452,7 @@ sax-declaration input offset version encoding standalone =
               "no" -> sax-declaration input next version encoding (Some False)
               _ -> syntax input open "standalone must be yes or no"
             _ -> syntax input start "unknown XML declaration field"
+    Ok _ -> syntax input start "expected an XML declaration field"
 
 -- | Check expansion costs before allocating decoded token payloads.
 sax-content: XmlDecoder -> List XmlEntity -> Nat -> Bool -> Bool -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
@@ -657,7 +678,6 @@ syntax: forall a. Bytes -> Nat -> String -> Result XmlError a
 syntax s i message = Err (XmlSyntaxError message (line-of s i 0 1))
 
 -- | One plus the number of line feeds before an offset.
-#[diverges]
 line-of: Bytes -> Nat -> Nat -> Nat -> Nat
 line-of s i j line = if j >= i || j >= bytes-len s then line else line-of s i (j + 1) (if bytes-get s j == 10 then line + 1 else line)
 
@@ -733,19 +753,17 @@ pseudo-attribute: Bytes -> Bytes -> Bytes
 pseudo-attribute content param = pseudo-from content param 0
 
 -- | Search for the parameter from an offset.
-#[diverges]
+#[decreases(bytes-len content - i)]
 pseudo-from: Bytes -> Bytes -> Nat -> Bytes
 pseudo-from content param i =
   if i >= bytes-len content then bytes-new 0
   else case find-bytes content param i of
-    None -> bytes-new 0
-    Some k ->
-      if k + bytes-len param >= bytes-len content then bytes-new 0
-      else
-        let q = at content (k + bytes-len param) in
-        let after = k + bytes-len param + 1 in
-        if q == 39 || q == 34 then (case find-byte content q after of Some e -> slice content after e; None -> bytes-new 0)
-        else pseudo-from content param after
+    Some k | i <= k && k + bytes-len param < bytes-len content ->
+      let q = at content (k + bytes-len param) in
+      let after = k + bytes-len param + 1 in
+      if q == 39 || q == 34 then (case find-byte content q after of Some e -> slice content after e; None -> bytes-new 0)
+      else pseudo-from content param after
+    _ -> bytes-new 0
 
 -- | After "<!": a comment, a CDATA section or a directive.
 bang: Bytes -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
@@ -754,7 +772,7 @@ bang s i =
   else
     let b = at s i in
     if b == 45 then comment s (i + 1)
-    else if b == 91 then cdata s (i + 1) 0
+    else if b == 91 then cdata-section s (i + 1) 0
     else directive s (i + 1) (Cons b Nil) 0 0
 
 -- | A comment after "<!-": the second dash, then text through "-->", which may not contain "--".
@@ -774,18 +792,18 @@ comment-body s start i = case find-pair s i 45 45 of
     else syntax s (k + 3) "invalid sequence \"--\" not allowed in comments"
 
 -- | "CDATA[" after "<![", then raw text through "]]>".
-#[diverges]
-cdata: Bytes -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
-cdata s i k =
+#[decreases(6 - k)]
+cdata-section: Bytes -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
+cdata-section s i k =
   if k >= 6 then (case text s i 256 True Nil None Nil of
     Err error -> Err error
     Ok (data-bytes, next) -> Ok (Some (XmlCharData data-bytes, next, False)))
   else if i >= bytes-len s then syntax s i "unexpected EOF"
-  else if at s i == at (string-to-bytes "CDATA[") k then cdata s (i + 1) (k + 1)
+  else if at s i == at (string-to-bytes "CDATA[") k then cdata-section s (i + 1) (k + 1)
   else syntax s (i + 1) "invalid <![ sequence"
 
 -- | Scan through the matching directive close. Inner comments become a space.
-#[diverges]
+#[decreases(bytes-len source - offset)]
 directive: Bytes -> Nat -> List Nat -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
 directive source offset kept quote depth =
   if offset >= bytes-len source then syntax source offset "unexpected EOF"
@@ -800,13 +818,12 @@ directive source offset kept quote depth =
     else if byte == 60 then
       if matches source (string-to-bytes "<!--") offset 0 then
         case skip-comment source (offset + 4) 0 0 of
-          None -> syntax source (bytes-len source) "unexpected EOF"
-          Some after -> directive source after (Cons 32 kept) 0 depth
+          Some after | offset < after -> directive source after (Cons 32 kept) 0 depth
+          _ -> syntax source (bytes-len source) "unexpected EOF"
       else directive source next (Cons byte kept) 0 (depth + 1)
     else directive source next (Cons byte kept) 0 depth
 
 -- | Skip a comment's body through "-->"; the offset after it.
-#[diverges]
 skip-comment: Bytes -> Nat -> Nat -> Nat -> Option Nat
 skip-comment s i b0 b1 =
   if i >= bytes-len s then None
@@ -823,7 +840,7 @@ start-tag s i entities = case ns-name s i of
     Some (name, next) -> attributes s next name Nil entities
 
 -- | Attributes (reversed so far) until the tag closes.
-#[diverges]
+#[decreases(bytes-len s - i)]
 attributes: Bytes -> Nat -> XmlName -> List XmlAttr -> List XmlEntity -> Result XmlError (Option (XmlToken, Nat, Bool))
 attributes s i name attrs entities =
   let j = space s i in
@@ -851,11 +868,11 @@ attributes s i name attrs entities =
               if not (q == 34 || q == 39) then syntax s (v + 1) "unquoted or missing attribute value in element"
               else case text s (v + 1) q False Nil None entities of
                 Err error -> Err error
-                Ok (value, after) -> attributes s after name (Cons (XmlAttr attr (text-of value)) attrs) entities
+                Ok (value, after) | i < after -> attributes s after name (Cons (XmlAttr attr (text-of value)) attrs) entities
+                Ok _ -> stalled s v
 
 -- | Skip spaces, tabs, carriage returns and line feeds.
-#[diverges]
-space: Bytes -> Nat -> Nat
+space: (s: Bytes) -> (i: Nat) -> { j: Nat | i <= j }
 space s i = if i < bytes-len s && (at s i == 32 || at s i == 9 || at s i == 13 || at s i == 10) then space s (i + 1) else i
 
 -- ---------------------------------------------------------------------
@@ -891,7 +908,6 @@ name s i =
       if is-name raw then Ok (Some (text-of raw, j)) else syntax s j (string-concat "invalid XML name: " (lossy raw))
 
 -- | The end of a run of name bytes.
-#[diverges]
 name-run: Bytes -> Nat -> Nat
 name-run s i = if i < bytes-len s && (at s i >= 128 || name-byte (at s i)) then name-run s (i + 1) else i
 
@@ -904,7 +920,6 @@ is-name: Bytes -> Bool
 is-name b = if bytes-len b == 0 then False else name-chars b 0 True
 
 -- | Check each code point from an offset.
-#[diverges]
 name-chars: Bytes -> Nat -> Bool -> Bool
 name-chars b i leading =
   if i >= bytes-len b then True
@@ -928,55 +943,60 @@ data Bad
   | BadCode: Nat -> Bad
 
 -- | Character data or an attribute value from i. quote is the closing quote (256 for character data);
--- cdata reads a CDATA section through "]]>". pieces gather in reverse.
-#[diverges]
+-- cdata reads a CDATA section through "]]>". pieces gather in reverse. Each step consumes the
+-- plain run found sixteen bytes at a time, or the byte (or sequence) it stopped at.
+#[decreases(bytes-len s - i)]
 text: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
 text s i quote cdata pieces bad entities =
-  if i + 16 <= bytes-len s then
-    (let extra = if quote < 256 then wrapping-i64-to-u8 (nat-to-i64 quote) else (0: U8) in
-    let j = i64-to-nat (text-span-end s (nat-to-i64 i) extra cdata) in
-    if j > i then text s j quote cdata (Cons (slice s i j) pieces) bad entities
-    else text-byte s i quote cdata pieces bad entities)
-  else text-byte s i quote cdata pieces bad entities
-
--- | One byte (or sequence) of text that the span scanner stopped at.
-text-byte: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
-text-byte s i quote cdata pieces bad entities =
   if i >= bytes-len s then (if cdata then syntax s i "unexpected EOF in CDATA section" else done s i pieces bad)
   else
-    let b = at s i in
-    if b == 93 && quote == 256 then brackets s i (bracket-end s i) cdata pieces bad entities
-    else if b == 60 && not cdata then (if quote < 256 then syntax s (i + 1) "unescaped < inside quoted string" else done s i pieces bad)
-    else if quote < 256 && b == quote then done s (i + 1) pieces bad
-    else if b == 38 && not cdata then (case entity s i entities (quote < 256) of
-      Err error -> Err error
-      Ok (value, code, next) -> text s next quote cdata (Cons value pieces) (note bad (if in-range code then None else Some (BadCode code))) entities)
-    else if b == 13 then text s (if at s (i + 1) == 10 && i + 1 < bytes-len s then i + 2 else i + 1) quote cdata (Cons (bytes-from-u8s [10]) pieces) bad entities
-    else if b < 128 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (if b < 32 && not (b == 9 || b == 10) then Some (BadCode b) else None)) entities
+    let j = plain-end s i quote cdata in
+    if j > i then text s j quote cdata (Cons (slice s i j) pieces) bad entities
     else
-      let n = rune-size s i in
-      if n == 0 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (Some BadUtf8)) entities
+      let b = at s i in
+      if b == 93 && quote == 256 then
+        -- A run of closing brackets; the last two may end a CDATA section.
+        let k = bracket-end s (i + 1) in
+        if k >= i + 2 && k < bytes-len s && at s k == 62 then
+          (if cdata then done s (k + 1) (if k == i + 2 then pieces else Cons (slice s i (k - 2)) pieces) bad
+          else syntax s (k + 1) "unescaped ]]> not in CDATA section")
+        else text s k 256 cdata (Cons (slice s i k) pieces) bad entities
+      else if b == 60 && not cdata then (if quote < 256 then syntax s (i + 1) "unescaped < inside quoted string" else done s i pieces bad)
+      else if quote < 256 && b == quote then done s (i + 1) pieces bad
+      else if b == 38 && not cdata then (case entity s i entities (quote < 256) of
+        Err error -> Err error
+        Ok (value, code, next) | i < next -> text s next quote cdata (Cons value pieces) (note bad (if in-range code then None else Some (BadCode code))) entities
+        Ok _ -> stalled s i)
+      else if b == 13 then
+        (if at s (i + 1) == 10 && i + 1 < bytes-len s then text s (i + 2) quote cdata (Cons (bytes-from-u8s [10]) pieces) bad entities
+        else text s (i + 1) quote cdata (Cons (bytes-from-u8s [10]) pieces) bad entities)
+      else if b < 128 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (if b < 32 && not (b == 9 || b == 10) then Some (BadCode b) else None)) entities
       else
-        let c = rune-value s i n in
-        text s (i + n) quote cdata (Cons (slice s i (i + n)) pieces) (note bad (if in-range c then None else Some (BadCode c))) entities
+        let n = rune-size s i in
+        if n == 0 then text s (i + 1) quote cdata (Cons (slice s i (i + 1)) pieces) (note bad (Some BadUtf8)) entities
+        else
+          let c = rune-value s i n in
+          text s (i + n) quote cdata (Cons (slice s i (i + n)) pieces) (note bad (if in-range c then None else Some (BadCode c))) entities
+
+-- | The end of the plain run at i, found sixteen bytes at a time; i when fewer than sixteen bytes remain.
+plain-end: Bytes -> Nat -> Nat -> Bool -> Nat
+plain-end s i quote cdata =
+  if i + 16 <= bytes-len s then
+    let extra = if quote < 256 then wrapping-i64-to-u8 (nat-to-i64 quote) else (0: U8) in
+    i64-to-nat (text-span-end s (nat-to-i64 i) extra cdata)
+  else i
+
+-- | A scan that ended where it began. Every scan consumes input, so this is unreachable; the
+-- comparisons that lead here give the scanning loops their progress facts.
+stalled: forall a. Bytes -> Nat -> Result XmlError a
+stalled s i = syntax s i "XML scan did not advance"
 
 -- | Keep the first problem.
 note: Option Bad -> Option Bad -> Option Bad
 note old new = case old of Some b -> old; None -> new
 
--- | A run of closing brackets from i to j. The last two may end a CDATA section.
-brackets: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
-brackets s i j cdata pieces bad entities =
-  if j >= i + 2 && j < bytes-len s && at s j == 62 then
-    if cdata then
-      let body = if j == i + 2 then pieces else Cons (slice s i (j - 2)) pieces in
-      done s (j + 1) body bad
-    else syntax s (j + 1) "unescaped ]]> not in CDATA section"
-  else text s j 256 cdata (Cons (slice s i j) pieces) bad entities
-
 -- | The end of consecutive "]" bytes at i.
-#[diverges]
-bracket-end: Bytes -> Nat -> Nat
+bracket-end: (s: Bytes) -> (i: Nat) -> { j: Nat | i <= j }
 bracket-end s i = if i < bytes-len s && at s i == 93 then bracket-end s (i + 1) else i
 
 -- | Finish text: report the first problem at the end of the text, or return the bytes and the offset.
@@ -998,9 +1018,8 @@ hex-digits: Nat -> List Nat -> List Nat
 hex-digits c acc = let d = nat-rem c 16 in let digit = if d < 10 then 48 + d else 55 + d in if c < 16 then Cons digit acc else hex-digits (nat-div c 16) (Cons digit acc)
 
 -- | Left-pad digits with zeros to a width.
-#[diverges]
 pad-hex: List Nat -> Nat -> Bytes
-pad-hex digits width = if list-length digits >= width then from-list digits else pad-hex (Cons 48 digits) width
+pad-hex digits width = from-list (append-list (replicate (minus width (list-length digits)) 48) digits)
 
 -- | Whether a code point is an XML character.
 in-range: Nat -> Bool
@@ -1033,7 +1052,6 @@ numeric s i k =
         else syntax s (m + 1) (string-concat "invalid character entity " (lossy (slice s i (m + 1))))
 
 -- | The end of a run of digits in the base.
-#[diverges]
 digits-end: Bytes -> Nat -> Bool -> Nat
 digits-end s i hexadecimal = if i < bytes-len s && is-digit (at s i) hexadecimal then digits-end s (i + 1) hexadecimal else i
 
@@ -1042,7 +1060,6 @@ is-digit: Nat -> Bool -> Bool
 is-digit b hexadecimal = (b >= 48 && b <= 57) || (hexadecimal && ((b >= 97 && b <= 102) || (b >= 65 && b <= 70)))
 
 -- | The value of digits, saturating above the code-point range.
-#[diverges]
 digits-value: Bytes -> Nat -> Nat -> Bool -> Nat -> Nat
 digits-value s i end hexadecimal acc =
   if i >= end then acc
@@ -1078,8 +1095,8 @@ data XmlEntity
 find-entity: String -> List XmlEntity -> Bool -> Option Bytes
 find-entity key entities attribute = case entities of
   Nil -> None
-  Cons (Entity name text value) rest ->
-    if name == key then Some (if attribute then value else text)
+  Cons (Entity name chars value) rest ->
+    if name == key then Some (if attribute then value else chars)
     else find-entity key rest attribute
 
 -- | Read the bounded internal text-entity subset. An external subset is never opened.
@@ -1092,20 +1109,19 @@ read-entities source =
       Ok declarations -> resolve-declarations source declarations Nil 0 (0, 0)
 
 -- | Search outside quotes for a structural delimiter.
-#[diverges]
+#[decreases(bytes-len source - at-offset)]
 dtd-boundary: Bytes -> Nat -> Nat -> Option Nat
 dtd-boundary source at-offset delimiter =
   if at-offset >= bytes-len source then None else
     let byte = at source at-offset in
     if byte == delimiter then Some at-offset
     else if byte == 34 || byte == 39 then
-      case find-byte source byte (at-offset + 1) of
-        None -> None
-        Some close -> dtd-boundary source (close + 1) delimiter
+      let close = find-byte-from source byte (at-offset + 1) in
+      if close < bytes-len source then dtd-boundary source (close + 1) delimiter else None
     else dtd-boundary source (at-offset + 1) delimiter
 
 -- | Gather declarations, keeping the first declaration of a name.
-#[diverges]
+#[decreases(bytes-len source - offset, 1)]
 entity-declarations: Bytes -> Nat -> Nat -> List (String, Bytes) -> Result XmlError (List (String, Bytes))
 entity-declarations source offset count acc =
   let start = space source offset in
@@ -1114,27 +1130,30 @@ entity-declarations source offset count acc =
   else if at source start == 37 then syntax source start "parameter entities are unsupported"
   else if matches source (string-to-bytes "<!ENTITY") start 0 then
     if count >= 4096 then syntax source start "too many XML entity declarations"
-    else read-entity-declaration source (space source (start + 8)) count acc
+    else
+      let field = space source (start + 8) in
+      read-entity-declaration source field count acc
   else if at source start == 60 then
     case dtd-boundary source (start + 1) 62 of
-      None -> syntax source start "unterminated XML markup declaration"
-      Some close -> entity-declarations source (close + 1) count acc
+      Some close | start < close -> entity-declarations source (close + 1) count acc
+      _ -> syntax source start "unterminated XML markup declaration"
   else syntax source start "expected an XML markup declaration"
 
 -- | Parse a quoted general entity literal and evaluate declaration-time numbers.
+#[decreases(bytes-len source - offset, 0)]
 read-entity-declaration: Bytes -> Nat -> Nat -> List (String, Bytes) -> Result XmlError (List (String, Bytes))
 read-entity-declaration source offset count acc =
   if at source offset == 37 then syntax source offset "parameter entities are unsupported"
   else case name source offset of
     Err error -> Err error
-    Ok None -> syntax source offset "expected an XML entity name"
-    Ok (Some (key, after)) ->
+    Ok (Some (key, after)) | offset < after ->
       let open = space source after in
       let quote = at source open in
       if not (quote == 34 || quote == 39) then syntax source open "external entities are unsupported"
-      else case find-byte source quote (open + 1) of
-        None -> syntax source open "unterminated XML entity value"
-        Some close ->
+      else
+        let close = find-byte-from source quote (open + 1) in
+        if close >= bytes-len source then syntax source open "unterminated XML entity value"
+        else
           let end = space source (close + 1) in
           if at source end == 62 then
             case cook-entity source (open + 1) close Nil 0 of
@@ -1143,6 +1162,7 @@ read-entity-declaration source offset count acc =
                 let next = if has-declaration key acc || predefined key > 0 then acc else Cons (key, value) acc in
                 entity-declarations source (end + 1) (count + 1) next
           else syntax source end "unexpected content after XML entity value"
+    Ok _ -> syntax source offset "expected an XML entity name"
 
 -- | Test whether a declaration with this name was seen earlier.
 has-declaration: String -> List (String, Bytes) -> Bool
@@ -1151,7 +1171,7 @@ has-declaration key decls = case decls of
   Cons (name, _) rest -> key == name || has-declaration key rest
 
 -- | Canonicalize numeric references and line endings in a declaration literal.
-#[diverges]
+#[decreases(end - offset)]
 cook-entity: Bytes -> Nat -> Nat -> List Bytes -> Nat -> Result XmlError Bytes
 cook-entity source offset end parts size =
   if offset >= end then Ok (bytes-concat (reverse parts))
@@ -1163,11 +1183,12 @@ cook-entity source offset end parts size =
       case strict-entity-number source offset of
         Err error -> Err error
         Ok (piece, code, next) ->
-          if next > end || code == 60 then syntax source offset "invalid XML entity replacement"
+          if next <= offset || next > end || code == 60 then syntax source offset "invalid XML entity replacement"
           else cook-entity source next end (Cons piece parts) (size + bytes-len piece)
     else if byte == 13 then
-      let next = if at source (offset + 1) == 10 then offset + 2 else offset + 1 in
-      cook-entity source next end (Cons (string-to-bytes "\n") parts) (size + 1)
+      let lf = string-to-bytes "\n" in
+      if at source (offset + 1) == 10 then cook-entity source (offset + 2) end (Cons lf parts) (size + 1)
+      else cook-entity source (offset + 1) end (Cons lf parts) (size + 1)
     else
       let width = rune-size source offset in
       if width == 0 || offset + width > end || not (in-range (rune-value source offset width)) then
@@ -1187,7 +1208,6 @@ strict-entity-number source offset =
   else syntax source offset "invalid numeric XML entity reference"
 
 -- | Resolve one dependency layer per pass, bounding depth and total stored expansion.
-#[diverges]
 resolve-declarations: Bytes -> List (String, Bytes) -> List XmlEntity -> Nat -> (Nat, Nat) -> Result XmlError (List XmlEntity)
 resolve-declarations source pending resolved depth size = case pending of
   Nil -> Ok resolved
@@ -1219,7 +1239,7 @@ resolve-entity-layer source pending prior ready deferred size = case pending of
             else resolve-entity-layer source rest prior (Cons (Entity key text attribute) ready) deferred (next-text, next-attr)
 
 -- | Expand general references without rescanning replacement bytes from nested entities.
-#[diverges]
+#[decreases(bytes-len source - offset)]
 expand-entity-literal: Bytes -> Nat -> List XmlEntity -> Bool -> List Bytes -> Nat -> Result XmlError (Option Bytes)
 expand-entity-literal source offset entities attribute parts size =
   if size > 1048576 then syntax source offset "XML entity expansion limit exceeded"
@@ -1227,20 +1247,21 @@ expand-entity-literal source offset entities attribute parts size =
   else
     let byte = at source offset in
     if byte == 38 then
-      case find-byte source 59 (offset + 1) of
-        None -> syntax source offset "unterminated XML entity reference"
-        Some end ->
-          let spelling = text-of (slice source (offset + 1) end) in
-          let code = predefined spelling in
-          if at source (offset + 1) == 35 then case strict-entity-number source offset of
-            Err error -> Err error
-            Ok (piece, _, next) -> expand-entity-literal source next entities attribute (Cons piece parts) (size + bytes-len piece)
-          else if code > 0 then
-            let piece = encode-rune code in
-            expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
-          else case find-entity spelling entities attribute of
-            None -> Ok None
-            Some piece -> expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
+      let end = find-byte-from source 59 (offset + 1) in
+      if end >= bytes-len source then syntax source offset "unterminated XML entity reference"
+      else
+        let spelling = text-of (slice source (offset + 1) end) in
+        let code = predefined spelling in
+        if at source (offset + 1) == 35 then case strict-entity-number source offset of
+          Err error -> Err error
+          Ok (piece, _, next) | offset < next -> expand-entity-literal source next entities attribute (Cons piece parts) (size + bytes-len piece)
+          Ok _ -> stalled source offset
+        else if code > 0 then
+          let piece = encode-rune code in
+          expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
+        else case find-entity spelling entities attribute of
+          None -> Ok None
+          Some piece -> expand-entity-literal source (end + 1) entities attribute (Cons piece parts) (size + bytes-len piece)
     else
       let changed = attribute && (byte == 9 || byte == 10 || byte == 13) in
       let piece = if changed then string-to-bytes " " else slice source offset (offset + 1) in
@@ -1256,22 +1277,22 @@ token-budget source offset entities budget =
   else reference-budget source offset (find-byte-from source 60 offset) entities False budget
 
 -- | Check all quoted values in a start tag against the same document budget.
-#[diverges]
+#[decreases(bytes-len source - offset)]
 attribute-budget: Bytes -> Nat -> List XmlEntity -> Nat -> Result XmlError Nat
 attribute-budget source offset entities budget =
   if offset >= bytes-len source || at source offset == 62 then Ok budget
   else
     let byte = at source offset in
     if byte == 34 || byte == 39 then
-      case find-byte source byte (offset + 1) of
-        None -> Ok budget
-        Some end -> case reference-budget source (offset + 1) end entities True budget of
-          Err error -> Err error
-          Ok left -> attribute-budget source (end + 1) entities left
+      let end = find-byte-from source byte (offset + 1) in
+      if end >= bytes-len source then Ok budget
+      else case reference-budget source (offset + 1) end entities True budget of
+        Err error -> Err error
+        Ok left -> attribute-budget source (end + 1) entities left
     else attribute-budget source (offset + 1) entities budget
 
 -- | Accumulate the covered reference costs in a text or attribute span.
-#[diverges]
+#[decreases(stop - offset)]
 reference-budget: Bytes -> Nat -> Nat -> List XmlEntity -> Bool -> Nat -> Result XmlError Nat
 reference-budget source offset stop entities attribute budget =
   let open = find-within source offset stop 38 in
@@ -1287,8 +1308,7 @@ reference-budget source offset stop entities attribute budget =
         else reference-budget source (close + 1) stop entities attribute (minus budget size)
 
 -- | Search only within the current token, even when the byte is absent.
-#[diverges]
-find-within: Bytes -> Nat -> Nat -> Nat -> Nat
+find-within: (source: Bytes) -> (offset: Nat) -> (stop: Nat) -> (byte: Nat) -> { k: Nat | offset <= k }
 find-within source offset stop byte =
   if offset >= stop || at source offset == byte then offset
   else find-within source (offset + 1) stop byte
@@ -1491,7 +1511,6 @@ indent-step e opening = case e of
       XmlEncoder out2 tags scopes prefixes seq margin indent (if opening then depth + 1 else level) opening True (written || bytes-len text > 0)
 
 -- | A directive's markers balance outside quotes and comments.
-#[diverges]
 valid-directive: Bytes -> Nat -> Nat -> Nat -> Bool -> Bool
 valid-directive b i depth quote incomment =
   if i >= bytes-len b then depth == 0 && quote == 0 && not incomment
@@ -1713,7 +1732,6 @@ lossy: Bytes -> String
 lossy b = text-of (escape-invalid b 0 Nil)
 
 -- | Replace bytes of invalid sequences with U+FFFD.
-#[diverges]
 escape-invalid: Bytes -> Nat -> List Bytes -> Bytes
 escape-invalid b i acc =
   if i >= bytes-len b then bytes-concat (reverse acc)
@@ -1722,8 +1740,7 @@ escape-invalid b i acc =
     if n == 0 then escape-invalid b (i + 1) (Cons (replacement ()) acc) else escape-invalid b (i + n) (Cons (slice b i (i + n)) acc)
 
 -- | The first offset of a byte at or after i, or the length.
-#[diverges]
-find-byte-from: Bytes -> Nat -> Nat -> Nat
+find-byte-from: (b: Bytes) -> (v: Nat) -> (i: Nat) -> { k: Nat | i <= k }
 find-byte-from b v i = if i >= bytes-len b || at b i == v then i else find-byte-from b v (i + 1)
 
 -- | The offset of a byte at or after i.
@@ -1731,12 +1748,12 @@ find-byte: Bytes -> Nat -> Nat -> Option Nat
 find-byte b v i = let k = find-byte-from b v i in if k < bytes-len b then Some k else None
 
 -- | The offset of two consecutive bytes at or after i.
-#[diverges]
+#[decreases(bytes-len b - i)]
 find-pair: Bytes -> Nat -> Nat -> Nat -> Option Nat
 find-pair b i x y = if i + 1 >= bytes-len b then None else if at b i == x && at b (i + 1) == y then Some i else find-pair b (i + 1) x y
 
 -- | The offset of a byte string at or after i.
-#[diverges]
+#[decreases(bytes-len b - i)]
 find-bytes: Bytes -> Bytes -> Nat -> Option Nat
 find-bytes b needle i =
   if i + bytes-len needle > bytes-len b then None
@@ -1744,7 +1761,6 @@ find-bytes b needle i =
   else find-bytes b needle (i + 1)
 
 -- | Whether needle occurs at i.
-#[diverges]
 matches: Bytes -> Bytes -> Nat -> Nat -> Bool
 matches b needle i k = if k >= bytes-len needle then True else if at b (i + k) == at needle k then matches b needle i (k + 1) else False
 
@@ -1753,7 +1769,6 @@ contains: Bytes -> Bytes -> Bool
 contains b needle = case find-bytes b needle 0 of Some k -> True; None -> False
 
 -- | Occurrences of a byte.
-#[diverges]
 count-byte: Bytes -> Nat -> Nat -> Nat -> Nat
 count-byte b v i n = if i >= bytes-len b then n else count-byte b v (i + 1) (if at b i == v then n + 1 else n)
 
@@ -2755,7 +2770,7 @@ name-second c =
 
 -- | Advance past plain XML text bytes sixteen bytes at a time, stopping at controls other than tab
 -- and line feed, non-ASCII bytes, ']' and an optional attribute quote. In CDATA, '<' and '&' are literal.
-#[diverges]
+#[decreases(bytes-len s - i)]
 text-span-end: Bytes -> I64 -> U8 -> Bool -> I64
 text-span-end s i extra cdata =
   let n = bytes-len-i64 s in
@@ -2786,7 +2801,7 @@ text-span-end s i extra cdata =
 
 -- | Advance past bytes that XML escaping leaves unchanged, sixteen bytes at a time with a scalar tail.
 -- Stops at controls, non-ASCII bytes, quotes, '&', '<' and '>'.
-#[diverges]
+#[decreases(bytes-len b - i)]
 escape-span-end: Bytes -> I64 -> I64
 escape-span-end b i =
   let n = bytes-len-i64 b in
@@ -2813,7 +2828,7 @@ escape-span-end b i =
   else escape-span-tail b i
 
 -- | Scalar tail for bytes that XML escaping leaves unchanged.
-#[diverges]
+#[decreases(bytes-len b - i)]
 escape-span-tail: Bytes -> I64 -> I64
 escape-span-tail b i =
   if 0 <= i && i < bytes-len-i64 b then
