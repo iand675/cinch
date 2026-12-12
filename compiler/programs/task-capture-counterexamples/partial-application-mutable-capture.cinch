@@ -1,0 +1,8 @@
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes = withScope $ \s -> do
+  h <- spawn s (measure bytes)
+  joinAllOrCancel s h
+measure: Bytes -> Unit -> Result Int Nat
+measure b u = Ok (bytes-len b)
+main: Int
+main = 0

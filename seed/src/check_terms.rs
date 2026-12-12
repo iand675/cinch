@@ -403,15 +403,26 @@ impl Checker {
                 // probe (`speculate_check` rolls back when the closure yields
                 // `None`): a plain `infer_raw` records a use of each local it
                 // reads, which double-counts a `%1` argument.
+                let mut thunk_value = false;
                 let is_lam_or_fun = matches!(&args[1], ast::Term::Lam(_, _, _)) || {
                     let mut is_fun = false;
                     let _ = self.speculate_check(|this| {
                         let (_, t) = this.infer_raw(env, &args[1])?;
-                        is_fun = matches!(this.uni.zonk(&t), Ty::Fun(..));
+                        let t = this.uni.zonk(&t);
+                        is_fun = matches!(t, Ty::Fun(..));
+                        thunk_value = matches!(t, Ty::Thunk { .. });
                         Ok(None::<()>)
                     });
                     is_fun
                 };
+                // A computation already built elsewhere (a thunk-typed local,
+                // parameter, field or call) is passed as it is, not thunked
+                // again here.
+                thunk_value = thunk_value && matches!(
+                    &args[1],
+                    ast::Term::Var(_) | ast::Term::TypeApp(..) | ast::Term::CapApply { .. }
+                        | ast::Term::App(..) | ast::Term::Proj(..)
+                );
                 let res_ty = conc_result_ty(&x, &a);
                 let body_ty = if is_lam_or_fun {
                     Ty::fun_mult(Ty::Unit, Mult::Many, eb.clone(), res_ty)
@@ -422,9 +433,10 @@ impl Checker {
                 // auto-thunked form and the explicit lambda are the same
                 // closure after thunking (surface syntax v2 section 7.2),
                 // so both take the one-shot task-frame path and the same
-                // capture rules.
+                // capture rules. A computation built elsewhere crosses with
+                // whatever it captured there.
                 let lam = matches!(&args[1], ast::Term::Lam(_, _, _))
-                    || matches!(self.uni.zonk(&body_ty), Ty::Thunk { .. });
+                    || (!thunk_value && matches!(self.uni.zonk(&body_ty), Ty::Thunk { .. }));
                 let outer = self
                     .scope_frames
                     .iter()
@@ -466,9 +478,8 @@ impl Checker {
                         "spawned task may diverge without passing through a `Cancel r` checkpoint (`poll-cancel`, `sleep-or-cancel`, `recv-or-cancel`, or `run-blocking-with-cancel`)",
                     ));
                 }
-                if !lam {
-                    self.note_spawned_closure(&bcore, &s, &outer, args[1].span(), &env.dicts,
-                                              self.checking_task_forwarder)?;
+                if !(lam && Self::fresh_task_closure(&bcore)) {
+                    self.note_spawned_closure(&bcore, &s, &outer, args[1].span(), &env.dicts)?;
                 }
                 self.close_child_row_tail(&eb);
                 self.new_want(
@@ -572,6 +583,11 @@ impl Checker {
                 let fg_core = self.check(env, &args[1], &fg_ty);
                 self.cancellable_scope_depth -= 1;
                 let fg_core = fg_core?;
+                // The background computation runs on a task of its own
+                // beside the foreground, which stays on the current task
+                // (concurrency specification, section 3).
+                let (scope, outer) = self.joined_child_scope();
+                self.note_spawned_closure(&bg_core, &scope, &outer, args[0].span(), &env.dicts)?;
                 self.close_child_row_tail(&eb);
                 self.new_want(
                     ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
@@ -626,6 +642,10 @@ impl Checker {
                         "computation in `timeout` may diverge without passing through a `Cancel r` checkpoint",
                     ));
                 }
+                // The computation runs on a child task (concurrency
+                // specification, section 3).
+                let (scope, outer) = self.joined_child_scope();
+                self.note_spawned_closure(&body_core, &scope, &outer, args[1].span(), &env.dicts)?;
                 self.close_child_row_tail(&eb);
                 self.new_want(
                     ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
@@ -681,6 +701,10 @@ impl Checker {
                             "branch in `race` may diverge without passing through a `Cancel r` checkpoint",
                         ));
                     }
+                    // Each branch runs on a child task (concurrency
+                    // specification, section 3).
+                    let (scope, outer) = self.joined_child_scope();
+                    self.note_spawned_closure(&c, &scope, &outer, arg.span(), &env.dicts)?;
                     branch_cores.push(c);
                 }
                 self.close_child_row_tail(&eb);
@@ -1608,8 +1632,14 @@ impl Checker {
         if v.module == "effect/test/mutate" && v.name == "core-value" {
             return Err(Error::at(p.span(), "core-value must be applied directly to one closed checked operand"));
         }
-        if matches!(v.kind, ValueKind::Prim(PrimOp::Conc(ConcOp::Spawn))) {
-            return Err(Error::at(p.span(), "spawn must be applied directly to check the task callback"));
+        if let ValueKind::Prim(PrimOp::Conc(op @ (ConcOp::Spawn | ConcOp::WithBackground | ConcOp::Timeout | ConcOp::Race))) = v.kind {
+            let builtin = match op {
+                ConcOp::Spawn => "spawn",
+                ConcOp::WithBackground => "with-background",
+                ConcOp::Timeout => "timeout",
+                _ => "race",
+            };
+            return Err(Error::at(p.span(), format!("{builtin} must be applied directly to check the task callback")));
         }
         if let ValueKind::Prim(PrimOp::Par { op, .. }) = v.kind {
             if op == crate::core::ParOp::Workers {
@@ -1628,10 +1658,23 @@ impl Checker {
                 ),
             ));
         }
-        if call_arity != 2 && !self.task_forwarders.is_empty()
-            && self.task_forwarders.contains(&fn_id(&v.module, &v.name))
-        {
-            return Err(Error::at(p.span(), "a task forwarding helper must be fully applied in its source compilation"));
+        // A definition that may send an argument to another task has its
+        // callers check that argument's captures at the call (surface
+        // syntax v2 section 7.5). As a value it would carry the parameter
+        // where no call checks it.
+        if matches!(v.kind, ValueKind::TopFn) {
+            if let Some(&last) = concurrent_positions(&v.scheme).last() {
+                if call_arity <= last {
+                    return Err(Error::at(
+                        p.span(),
+                        format!(
+                            "{} must be fully applied: its argument {} carries a `Concurrent` computation, whose captures are checked where it is passed (surface syntax v2 section 7.5)",
+                            v.name,
+                            last + 1
+                        ),
+                    ));
+                }
+            }
         }
         if matches!(v.kind, ValueKind::EffectOp { .. }) {
             let (explicit_slots, _, consumed) =
@@ -2350,15 +2393,15 @@ impl Checker {
                     ast::Term::Var(path) => {
                         let scope = self.compile_time.then(|| self.code_quantifiers.clone());
                         self.infer_variable_with_insts(env, path, &f_insts, args.len(), f.span()).map(|(core, ty, obligations, builtin)| {
-                            let forwarder = matches!(&core, ECore::Global(id, _) if self.task_forwarders.contains(id));
-                            (self.code_expectation(core, &ty, path.span(), scope), ty, obligations, forwarder, builtin)
+                            let concurrent = self.concurrent_callee_positions(&core);
+                            (self.code_expectation(core, &ty, path.span(), scope), ty, obligations, concurrent, builtin)
                         })
                     }
-                    _ => self.infer_instantiated(env, f, 0).map(|(core, ty)| (core, ty, Vec::new(), false, None)),
+                    _ => self.infer_instantiated(env, f, 0).map(|(core, ty)| (core, ty, Vec::new(), Vec::new(), None)),
                 };
                 self.app_callee_depth = saved_depth;
                 let app_exp = self.app_expected.take();
-                let (mut core, mut ty, callee_obligs, forwarder, source_builtin) = inferred?;
+                let (mut core, mut ty, callee_obligs, concurrent, source_builtin) = inferred?;
                 let mut source_call_type = self.captures_current_source_call().then(|| ty.clone());
                 let mut source_call_domains = Vec::new();
                 if let Some(exp) = app_exp {
@@ -2534,28 +2577,17 @@ impl Checker {
                             ));
                         }
                     };
-                    if forwarder && position == 1 {
-                        let Some((_, scope_ty, _)) = call_args.first() else {
-                            return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
-                        };
-                        let scope_ty = self.uni.zonk(scope_ty);
-                        let Ty::Adt(owner, regions) = &scope_ty else {
-                            return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
-                        };
-                        let [Ty::Region(_), Ty::Region(scope)] = regions.as_slice() else {
-                            return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
-                        };
-                        let Some(callback) = &arg_core else {
-                            return Err(Error::at(a.span(), "task forwarding requires an executable callback"));
-                        };
-                        if owner != "Scope" {
-                            return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
+                    // An argument the callee may send to another task: its
+                    // signature carries a `Concurrent` computation here, so
+                    // what is passed must be shareable across tasks (surface
+                    // syntax v2 section 7.5; concurrency specification,
+                    // section 3). The callee may spawn it into a scope that
+                    // outlives this call, so nothing tied to a region live
+                    // here or to an open scope goes with it.
+                    if concurrent.contains(&position) {
+                        if let Some(callback) = &arg_core {
+                            self.note_spawned_closure(callback, "", &[], a.span(), &env.dicts)?;
                         }
-                        let scope = self.uni.resolve_region(scope);
-                        let outer = self.scope_frames.iter().rev()
-                            .find(|frame| frame.region == scope)
-                            .map(|frame| frame.outer.clone()).unwrap_or_default();
-                        self.note_spawned_closure(callback, &scope, &outer, a.span(), &env.dicts, false)?;
                     }
                     let resolved_eff = self.uni.resolve_row(&effects);
                     let stage_yields = row_can_yield(&resolved_eff);
@@ -8682,7 +8714,7 @@ impl Checker {
         }
         let mut captures = Vec::new();
         if matches!(function, ECore::Global(..))
-            || self.collect_spawned_closure_captures(function, &mut captures, false) {
+            || self.collect_spawned_closure_captures(function, &mut captures) {
             if let Some(source) = self.ev_callee_carrier(core) {
                 let derivation = self.ev_derivs[&source];
                 self.ev_derivs.entry(local).and_modify(|current| {
@@ -8690,14 +8722,18 @@ impl Checker {
                 }).or_insert(derivation);
             }
             self.local_closure_captures.insert(local, captures);
+        } else {
+            let mut parts = Vec::new();
+            if self.value_reaches(core, &mut parts) {
+                self.local_value_parts.insert(local, parts);
+            }
         }
     }
 
     // Selection happens in the parent. Only the chosen closure crosses the
     // task boundary; the discriminator is not a transferred capture.
     #[crate::grows_stack]
-    fn collect_spawned_closure_captures(&self, core: &ECore,
-        captures: &mut Vec<LocalId>, forwarded_parameter: bool) -> bool {
+    fn collect_spawned_closure_captures(&self, core: &ECore, captures: &mut Vec<LocalId>) -> bool {
         match identity_let_value(core) {
             core @ ECore::Lam { .. } => {
                 free_locals(core, &mut Vec::new(), captures);
@@ -8708,49 +8744,217 @@ impl Checker {
                 if let Some(known) = self.local_closure_captures.get(origin) {
                     captures.extend(known);
                     true
-                } else { forwarded_parameter }
+                } else { false }
             }
             ECore::If(_, yes, no) =>
-                self.collect_spawned_closure_captures(&yes.body, captures, forwarded_parameter)
-                    && self.collect_spawned_closure_captures(&no.body, captures, forwarded_parameter),
+                self.collect_spawned_closure_captures(&yes.body, captures)
+                    && self.collect_spawned_closure_captures(&no.body, captures),
             ECore::Case { alts, .. } => !alts.is_empty() && alts.iter().all(|alternative|
-                self.collect_spawned_closure_captures(&alternative.body, captures, forwarded_parameter)),
+                self.collect_spawned_closure_captures(&alternative.body, captures)),
             _ => false,
         }
     }
 
+    /// The locals a value reaches when its construction is visible here,
+    /// for the task capture rule (concurrency specification, section 3): a
+    /// lambda or a thunk reaches its captures, a constructor or a partial
+    /// application of a definition its arguments, a selection every branch
+    /// (the discriminator stays in the parent), and a local itself (judged
+    /// by what is known about it). The result of a definition whose result
+    /// type carries a `Concurrent` computation reaches nothing: the
+    /// definition checked what it returns. `false` when part of the value
+    /// comes from where its contents are not known: any other call result,
+    /// a mutable constant, a projection.
+    #[crate::grows_stack]
+    fn value_reaches(&self, core: &ECore, out: &mut Vec<LocalId>) -> bool {
+        let core = identity_let_value(core);
+        match core {
+            ECore::At(_, inner) | ECore::PolyIntro { body: inner, .. } | ECore::WithRepr { body: inner, .. } =>
+                self.value_reaches(inner, out),
+            ECore::Lam { .. } => {
+                let mut captures = Vec::new();
+                free_locals(core, &mut Vec::new(), &mut captures);
+                for local in captures {
+                    if !out.contains(&local) { out.push(local); }
+                }
+                true
+            }
+            ECore::Var(local) => {
+                if !out.contains(local) { out.push(*local); }
+                true
+            }
+            // Scalars, string and symbol constants, code, and the
+            // dictionaries and implicit index values a call passes ahead of
+            // its visible arguments: immutable, and capturing nothing local.
+            ECore::Unit | ECore::Bool(_) | ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. }
+            | ECore::Lit(_) | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::StrLit(_)
+            | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_)
+            | ECore::Hole(_) | ECore::IdxPending(_) => true,
+            ECore::InstDict(_, dictionaries, _, _) =>
+                dictionaries.iter().all(|dictionary| self.value_reaches(dictionary, out)),
+            ECore::DictProj(dictionary, ..) => self.value_reaches(dictionary, out),
+            ECore::App(head, args) => {
+                let mut spine: Vec<&[ECore]> = vec![args.as_slice()];
+                let mut head = identity_let_value(head);
+                while let ECore::App(function, inner) = head {
+                    spine.push(inner.as_slice());
+                    head = identity_let_value(function);
+                }
+                let arguments: Vec<&ECore> = spine.iter().rev().flat_map(|part| part.iter()).collect();
+                let reaches_arguments = match head {
+                    ECore::Prim(PrimOp::Delay) | ECore::Ctor(..) => true,
+                    ECore::Global(id, _) => match self.global_application_reach(id, arguments.len()) {
+                        Some(partial) => partial,
+                        None => return false,
+                    },
+                    _ => return false,
+                };
+                !reaches_arguments || arguments.into_iter().all(|argument| self.value_reaches(argument, out))
+            }
+            ECore::If(_, yes, no) => self.value_reaches(&yes.body, out) && self.value_reaches(&no.body, out),
+            ECore::Case { alts, .. } =>
+                !alts.is_empty() && alts.iter().all(|alternative| self.value_reaches(&alternative.body, out)),
+            ECore::Let(local, value, body) => {
+                let mut inner = Vec::new();
+                if !self.value_reaches(body, &mut inner) {
+                    return false;
+                }
+                for reached in inner {
+                    if reached == *local {
+                        if !self.value_reaches(value, out) {
+                            return false;
+                        }
+                    } else if !out.contains(&reached) {
+                        out.push(reached);
+                    }
+                }
+                true
+            }
+            // A list literal is its `Cons` chain: `from-list` at `List` is
+            // the identity. At any other collection the class call builds
+            // the value.
+            ECore::LitFold { idx, body } => {
+                let is_list = self.literal_folds.get(*idx).is_some_and(|fold| fold.kind == "list"
+                    && matches!(self.uni.zonk(&fold.result_ty), Ty::Adt(name, _) if name.as_str() == crate::known::LIST));
+                match &**body {
+                    ECore::App(_, arguments) if is_list => match arguments.last() {
+                        Some(chain) => self.value_reaches(chain, out),
+                        None => false,
+                    },
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The argument positions at which a callee may send what it is given
+    /// to another task: a definition's scheme decides them (a parameter
+    /// carrying a `Concurrent` computation); a local, a method or a builtin
+    /// has none here.
+    fn concurrent_callee_positions(&self, core: &ECore) -> Vec<usize> {
+        let mut head = identity_let_value(core);
+        while let ECore::App(function, _) = head {
+            head = identity_let_value(function);
+        }
+        match head {
+            ECore::Global(id, _) => match self.lookup_qualified_by_fn_id(&id.0) {
+                Some(value) if matches!(value.kind, ValueKind::TopFn) => concurrent_positions(&value.scheme),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    /// How an application of definition `id` to `arguments` runtime
+    /// arguments reaches what it builds: `Some(true)` for a partial
+    /// application (a closure over the arguments), `Some(false)` for a full
+    /// application whose result type carries a `Concurrent` computation
+    /// (its definition checked the result's captures), `None` otherwise (the
+    /// result is whatever the body made).
+    fn global_application_reach(&self, id: &GlobalId, arguments: usize) -> Option<bool> {
+        let value = self.lookup_qualified_by_fn_id(&id.0)?;
+        if !matches!(value.kind, ValueKind::TopFn) {
+            return None;
+        }
+        let implicit = self.module_params.get(&value.module).map_or(0, Vec::len)
+            + value.scheme.ctx.len() + value.scheme.val_params.len();
+        let visible = arguments.checked_sub(implicit)?;
+        let arity = match self.top_equation_indices(&value.module, &value.name).first() {
+            Some(&position) => self.top_eqs[position].2.pats.len(),
+            None => self.native_unit_arity(id).and_then(|runtime| self.native_visible_arity(id, runtime))?,
+        };
+        if visible < arity {
+            Some(true)
+        } else if visible == arity && concurrent_result(&value.scheme, arity) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// A task body or a forwarded callback that is not a closure written
+    /// where it crosses (a local, a parameter, a partial application, a
+    /// selection among closures, a constructor holding closures): it
+    /// crosses with everything it reaches, each judged by the task capture
+    /// rule at the definition's end (concurrency specification, section 3).
+    /// A value whose construction is not visible here does not cross.
     fn note_spawned_closure(
         &mut self, core: &ECore, scope: &str, outer: &[String], span: ast::Span,
-        dicts: &[(LocalId, ClassApp)], forwarded_parameter: bool,
+        dicts: &[(LocalId, ClassApp)],
     ) -> Result<()> {
-        let unknown = || Error::at(span, "a task callback crosses the task boundary without shareable evidence");
-        let mut captures = Vec::new();
-        if !self.collect_spawned_closure_captures(core, &mut captures, forwarded_parameter) {
-            return Err(unknown());
+        let mut reached = Vec::new();
+        if !self.value_reaches(core, &mut reached) {
+            return Err(Error::at(
+                span,
+                "a task callback crosses the task boundary without shareable evidence: its captures are not known here (a callback forwarded through a parameter or a result needs a `Concurrent` row)",
+            ));
         }
-        let mut seen = HashSet::new();
-        while let Some(local) = captures.pop() {
-            let origin = self.value_aliases.get(&local).copied().unwrap_or(local);
-            if !seen.insert(origin) { continue }
-            if let Some(nested) = self.local_closure_captures.get(&origin) {
-                captures.extend(nested);
-                continue;
-            }
-            let Some(binding) = self.obligations.get(&origin) else { continue };
+        let scopes: Vec<String> = self.scope_frames.iter().map(|frame| frame.region.clone()).collect();
+        for local in reached {
+            let (name, ty) = match self.obligations.get(&local) {
+                Some(binding) => (binding.name.clone(), binding.ty.clone()),
+                None => match self.local_tys.get(&local) {
+                    Some(ty) => ("the task callback".to_string(), ty.clone()),
+                    // A dictionary or evidence local: an immutable record
+                    // of global code.
+                    None => continue,
+                },
+            };
             self.task_captures.push(TaskCapture {
-                binder: origin,
-                name: binding.name.clone(),
-                ty: binding.ty.clone(),
+                binder: local,
+                name,
+                ty,
                 span,
                 dicts: dicts.to_vec(),
                 scope: scope.to_string(),
-                scopes: self.scope_frames.iter().map(|frame| frame.region.clone()).collect(),
+                scopes: scopes.clone(),
                 active: self.active_regions.clone(),
                 outer: outer.to_vec(),
                 transfer_allowed: false,
             });
         }
         Ok(())
+    }
+
+    /// Whether a checked task body is a closure built where it crosses
+    /// (a lambda, or the thunk of an auto-thunked computation), whose
+    /// captures its one-shot task frame recorded.
+    fn fresh_task_closure(core: &ECore) -> bool {
+        match identity_let_value(core) {
+            ECore::Lam { .. } => true,
+            ECore::App(head, args) => matches!(identity_let_value(head), ECore::Prim(PrimOp::Delay))
+                && matches!(args.as_slice(), [lam] if matches!(identity_let_value(lam), ECore::Lam { .. })),
+            _ => false,
+        }
+    }
+
+    /// The scope a builtin's child task runs under when the builtin joins
+    /// it before returning (`with-background`, `timeout`, `race`): every
+    /// open scope and every live region outlives the child.
+    fn joined_child_scope(&self) -> (String, Vec<String>) {
+        let scope = self.scope_frames.last().map(|frame| frame.region.clone()).unwrap_or_default();
+        (scope, self.active_regions.clone())
     }
 
     /// Give equal runtime values the same current lexical spelling while
@@ -18358,6 +18562,7 @@ impl Checker {
                     if let ECore::Var(l) = &col0 {
                         for f in &fields {
                             self.smaller.insert(*f, *l);
+                            self.pattern_parents.insert(*f, *l);
                         }
                     }
                     let mut branch = std::mem::take(&mut ctor_rows[tag_pos]);
@@ -18947,6 +19152,11 @@ impl Checker {
                     }
                 }
                 let fields: Vec<LocalId> = (0..n).map(|_| self.fresh_local()).collect();
+                if let ECore::Var(l) = &col0 {
+                    for f in &fields {
+                        self.pattern_parents.insert(*f, *l);
+                    }
+                }
                 let mut branch = sub_rows;
                 for r in &var_rows {
                     let mut a = r.clone();
@@ -19150,6 +19360,7 @@ impl Checker {
                 if let ECore::Var(l) = &col0 {
                     for f in &fields {
                         self.smaller.insert(*f, *l);
+                        self.pattern_parents.insert(*f, *l);
                     }
                 }
                 let mut branch = sub_rows;
