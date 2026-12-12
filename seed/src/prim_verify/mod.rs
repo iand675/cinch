@@ -164,7 +164,9 @@ pub struct Evidence {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Counterexample {
     pub inputs: Vec<(String, String)>,
-    /// True iff the shared concrete evaluator independently confirmed `!goal`.
+    /// True iff the shared concrete evaluator independently confirmed `!goal`
+    /// and every reached primitive application agrees with the compile-time
+    /// evaluator. Otherwise the disproof is the model's alone.
     pub validated: bool,
     pub summary: String,
 }

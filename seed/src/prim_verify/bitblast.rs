@@ -1221,9 +1221,11 @@ fn reconstruct_counterexample(
     }
     vals.sort_by_key(|(i, _)| *i);
     let args: Vec<ConcreteVal> = vals.into_iter().map(|(_, v)| v).collect();
-    // Independently validate the counterexample against the shared semantic evaluator!
+    // Independently validate the counterexample against the shared semantic evaluator,
+    // and replay its primitive applications through the compile-time evaluator.
     let natural_witnesses = super::sem::validate_counterexample(&obligation.graph, obligation.goal, &args);
-    let validated = natural_witnesses.is_some();
+    let disagreement = super::sem::primitive_model_disagreement(&obligation.graph, &args);
+    let validated = natural_witnesses.is_some() && disagreement.is_none();
     let mut inputs: Vec<(String, String)> = obligation
         .params
         .iter()
@@ -1233,14 +1235,14 @@ fn reconstruct_counterexample(
     if let Some(witnesses) = natural_witnesses {
         inputs.extend(witnesses.into_iter().map(|(slot, value)| (format!("Nat(source slot {slot})"), value)));
     }
-    Counterexample {
-        inputs,
-        validated,
-        summary: format!(
-            "goal `{}` falsified (evaluator confirmed: {})",
-            obligation.kind, validated
+    let summary = match disagreement {
+        Some(disagreement) => format!(
+            "goal `{}` falsified only by a kernel model that disagrees with the compile-time evaluator: {disagreement}",
+            obligation.kind
         ),
-    }
+        None => format!("goal `{}` falsified (evaluator confirmed: {})", obligation.kind, validated),
+    };
+    Counterexample { inputs, validated, summary }
 }
 
 // =========================================================================

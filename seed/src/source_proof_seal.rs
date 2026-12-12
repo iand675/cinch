@@ -25,7 +25,14 @@ fn verify_native_source_proofs(
             &context, &proof.request).map_err(|error| format!("{}: source byte proof could not be attached: {error} (owner={})", proof.span, proof.request.owner.0))?;
         match engine.verify(&obligation).status {
             VerificationStatus::Verified { receipt, .. } if receipt.tier != TrustTier::Assumed => {}
-            status => return Err(format!("{}: source byte proof did not pass its independent checked-body kernel: {status:?}", proof.span)),
+            status => {
+                let unconfirmed = matches!(&status,
+                    VerificationStatus::Disproved { counterexample, .. } if !counterexample.validated);
+                let note = if unconfirmed {
+                    " (the independent evaluators do not confirm its countermodel: a kernel defect or limitation, not a counterexample)"
+                } else { "" };
+                return Err(format!("{}: source byte proof did not pass its independent checked-body kernel{note}: {status:?}", proof.span));
+            }
         }
         states[index] = 2;
         Ok(())

@@ -330,6 +330,8 @@ pub struct SemGraph {
     natural_witness_values: Vec<NaturalWitnessValue>,
     #[serde(skip)]
     natural_witness_events: Vec<NaturalWitnessEvent>,
+    #[serde(skip)]
+    primitive_witnesses: Vec<PrimitiveWitness>,
 }
 
 #[derive(Debug)]
@@ -350,7 +352,8 @@ impl Clone for SemGraph {
             natural_witness_required: self.natural_witness_required,
             natural_witness_missing: self.natural_witness_missing,
             natural_witness_values: self.natural_witness_values.clone(),
-            natural_witness_events: self.natural_witness_events.clone() }
+            natural_witness_events: self.natural_witness_events.clone(),
+            primitive_witnesses: self.primitive_witnesses.clone() }
     }
 }
 
@@ -455,6 +458,7 @@ impl SemGraph {
             };
             map.push(new_id);
         }
+        self.import_primitive_witnesses(other, &map);
         map
     }
 
@@ -1678,6 +1682,7 @@ pub fn sign_extend_128(bits: u128, width: u16) -> i128 {
     ((bits << shift) as i128) >> shift
 }
 include!("natural_witness.rs");
+include!("primitive_witness.rs");
 
 
 /// Evaluate `target` in `graph` under concrete parameter assignments.
