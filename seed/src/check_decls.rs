@@ -36255,6 +36255,9 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
         let Some(mine) = types.get(ty.name.as_str()) else {
             return Err(disagree(&ty.name, &ty.identity, "no such type"));
         };
+        if mine.open_scope != ty.open_scope {
+            return Err(disagree(&ty.name, &format!("{:?}", ty.open_scope), &format!("{:?}", mine.open_scope)));
+        }
         if mine.identity != ty.identity || mine.params != ty.params {
             return Err(disagree(&ty.name, &format!("{} {:?}", ty.identity, ty.params), &format!("{} {:?}", mine.identity, mine.params)));
         }
@@ -38146,6 +38149,23 @@ fn check_program_multi_full_prepared_core(
                 let mut published = package.clone();
                 published.meta_schemas = std::mem::take(&mut iface.meta_schemas);
                 published.meta_facts = std::mem::take(&mut iface.meta_facts);
+                // World tags belong to this link. Only their ordinals may
+                // change; a variant cannot change its defining identity,
+                // field layout, or scheme when the world is sealed.
+                for variant in &mut published.open_variants {
+                    let Some(sealed) = iface.open_variants.iter().find(|v| v.ctor_symbol == variant.ctor_symbol) else {
+                        return Err(Error::plain(format!("{module}: missing open variant {}", variant.ctor_symbol)));
+                    };
+                    if c.open_type_scopes.get(&variant.type_identity) == Some(&ast::OpenScope::World) {
+                        variant.tag_hint = sealed.tag_hint;
+                    }
+                    if variant != sealed {
+                        return Err(Error::plain(format!("{module}: open variant {} differs from its interface", variant.ctor_symbol)));
+                    }
+                }
+                if published.open_variants.len() != iface.open_variants.len() {
+                    return Err(Error::plain(format!("{module}: open variants differ from its interface")));
+                }
                 scc_ifaces.push(published);
                 continue;
             }

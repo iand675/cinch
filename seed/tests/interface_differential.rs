@@ -470,6 +470,47 @@ fn interface_checking_never_reads_the_dependency_s_source() {
     assert_eq!(program.status.code(), Some(5), "main is bump (area (Square 2))");
 }
 
+const OPEN_EVENTS: &str = "\
+open data Event (scope = world) | Click Int
+extend Event | Close
+open data Status (scope = package) | Ready
+extend Status | Done
+
+export Event, Click, Close, Status, Ready, Done, observe
+observe: Event -> Int
+observe e = case e of
+  Click n -> n
+  Close -> 3
+  _ -> 7
+";
+
+#[test]
+fn imported_open_variants_are_sealed_with_the_consumers_extensions() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+extend Event | Another Int
+
+main: Int
+main = observe (Click 32) + observe Close + observe (Another 0)
+", OPEN_EVENTS);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let stderr = &actual.iter().find(|(k, _)| k == "build stderr").unwrap().1;
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
+
+    std::fs::write(dir.path().join("main.cinch"),
+        "module main\nimport text/util\nextend Status | Invalid\nmain: Int\nmain = 0\n").unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("E-OPEN-SEALED-PACKAGE") && stderr.contains("Status"), "{stderr}");
+}
+
 const FAMILIES: &str = "\
 export Pick, Storage, bump
 

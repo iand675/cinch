@@ -582,7 +582,7 @@ impl Encoder<'_> {
                     Some(node("DPrim", [self.definition(&primitive.name.text), self.ty(&primitive.ty)?, spec, J::Arr(bodies)]))
                 },
                 Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::Foreign(_)
-                | Decl::TypeFamily(_) | Decl::TypeInstance(_) => None,
+                | Decl::TypeFamily(_) | Decl::TypeInstance(_) | Decl::OpenData(_) | Decl::Extend(_) => None,
                 _ => return Err(err("unsupported native declaration")),
             }))();
             match emitted {

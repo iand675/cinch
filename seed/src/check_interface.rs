@@ -1208,6 +1208,7 @@ impl Checker {
         refs: &mut std::collections::BTreeSet<(String, String)>,
     ) -> Option<crate::interface::NominalContract> {
         if !info.data_family || info.opaque || info.refine.is_some() || info.ctors.is_empty()
+            || self.open_type_scopes.get(&info.identity) == Some(&ast::OpenScope::World)
             || self.codata_types.contains(&(info.module.clone(), info.name.clone()))
             || parameters.len() != info.param_kinds.len()
             || parameters.iter().any(|p| !matches!(p.kind.as_str(), "Type" | "Region")) {
@@ -1344,7 +1345,17 @@ impl Checker {
                 identity: format!("{module}.{name}"),
                 kind: if refined { "refinement" } else if signature { "signature" } else if info.opaque { "opaque" } else { "data" }.to_string(),
                 parameters,
-                constructors: if refined || signature || info.opaque { None } else { Some(info.ctors.iter().map(|(c, _)| format!("{module}.{c}")).collect()) },
+                // The inventory of an extensible nominal describes the
+                // defining module, not the world of a particular consumer.
+                // Extensions publish their own symbols in open_variants.
+                constructors: if refined || signature || info.opaque {
+                    None
+                } else {
+                    Some(info.ctors.iter()
+                        .filter(|(c, _)| !self.open_type_scopes.contains_key(&info.identity)
+                            || self.qualified.contains_key(&(module.clone(), c.clone())))
+                        .map(|(c, _)| format!("{module}.{c}")).collect())
+                },
             });
         }
         nominals.sort_by(|a, b| a.identity.cmp(&b.identity));

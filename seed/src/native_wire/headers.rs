@@ -10,6 +10,8 @@
 //! DFixity assoc prec [op]
 //! DSig def modifier? type
 //! DData def [binder] kind? [[def, [attr], type]]
+//! DOpenData def scope? [binder] kind? [ctor] [deriving]
+//! DExtend ref [ctor]
 //! DRecord def [binder] kind? ctor-def? [field]
 //! DCodata def [binder] [field]
 //! DTypeAlias def [binder] kind? type
@@ -56,6 +58,16 @@ impl Encoder<'_> {
 
     fn family_patterns(&self, patterns: &[ast::Type]) -> R<J> {
         Ok(J::Arr(patterns.iter().map(|ty| self.ty(ty)).collect::<R<_>>()?))
+    }
+
+    fn constructors(&self, ctors: &[ast::CtorDecl]) -> R<J> {
+        Ok(J::Arr(ctors.iter().map(|c| {
+            if c.splice.is_some() { return Err(err("spliced constructors are quotation syntax")); }
+            self.at(c.span);
+            let attrs = self.attributes(&c.attrs)?;
+            let def = self.named(&c.name);
+            Ok(J::Arr(vec![def, attrs, self.ty(&c.ty)?]))
+        }).collect::<R<Vec<_>>>()?))
     }
 
     fn fields(&self, fields: &[ast::FieldDecl]) -> R<J> {
@@ -159,21 +171,29 @@ impl Encoder<'_> {
                 let params = self.params(&data.params)?;
                 let kind = self.optional_type(&data.kind)?;
                 match &data.body {
-                    ast::DataBody::Ctors(ctors) => {
-                        let ctors = ctors.iter().map(|c| {
-                            if c.splice.is_some() { return Err(err("spliced constructors are quotation syntax")); }
-                            self.at(c.span);
-                            let attrs = self.attributes(&c.attrs)?;
-                            let def = self.named(&c.name);
-                            Ok(J::Arr(vec![def, attrs, self.ty(&c.ty)?]))
-                        }).collect::<R<Vec<_>>>()?;
-                        node("DData", [def, params, kind, J::Arr(ctors), self.deriving(&data.deriving)?])
-                    }
+                    ast::DataBody::Ctors(ctors) =>
+                        node("DData", [def, params, kind, self.constructors(ctors)?, self.deriving(&data.deriving)?]),
                     ast::DataBody::Record { ctor, fields } => {
                         let ctor = match ctor { Some(c) => self.named(c), None => J::Null };
                         node("DRecord", [def, params, kind, ctor, self.fields(fields)?, self.deriving(&data.deriving)?])
                     }
                 }
+            }
+            Decl::OpenData(data) => {
+                self.at(data.span);
+                let def = self.named(&data.name);
+                let scope = match data.scope {
+                    None => J::Null,
+                    Some(ast::OpenScope::Local) => "local".into(),
+                    Some(ast::OpenScope::Package) => "package".into(),
+                    Some(ast::OpenScope::World) => "world".into(),
+                };
+                node("DOpenData", [def, scope, self.params(&data.params)?, self.optional_type(&data.kind)?,
+                    self.constructors(&data.ctors)?, self.deriving(&data.deriving)?])
+            }
+            Decl::Extend(extension) => {
+                self.at(extension.span);
+                node("DExtend", [self.reference(ast::RefKind::Type, &extension.target)?, self.constructors(&extension.ctors)?])
             }
             Decl::Codata(codata) => {
                 self.at(codata.span);
@@ -280,6 +300,26 @@ pub(super) fn attributes_syntax(value: &J) -> R<()> {
     Ok(())
 }
 
+fn open_scope(value: &J) -> R<Option<ast::OpenScope>> {
+    Ok(match optional_text(value)? {
+        None => None,
+        Some("local") => Some(ast::OpenScope::Local),
+        Some("package") => Some(ast::OpenScope::Package),
+        Some("world") => Some(ast::OpenScope::World),
+        _ => return Err(err("invalid open data scope")),
+    })
+}
+
+fn constructors_syntax(ctors: &J, mut define: impl FnMut(&'static str, &J) -> R<()>) -> R<()> {
+    for ctor in array(ctors)? {
+        let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
+        define("ctor", def)?;
+        attributes_syntax(attrs)?;
+        type_syntax(ty)?;
+    }
+    Ok(())
+}
+
 fn fields_syntax(value: &J) -> R<()> {
     let mut seen = std::collections::BTreeSet::new();
     for field in array(value)? {
@@ -346,17 +386,18 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
-        ("DData", [def, params, kind, ctors, deriving]) => {
+        ("DData", [def, params, kind, ctors, deriving])
+        | ("DOpenData", [def, _, params, kind, ctors, deriving]) => {
+            if let ("DOpenData", [_, scope, ..]) = parts(value)? { open_scope(scope)?; }
             deriving_syntax(deriving)?;
             define("type-definition", def)?;
             params_syntax(params)?;
             if !matches!(kind, J::Null) { type_syntax(kind)?; }
-            for ctor in array(ctors)? {
-                let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
-                define("ctor", def)?;
-                attributes_syntax(attrs)?;
-                type_syntax(ty)?;
-            }
+            constructors_syntax(ctors, define)?;
+        }
+        ("DExtend", [target, ctors]) => {
+            raw(text(target)?)?;
+            constructors_syntax(ctors, define)?;
         }
         ("DRecord", [def, params, kind, ctor, fields, deriving]) => {
             deriving_syntax(deriving)?;
@@ -442,7 +483,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
         | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
-        | "DAttributed" | "DSignature" | "DInstanceHead")
+        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend")
 }
 
 fn deriving_syntax(value: &J) -> R<()> {
@@ -490,6 +531,16 @@ impl Decoder<'_> {
 
     fn optional_type(&mut self, value: &J) -> R<Option<ast::Type>> {
         match value { J::Null => Ok(None), ty => Ok(Some(self.ty(ty)?)) }
+    }
+
+    fn constructors(&mut self, home: &str, value: &J) -> R<Vec<ast::CtorDecl>> {
+        array(value)?.iter().map(|ctor| {
+            let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
+            let span = self.span()?;
+            let attrs = self.attributes(attrs)?;
+            let name = self.definition(home, def)?;
+            Ok(ast::CtorDecl { attrs, name, ty: self.ty(ty)?, span, splice: None })
+        }).collect()
     }
 
     fn fields(&mut self, value: &J) -> R<Vec<ast::FieldDecl>> {
@@ -595,13 +646,7 @@ impl Decoder<'_> {
                 let name = self.definition(home, def)?;
                 let params = self.params(params)?;
                 let kind = self.optional_type(kind)?;
-                let ctors = array(ctors)?.iter().map(|ctor| {
-                    let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
-                    let span = self.span()?;
-                    let attrs = self.attributes(attrs)?;
-                    let name = self.definition(home, def)?;
-                    Ok(ast::CtorDecl { attrs, name, ty: self.ty(ty)?, span, splice: None })
-                }).collect::<R<Vec<_>>>()?;
+                let ctors = self.constructors(home, ctors)?;
                 let deriving = self.deriving(deriving)?;
                 Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Ctors(ctors), deriving, span })
             }
@@ -614,6 +659,20 @@ impl Decoder<'_> {
                 let fields = self.fields(fields)?;
                 let deriving = self.deriving(deriving)?;
                 Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Record { ctor, fields }, deriving, span })
+            }
+            ("DOpenData", [def, scope, params, kind, ctors, deriving]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let kind = self.optional_type(kind)?;
+                let ctors = self.constructors(home, ctors)?;
+                let deriving = self.deriving(deriving)?;
+                Decl::OpenData(ast::OpenDataDecl { name, scope: open_scope(scope)?, params, kind, ctors, deriving, span })
+            }
+            ("DExtend", [target, ctors]) => {
+                let span = self.span()?;
+                let target = self.reference(ast::RefKind::Type, target)?;
+                Decl::Extend(ast::ExtendDecl { target, ctors: self.constructors(home, ctors)?, span })
             }
             ("DCodata", [def, params, fields, deriving]) => {
                 let span = self.span()?;
