@@ -3,14 +3,6 @@
 const MUTATION_CARRIER_BUDGET: usize = 4096;
 
 impl Checker {
-    fn with_law_scope<T>(&mut self, module: &str, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        let saved = (std::mem::take(&mut self.current_module), std::mem::take(&mut self.prelude_module),
-            std::mem::take(&mut self.visible), std::mem::take(&mut self.scope_views));
-        self.set_scope(module);
-        let result = action(self);
-        (self.current_module, self.prelude_module, self.visible, self.scope_views) = saved;
-        result
-    }
     fn prepare_mutation_laws(&mut self) -> Result<()> {
         if self.mutation_laws_ready { return Ok(()); }
         // Reconstruct obligations from checked class/instance registries only
@@ -36,7 +28,7 @@ impl Checker {
         }
         let assumed = self.mutation_proof_todo_owners()?;
         for obligation in &obligations {
-            self.with_law_scope(&obligation.module, |checker| checker.check_mutation_law(obligation, &assumed))?;
+            self.with_module_scope(&obligation.module, |checker| checker.check_mutation_law(obligation, &assumed))?;
         }
         self.mutation_laws_ready = true;
         Ok(())
@@ -285,7 +277,7 @@ impl Checker {
     }
 
     fn check_generated_law_samples(&mut self, ob: &LawObligation, binders: &[(String, Ty)], lhs: &ITerm, rhs: &ITerm, map: &HashMap<String, Ty>) -> Result<Option<String>> {
-        self.with_law_scope(&ob.module, |checker| checker.generated_law_samples(ob, binders, lhs, rhs, map))
+        self.with_module_scope(&ob.module, |checker| checker.generated_law_samples(ob, binders, lhs, rhs, map))
     }
 
     fn generated_law_samples(&mut self, ob: &LawObligation, binders: &[(String, Ty)], lhs: &ITerm, rhs: &ITerm, map: &HashMap<String, Ty>) -> Result<Option<String>> {

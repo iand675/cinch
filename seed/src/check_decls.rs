@@ -40854,6 +40854,17 @@ impl Checker {
         self.build_scope(module, true);
     }
 
+    /// A nested check can run between two expressions in the caller.
+    /// Restore its exact import view on success and refusal alike.
+    fn with_module_scope<T>(&mut self, module: &str, action: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let saved = (std::mem::take(&mut self.current_module), std::mem::take(&mut self.prelude_module),
+            std::mem::take(&mut self.visible), std::mem::take(&mut self.scope_views));
+        self.set_scope(module);
+        let result = action(self);
+        (self.current_module, self.prelude_module, self.visible, self.scope_views) = saved;
+        result
+    }
+
     /// Run one `generate do` block: its body is a compile-time
     /// computation; `emit` appends declarations, which are validated,
     /// macro-expanded and collected under ordinary rules (modules
@@ -42598,10 +42609,11 @@ impl Checker {
         let scheme = self.top_schemes.get(&key).cloned().ok_or_else(|| {
             Error::plain(format!("missing signature for {name} (definitions state their types)"))
         })?;
-        self.set_scope(module);
         let before = self.fns.len();
         let equation_refs: Vec<_> = eqs.iter().collect();
-        self.check_equations(name, &id, &scheme, &equation_refs, Vec::new())?;
+        self.with_module_scope(module, |checker| {
+            checker.check_equations(name, &id, &scheme, &equation_refs, Vec::new())
+        })?;
         for f in self.fns[before..].iter() {
             cx.fns.insert(f.id.0.to_string(), f.clone());
         }
@@ -42642,15 +42654,13 @@ impl Checker {
                 .ok_or_else(|| Error::plain(format!("missing interface for `{module}`")))?;
             inst.methods = crate::native_wire::instance_methods(iface, name).map_err(Error::plain)?;
         }
-        // Instance methods may invoke macros: expand first.
-        let mut as_decl = ast::Decl::Instance(inst.clone());
-        self.expand_macros_in_decl(cx, module, &mut as_decl)?;
-        if let ast::Decl::Instance(i) = as_decl {
-            inst = i;
-        }
-        self.set_scope(module);
         let before = self.fns.len();
-        self.check_instance_for(module, &inst, true)?;
+        self.with_module_scope(module, |checker| {
+            let mut decl = ast::Decl::Instance(inst);
+            checker.expand_macros_in_decl(cx, module, &mut decl)?;
+            let ast::Decl::Instance(inst) = decl else { unreachable!() };
+            checker.check_instance_for(module, &inst, true)
+        })?;
         for f in self.fns[before..].iter() {
             cx.fns.insert(f.id.0.to_string(), f.clone());
         }
