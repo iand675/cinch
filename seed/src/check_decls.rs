@@ -20914,10 +20914,9 @@ impl Checker {
                 arity
             )));
         }
-        let lhs = match self.uni.zonk(&cur) {
+        let (lhs, rhs) = match self.uni.zonk(&cur) {
             Ty::Prp(p) => match *p {
-                PTerm::Eq(l, r) if l == r => return Err(shape_err("a reflexive equation gives no meaning for the primitive")),
-                PTerm::Eq(l, _) => l,
+                PTerm::Eq(l, r) => (l, r),
                 _ => return Err(shape_err("the conclusion is an `Eq` equation")),
             },
             other => {
@@ -20940,6 +20939,9 @@ impl Checker {
                 "the equation is about `{}`, not the prim's own application",
                 lhs
             )));
+        }
+        if lhs == rhs {
+            return Err(shape_err("a reflexive equation gives no meaning for the primitive"));
         }
         Ok((assumption, proof))
     }
