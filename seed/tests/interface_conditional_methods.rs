@@ -30,10 +30,14 @@ fn checked_conditional_declarations_follow_actual_dictionary_slots() {
     contract.method_contracts[0].checked.implementation = "data/nat.Add_Nat.+".into();
     assert!(Iface::from_json(&forged.to_json()).is_err(), "actual slot association cannot be replaced by a same-carrier method");
     for (body, accepted) in [
-        ("previous: Nat -> Nat\n  previous n = if n == 0 then 0 else n - 1", true),
-        ("bad: Nat -> Nat\n  bad n = n - 1", false),
+        ("previous: Nat -> Nat\nprevious n = if n == 0 then 0 else n - 1", true),
+        ("bad: Nat -> Nat\nbad n = n - 1", false),
     ] {
         let source = format!("{body}\nmain: Int\nmain = 0\n");
-        assert_eq!(check_sources(&source, "conditional-precondition.cinch").is_ok(), accepted);
+        let result = check_sources(&source, "conditional-precondition.cinch");
+        assert_eq!(result.is_ok(), accepted, "{body}: {result:?}");
+        if let Err(error) = result {
+            assert!(error.contains("<="), "expected the subtraction guard: {error}");
+        }
     }
 }

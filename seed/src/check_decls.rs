@@ -38608,8 +38608,16 @@ fn check_program_multi_full_prepared_core(
     }
     drop(pre_encoded_native);
     c.set_scope(&saved_scope);
-    let native_dependencies = native_interface_dependencies(&c, &native_refs)?;
+    let mut native_dependencies = native_interface_dependencies(&c, &native_refs)?;
     drop(native_refs);
+    // Imported headers omit ordinary bodies. Their references still
+    // determine publication order, including edges within a package SCC.
+    // Use the producer's edges for ordering, never its hashes as a
+    // substitute for checking the interfaces built below.
+    for (module, package) in &scx.imported {
+        let dependencies = native_dependencies.entry(module.clone()).or_default();
+        dependencies.extend(package.imports.iter().map(|reference| reference.module.clone()));
+    }
     // Interfaces in dependency order: imports are known when built.
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
