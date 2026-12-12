@@ -383,7 +383,14 @@ fn schema12_contract(value: &serde_json::Value) -> serde_json::Value {
             table.remove("bindings");
             table.remove("unsupported");
             if let Some(rows) = table.get_mut("declarations").and_then(|r| r.as_array_mut()) {
-                rows.retain(|row| row_tag(row) != Some("DFun"));
+                // `native_wire::split_implementation`: a `DFun` or `DWorld`
+                // row is implementation only; a `DPrim` whose every
+                // `PrimBody` is verified and justified keeps a header with
+                // each fragment nulled; every other row is header only.
+                for row in rows.iter_mut() {
+                    project_primitive(row);
+                }
+                rows.retain(|row| row_tag(row) != Some("DFun") && row_tag(row) != Some("DWorld"));
             }
         }
     }
@@ -398,6 +405,45 @@ fn row_tag(row: &serde_json::Value) -> Option<&str> {
         .and_then(|tag| tag.as_str())
 }
 
+/// `native_wire::project_primitive`, over a mutable row: for a `DPrim` whose
+/// every `PrimBody` is verified (its third field is `false`) and justified
+/// (its fifth field is not null), null each body's target fragment (its third
+/// element) in place. A `DAttributed` wrapper projects its inner row. Returns
+/// whether the row projects; a row that does not is left untouched.
+fn project_primitive(row: &mut serde_json::Value) -> bool {
+    let Some(items) = row.as_array_mut() else { return false };
+    if items.first().and_then(|tag| tag.as_str()) == Some("DAttributed") {
+        // `["DAttributed", attributes, inner]`: recurse on the inner row.
+        return match items.get_mut(2) {
+            Some(inner) => project_primitive(inner),
+            None => false,
+        };
+    }
+    let is_prim = items.first().and_then(|tag| tag.as_str()) == Some("DPrim") && items.len() == 5;
+    if !is_prim {
+        return false;
+    }
+    let Some(bodies) = items.get_mut(4).and_then(|b| b.as_array_mut()) else {
+        return false;
+    };
+    let justified = |body: &serde_json::Value| -> bool {
+        let Some(fields) = body.as_array() else { return false };
+        fields.first().and_then(|tag| tag.as_str()) == Some("PrimBody")
+            && fields.len() == 8
+            && fields[3] == serde_json::json!(false)
+            && !fields[5].is_null()
+    };
+    if !bodies.iter().all(justified) {
+        return false;
+    }
+    for body in bodies.iter_mut() {
+        if let Some(fields) = body.as_array_mut() {
+            fields[2] = serde_json::Value::Null;
+        }
+    }
+    true
+}
+
 /// Every declaration row's tag in a `native_module` table, for the header/body
 /// assertions.
 fn row_tags(table: &serde_json::Value) -> Vec<&str> {
@@ -405,6 +451,36 @@ fn row_tags(table: &serde_json::Value) -> Vec<&str> {
         .as_array()
         .map(|rows| rows.iter().filter_map(row_tag).collect())
         .unwrap_or_default()
+}
+
+/// The body rows the seed would record for a table: `DFun`, `DWorld`, and the
+/// whole original row for a `DPrim` whose every body is verified and
+/// justified (`native_wire::split_implementation`).
+fn body_rows(table: &serde_json::Value) -> Vec<serde_json::Value> {
+    table["exports"]["native_module"]["declarations"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    let tag = row_tag(row);
+                    if tag == Some("DFun") || tag == Some("DWorld") {
+                        return true;
+                    }
+                    let mut copy = (*row).clone();
+                    project_primitive(&mut copy)
+                })
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The tags of [`body_rows`], in order.
+fn body_tags(table: &serde_json::Value) -> Vec<String> {
+    body_rows(table)
+        .iter()
+        .map(|row| row_tag(row).unwrap_or("").to_string())
+        .collect()
 }
 
 // ---------------------------------------------------------- expectations
@@ -557,11 +633,29 @@ fn compiled_artifact() -> (Vec<u8>, Expect) {
             "the contract keeps native_module.{kept}"
         );
     }
-    // A header row is kept by tag, not by position. The seed's own table here
-    // happens to be all bodies, so a synthetic table proves the rule: a `DSig`
-    // survives next to a `DFun` that does not, and an attributed `DFun` (a
-    // wrapper whose own tag is `DAttributed`) stays with the headers, which is
-    // the seed's partition (`native_wire::split_implementation`).
+    // A header row is kept by tag, not by position, and the primitive split
+    // is exercised by a synthetic table because the seed's own table here is
+    // all `DFun` rows. `native_wire::split_implementation` plus its
+    // `project_primitive` give:
+    //   * `DSig` header only;
+    //   * `DFun` body only;
+    //   * `DWorld` body only;
+    //   * a `DPrim` whose every `PrimBody` is verified and justified: header
+    //     with each fragment nulled, and the whole original row in the body;
+    //   * a `DPrim` with an unverified or unjustified body: header only;
+    //   * a `DAttributed` wrapper: projects exactly when its inner row does,
+    //     so an attributed `DFun` stays a header.
+    let verified_body = serde_json::json!([
+        "PrimBody", "llvm", "add i64 %0, %0", false, [],
+        ["RewriteTerm", ["EVar", "verify"]], [], []
+    ]);
+    let unverified_body = serde_json::json!([
+        "PrimBody", "llvm", "add i64 %0, %0", true, [],
+        ["RewriteTerm", ["EVar", "verify"]], [], []
+    ]);
+    let unjustified_body = serde_json::json!([
+        "PrimBody", "llvm", "add i64 %0, %0", false, [], null, [], []
+    ]);
     let synthetic = serde_json::json!({
         "exports": {
             "native_module": {
@@ -571,6 +665,10 @@ fn compiled_artifact() -> (Vec<u8>, Expect) {
                 "declarations": [
                     ["DSig", "Lib.add", null, ["TFun", ["TArgsEnd"], ["TName", "Int"]]],
                     ["DFun", "Lib.add", []],
+                    ["DWorld", "Lib.world", 0, null, ["ELitInt", "1"]],
+                    ["DPrim", "Lib.p", null, null, [verified_body.clone()]],
+                    ["DPrim", "Lib.q", null, null, [unverified_body]],
+                    ["DPrim", "Lib.r", null, null, [unjustified_body]],
                     ["DAttributed", [["mutator"]], ["DFun", "Lib.kept", []]]
                 ],
                 "bindings": [],
@@ -578,11 +676,54 @@ fn compiled_artifact() -> (Vec<u8>, Expect) {
             }
         }
     });
-    let projected_rows = &schema12_contract(&synthetic)["exports"]["native_module"];
+    let projected = &schema12_contract(&synthetic);
+    let projected_rows = &projected["exports"]["native_module"]["declarations"];
     assert_eq!(
         row_tags(projected_rows),
-        vec!["DSig", "DAttributed"],
-        "the projection drops only rows whose own tag is DFun"
+        vec!["DSig", "DPrim", "DPrim", "DAttributed"],
+        "the header keeps every non-body row, and both unprojectable prims"
+    );
+    // The projected `DPrim` is the verified one, with its fragment nulled and
+    // every other field intact.
+    let prim_header = projected_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row_tag(row) == Some("DPrim"))
+        .expect("the verified prim keeps a header");
+    assert_eq!(prim_header[1], serde_json::json!("Lib.p"));
+    assert_eq!(
+        prim_header[4][0][2],
+        serde_json::Value::Null,
+        "the header nulls the target fragment"
+    );
+    assert_eq!(
+        prim_header[4][0][5],
+        serde_json::json!(["RewriteTerm", ["EVar", "verify"]]),
+        "the header keeps the justification"
+    );
+    assert_eq!(
+        prim_header[4][0].as_array().unwrap().len(),
+        8,
+        "the header body keeps every field, not a shortened row"
+    );
+    // The implementation half carries the whole original rows, fragments
+    // intact, for `DFun`, `DWorld` and the verified `DPrim`.
+    let bodies = body_rows(&synthetic);
+    assert_eq!(
+        body_tags(&synthetic),
+        vec!["DFun".to_string(), "DWorld".to_string(), "DPrim".to_string()],
+        "the body holds DFun, DWorld and the whole verified DPrim row"
+    );
+    assert_eq!(
+        bodies[2][1],
+        serde_json::json!("Lib.p"),
+        "the body keeps the original verified prim row, not the header form"
+    );
+    assert_eq!(
+        bodies[2][4][0][2],
+        serde_json::json!("add i64 %0, %0"),
+        "the body keeps the target fragment the header nulled"
     );
     // The call summary keeps only its digest, and the digest itself is the
     // FNV of the full summary as the seed wrote it (the seed hashes the full

@@ -652,10 +652,7 @@ call-summary-digest value = case json-field "summary_digest" value of
   None -> JStr ""
 
 -- The declaration table's header half: `source_hash`, `bindings` and
--- `unsupported` removed, and the `DFun` body rows removed from
--- `declarations`. A row is a body row exactly when its own tag is `DFun`; a
--- `DAttributed` wrapper keeps its row in the headers, matching the seed's
--- partition (`native_wire::split_implementation`).
+-- `unsupported` removed, and `declarations` reduced to the header rows.
 native-header-table: Json -> Json
 native-header-table table =
   native-header-entries (drop-entry "unsupported" (drop-entry "bindings" (drop-entry "source_hash" table)))
@@ -669,10 +666,8 @@ native-header-entries doc = case doc of
   other -> other
 
 header-declarations: Json -> Json
-header-declarations rows = case rows of
-  JArr row rest -> if row-tag row == "DFun" then header-declarations rest else JArr row (header-declarations rest)
-  JArrEnd -> JArrEnd
-  other -> other
+header-declarations rows = case split-declarations (json-items rows) of
+  (headers, _) -> json-array headers
 
 row-tag: Json -> String
 row-tag row = case row of
@@ -681,7 +676,7 @@ row-tag row = case row of
 
 -- The implementation half of the declaration table. The seed's
 -- `native_wire::split_implementation` puts exactly four keys in the body:
--- `bindings`, `declarations` (the `DFun` rows only), `source_hash` and
+-- `bindings`, `declarations` (the body rows), `source_hash` and
 -- `unsupported`. `schema`, `module` and `unsupported_headers` stay in the
 -- contract half, so they are not rebuilt here; the four keys are emitted in
 -- the canonical (byte) order the seed's `BTreeMap` produces.
@@ -694,10 +689,128 @@ body-table table = case table of
   other -> JNull
 
 body-declarations: Json -> Json
-body-declarations rows = case rows of
-  JArr row rest -> if row-tag row == "DFun" then JArr row (body-declarations rest) else body-declarations rest
-  JArrEnd -> JArrEnd
-  other -> other
+body-declarations rows = case split-declarations (json-items rows) of
+  (_, bodies) -> json-array bodies
+
+-- ------------------------------------------------- the declaration partition
+--
+-- One pass over the module's declaration rows, reproducing
+-- `native_wire::split_implementation` and its `project_primitive` exactly:
+--
+--   * a `DFun` row (a portable function body) is implementation only;
+--   * a `DWorld` row (a checked world template) is implementation only;
+--   * a `DPrim` row whose every `PrimBody` is verified (its third field is
+--     `false`, not unverified) and justified (its fifth field, the proof, is
+--     not null) is split: the header keeps the row with each `PrimBody`'s
+--     target fragment (its third element) nulled, and the whole original row
+--     is implementation;
+--   * a `DAttributed` wrapper projects exactly when its inner declaration
+--     does, and the wrapper is kept around the projected inner row;
+--   * every other row is header only.
+--
+-- Order within each half is source order, as the seed's push loop produces.
+-- A `DPrim` whose bodies include an unverified or unjustified body is header
+-- only: an assumed target fragment stays in the contract.
+split-declarations: List Json -> (List Json, List Json)
+split-declarations rows = case split-declarations-into rows [] [] of
+  (headers, bodies) -> (reverse headers, reverse bodies)
+
+split-declarations-into: List Json -> List Json -> List Json -> (List Json, List Json)
+split-declarations-into rows headers bodies = case rows of
+  [] -> (headers, bodies)
+  row : rest ->
+    if row-tag row == "DFun" || row-tag row == "DWorld" then
+      split-declarations-into rest headers (row : bodies)
+    else case project-primitive row of
+      Some header -> split-declarations-into rest (header : headers) (row : bodies)
+      None -> split-declarations-into rest (row : headers) bodies
+
+-- The header form of a row whose target fragments move to the body, or
+-- `None` when the row is not a fully verified and justified primitive.
+--
+-- `DPrim` rows are `["DPrim", name, annotation, specification, bodies]` and
+-- `DAttributed` wrappers are `["DAttributed", attributes, inner]`, matching
+-- `native_wire`'s encoders. A wrapper projects exactly when its inner
+-- declaration does, keeping the wrapper and its attributes around the
+-- projected inner row (the seed recurses on the inner row and leaves the
+-- wrapper's own fields in place).
+--
+-- `DAttributed` wraps exactly one declaration and may nest, so the recursion
+-- descends on an explicit depth budget: each wrapper level consumes one unit
+-- of `fuel`, which is a strict decrease the termination checker can see. The
+-- seed's own recursion is unbounded in the same way; a row nested deeper than
+-- `projection-fuel` is left unprojected (header only), which keeps the
+-- target fragment in the contract rather than moving it to the body, so the
+-- fallback is conservative.
+projection-fuel: Nat
+projection-fuel = 64
+
+project-primitive: Json -> Option Json
+project-primitive row = project-elements projection-fuel (json-items row)
+
+#[decreases(fuel)]
+project-elements: (fuel: Nat) -> List Json -> Option Json
+project-elements fuel elements = case elements of
+  tag : name : annotation : specification : bodies : Nil ->
+    if tag == JStr "DPrim" && is-array bodies && all-justified (json-items bodies) then
+      Some (json-array [tag, name, annotation, specification, prim-bodies-header (json-items bodies)])
+    else None
+  tag : attributes : inner : Nil ->
+    if tag == JStr "DAttributed" && fuel > 0 then
+      case project-elements (fuel - 1) (json-items inner) of
+        Some projected -> Some (json-array [tag, attributes, projected])
+        None -> None
+    else None
+  other -> None
+
+-- Every `PrimBody` in the list is verified and justified.
+all-justified: List Json -> Bool
+all-justified bodies = case bodies of
+  [] -> True
+  body : rest -> prim-body-justified body && all-justified rest
+
+-- A `PrimBody` is `[tag, family, fragment, unverified, when, proof, uses,
+-- immarg]`. It is verified and justified when `unverified` is `false` and
+-- `proof` is not null, and the row is well formed only at exactly that
+-- length.
+prim-body-justified: Json -> Bool
+prim-body-justified body = case json-items body of
+  tag : _family : _fragment : unverified : _when : justification : _uses : _immarg : Nil ->
+    tag == JStr "PrimBody" && json-eq unverified (JBool False) && not-null justification
+  other -> False
+
+-- The `PrimBody` list with each body's target fragment nulled.
+prim-bodies-header: List Json -> Json
+prim-bodies-header bodies = json-array (map-prim-body-header bodies)
+
+-- A JSON array is a `JArr` spine closed by `JArrEnd`; anything else is not
+-- an array. `json-items` cannot tell the two apart for an empty list, so the
+-- guard the seed's `J::Arr` pattern performs is spelled out here.
+is-array: Json -> Bool
+is-array value = case value of
+  JArr item rest -> is-array rest
+  JArrEnd -> True
+  other -> False
+
+map-prim-body-header: List Json -> List Json
+map-prim-body-header bodies = case bodies of
+  [] -> []
+  body : rest -> (prim-body-header body) : (map-prim-body-header rest)
+
+prim-body-header: Json -> Json
+prim-body-header body = case json-items body of
+  tag : family : _fragment : unverified : when : justification : uses : immarg : Nil ->
+    json-array [tag, family, JNull, unverified, when, justification, uses, immarg]
+  other -> body
+
+not-null: Json -> Bool
+not-null value = case value of JNull -> False; other -> True
+
+-- Rebuild a JSON array spine from its elements.
+json-array: List Json -> Json
+json-array items = case items of
+  [] -> JArrEnd
+  item : rest -> JArr item (json-array rest)
 
 -- The artifact's interface identity, recomputed from its own bytes.
 iface-hash: Bytes -> Json -> Option String
