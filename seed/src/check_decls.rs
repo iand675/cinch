@@ -14165,11 +14165,12 @@ impl Checker {
             }
 
             /// Record `name`'s integer sort from the term it is bound to.
-            /// `let m = n - 1` makes `m` a `Nat` when `n` is, so the
+            /// `let m = n + 1` makes `m` a `Nat` when `n` is, so the
             /// non-negativity of a measure that reads `m` follows from the
-            /// binding rather than needing an extra hypothesis. A sort the
-            /// environment already knows wins: it came from the declared
-            /// domain, which is the authority.
+            /// binding rather than needing an extra hypothesis; a difference
+            /// is never a `Nat` (`Sorts::term`). A sort the environment
+            /// already knows wins: it came from a declared domain or result
+            /// type, which is the authority.
             fn record_sort_from(&mut self, name: &str, rhs: &ITerm) {
                 if self.sorts.vars.iter().any(|(v, _)| v == name) {
                     return;
@@ -14414,9 +14415,13 @@ impl Checker {
             /// the value a `let` binds: `let n = rune-size b i` binds a `Nat`,
             /// so `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
             /// `I64`, so `n <= 2^63 - 1` even where the call also reads as
-            /// arithmetic (`bytes-len s`). A sort the arithmetic reading
-            /// already recorded stands. A head this equation binds is a local
-            /// function whose result type this reader does not know.
+            /// arithmetic (`bytes-len s`). The declared type is the authority
+            /// and is recorded first: the arithmetic reading of a wrapping or
+            /// clamping step is its value only under side conditions, so it
+            /// says nothing about the sign of what the call returns
+            /// (`wrapping-sub-i64 len i` is negative for `i > len`). A head
+            /// this equation binds is a local function whose result type this
+            /// reader does not know.
             fn push_call_result_sort(checker: &Checker, module: &str, rhs: &ast::Term, bound: &str, env: &mut DecEnv) {
                 let call = match rhs {
                     ast::Term::Ann(inner, _, _) => inner.as_ref(),
@@ -14437,9 +14442,7 @@ impl Checker {
                     }
                     _ => return,
                 };
-                if !env.sorts.vars.iter().any(|(v, _)| v == bound) {
-                    env.sorts.vars.push((bound.to_string(), sort));
-                }
+                env.sorts.vars.push((bound.to_string(), sort));
                 push_machine_scalar_range(bound, &result, &mut env.hyps);
             }
             // Every lazy binding of this group is in scope for every sibling
@@ -14498,15 +14501,17 @@ impl Checker {
                             if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&vn.text, &fresh_it);
                             }
-                            // The binding's own arithmetic value carries its
-                            // sort (`let m = n - 1` over a `Nat` binds a
-                            // `Nat`), and a measure over the alias reads it.
-                            // It is recorded after the rebinding, which moves
-                            // every fact about the name to the outer binding.
+                            // The callee's declared result type gives the
+                            // binding its sort; failing that, the binding's own
+                            // arithmetic value does (`let m = n + 1` over a
+                            // `Nat` binds a `Nat`), and a measure over the alias
+                            // reads it. Both are recorded after the rebinding,
+                            // which moves every fact about the name to the outer
+                            // binding.
+                            push_call_result_sort(checker, module, rhs, &vn.text, env);
                             if let Some(it) = &rhs_it {
                                 env.record_sort_from(&vn.text, it);
                             }
-                            push_call_result_sort(checker, module, rhs, &vn.text, env);
                             if rhs_vp.as_deref() == Some(vn.text.as_str()) {
                                 rhs_vp = Some(fresh);
                             }
@@ -14590,11 +14595,12 @@ impl Checker {
                             if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&name.text, &fresh_it);
                             }
-                            // Recorded after the rebinding, as for `Bind`.
+                            // Recorded after the rebinding, declared type
+                            // first, as for `Bind`.
+                            push_call_result_sort(checker, module, rhs, &name.text, env);
                             if let Some(it) = &rhs_it {
                                 env.record_sort_from(&name.text, it);
                             }
-                            push_call_result_sort(checker, module, rhs, &name.text, env);
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((name.text.clone(), it.clone()));
                                 // Same rule as the `Bind` shape: an alias whose

@@ -1661,3 +1661,68 @@ fn a_mixed_sort_sum_keeps_its_non_negative_obligation() {
         ),
     }
 }
+
+// ------------------------------------------------- the sort of an alias
+
+#[test]
+fn a_difference_is_never_a_nat() {
+    // `nat-to-int i - 5` is an `Int` difference, negative for `i < 5`. The
+    // reader drops the conversion and reads `i - 5`; taking the sort of its
+    // first operand made `m` a `Nat`, which contradicted the guard `m < 0`
+    // and proved `walk 0` terminating, though it never moves.
+    let source = "#[decreases(i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let m = nat-to-int i - 5 in if m < 0 then walk i else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "difference-sort.cinch") {
+        Ok(()) => panic!("difference-sort: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "difference-sort: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_declared_result_type_outranks_the_arithmetic_sort() {
+    // The sum of two `Nat`s is a `Nat`, but `wrapping-add-i64` returns an
+    // `I64`, and past the maximum word the sum wraps negative: `walk (2^63 -
+    // 1) 1` binds `k = -2^63` and loops. The arithmetic reading is the value
+    // only under its range side, so the declared result type gives `k` its
+    // sort.
+    let source = "#[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n m = if n <= 9223372036854775807 && m <= 9223372036854775807 then (let k = wrapping-add-i64 (nat-to-i64 n) (nat-to-i64 m) in if lt-i64 k 0 then walk n m else n) else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "declared-result-sort.cinch") {
+        Ok(()) => panic!("declared-result-sort: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "declared-result-sort: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_signed_count_difference_is_not_a_nat() {
+    // `bytes-len-i64 b - i` is negative once `i` passes the length, and
+    // `skip (bytes-new 4) 10` then sticks at `i = 10`. Read as a `Nat`, the
+    // alias contradicted the guard `k < 0` and this loop needed no
+    // annotation to pass.
+    let source = "skip: Bytes -> I64 -> I64\n\
+         skip b i = if lt-i64 i 100 then (let k = wrapping-sub-i64 (bytes-len-i64 b) i in if lt-i64 k 0 then skip b i else skip b (wrapping-add-i64 i 1)) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "signed-count-difference.cinch") {
+        Ok(()) => panic!("signed-count-difference: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "signed-count-difference: error {e:?} does not name the termination failure"
+        ),
+    }
+}

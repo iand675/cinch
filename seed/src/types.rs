@@ -2279,8 +2279,18 @@ pub struct Sorts {
 }
 
 impl Sorts {
-    /// A term's sort: a local's, a function result's, or arithmetic's
-    /// operands' (both operands of `+` have the result's type).
+    /// A term's sort: a local's, a function result's, or arithmetic's.
+    ///
+    /// Machine arithmetic is opaque and keeps its carrier's sort. Exact
+    /// arithmetic is `Nat` only when it cannot leave the naturals: a sum or
+    /// product of `Nat` operands (a numeral counts by its sign). A
+    /// difference is never `Nat`, whatever its operands: `Bin(Sub, ..)` is
+    /// the true difference, and a reader that drops a conversion
+    /// (`nat-to-int i - 5`) or reads a truncating step under a side
+    /// condition (`saturating-sub-u64 n 1`) states it from operands that
+    /// say nothing of its sign. Taking the first operand's sort recorded
+    /// `k >= 0` for a difference that is negative, and that contradiction
+    /// proved anything.
     #[crate::grows_stack]
     pub fn term(&self, t: &ITerm) -> Option<IntSort> {
         match t {
@@ -2299,7 +2309,20 @@ impl Sorts {
                 },
                 _ => None,
             },
-            ITerm::Bin(_, a, b) => self.term(a).or_else(|| self.term(b)),
+            ITerm::Bin(op, a, b) => {
+                let (sa, sb) = (self.term(a), self.term(b));
+                if sa.is_none() && sb.is_none() {
+                    return None;
+                }
+                if let Some(machine) = [sa, sb].into_iter().flatten().find(|s| !s.exact()) {
+                    return Some(machine);
+                }
+                let natural = |sort: Option<IntSort>, t: &ITerm| match sort {
+                    Some(sort) => sort == IntSort::Nat,
+                    None => matches!(t, ITerm::Num(n) if !n.starts_with("-")),
+                };
+                Some(if *op != IdxOp::Sub && natural(sa, a) && natural(sb, b) { IntSort::Nat } else { IntSort::Int })
+            }
             ITerm::TyFamily(h, args) => self.fun(h, args.len()).or(Some(IntSort::Nat)),
             ITerm::Num(_) | ITerm::Evidence(_) | ITerm::Lam(..) | ITerm::Proj(..) | ITerm::Force(_) | ITerm::Delay(_) | ITerm::Codata(..) | ITerm::MVar(_) => None,
         }
