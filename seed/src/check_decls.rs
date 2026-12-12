@@ -52555,8 +52555,58 @@ impl Checker {
             in_loop: bool,
         }
 
+        // SourcePrimitiveCall::materialize names the callee and operands
+        // for proof checking. Read a direct call through those strict lets
+        // only when the application consumes every binder in order. Keep
+        // the original Core (including proof-site identities) untouched.
+        fn summary_value(mut e: &Core) -> &Core {
+            while let Core::Let(id, _, value, body) = e {
+                if !matches!(&**body, Core::Var(result) if result == id) { break; }
+                e = value;
+            }
+            e
+        }
+
+        #[derive(Clone)]
+        enum Operands<'a> {
+            Direct(std::slice::Iter<'a, Core>),
+            Named(&'a Core),
+        }
+        impl<'a> Iterator for Operands<'a> {
+            type Item = &'a Core;
+            fn next(&mut self) -> Option<Self::Item> {
+                match self {
+                    Self::Direct(args) => args.next(),
+                    Self::Named(rest) => {
+                        let Core::Let(_, _, arg, next) = *rest else { return None };
+                        *rest = next;
+                        Some(arg)
+                    }
+                }
+            }
+        }
+
+        fn summary_call(e: &Core) -> Option<(&Core, Operands<'_>)> {
+            if let Core::App(head, args) = e {
+                return Some((head, Operands::Direct(args.iter())));
+            }
+            let Core::Let(callee, _, head, bindings) = e else { return None };
+            if !matches!(&**head, Core::Global(..) | Core::Var(_)) { return None; }
+            let mut tail = &**bindings;
+            while let Core::Let(_, _, _, next) = tail { tail = next; }
+            let Core::App(target, args) = tail else { return None };
+            if !matches!(&**target, Core::Var(id) if id == callee) { return None; }
+            let mut rest = &**bindings;
+            for arg in args {
+                let Core::Let(id, _, _, next) = rest else { return None };
+                if !matches!(arg, Core::Var(actual) if actual == id) { return None; }
+                rest = next;
+            }
+            std::ptr::eq(rest, tail).then_some((head, Operands::Named(bindings)))
+        }
+
         fn arg_passed_fn(e: &Core) -> Option<String> {
-            match e {
+            match summary_value(e) {
                 Core::Global(gid, _) => Some(gid.0.to_string()),
                 Core::Lam { fn_id, .. } => Some(fn_id.0.to_string()),
                 _ => None,
@@ -52575,6 +52625,8 @@ impl Checker {
         fn walk_core(cx: &mut WalkCx<'_, '_>, expr: &Core, is_tail: bool) {
             cx.core_nodes += 1;
             let sp = MetaValue::Span(1, 1);
+            let expr = summary_value(expr);
+            let call = summary_call(expr);
             match expr {
                 Core::Ctor(gid, _) => {
                     cx.alloc_sites += 1;
@@ -52687,8 +52739,9 @@ impl Checker {
                     ));
                     walk_core(cx, dict, false);
                 }
-                Core::App(head, args) => {
-                    match &**head {
+                Core::App(..) | Core::Let(..) if call.is_some() => {
+                    let (head, args) = call.unwrap();
+                    match head {
                         Core::Global(gid, _) => {
                             let target_in_loop = cx.in_loop || gid.0.as_str() == cx.caller_sym;
                             if let Some(tid) = cx.calls_tid {
@@ -52736,7 +52789,7 @@ impl Checker {
                                 }
                                 cx.cs.effect_ops.push((cx.caller_sym.to_string(), eff_sym.clone(), op_name.clone()));
                             }
-                            for (arg_idx, arg) in args.iter().enumerate() {
+                            for (arg_idx, arg) in args.clone().enumerate() {
                                 if let Some(passed) = arg_passed_fn(arg) {
                                     if let Some(tid) = cx.arg_fns_tid {
                                         cx.engine.insert_fact(
@@ -52823,7 +52876,7 @@ impl Checker {
                             use crate::core::EvOp;
                             match op {
                                 EvOp::Lookup => {
-                                    if let Some(Core::Int(lh)) = args.first() {
+                                    if let Some(Core::Int(lh)) = args.clone().next() {
                                         if let Some((eff_sym, ops)) = cx.hash_to_effect.get(lh) {
                                             let op_name = ops.first().cloned().unwrap_or_else(|| "op".to_string());
                                             if let Some(tid) = cx.eff_ops_tid {
@@ -52847,7 +52900,7 @@ impl Checker {
                                     }
                                 }
                                 EvOp::Push | EvOp::PushEx => {
-                                    if let Some(Core::Int(lh)) = args.get(1) {
+                                    if let Some(Core::Int(lh)) = args.clone().nth(1) {
                                         if let Some((eff_sym, ops)) = cx.hash_to_effect.get(lh) {
                                             let op_name = ops.first().cloned().unwrap_or_else(|| "op".to_string());
                                             let handler_sym = format!("{}.handler", cx.caller_sym);
@@ -52880,6 +52933,7 @@ impl Checker {
                         walk_core(cx, arg, false);
                     }
                 }
+                Core::App(..) => unreachable!(),
                 Core::Let(_, _, rhs, body) => {
                     walk_core(cx, rhs, false);
                     walk_core(cx, body, is_tail);
@@ -52978,6 +53032,8 @@ impl Checker {
                 fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
                 known_summarized: &HashSet<String>,
             ) -> Vec<TaintTuple> {
+                let e = summary_value(e);
+                let call = summary_call(e);
                 match e {
                     Core::Var(lid) => env.get(lid).cloned().unwrap_or_default(),
                     Core::Proj(inner, pf) => {
@@ -53007,10 +53063,11 @@ impl Checker {
                         dedup_taint(&mut out);
                         out
                     }
-                    Core::App(head, args) => {
-                        if let Core::Ctor(_, _) = &**head {
+                    Core::App(..) | Core::Let(..) if call.is_some() => {
+                        let (head, args) = call.unwrap();
+                        if let Core::Ctor(_, _) = head {
                             let mut out = Vec::new();
-                            for (idx, a) in args.iter().enumerate() {
+                            for (idx, a) in args.enumerate() {
                                 for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
                                     let mut lp2 = vec![format!("ctor_arg_{idx}")];
                                     for s in lp {
@@ -53024,12 +53081,12 @@ impl Checker {
                             dedup_taint(&mut out);
                             return out;
                         }
-                        if let Core::Global(callee_gid, _) = &**head {
+                        if let Core::Global(callee_gid, _) = head {
                             let callee_s = callee_gid.0.as_ref();
                             if known_summarized.contains(callee_s) {
                                 let mut out = Vec::new();
                                 if let Some(cal_edges) = fn_summaries.get(callee_s) {
-                                    for (arg_idx, a) in args.iter().enumerate() {
+                                    for (arg_idx, a) in args.enumerate() {
                                         let arg_t = eval_expr_taint(a, env, fn_summaries, known_summarized);
                                         for (p, pp, lp, _) in arg_t {
                                             for ce in cal_edges.iter().filter(|e| e.param_index as usize == arg_idx) {
