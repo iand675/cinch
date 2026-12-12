@@ -713,30 +713,18 @@ fn actual_vector_body_certificate(pod: PodContext<'_>,
 
 fn lower_actual_pure_primitive_body(g: &mut SemGraph, primitive: &crate::core::PrimPlan,
     body_index: usize, arguments: &[CoreVal], reach: NodeId, uf: &mut UfRegistry) -> Result<NodeId, String> {
-    use crate::core::PrimAbiTy;
     let body = primitive.bodies.get(body_index).ok_or("actual retained pure body is absent")?;
     if body.family != "llvm" { return Err("actual pure runtime variant is not LLVM".into()); }
-    let integer = |ty: &PrimAbiTy| match ty {
-        PrimAbiTy::Int { bits, .. } => u16::try_from(*bits).map(SemTy::Bv)
-            .map_err(|_| "actual pure primitive scalar is too wide".to_owned()),
-        _ => Err("actual pure dispatch primitive requires its machine scalar ABI".into()),
-    };
-    let parameters = primitive.args.iter().enumerate().map(|(index, ty)| Ok(SemParam {
-        index, name: format!("actual_arg_{index}"), ty: integer(ty)?,
-        signed: matches!(ty, PrimAbiTy::Int { signed: true, .. }) })).collect::<Result<Vec<_>, String>>()?;
-    let returned_type = integer(&primitive.res)?;
-    let lowered = lower_llvm_fragment(&body.fragment, &parameters, returned_type).map_err(|error| error.to_string())?;
-    let args = arguments.iter().zip(&parameters).map(|(argument, parameter)|
+    let body = PrimBody::from_plan(primitive, &body.fragment)
+        .ok_or("actual pure dispatch primitive requires its machine scalar ABI")?;
+    let lowered = lower_llvm_fragment(&body.fragment, &body.params, body.result).map_err(|error| error.to_string())?;
+    let args = arguments.iter().zip(&body.params).map(|(argument, parameter)|
         coerce_bv(g, argument.as_scalar()?, parameter.ty)).collect::<Result<Vec<_>, _>>()?;
     let map = g.import_graph(&lowered.graph, &args);
     let (value, poison) = lowered.result.as_scalar().ok_or("actual pure primitive returned an aggregate")?;
     let invalid = g.or(map[lowered.ub_cond.0 as usize], map[poison.0 as usize]);
     uf.faults.push(g.and(reach, invalid));
-    let result = map[value.0 as usize];
-    match returned_type {
-        SemTy::Bv(bits) if bits < 64 => Ok(g.bv_zext(result, 64)),
-        _ => Ok(result),
-    }
+    Ok(slot_word(g, map[value.0 as usize], body.result_signed()))
 }
 
 fn lower_actual_vector_primitive_body(g: &mut SemGraph, pod: PodContext<'_>,

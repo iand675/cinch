@@ -581,17 +581,24 @@ impl UfRegistry {
     }
 }
 
-fn dma_load_width(callee: &str) -> Option<u16> {
+/// The width of a `raw-load-*` payload and whether it is signed, which decides
+/// how the loaded value enters its slot.
+fn dma_load_width(callee: &str) -> Option<(u16, bool)> {
     let clean = callee.strip_suffix(".llvm").unwrap_or(callee);
     let suf = clean.strip_prefix("prim/atomic.raw-load-")?;
-    match suf {
-        "u8" | "i8" => Some(8),
-        "u16" | "i16" => Some(16),
-        "u32" | "i32" => Some(32),
-        "u64" | "i64" => Some(64),
-        "u128" | "i128" => Some(128),
-        _ => None,
-    }
+    let (signed, width) = match suf.strip_prefix('u') {
+        Some(width) => (false, width),
+        None => (true, suf.strip_prefix('i')?),
+    };
+    let bits = match width {
+        "8" => 8,
+        "16" => 16,
+        "32" => 32,
+        "64" => 64,
+        "128" => 128,
+        _ => return None,
+    };
+    Some((bits, signed))
 }
 
 fn dma_store_width(callee: &str) -> Option<u16> {
@@ -1375,7 +1382,7 @@ fn format_pod_llvm_struct_ty(fields: &[(u64, u16)], total_bytes: u64) -> String 
 /// Lower a pure scalar/branching `Core::FnDef` into a `SemProgram`.
 pub fn lower_core_fn(
     f: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
 ) -> Result<SemProgram, String> {
     lower_core_fn_for_word_bits(f, prim_bodies, 64)
 }
@@ -1541,7 +1548,7 @@ fn extract_inlinable_llvm_callees(ir: &str) -> HashSet<String> {
 /// Lower a pure scalar/branching `Core::FnDef` using `word_bits` (32 or 64) for `Usize`/`Isize`.
 pub fn lower_core_fn_for_word_bits(
     f: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     word_bits: u16,
 ) -> Result<SemProgram, String> {
     let mut uf = UfRegistry::new(f.params.len());
@@ -1582,7 +1589,7 @@ struct CoreTvResult {
 #[allow(clippy::too_many_arguments)]
 fn lower_core_fn_rich(
     f: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -1994,7 +2001,7 @@ fn ite_core_val(
 #[allow(clippy::too_many_arguments)]
 fn lower_core_fn_with_env(
     f: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2053,12 +2060,23 @@ fn coerce_bv(g: &mut SemGraph, node: NodeId, target: SemTy) -> Result<NodeId, St
     }
 }
 
+/// The canonical 64-bit slot word of `node`: a signed integer narrower than
+/// the slot sign-extends and any other narrower scalar zero-extends, exactly
+/// as codegen's `prim_res_bridge` and `Cross::widen` emit. Word and wide
+/// values are their own slot.
+fn slot_word(g: &mut SemGraph, node: NodeId, signed: bool) -> NodeId {
+    match g.ty(node) {
+        SemTy::Bv(bits) if bits < 64 => if signed { g.bv_sext(node, 64) } else { g.bv_zext(node, 64) },
+        _ => node,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_core_expr_ext(
     g: &mut SemGraph,
     expr: &Core,
     env: &HashMap<LocalId, NodeId>,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2114,7 +2132,7 @@ fn lower_core_val_ext_impl(
     env: &HashMap<LocalId, CoreVal>,
     cond: NodeId,
     dma: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2555,17 +2573,12 @@ fn lower_core_valop(
                 .ok_or_else(|| format!("unknown field ValueLayout #{field_layout} in Core TV"))?;
             match &flay.kind {
                 ValueLayoutKind::Scalar { signed, is_float: false, .. } => {
-                    let Some(&(_, bits, node)) = fields.iter().find(|&&(off, _, _)| off == offset) else {
+                    let Some(&(_, _, node)) = fields.iter().find(|&&(off, _, _)| off == offset) else {
                         return Err(format!(
                             "ValOp::Proj offset {offset} not found in layout #{layout}"
                         ));
                     };
-                    let widened = if bits < 64 {
-                        if *signed { g.bv_sext(node, 64) } else { g.bv_zext(node, 64) }
-                    } else {
-                        node
-                    };
-                    Ok(CoreVal::Scalar(widened))
+                    Ok(CoreVal::Scalar(slot_word(g, node, *signed)))
                 }
                 ValueLayoutKind::Struct { .. } => {
                     let end = offset + flay.size;
@@ -2661,12 +2674,12 @@ fn project_actual_core_field(g: &mut SemGraph, uf: &mut UfRegistry, value: &Core
 
 fn is_core_thunk(
     name: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
 ) -> bool {
     all_fns.get(name).is_some_and(|definition| definition.params.is_empty())
-        || prim_bodies.get(name).is_some_and(|(params, _, _)| params.is_empty())
+        || prim_bodies.get(name).is_some_and(|body| body.params.is_empty())
         || llvm_sigs.get(name).is_some_and(|(params, _)| params.is_empty())
 }
 
@@ -2677,7 +2690,7 @@ fn lower_core_global_call(
     arg_vals: &[CoreVal],
     cond: NodeId,
     dma: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2697,7 +2710,7 @@ fn lower_core_callable_call(
     arg_vals: &[CoreVal],
     cond: NodeId,
     dma: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2840,7 +2853,7 @@ fn lower_core_callable_call(
 #[crate::grows_stack]
 fn lower_core_closure_call(g: &mut SemGraph, closure: &CoreVal, arguments: &[CoreVal],
     reach: NodeId, memory: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry, allow_uf: bool) -> Result<CoreVal, String> {
@@ -2881,7 +2894,7 @@ fn lower_core_global_call_impl(
     arg_vals: &[CoreVal],
     cond: NodeId,
     dma: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -2941,7 +2954,7 @@ fn lower_core_global_call_impl(
         return Ok(CoreVal::Scalar(result));
     }
     // 1. Symbolic byte-addressed DMA loads & stores (`Prim.Atomic.raw-load-*` / `raw-store-*`).
-    if let Some(bits) = dma_load_width(gid_name) {
+    if let Some((bits, signed)) = dma_load_width(gid_name) {
         if arg_vals.len() != 1 {
             return Err(format!("DMA load `{gid_name}` expects 1 argument"));
         }
@@ -2952,8 +2965,7 @@ fn lower_core_global_call_impl(
         }
         let loaded = dma.load(g, uf, addr, bits)?;
         observe_physical_pointer_load(g, uf, dma, cond, addr, loaded, bits)?;
-        let out = if bits < 64 { g.bv_zext(loaded, 64) } else { loaded };
-        return Ok(CoreVal::Scalar(out));
+        return Ok(CoreVal::Scalar(slot_word(g, loaded, signed)));
     }
     if let Some(bits) = dma_store_width(gid_name) {
         if arg_vals.len() != 2 {
@@ -2979,14 +2991,14 @@ fn lower_core_global_call_impl(
     if arg_vals.iter().all(|v| matches!(v, CoreVal::Scalar(_))) {
         let arg_nodes: Vec<NodeId> = arg_vals.iter().map(|v| v.as_scalar().unwrap()).collect();
         if can_inline_in_llvm {
-            if let Some((p_params, p_ret, frag)) = prim_bodies.get(gid_name) {
-                if p_params.len() != arg_nodes.len() {
+            if let Some(body) = prim_bodies.get(gid_name) {
+                if body.params.len() != arg_nodes.len() {
                     return Err(format!("primitive `{gid_name}` argument arity mismatch"));
                 }
-                let sub = lower_llvm_fragment(frag, p_params, *p_ret)
+                let sub = lower_llvm_fragment(&body.fragment, &body.params, body.result)
                     .map_err(|e| format!("lowering callee `{gid_name}`: {e}"))?;
                 let mut coerced_args = Vec::with_capacity(arg_nodes.len());
-                for (an, pp) in arg_nodes.iter().zip(p_params.iter()) {
+                for (an, pp) in arg_nodes.iter().zip(body.params.iter()) {
                     coerced_args.push(coerce_bv(g, *an, pp.ty)?);
                 }
                 let map = g.import_graph(&sub.graph, &coerced_args);
@@ -3000,11 +3012,7 @@ fn lower_core_global_call_impl(
                 if !matches!(g.op(reached), super::sem::SemOp::BoolConst(false)) {
                     uf.faults.push(reached);
                 }
-                return Ok(CoreVal::Scalar(match g.ty(out) {
-                    SemTy::Bv(128) => out,
-                    SemTy::Bv(w) if w < 64 => g.bv_zext(out, 64),
-                    _ => out,
-                }));
+                return Ok(CoreVal::Scalar(slot_word(g, out, body.result_signed())));
             }
             if gid_name.starts_with("<builtin>.") && !all_fns.contains_key(gid_name) {
                 if let Ok(named) = lower_named_scalar_global(g, gid_name, &arg_nodes, word_bits) {
@@ -3291,9 +3299,7 @@ fn lower_core_primop(g: &mut SemGraph, op: PrimOp, args: &[NodeId], word_bits: u
                 if from.is_signed() { g.bv_sext(source, target_width) }
                 else { g.bv_zext(source, target_width) }
             } else { source };
-            Ok(if target_width < 64 {
-                if to.is_signed() { g.bv_sext(result, 64) } else { g.bv_zext(result, 64) }
-            } else { result })
+            Ok(slot_word(g, result, to.is_signed()))
         }
         PrimOp::Rotate { ty, right } => {
             if ty.is_float() || args.len() != 2
@@ -3314,9 +3320,7 @@ fn lower_core_primop(g: &mut SemGraph, op: PrimOp, args: &[NodeId], word_bits: u
                 (g.bv_shl(value, count), g.bv_lshr(value, complement))
             };
             let result = g.bv_or(primary, secondary);
-            Ok(if width < 64 {
-                if ty.is_signed() { g.bv_sext(result, 64) } else { g.bv_zext(result, 64) }
-            } else { result })
+            Ok(slot_word(g, result, ty.is_signed()))
         }
         PrimOp::Arith { ty, op: aop, mode: crate::core::ArithMode::Wrapping } => {
             if ty.is_float() {
@@ -3330,11 +3334,7 @@ fn lower_core_primop(g: &mut SemGraph, op: PrimOp, args: &[NodeId], word_bits: u
                 crate::core::ArithOp::Sub => g.bv_sub(a, b),
                 crate::core::ArithOp::Mul => g.bv_mul(a, b),
             };
-            if w < 64 {
-                Ok(if ty.is_signed() { g.bv_sext(r, 64) } else { g.bv_zext(r, 64) })
-            } else {
-                Ok(r)
-            }
+            Ok(slot_word(g, r, ty.is_signed()))
         }
         PrimOp::Bit { ty, op: bop } => {
             if ty.is_float() {
@@ -3348,11 +3348,7 @@ fn lower_core_primop(g: &mut SemGraph, op: PrimOp, args: &[NodeId], word_bits: u
                 BitOp::Or => g.bv_or(a, b),
                 BitOp::Xor => g.bv_xor(a, b),
             };
-            if w < 64 {
-                Ok(if ty.is_signed() { g.bv_sext(r, 64) } else { g.bv_zext(r, 64) })
-            } else {
-                Ok(r)
-            }
+            Ok(slot_word(g, r, ty.is_signed()))
         }
         PrimOp::Cmp { ty, op: cop } => {
             if ty.is_float() {
@@ -3447,8 +3443,8 @@ fn lower_named_scalar_global(
                         _ => unreachable!(),
                     };
                     return match g.ty(r) {
-                        SemTy::Bv(128) => Ok(r),
-                        _ => coerce_bv(g, r, SemTy::Bv(64)),
+                        SemTy::Bool => coerce_bv(g, r, SemTy::Bv(64)),
+                        _ => Ok(slot_word(g, r, signed)),
                     };
                 }
             }
@@ -3462,7 +3458,7 @@ fn lower_named_scalar_global(
 pub fn build_core_transform_obligation(
     before: &FnDef,
     after: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     stage: &str,
 ) -> Result<Obligation, String> {
     build_core_transform_obligation_for_word_bits(before, after, prim_bodies, stage, 64)
@@ -3472,7 +3468,7 @@ pub fn build_core_transform_obligation(
 pub fn build_core_transform_obligation_for_word_bits(
     before: &FnDef,
     after: &FnDef,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     stage: &str,
     word_bits: u16,
 ) -> Result<Obligation, String> {
@@ -4539,7 +4535,7 @@ fn replace_llvm_reg(line: &str, from: &str, to: &str) -> String {
 pub fn build_core_vs_llvm_obligation(
     f: &FnDef,
     ir: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
 ) -> Result<Obligation, String> {
     build_core_vs_llvm_obligation_for_word_bits(f, ir, prim_bodies, 64)
 }
@@ -4548,7 +4544,7 @@ pub fn build_core_vs_llvm_obligation(
 pub fn build_core_vs_llvm_obligation_for_word_bits(
     f: &FnDef,
     ir: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     word_bits: u16,
 ) -> Result<Obligation, String> {
     build_core_vs_llvm_obligation_with_fns(f, ir, prim_bodies, &HashMap::new(), word_bits)
@@ -5257,14 +5253,14 @@ fn build_core_assertion_obligation_impl(
                         let selected = primitive.bodies.get(primitive.selected)
                             .ok_or("reached inline primitive selected body is absent")?;
                         if selected.family == "llvm" {
-                            let (parameters, returned, fragment) = prim_bodies.get(name)
+                            let body = prim_bodies.get(name)
                                 .ok_or("reached selected LLVM primitive has no checked scalar payload")?;
-                            if fragment != &selected.fragment
-                                || parameters.len() != primitive.arity
-                                || parameters.iter().zip(&primitive.args).enumerate().any(|(slot, (parameter, abi))|
+                            if body.fragment != selected.fragment
+                                || body.params.len() != primitive.arity
+                                || body.params.iter().zip(&primitive.args).enumerate().any(|(slot, (parameter, abi))|
                                     parameter.index != slot
                                         || prim_abi_to_sem_ty(abi) != Some((parameter.ty, parameter.signed)))
-                                || prim_abi_to_sem_ty(&primitive.res).map(|(ty, _)| ty) != Some(*returned) {
+                                || prim_abi_to_sem_ty(&primitive.res) != Some((body.result, body.result_signed())) {
                                 return Err("reached selected LLVM primitive differs from its actual checked signature or body".into());
                             }
                         }
@@ -5351,7 +5347,7 @@ fn build_core_assertion_obligation_impl(
 pub fn build_core_vs_llvm_obligation_with_fns(
     f: &FnDef,
     ir: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
@@ -5376,7 +5372,7 @@ pub fn build_core_vs_llvm_obligation_with_fns(
 fn build_core_vs_llvm_obligation_with_sigs(
     f: &FnDef,
     ir: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -5419,14 +5415,15 @@ fn build_core_vs_llvm_obligation_with_sigs(
                       rty: SemTy,
                       reach: NodeId|
          -> Result<NodeId, SemError> {
-            if let Some(bits) = dma_load_width(callee) {
+            if let Some((bits, signed)) = dma_load_width(callee) {
                 if args.len() != 1 {
                     return Err(SemError::Unsupported(format!("DMA load `{callee}` expects 1 arg")));
                 }
                 let loaded = llvm_dma
                     .load(g, &mut uf_llvm, args[0], bits)
                     .map_err(SemError::Unsupported)?;
-                return coerce_bv(g, loaded, rty).map_err(SemError::Unsupported);
+                let slot = slot_word(g, loaded, signed);
+                return coerce_bv(g, slot, rty).map_err(SemError::Unsupported);
             }
             if let Some(bits) = dma_store_width(callee) {
                 if args.len() != 2 {
@@ -5681,7 +5678,7 @@ fn lower_core_tail_step(
     self_id: &str,
     ret_ty: SemTy,
     param_tys: &[SemTy],
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>,
@@ -5993,7 +5990,7 @@ fn extract_llvm_tail_loop_step(
 pub fn build_tail_loop_bisimulation_obligation(
     f: &FnDef,
     ir: &str,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
@@ -6577,38 +6574,51 @@ pub fn validate_module_rc_safety(ir: &str, user_module_prefix: &str) -> Vec<TvFu
     reports
 }
 
-/// Extract selected `llvm` prim bodies from a checked `Program` for inlining during Core TV.
-pub fn collect_program_prim_bodies(
-    program: &Program,
-) -> HashMap<String, (Vec<SemParam>, SemTy, String)> {
-    let mut map = HashMap::new();
-    for p in &program.prims {
-        if let Some(body) = p.bodies.get(p.selected) {
-            if body.family == "llvm" && !body.trusted {
-                let mut params = Vec::new();
-                let mut ok = true;
-                for (i, a) in p.args.iter().enumerate() {
-                    if let Some((st, signed)) = prim_abi_to_sem_ty(a) {
-                        params.push(SemParam {
-                            index: i,
-                            name: format!("p{i}"),
-                            ty: st,
-                            signed,
-                        });
-                    } else {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    if let Some((rt, _)) = prim_abi_to_sem_ty(&p.res) {
-                        map.insert(p.unit.clone(), (params, rt, body.fragment.clone()));
-                    }
-                }
-            }
-        }
+/// One selected inline `llvm` prim body and the checked ABI that carries it
+/// between canonical slots. These are the `PrimPlan` fields codegen's
+/// `prim_arg_bridge`/`prim_res_bridge` and the compile-time evaluator read.
+#[derive(Debug)]
+pub struct PrimBody {
+    pub unit: String,
+    /// The fragment's parameters at their declared widths and signedness.
+    pub params: Vec<SemParam>,
+    /// The fragment's declared result width.
+    pub result: SemTy,
+    pub abi_args: Vec<crate::core::PrimAbiTy>,
+    pub abi_result: crate::core::PrimAbiTy,
+    pub result_bool: bool,
+    pub fragment: String,
+}
+
+impl PrimBody {
+    /// `fragment` run under `plan`'s ABI, or `None` unless every argument and
+    /// the result is an integer scalar.
+    pub fn from_plan(plan: &crate::core::PrimPlan, fragment: &str) -> Option<Self> {
+        let params = plan.args.iter().enumerate()
+            .map(|(index, abi)| prim_abi_to_sem_ty(abi)
+                .map(|(ty, signed)| SemParam { index, name: format!("p{index}"), ty, signed }))
+            .collect::<Option<Vec<_>>>()?;
+        let (result, _) = prim_abi_to_sem_ty(&plan.res)?;
+        Some(Self { unit: plan.unit.clone(), params, result, abi_args: plan.args.clone(),
+            abi_result: plan.res.clone(), result_bool: plan.res_bool, fragment: fragment.to_owned() })
     }
-    map
+
+    /// Whether a result narrower than the slot sign-extends into it.
+    pub fn result_signed(&self) -> bool {
+        matches!(self.abi_result, crate::core::PrimAbiTy::Int { signed: true, .. })
+    }
+}
+
+/// Selected inline `llvm` prim bodies by unit name.
+pub type PrimBodies = HashMap<String, std::sync::Arc<PrimBody>>;
+
+/// Extract selected `llvm` prim bodies from a checked `Program` for inlining during Core TV.
+pub fn collect_program_prim_bodies(program: &Program) -> PrimBodies {
+    program.prims.iter().filter_map(|plan| {
+        let body = plan.bodies.get(plan.selected).filter(|body| body.family == "llvm" && !body.trusted)?;
+        let body = PrimBody::from_plan(plan, &body.fragment)?;
+        Some((plan.unit.clone(), std::sync::Arc::new(body)))
+    }).collect()
 }
 
 fn prim_abi_to_sem_ty(ty: &crate::core::PrimAbiTy) -> Option<(SemTy, bool)> {
@@ -7014,7 +7024,7 @@ mod source_context_tests {
 fn lower_core_case_value(
     g: &mut SemGraph, value: CoreVal, scrutinee: &Core, alts: &[crate::core::CAlt<Core>],
     env: &HashMap<LocalId, CoreVal>, cond: NodeId, dma: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &FnDef>, llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable_callees: &HashSet<String>, pod: PodContext<'_>,
     visiting: &mut HashSet<String>, word_bits: u16, uf: &mut UfRegistry, allow_uf: bool,

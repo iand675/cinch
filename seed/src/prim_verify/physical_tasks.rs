@@ -576,7 +576,7 @@ fn physical_result_value(registry: &UfRegistry, value: &CoreVal, expected: &Ty,
 #[crate::grows_stack]
 fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVal,
     output_type: &Ty, site: &PhysicalRuntimeSite, reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry) -> Result<CoreVal, String> {
@@ -651,7 +651,7 @@ fn physical_apply_callback(g: &mut SemGraph, closure: &CoreVal, argument: CoreVa
 
 #[allow(clippy::too_many_arguments)]
 fn physical_finish_task(g: &mut SemGraph, index: usize, reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry) -> Result<CoreVal, String> {
@@ -727,7 +727,7 @@ fn physical_finish_task(g: &mut SemGraph, index: usize, reach: NodeId, dma: &mut
 #[allow(clippy::too_many_arguments)]
 fn lower_physical_concurrent_call(g: &mut SemGraph, definition: &FnDef, arguments: &[CoreVal],
     reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry) -> Result<Option<CoreVal>, String> {
@@ -758,7 +758,7 @@ fn lower_physical_concurrent_call(g: &mut SemGraph, definition: &FnDef, argument
 fn lower_physical_concurrent_occurrence(g: &mut SemGraph,
     occurrence: &crate::runtime_abi::CountedPrimitiveOccurrence<'_>, arguments: &[CoreVal],
     reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry) -> Result<Option<CoreVal>, String> {
@@ -785,7 +785,7 @@ fn lower_physical_concurrent_occurrence(g: &mut SemGraph,
 #[crate::grows_stack]
 fn lower_physical_task_operation(g: &mut SemGraph, operation: crate::core::ConcOp,
     site: PhysicalRuntimeSite, arguments: &[CoreVal], reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry) -> Result<Option<CoreVal>, String> {
@@ -1053,7 +1053,7 @@ fn physical_result_failure(g: &mut SemGraph, registry: &UfRegistry, value: &Core
 fn lower_physical_join(g: &mut SemGraph, registry: &mut UfRegistry,
     site: &PhysicalRuntimeSite, layout: crate::runtime_abi::JoinLayout,
     arguments: &[CoreVal], reach: NodeId, dma: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16) -> Result<CoreVal, String> {
