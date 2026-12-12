@@ -9,7 +9,7 @@ use crate::lexer::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod bodies;
-pub(crate) use bodies::equations as body_equations;
+pub(crate) use bodies::{equations as body_equations, instance_methods};
 mod headers;
 mod meta;
 mod terms;

@@ -23,6 +23,52 @@ pub(crate) fn equations(iface: &Iface, name: &str) -> R<Vec<ast::Equation>> {
     let row = super::provenance_rows(origin)?.1.get(index).ok_or_else(|| err("missing body location"))?;
     let (_, spans) = super::provenance_row(row)?;
     let mut decoder = Decoder::new(&spans);
+    let equations = decode_clauses(&mut decoder, name, clauses)?;
+    decoder.finish()?;
+    Ok(equations)
+}
+
+/// The instance header is already admitted. Decode only this dictionary's
+/// method groups, consuming the parallel locations in `declarations_stream`
+/// order: context and target, signatures, sorted methods, then parameters.
+pub(crate) fn instance_methods(iface: &Iface, name: &str) -> R<Vec<ast::Equation>> {
+    let id = format!("{}.{name}", iface.module);
+    let symbol = interface_global(&id);
+    let Some(J::Obj(table)) = iface.exports.extra.get("native_module") else {
+        return Err(err("missing native declaration table"));
+    };
+    let origin = iface.provenance.as_ref().ok_or_else(|| err("missing instance provenance"))?;
+    for (i, row) in array(&table["declarations"])?.iter().enumerate() {
+        let ("DInstance", [_, J::Str(member), params, target, members]) = parts(row)? else { continue };
+        if member != &symbol { continue; }
+        let location = super::provenance_rows(origin)?.1.get(i).ok_or_else(|| err("missing instance location"))?;
+        let (_, spans) = super::provenance_row(location)?;
+        let mut decoder = Decoder::new(&spans);
+        // `TUsing` is synthesized from the context, with no span of its own.
+        if let ("TUsing", [context, ty]) = parts(target)? {
+            decoder.bounds(context)?;
+            decoder.ty(ty)?;
+        } else {
+            decoder.ty(target)?;
+        }
+        let mut methods = Vec::new();
+        for method in array(members)? {
+            match parts(method)? {
+                ("DSig", [_, ty]) => { decoder.ty(ty)?; }
+                ("DFun", [J::Str(label), clauses]) => {
+                    methods.extend(decode_clauses(&mut decoder, label, clauses)?);
+                }
+                _ => return Err(err("malformed instance member")),
+            }
+        }
+        decoder.params(params)?;
+        decoder.finish()?;
+        return Ok(methods);
+    }
+    Err(err(&format!("no portable compile-time methods for `{id}`")))
+}
+
+fn decode_clauses(decoder: &mut Decoder<'_>, name: &str, clauses: &J) -> R<Vec<ast::Equation>> {
     let mut equations = Vec::new();
     for clause in array(clauses)? {
         let [patterns, body] = array(clause)? else { return Err(err("invalid function clause")) };
@@ -40,7 +86,6 @@ pub(crate) fn equations(iface: &Iface, name: &str) -> R<Vec<ast::Equation>> {
         let (body, guard) = decoder.guarded_body(body)?;
         equations.push(ast::Equation { name, span, pats, body, guard, attrs: Vec::new(), locals });
     }
-    decoder.finish()?;
     Ok(equations)
 }
 

@@ -1232,6 +1232,43 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
 }
 
 #[test]
+fn staged_instance_uses_packaged_clauses_and_inherited_defaults() {
+    let util = "\
+export Shape, Square, Circle, Score, score, bonus
+data Shape | Square Int | Circle Int
+signature Score a
+  score: a -> Int
+  bonus: a -> Int
+  bonus _ = 2
+private-step: Int -> Int
+private-step x = x + 1
+instance ShapeScore: Score Shape
+  score (Square x) = private-step x
+  score (Circle _) = 0
+";
+    let (dir, object) = linked_with(r#"module main
+import text/util
+import meta/compiler (decl)
+private-step: Int -> Int
+private-step _ = 0
+meta selected: ValueDeclAst
+meta selected = if score (Square 39) == 40 && bonus (Circle 1) == 2 && score (Circle 1) == 0
+  then quote-value { total: Int; total = score (Square 39) + bonus (Circle 1) }
+  else quote-value { total: Int; total = 1 }
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+main: Int
+main = total
+"#, util);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(key, _)| key == "run status").unwrap().1, b"Some(42)");
+}
+
+#[test]
 fn world_methods_finalize_explicit_and_default_slots_without_sources() {
     let util = r#"open data Event (scope = world) | Click Int
 export Event, Click, Score, score, bonus

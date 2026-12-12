@@ -11747,10 +11747,14 @@ impl Checker {
 
     #[crate::grows_stack]
     fn check_instance(&mut self, module: &str, inst: &ast::InstDecl) -> Result<()> {
+        self.check_instance_for(module, inst, false)
+    }
+
+    fn check_instance_for(&mut self, module: &str, inst: &ast::InstDecl, evaluating: bool) -> Result<()> {
         let declaration = fn_id(module, &inst_decl_name(inst));
         let saved_declaration = self.enter_declaration(&declaration.0);
         let imported = self.imported_modules.contains(module);
-        let result = self.check_instance_inner(module, inst, &declaration, imported);
+        let result = self.check_instance_inner(module, inst, &declaration, imported, evaluating);
         self.current_declaration = saved_declaration;
         result
     }
@@ -11758,8 +11762,10 @@ impl Checker {
     #[crate::grows_stack]
     /// Check one instance. An `imported` instance's method bodies were
     /// checked when its package was built and live in its object: only its
-    /// header work runs (method schemes, units and dictionary shape).
-    fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId, imported: bool) -> Result<()> {
+    /// header work runs unless a generator needs executable methods.
+    fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId,
+        imported: bool, evaluating: bool) -> Result<()> {
+        let installed = imported && evaluating && self.instance_defs.iter().any(|d| d.id == *declaration);
         let inst_name = inst_decl_name(inst);
         let resolved = self.resolve_instance_header(inst)?;
         let params = resolved.params;
@@ -11773,7 +11779,7 @@ impl Checker {
             }
             return self.check_represent_instance(module, inst, declaration);
         }
-        if class == UPGRADE_CLASS {
+        if class == UPGRADE_CLASS && !installed {
             self.record_upgrade_instance(module, inst, &args)?;
         }
         let sig = self
@@ -11840,9 +11846,12 @@ impl Checker {
             } else {
                 None
             };
-            let check_method = !imported || template.is_some();
-            let mut eqs: Vec<ast::Equation> = if imported {
-                template.unwrap_or_default()
+            let check_method = !imported || template.is_some()
+                || (evaluating && (!installed || !self.fns.iter().any(|f| f.id == gid)));
+            let mut eqs: Vec<ast::Equation> = if let Some(clauses) = template {
+                clauses
+            } else if !check_method {
+                Vec::new()
             } else {
                 match &equations {
                     Some(by_method) => by_method.get(mname.as_str()).into_iter().flatten().copied().cloned().collect(),
@@ -12245,6 +12254,9 @@ impl Checker {
             }
         }
         self.self_instance = None;
+        // A later stage caller may have demanded methods after admission.
+        // The existing dictionary owns its slots and must not be emitted twice.
+        if installed { return Ok(()); }
 
         // Class laws (primitive operations and inline target IR
         // specification section 5): this instance owes its class's laws,
@@ -42598,18 +42610,34 @@ impl Checker {
     #[crate::grows_stack]
     fn ensure_instance(&mut self, cx: &mut StageCx, module: &str, name: &str) -> Result<()> {
         let base = fn_id(module, name);
-        if self.instance_defs.iter().any(|i| i.id == base) {
-            return Ok(());
-        }
-        let pending = self.instance_defs_pending.get_mut(module).and_then(|instances| {
-            instances.iter().position(|instance| inst_decl_name(instance) == name)
-                .map(|position| instances.remove(position))
-        });
+        let imported = self.imported_modules.contains(module);
+        let pending = if let Some(def) = self.instance_defs.iter().find(|i| i.id == base) {
+            if !imported || def.methods.iter().all(|m| self.fns.iter().any(|f| f.id == *m)) {
+                return Ok(());
+            }
+            // A machine or a later generator can first evaluate this
+            // dictionary after the ordinary header pass consumed it.
+            self.meta_state.source_decls_snap.iter().find(|(owner, _)| owner == module)
+                .and_then(|(_, decls)| decls.iter().find_map(|(_, decl)| match decl {
+                    ast::Decl::Instance(inst) if inst_decl_name(inst) == name => Some(inst.clone()),
+                    _ => None,
+                }))
+        } else {
+            self.instance_defs_pending.get_mut(module).and_then(|instances| {
+                instances.iter().position(|instance| inst_decl_name(instance) == name)
+                    .map(|position| instances.remove(position))
+            })
+        };
         let Some(mut inst) = pending else {
             return Err(Error::plain(format!(
                 "compile-time evaluation needs the instance {module}.{name}, which is not available"
             )));
         };
+        if imported {
+            let iface = self.fold_scx.as_ref().and_then(|scx| scx.imported.get(module))
+                .ok_or_else(|| Error::plain(format!("missing interface for `{module}`")))?;
+            inst.methods = crate::native_wire::instance_methods(iface, name).map_err(Error::plain)?;
+        }
         // Instance methods may invoke macros: expand first.
         let mut as_decl = ast::Decl::Instance(inst.clone());
         self.expand_macros_in_decl(cx, module, &mut as_decl)?;
@@ -42618,7 +42646,7 @@ impl Checker {
         }
         self.set_scope(module);
         let before = self.fns.len();
-        self.check_instance(module, &inst)?;
+        self.check_instance_for(module, &inst, true)?;
         for f in self.fns[before..].iter() {
             cx.fns.insert(f.id.0.to_string(), f.clone());
         }
