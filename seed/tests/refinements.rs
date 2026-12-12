@@ -1096,18 +1096,65 @@ fn a_nested_refined_former_in_an_alias_also_needs_a_free_binder() {
             &["must mention the refined binder"],
         );
     }
+    // A former under a constraint is inspected too: the constraint's clauses
+    // and its body are both recursed.
+    for (name, declaration) in [
+        (
+            "constraint-former",
+            "type Bad (i: Nat) = (i > 0) => refined (i < 5) Nat",
+        ),
+        (
+            "constraint-nested-former",
+            "type Bad (i: Nat) = (i > 0) => Option (refined (i < 5) Nat)",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
+    // A binder the alias's own right-hand side scopes (a dependent arrow's
+    // parameter) is not free for the former either: `k` is bound by the
+    // arrow, `i` is an alias parameter, so the former has no free name.
+    for (name, declaration) in [
+        (
+            "rhs-bound-arrow-former",
+            "type Bad (i: Nat) = (k: Nat) -> refined (k < i) Nat",
+        ),
+        (
+            "rhs-bound-nested-former",
+            "type Bad (i: Nat) = (k: Nat) -> Option (refined (k < i) Nat)",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
     // A nested former whose predicate keeps a free name for itself is fine:
-    // `out` is the refined value and `n` stays a parameter.
+    // `out` is the refined value and `n` stays a parameter, whether the
+    // former sits under a constraint, a tuple or a dependent arrow.
     expect_checks(
         "nested-former-free-binder",
         r#"
 type At (n: Nat) = Option (refined (out == n) Nat)
 type Pair (lo: Int) (hi: Int) a = (refined (lo <= x && x <= hi) a, Nat)
+type Guarded (n: Nat) = (n >= 0) => refined (out == n) Nat
+type Arrowed (n: Nat) = (k: Nat) -> refined (out == k) Nat
+type GuardedOpt (n: Nat) = (n >= 0) => Option (refined (out == n) Nat)
 
 v: At 3
 v = Some 3
 w: Pair 0 10 Nat
 w = (1, 2)
+g: (n: Nat) -> Guarded n
+g n = n
+a: (n: Nat) -> Arrowed n
+a n k = k
+o: (n: Nat) -> GuardedOpt n
+o n = Some n
 
 main: Int
 main = 0

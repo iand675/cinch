@@ -6415,6 +6415,25 @@ impl Checker {
                     }
                     names_in(body, out);
                 }
+                // A constraint's clauses are propositions over the value
+                // telescope, and its body is the type they guard.
+                ast::Type::Constraint(obligs, body, _) => {
+                    for o in obligs {
+                        match o {
+                            ast::Oblig::Class(c) => {
+                                for a in &c.args {
+                                    names_in(a, out);
+                                }
+                            }
+                            ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
+                                names_in(p, out)
+                            }
+                            ast::Oblig::Splice(..) => {}
+                        }
+                    }
+                    names_in(body, out);
+                }
+                ast::Type::SpliceConstraint(_, body, _) => names_in(body, out),
                 ast::Type::Infix(terms, _, _)
                 | ast::Type::Tuple(terms, _)
                 | ast::Type::List(terms, _) => {
@@ -6440,19 +6459,20 @@ impl Checker {
             }
         }
 
-        /// The first of the alias's parameters that a `refined` former at
-        /// `ty` takes as its refined value, if any.
+        /// The first of the alias's parameters, or a binder the path already
+        /// scoped, that a `refined` former at `ty` takes as its refined value.
         ///
         /// The former has no stated binder, so its refined value is the
-        /// predicate's one free value name absent from the enclosing scope.
-        /// A parameter of the alias is never free for it, so a predicate
-        /// whose only free value names are the alias's parameters would make
-        /// the former read the parameter as the refined value. The check
-        /// recurses through every type former, so a former nested inside
-        /// `Option`, a tuple, a function arrow or a row is inspected too
-        /// (`type Bad (i: Nat) (n: Nat) = Option (refined (i < n) Nat)`).
+        /// predicate's one free value name absent from the enclosing scope. A
+        /// parameter of the alias, or a name a dependent arrow, sigma,
+        /// existential, `forall` or lambda on the path binds, is not free for
+        /// it: a predicate whose only free value names are those would make
+        /// the former read one of them as the refined value. The check
+        /// recurses through every type former, including constraints, and
+        /// extends `bound` at every binder it crosses.
         #[crate::grows_stack]
-        fn former_parameter(ty: &ast::Type, params: &[String]) -> Option<String> {
+        fn former_parameter(ty: &ast::Type, params: &[String], bound: &[String]) -> Option<String> {
+            let is_own = |n: &str| params.iter().any(|p| p == n) || bound.iter().any(|b| b == n);
             match ty {
                 ast::Type::App(..) => {
                     // An application spine whose head is the former.
@@ -6486,58 +6506,93 @@ impl Checker {
                             // `refined (out == n) Nat` binds `out` and names
                             // the parameter `n`, which is fine; only a
                             // predicate whose *every* free value name is an
-                            // alias parameter is refused.
+                            // alias parameter or a path binder is refused.
                             let own: Vec<&&String> =
-                                values.iter().filter(|n| params.iter().any(|p| p == **n)).collect();
+                                values.iter().filter(|n| is_own(n)).collect();
                             if own.len() == values.len() && !own.is_empty() {
                                 return own.first().map(|n| (***n).clone());
                             }
                         }
                     }
                     for a in args {
-                        if let Some(hit) = former_parameter(a, params) {
+                        if let Some(hit) = former_parameter(a, params, bound) {
                             return Some(hit);
                         }
                     }
-                    former_parameter(head, params)
+                    former_parameter(head, params, bound)
                 }
-                ast::Type::Fun { arg, res, .. } => {
-                    former_parameter(arg, params).or_else(|| former_parameter(res, params))
-                }
-                ast::Type::DepFun(_, dom, _, res, _) => {
-                    former_parameter(dom, params).or_else(|| former_parameter(res, params))
+                ast::Type::Fun { arg, res, .. } => former_parameter(arg, params, bound)
+                    .or_else(|| former_parameter(res, params, bound)),
+                ast::Type::DepFun(name, dom, _, res, _) => {
+                    if let Some(hit) = former_parameter(dom, params, bound) {
+                        return Some(hit);
+                    }
+                    let mut inner = bound.to_vec();
+                    inner.push(name.text.clone());
+                    former_parameter(res, params, &inner)
                 }
                 ast::Type::Forall(binders, body, _) => {
                     for b in binders {
                         if let Some(ann) = &b.ann {
-                            if let Some(hit) = former_parameter(ann, params) {
+                            if let Some(hit) = former_parameter(ann, params, bound) {
                                 return Some(hit);
                             }
                         }
                     }
-                    former_parameter(body, params)
+                    let mut inner = bound.to_vec();
+                    inner.extend(binders.iter().map(|b| b.name.text.clone()));
+                    former_parameter(body, params, &inner)
                 }
+                ast::Type::Constraint(obligs, body, _) => {
+                    for o in obligs {
+                        let found = match o {
+                            ast::Oblig::Class(c) => {
+                                c.args.iter().find_map(|a| former_parameter(a, params, bound))
+                            }
+                            ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
+                                former_parameter(p, params, bound)
+                            }
+                            ast::Oblig::Splice(..) => None,
+                        };
+                        if found.is_some() {
+                            return found;
+                        }
+                    }
+                    former_parameter(body, params, bound)
+                }
+                ast::Type::SpliceConstraint(_, body, _) => former_parameter(body, params, bound),
                 ast::Type::Infix(terms, _, _)
                 | ast::Type::Tuple(terms, _)
-                | ast::Type::List(terms, _) => terms.iter().find_map(|t| former_parameter(t, params)),
-                ast::Type::Sigma(_, dom, cod, _) | ast::Type::Exists(_, dom, cod, _) => {
-                    former_parameter(dom, params).or_else(|| former_parameter(cod, params))
+                | ast::Type::List(terms, _) => {
+                    terms.iter().find_map(|t| former_parameter(t, params, bound))
+                }
+                ast::Type::Sigma(name, dom, cod, _) | ast::Type::Exists(name, dom, cod, _) => {
+                    if let Some(hit) = former_parameter(dom, params, bound) {
+                        return Some(hit);
+                    }
+                    let mut inner = bound.to_vec();
+                    inner.push(name.text.clone());
+                    former_parameter(cod, params, &inner)
                 }
                 ast::Type::Comp(row, inner, _) => row
                     .label_tys
                     .iter()
                     .flatten()
-                    .find_map(|lt| former_parameter(lt, params))
-                    .or_else(|| former_parameter(inner, params)),
+                    .find_map(|lt| former_parameter(lt, params, bound))
+                    .or_else(|| former_parameter(inner, params, bound)),
+                ast::Type::Lam(name, inner, _) => {
+                    let mut scoped = bound.to_vec();
+                    scoped.push(name.text.clone());
+                    former_parameter(inner, params, &scoped)
+                }
                 ast::Type::Via(inner, _, _)
-                | ast::Type::Lam(_, inner, _)
                 | ast::Type::Proj(inner, _, _)
-                | ast::Type::IndexAnnotated(inner, _, _) => former_parameter(inner, params),
+                | ast::Type::IndexAnnotated(inner, _, _) => former_parameter(inner, params, bound),
                 _ => None,
             }
         }
 
-        former_parameter(rhs, params)
+        former_parameter(rhs, params, &[])
     }
 
     fn expand_pending_type_aliases(&mut self, defer_unknown: bool) -> Result<()> {
