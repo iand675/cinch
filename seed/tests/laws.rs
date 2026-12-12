@@ -20,7 +20,7 @@ const LAWS: &str = include_str!("fixtures/prim/laws.cinch");
 /// Assert that checking the program fails with a message containing
 /// `needle`.
 fn expect_err(name: &str, src: &str, needle: &str) {
-    match check_sources(src, name) {
+    match check_sources(src, "Main.cinch") {
         Ok(_) => panic!("{name}: expected an error containing {needle:?}, but the program checked"),
         Err(e) => {
             let msg = e.to_string();
@@ -78,7 +78,7 @@ main = 0
     expect_err("nat-law-counterexample.cinch", bad, "breaks class law `Monoid.left-unit`");
 
     let lawful = bad.replace("mempty = Ticket 1", "mempty = Ticket 0");
-    let interfaces = check_source_interfaces(&lawful, "nat-lawful.cinch").unwrap();
+    let interfaces = check_source_interfaces(&lawful, "Main.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
     let observations: Vec<_> = main.laws.iter().map(|law| (law.law.as_str(), law.status.as_str())).collect();
     assert!(observations.contains(&("assoc", "checked (8 samples)")));
@@ -97,7 +97,7 @@ instance KeepBool: Keep Bool
 main: Int
 main = 0
 "#;
-    let interfaces = check_source_interfaces(source, "mathematical-law-indices.cinch").unwrap();
+    let interfaces = check_source_interfaces(source, "Main.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
     assert_eq!(main.laws.len(), 2);
     assert!(main.laws.iter().all(|law| law.status == "checked (3 samples)"), "{:?}", main.laws);
@@ -184,10 +184,10 @@ fn law_abiding_instance_passes_sample_wise() {
     // the checked interface reports the result for that exact instance.
     let dir = write_project("law-pass", LAWS);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("check the lawful instance");
-    let owner = interfaces.iter().find(|iface| iface.module == "LawLib").expect("checked LawLib");
+    let owner = interfaces.iter().find(|iface| iface.module == "Main").expect("checked Main");
     assert!(owner.laws.iter().any(|row| {
-        row.instance == "LawLib.Semigroup_Box"
-            && row.class == "Algebra.Semigroup.Semigroup"
+        row.instance == "Main.Semigroup_Box"
+            && row.class == "algebra/semigroup.Semigroup"
             && row.law == "assoc"
             && row.status == "checked (8 samples)"
     }), "{:?}", owner.laws);
@@ -314,7 +314,7 @@ main = case applyFlip (Flagged False) of
 #[test]
 fn unboxed_wrapper_selects_its_own_dictionary_and_checks_its_law() {
     assert_eq!(common::source_frontend::run_source(UNBOXED_FLIP).unwrap(), 0);
-    let interfaces = check_source_interfaces(UNBOXED_FLIP, "unboxed-law.cinch").unwrap();
+    let interfaces = check_source_interfaces(UNBOXED_FLIP, "Main.cinch").unwrap();
     let main = interfaces.iter().find(|i| i.module == "Main").unwrap();
     for instance in ["Main.FlipBool", "Main.FlipFlag"] {
         assert!(main.laws.iter().any(|l| l.instance == instance && l.law == "involution"
@@ -327,16 +327,16 @@ fn unboxed_wrapper_selects_its_own_dictionary_and_checks_its_law() {
 #[test]
 fn unboxed_wrapper_requires_its_own_instance_and_proof_evidence() {
     let missing = UNBOXED_FLIP
-        .replace("implicit instance FlipFlag", "instance FlipFlag")
+        .replace("instance FlipFlag:", "named instance FlipFlag:")
         .replace("main = case", "main = with (chosen = FlipBool) in case");
     expect_err("missing-wrapper-instance.cinch", &missing, "no instance for Flip Flag");
 
     let proofs = r#"
-  acceptFlag: (f: Flag) -> Eq f f -> Int
-  acceptFlag _ _ = 1
+acceptFlag: (f: Flag) -> Eq f f -> Int
+acceptFlag _ _ = 1
 
-  forward: (b: Bool) -> Eq (Flagged b) (Flagged b) -> Int
-  forward b h = acceptFlag (Flagged b) h
+forward: (b: Bool) -> Eq (Flagged b) (Flagged b) -> Int
+forward b h = acceptFlag (Flagged b) h
 "#;
     let good = format!("{UNBOXED_FLIP}{proofs}");
     check_sources(&good, "wrapper-proof.cinch").unwrap();
@@ -360,7 +360,7 @@ signature Toggle a
 instance ToggleSwitch: Toggle Switch
   toggle (Switch (BitsOf a b)) = Switch (BitsOf (not a) b)
 "#;
-    let ifaces = check_source_interfaces(source, "unpacked-law.cinch").unwrap();
+    let ifaces = check_source_interfaces(source, "Main.cinch").unwrap();
     let main = ifaces.iter().find(|i| i.module == "Main").unwrap();
     assert!(main.laws.iter().any(|l| l.instance == "Main.ToggleSwitch"
         && l.law == "involution" && l.status == "checked (3 samples)"), "{:?}", main.laws);
