@@ -18220,6 +18220,40 @@ impl Checker {
         }
     }
 
+    /// The meaning the termination reader gives an unqualified call head
+    /// in `module`, decided by the definition the head resolves to rather
+    /// than by its spelling.
+    ///
+    /// The reader reads a fixed vocabulary as arithmetic: the byte and
+    /// element counts are the baked length measure, the value-preserving
+    /// conversions are the identity, the comparisons state their relation
+    /// and the stepping intrinsics are arithmetic under their side
+    /// conditions. That meaning belongs to the base library's definitions,
+    /// not to their names. A module's own top-level `bytes-len-i64`, `not`
+    /// or `lt-any` shadows the prelude and is an ordinary function, and the
+    /// base library itself has names that fit a spelling rule without the
+    /// meaning (`fe-add` is field arithmetic, `nat-to-u32` saturates, the
+    /// B-tree's private `add` wraps). So a head has a meaning only when it
+    /// resolves to the definition of that name in its home module
+    /// (`termination_vocab_home`), or in the base facade, which a minimal
+    /// base uses to declare the vocabulary itself; the real facade only
+    /// re-exports. Either way the module must belong to the base package,
+    /// so no user module can supply the meaning.
+    ///
+    /// The result is the definition's own name, so a renamed import keeps
+    /// its meaning, except that `string-count-add` is defined as
+    /// `wrapping-add-i64` and reads as it.
+    pub(crate) fn termination_vocab(&self, module: &str, name: &str) -> Option<&'static str> {
+        let value = self.resolve_call_head(module, name)?;
+        let (canonical, home) = Self::termination_vocab_home(&value.name)?;
+        let declared_at_home = value.module == home
+            || (!self.prelude_default.is_empty() && value.module == self.prelude_default);
+        if !declared_at_home || !crate::driver::is_prelude_module(&value.module) {
+            return None;
+        }
+        Some(canonical)
+    }
+
     /// The declared result type of an unqualified call with `nargs`
     /// arguments, resolved in the current module's scope as the body
     /// resolves it, with a result refinement erased to its container. `None`
@@ -18241,6 +18275,84 @@ impl Checker {
             Some(RefineView { base: Some(base), .. }) => base,
             _ => result.clone(),
         })
+    }
+
+    /// The base-library definitions the termination reader gives a
+    /// meaning: each name's canonical spelling and the module that defines
+    /// it. Names outside this table are ordinary functions to the reader,
+    /// whatever they are called (see `termination_vocab`).
+    fn termination_vocab_home(name: &str) -> Option<(&'static str, &'static str)> {
+        const FIXED: &[(&str, &str)] = &[
+            ("bytes-len", "data/bytes"),
+            ("bytes-len-i64", "data/bytes"),
+            ("string-length", "data/string"),
+            ("length", "data/list"),
+            ("nat-from-i64", "data/nat"),
+            ("nat-to-i64", "data/nat"),
+            ("nat-from-int", "data/nat"),
+            ("nat-to-int", "data/nat"),
+            ("nat-add", "data/nat"),
+            ("nat-sub", "data/nat"),
+            ("nat-mul", "data/nat"),
+            ("nat-div", "data/nat"),
+            ("saturating-sub", "data/nat"),
+            ("saturating-sub-bounded", "data/nat"),
+            ("int-to-i64", "data/int"),
+            ("int-add", "data/int"),
+            ("int-sub", "data/int"),
+            ("u32-to-nat", "data/machine"),
+            ("div-u64", "data/machine"),
+            ("raw-div-u64", "prim/machine"),
+            ("wrapping-shr-u64", "prim/machine"),
+            ("shr-u64", "data/float"),
+            ("sub-sat-u64", "effect/test/property"),
+            ("not", "data/bool"),
+            ("+", "algebra/arithmetic"),
+            ("-", "algebra/arithmetic"),
+            ("*", "algebra/arithmetic"),
+            ("==", "relation/eq"),
+            ("/=", "relation/eq"),
+            ("<", "relation/ord"),
+            ("<=", "relation/ord"),
+            (">", "relation/ord"),
+            (">=", "relation/ord"),
+        ];
+        if name == "string-count-add" {
+            return Some(("wrapping-add-i64", "data/string"));
+        }
+        if let Some(&(canonical, home)) = FIXED.iter().find(|(n, _)| *n == name) {
+            return Some((canonical, home));
+        }
+        // The machine families: the stepping intrinsics and the
+        // comparisons, one per scalar carrier, each carrier's family in
+        // one home.
+        const FAMILIES: &[&str] = &[
+            "wrapping-add-", "wrapping-sub-", "wrapping-mul-", "saturating-sub-",
+            "lt-", "le-", "gt-", "ge-", "eq-", "ne-",
+        ];
+        const CARRIERS: &[(&str, &str)] = &[
+            ("u8", "prim/machine"),
+            ("u16", "prim/machine"),
+            ("u32", "prim/machine"),
+            ("u64", "prim/machine"),
+            ("i8", "prim/machine"),
+            ("i16", "prim/machine"),
+            ("i32", "prim/machine"),
+            ("i64", "prim/machine"),
+            ("usize", "data/machine"),
+            ("isize", "data/machine"),
+            ("u128", "data/wide"),
+            ("i128", "data/wide"),
+        ];
+        // The family members live in a static table, so the canonical
+        // spelling borrows from it for the life of the process.
+        static NAMES: std::sync::LazyLock<Vec<(String, &'static str)>> = std::sync::LazyLock::new(|| {
+            FAMILIES
+                .iter()
+                .flat_map(|family| CARRIERS.iter().map(move |(carrier, home)| (format!("{family}{carrier}"), *home)))
+                .collect()
+        });
+        NAMES.iter().find(|(n, _)| n == name).map(|(n, home)| (n.as_str(), *home))
     }
 
     /// Whether an intrinsic's promise (`prim_result_promise`) entails the

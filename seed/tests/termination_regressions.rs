@@ -22,7 +22,11 @@
 //!   callee postconditions  a dependent result refinement is a fact about
 //!                   the value a `let` binds, stated over the arguments the
 //!                   call passed, and the declared result type gives that
-//!                   value its sort.
+//!                   value its sort;
+//!   vocabulary      a call reads as arithmetic, a comparison or a length
+//!                   only when its head resolves to the base library's
+//!                   definition, so a module's own `not` or `lt-any` is an
+//!                   ordinary function.
 
 mod common;
 
@@ -59,7 +63,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64, lt-i64, gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -79,6 +83,8 @@ foreign import ccall \"cinch.runtime.bytesLen\" bytes-len: Bytes -> Nat
 length: Nat -> Nat
 length x = x
 -- The machine comparisons and countdown steps the measure proofs read.
+-- They live in the base: the reader gives a step its meaning only when the
+-- name resolves to the base library's definition.
 foreign import ccall \"cinch.prim.eqU64\" eq-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
@@ -87,6 +93,13 @@ foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 
 foreign import ccall \"cinch.prim.wrappingAddU64\" wrapping-add-u64: U64 -> U64 -> U64
 foreign import ccall \"cinch.prim.ltU64\" lt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.wrappingShrU64\" wrapping-shr-u64: U64 -> U32 -> U64
+foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64
+foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64
+foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool
+foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize
 ",
         )
         .expect("write fixture prelude");
@@ -1025,11 +1038,7 @@ fn a_signed_wrapping_add_owes_its_lower_bound() {
     // word, where `a > -100` still holds and the loop runs forever.
     rejects(
         "signed-add-underflow",
-        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64\n\
-         \n\
-         #[decreases(a + 100)]\n\
+        "#[decreases(a + 100)]\n\
          f: I64 -> I64 -> I64\n\
          f a b = if gt-i64 a (-100) then (if lt-i64 b 0 then f (wrapping-add-i64 a b) b else 0) else 0\n\
          \n\
@@ -1047,11 +1056,7 @@ fn a_signed_wrapping_sub_owes_its_lower_bound() {
     // step is no descent.
     rejects(
         "signed-sub-overflow",
-        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64\n\
-         \n\
-         #[decreases(9223372036854775807 - a)]\n\
+        "#[decreases(9223372036854775807 - a)]\n\
          g: I64 -> I64 -> I64\n\
          g a b = if lt-i64 b 0 then (if le-i64 b a then g (wrapping-sub-i64 a b) b else 0) else 0\n\
          \n\
@@ -1262,10 +1267,7 @@ fn a_signed_truncating_step_on_an_unknown_width_is_unreadable() {
     // would claim a step for a form that can overflow.
     rejects(
         "unknown-width-signed-sub",
-        "foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize\n\
-         \n\
-         #[decreases(n - i)]\n\
+        "#[decreases(n - i)]\n\
          f: Isize -> Isize -> Isize\n\
          f i n = if lt-isize i n then f (wrapping-sub-isize i 16) n else i\n\
          \n\
@@ -1510,4 +1512,128 @@ fn an_i64_byte_count_bounds_a_wrapping_index() {
         Ok(()) => {}
         Err(e) => panic!("i64-byte-count: expected the module to check, got: {e}"),
     }
+}
+
+// --------------------------- round four: the vocabulary is read by identity
+
+#[test]
+fn a_module_s_own_byte_count_carries_no_machine_bound() {
+    // This `bytes-len-i64` is the module's own function, not the base
+    // library's byte count. Reading it by its spelling stated
+    // `bytes-len x <= 2^63 - 1` beside the guard `2^63 - 1 < bytes-len x`,
+    // a contradiction that proved any recursion, and `walk 0 3` loops.
+    rejects(
+        "own-bytes-len-i64",
+        "bytes-len-i64: Nat -> Nat\n\
+         bytes-len-i64 x = 100000000000000000000\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk x n = if 9223372036854775807 < bytes-len-i64 x then walk x n else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_length_name_is_not_the_length_measure() {
+    // `bytes-length` is not a base-library name, so this is an ordinary
+    // function. Read as the baked length measure it was a `Nat`, and the
+    // guard `bytes-length x < 0` contradicted that sort.
+    rejects(
+        "own-bytes-length",
+        "bytes-length: Nat -> Nat\n\
+         bytes-length x = 5\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk x n = if bytes-length x < 0 then walk x n else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_not_is_not_negation() {
+    // A top-level `not` shadows the prelude's, and this one is the identity.
+    // Read as negation, the else branch knew `i < n`, but `walk 3 5` takes
+    // that branch with `i >= n` and climbs forever.
+    rejects(
+        "own-not",
+        "not: Bool -> Bool\n\
+         not x = x\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if not (i < n) then i else walk n (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_comparison_name_states_no_guard_fact() {
+    // Every base comparison is spelled `lt-<carrier>`, but this `lt-any` is
+    // the module's own predicate and always holds. Read as `<`, it supplied
+    // the bound `i < n` the step needs.
+    rejects(
+        "own-lt-prefix",
+        "lt-any: Nat -> Nat -> Bool\n\
+         lt-any a b = True\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if lt-any i n then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_conversion_name_is_not_the_identity() {
+    // This `nat-to-int` ignores its argument. Read as the value-preserving
+    // conversion, the measure `5 - nat-to-int i` was `5 - i` and the guard
+    // bounded it, but the guard is `0 < 5` at every `i`.
+    rejects(
+        "own-conversion",
+        "nat-to-int: Nat -> Nat\n\
+         nat-to-int x = 0\n\
+         \n\
+         #[decreases(5 - nat-to-int i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = if nat-to-int i < 5 then walk (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "must be an integer arithmetic expression",
+    );
+}
+
+#[test]
+fn a_name_ending_in_sub_is_not_subtraction() {
+    // The old reader took every `*-sub` name for the exact difference. Two
+    // clauses keep this helper from being unfolded, and it returns its first
+    // argument, so `walk 1` never moves.
+    rejects(
+        "suffix-sub",
+        "keep-sub: Nat -> Nat -> Nat\n\
+         keep-sub 0 b = 0\n\
+         keep-sub a b = a\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (keep-sub n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not a decidable arithmetic expression",
+    );
 }

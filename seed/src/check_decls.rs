@@ -12704,8 +12704,16 @@ impl Checker {
             if dec_flags.iter().all(|&d| d) {
                 // Every member in this mutual SCC has `#[decreases(...)]`; verify
                 // pairwise mutual descent now that `self.runtime_refs` is complete.
+                // A cycle lies within one module (imports are acyclic) and was
+                // verified when that module finished checking. A later module's
+                // pass would read its calls in the wrong scope, since the reader
+                // resolves each call head through the module being checked, so
+                // only the current module's cycles are verified here.
                 for &m_idx in &members {
-                    let (ref mod_m, ref name_m) = names[m_idx];
+                    let (mod_m, name_m) = &names[m_idx];
+                    if *mod_m != self.current_module {
+                        continue;
+                    }
                     let id = fn_id(mod_m, name_m);
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         let eq_arcs: Vec<Arc<ast::Equation>> = self
@@ -13208,6 +13216,49 @@ impl Checker {
         use crate::omega::omega_entails;
         use crate::types::IdxCmp;
 
+        /// How the reader resolves a call head. A name this equation binds
+        /// is a *value* in scope, never the primitive or helper its spelling
+        /// matches: a parameter called `div-u64` applied to two arguments is
+        /// the caller's function (`halve 5 (\x y -> x)` never moves), and a
+        /// parameter called `add` must not read as `+`. Every other
+        /// unqualified head means what the module's scope resolves it to, and
+        /// only the base library's own definitions have an arithmetic meaning
+        /// (`Checker::termination_vocab`): a module's own top-level
+        /// `bytes-len-i64`, `not` or `lt-any` is an ordinary function.
+        #[derive(Clone, Copy)]
+        struct Rd<'a> {
+            checker: &'a Checker,
+            module: &'a str,
+            locals: &'a std::collections::HashSet<String>,
+        }
+
+        impl<'a> Rd<'a> {
+            /// The same scope with another equation's bound names.
+            fn with_locals<'b>(self, locals: &'b std::collections::HashSet<String>) -> Rd<'b>
+            where
+                'a: 'b,
+            {
+                Rd { checker: self.checker, module: self.module, locals }
+            }
+
+            /// The canonical vocabulary name an unqualified head resolves to,
+            /// or `None` for an ordinary function.
+            fn vocab(self, p: &ast::VarPath) -> Option<&'static str> {
+                if !p.quals.is_empty() {
+                    return None;
+                }
+                self.resolve(&p.name.text)
+            }
+
+            /// The same for a bare name, such as an operator written infix.
+            fn resolve(self, name: &str) -> Option<&'static str> {
+                if self.locals.contains(name) {
+                    return None;
+                }
+                self.checker.termination_vocab(self.module, name)
+            }
+        }
+
         /// Convert a measure expression to arithmetic.
         ///
         /// `steps` selects the reading of a recursive *argument*: with it, a
@@ -13222,12 +13273,15 @@ impl Checker {
         /// Wrapping subtraction is never arithmetic here, in either reading:
         /// `wrapping-sub-u64 0 1` is `2^64 - 1`, so `n - 1 < n` is false at
         /// the wrap and the measure relation would be a lie.
+        ///
+        /// Every call is read by the definition its head resolves to
+        /// (`Rd::vocab`), never by its spelling.
         #[crate::grows_stack]
         fn term_to_iterm_with(
             t: &ast::Term,
             sides: &mut Vec<PTerm>,
             steps: bool,
-            locals: &std::collections::HashSet<String>,
+            rd: Rd<'_>,
         ) -> Option<ITerm> {
             match t {
                 ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
@@ -13237,307 +13291,252 @@ impl Checker {
                     other => Some(ITerm::Bin(
                         crate::types::IdxOp::Sub,
                         Box::new(ITerm::Num("0".into())),
-                        Box::new(term_to_iterm_with(other, sides, steps, locals)?),
+                        Box::new(term_to_iterm_with(other, sides, steps, rd)?),
                     )),
                 },
                 ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
-                    let mut acc = term_to_iterm_with(&terms[0], sides, steps, locals)?;
+                    let mut acc = term_to_iterm_with(&terms[0], sides, steps, rd)?;
                     for (op, rhs) in ops.iter().zip(&terms[1..]) {
-                        let bin = match op.text.as_str() {
+                        let bin = match rd.resolve(&op.text)? {
                             "+" => crate::types::IdxOp::Add,
                             "-" => crate::types::IdxOp::Sub,
                             "*" => crate::types::IdxOp::Mul,
                             _ => return None,
                         };
-                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps, locals)?));
+                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps, rd)?));
                     }
                     Some(acc)
                 }
                 ast::Term::App(f, args, _) => {
+                    let ast::Term::Var(p) = f.as_ref() else { return None };
+                    let name = rd.vocab(p)?;
+                    // The baked length measures are the numeric terms a
+                    // loop over a container states its bound with
+                    // (`#[decreases(bytes-len b - i)]`). `bytes-len-i64 b`
+                    // is the same count as an `I64` (its contract is `r ==
+                    // bytes-len b`); the range that carrier gives it is a
+                    // fact `cond_facts` states beside the guard reading it.
+                    if args.len() == 1
+                        && matches!(name, "bytes-len" | "length" | "string-length" | "bytes-len-i64")
+                    {
+                        return Some(ITerm::App(
+                            Box::new(ITerm::Fn("<builtin>.length".into())),
+                            vec![term_to_iterm_with(&args[0], sides, steps, rd)?],
+                        ));
+                    }
                     // The value-preserving conversions are the identity on
-                    // their operand for a measure: `nat-from-i64 x` is `x`
-                    // under its own guard, and the measure proof supplies
-                    // that guard.
-                    if let ast::Term::Var(p) = f.as_ref() {
-                        // A name this equation binds is a *value* in scope, not
-                        // the primitive or helper its spelling matches. A
-                        // parameter called `div-u64` applied to two arguments is
-                        // the caller's function (`halve 5 (\x y -> x)` never
-                        // moves), so the name table must not read it as the
-                        // division step, and a parameter called `add` must not
-                        // read as `+`.
-                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
+                    // their operand: `nat-from-i64 x` is `x` under its own
+                    // guard, which the call already discharged.
+                    if args.len() == 1
+                        && matches!(
+                            name,
+                            "nat-from-i64" | "nat-to-i64" | "nat-from-int" | "nat-to-int" | "int-to-i64" | "u32-to-nat"
+                        )
+                    {
+                        return term_to_iterm_with(&args[0], sides, steps, rd);
+                    }
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    // The machine step a bounded loop uses (`wrapping-add-u64
+                    // idx 1`, `wrapping-add-i64 i 16`) is arithmetic on the
+                    // index: a `#[decreases(len - idx)]` measure reads it as
+                    // `idx + k`. Wrapping is exact for a loop that stays inside
+                    // the range, which the loop guard proves, so the measure
+                    // relation holds.
+                    //
+                    // `saturating-sub-*` is `max(a - b, 0)` and
+                    // `wrapping-sub-*` is `a - b` modulo the width. Both equal
+                    // the true difference `a - b` exactly under `b <= a`, and
+                    // outside that range neither descends: the clamp stays at
+                    // `0` (a non-decreasing step) and the wrap lands at the
+                    // maximum value. So a recursive argument in either family
+                    // reads as arithmetic only with the guard `b <= a`
+                    // recorded as a side condition the measure proof must
+                    // discharge. An unguarded loop in either family has no such
+                    // fact and stays refused. `saturating-sub` (the `Nat`
+                    // monus) and `sub-sat-u64` (`property.cinch`) are the same
+                    // clamp, and likewise the exact difference under `b <= a`.
+                    let truncated = steps
+                        && (name == "saturating-sub"
+                            || name.starts_with("saturating-sub-")
+                            || name.starts_with("wrapping-sub-")
+                            || name.starts_with("sub-sat-"));
+                    // A `wrapping-*` name is only arithmetic when this reader
+                    // knows the carrier's range. `wrapping-add-` and
+                    // `wrapping-mul-` are the families whose step can leave the
+                    // range at the top; their width comes from the intrinsic's
+                    // own suffix, and a suffix that names no `i128` range
+                    // (`u128`) or no width at all (an unknown target word)
+                    // leaves the step unreadable rather than trusted.
+                    // `wrapping-sub-` is handled by the truncating family
+                    // above, whose exactness side is `b <= a`; the arithmetic
+                    // below adds the range obligations that keep it inside the
+                    // carrier.
+                    let wrap_range = if steps {
+                        match name.strip_prefix("wrapping-add-").or_else(|| name.strip_prefix("wrapping-mul-")) {
+                            Some(suffix) => match wrap_width(suffix) {
+                                Some(range) => Some(range),
+                                None => return None,
+                            },
+                            None => None,
+                        }
+                    } else {
+                        // A *measure* or *guard* reading charges no side
+                        // conditions, so a wrapping form there would be an
+                        // unproved exactness claim. `lt-u64 (wrapping-add-u64
+                        // i 16) n` states a bound on the wrapped value, which
+                        // is not the sum: at `i = 2^64 - 8` it is `8 < n` while
+                        // the sum is far above `n`. Such a form is not
+                        // arithmetic at all in this reading.
+                        if name.starts_with("wrapping-") {
                             return None;
                         }
-                        // The baked length measures are the numeric terms a
-                        // loop over a container states its bound with
-                        // (`#[decreases(bytes-len b - i)]`). `bytes-len-i64 b`
-                        // is the same count as an `I64` (its contract is `r ==
-                        // bytes-len b`); the range that carrier gives it is a
-                        // fact `cond_facts` states beside the guard reading it.
-                        if p.quals.is_empty()
-                            && args.len() == 1
-                            && matches!(
-                                p.name.text.as_str(),
-                                "bytes-len" | "length" | "string-length" | "bytes-length" | "bytes-len-i64"
-                            )
-                        {
-                            return Some(ITerm::App(
-                                Box::new(ITerm::Fn("<builtin>.length".into())),
-                                vec![term_to_iterm_with(&args[0], sides, steps, locals)?],
-                            ));
+                        None
+                    };
+                    let bin = if truncated {
+                        Some(crate::types::IdxOp::Sub)
+                    } else {
+                        match name {
+                            "+" | "nat-add" | "int-add" => Some(crate::types::IdxOp::Add),
+                            "-" | "nat-sub" | "int-sub" => Some(crate::types::IdxOp::Sub),
+                            "*" | "nat-mul" => Some(crate::types::IdxOp::Mul),
+                            _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
+                            _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
+                            _ => None,
                         }
-                        if p.quals.is_empty()
-                            && args.len() == 1
-                            && matches!(
-                                p.name.text.as_str(),
-                                "nat-from-i64" | "nat-to-i64" | "nat-from-int" | "nat-to-int"
-                                    | "int-to-i64" | "i64-to-int" | "u32-to-nat" | "nat-to-u32"
-                            )
-                        {
-                            return term_to_iterm_with(&args[0], sides, steps, locals);
-                        }
-                        if p.quals.is_empty() && args.len() == 2 {
-                            // The machine step a bounded loop uses
-                            // (`wrapping-add-u64 idx 1`, `wrapping-add-i64 i
-                            // 16`) is arithmetic on the index: a
-                            // `#[decreases(len - idx)]` measure reads it as
-                            // `idx + k`. Wrapping is exact for a loop that
-                            // stays inside the range, which the loop guard
-                            // proves, so the measure relation holds.
-                            let name = p.name.text.as_str();
-                            // The fixed-width families are decided by their
-                            // prefix, before any suffix rule can claim them:
-                            // `saturating-sub-u64` and `wrapping-sub-u64` both
-                            // end in `-sub`, and reading either as the exact
-                            // difference unconditionally would be a false
-                            // measure step.
-                            //
-                            // `saturating-sub-*` is `max(a - b, 0)` and
-                            // `wrapping-sub-*` is `a - b` modulo the width.
-                            // Both equal the true difference `a - b` exactly
-                            // under `b <= a`, and outside that range neither
-                            // descends: the clamp stays at `0` (a
-                            // non-decreasing step) and the wrap lands at the
-                            // maximum value. So a recursive argument in either
-                            // family reads as arithmetic only with the guard
-                            // `b <= a` recorded as a side condition the
-                            // measure proof must discharge. An unguarded loop
-                            // in either family has no such fact and stays
-                            // refused.
-                            // `sub-sat-*` is the stdlib's own name for the
-                            // same clamp (`property.cinch`), and it is
-                            // likewise the exact difference under `b <= a`.
-                            let truncated = steps
-                                && (name.starts_with("saturating-sub-")
-                                    || name.starts_with("wrapping-sub-")
-                                    || name.starts_with("sub-sat-"));
-                            // A `wrapping-*` name is only arithmetic when this
-                            // reader knows the carrier's range. `wrapping-add-`
-                            // and `wrapping-mul-` are the families whose step
-                            // can leave the range at the top; their width comes
-                            // from the intrinsic's own suffix, and a suffix that
-                            // names no `i128` range (`u128`) or no width at all
-                            // (`u24`, an unknown target word) leaves the step
-                            // unreadable rather than trusted. `wrapping-sub-`
-                            // is handled by the truncating family above, whose
-                            // exactness side is `b <= a`; the arithmetic below
-                            // adds the range obligations that keep it inside
-                            // the carrier.
-                            let wrap_range = if steps {
-                                match name
-                                    .strip_prefix("wrapping-add-")
-                                    .or_else(|| name.strip_prefix("wrapping-mul-"))
-                                {
-                                    Some(suffix) => match wrap_width(suffix) {
-                                        Some(range) => Some(range),
-                                        None => return None,
-                                    },
-                                    None => None,
-                                }
-                            } else {
-                                // A *measure* or *guard* reading charges no side
-                                // conditions, so a wrapping form there would be
-                                // an unproved exactness claim. `lt-u64
-                                // (wrapping-add-u64 i 16) n` states a bound on
-                                // the wrapped value, which is not the sum: at
-                                // `i = 2^64 - 8` it is `8 < n` while the sum is
-                                // far above `n`. Such a form is not arithmetic
-                                // at all in this reading.
-                                if name.starts_with("wrapping-") {
+                    };
+                    if let Some(op) = bin {
+                        // A signed truncating step on a carrier whose range
+                        // this reader cannot state (`isize`: the word width
+                        // depends on the target) has no overflow side to
+                        // charge, so the difference is not known to stay in
+                        // range and the step is unreadable. Refuse before
+                        // reading the operands, so a failed attempt leaves no
+                        // side behind.
+                        if truncated {
+                            if let Some(suffix) =
+                                name.strip_prefix("wrapping-sub-").or_else(|| name.strip_prefix("saturating-sub-"))
+                            {
+                                if wrap_suffix_signed(suffix) == Some(true) && wrap_width(suffix).is_none() {
                                     return None;
                                 }
-                                None
-                            };
-                            let bin = if truncated {
-                                Some(crate::types::IdxOp::Sub)
-                            } else {
-                                match name {
-                                    "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
-                                    "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
-                                    "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
-                                    _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
-                                    _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
-                                    // The stdlib's exact-index step names are
-                                    // the same arithmetic on a checked
-                                    // carrier (`string-count-add at 16`,
-                                    // `nat-add n 1`).
-                                    _ if name.ends_with("-add") || name == "add" => Some(crate::types::IdxOp::Add),
-                                    _ if name.ends_with("-sub") || name == "sub" => Some(crate::types::IdxOp::Sub),
-                                    _ => None,
-                                }
-                            };
-                            if let Some(op) = bin {
-                                // A signed truncating step on a carrier whose
-                                // range this reader cannot state (`isize`: the
-                                // word width depends on the target) has no
-                                // overflow side to charge, so the difference is
-                                // not known to stay in range and the step is
-                                // unreadable. Refuse before reading the operands,
-                                // so a failed attempt leaves no side behind.
-                                if truncated {
-                                    if let Some(suffix) = name
-                                        .strip_prefix("wrapping-sub-")
-                                        .or_else(|| name.strip_prefix("saturating-sub-"))
-                                    {
-                                        if wrap_suffix_signed(suffix) == Some(true)
-                                            && wrap_width(suffix).is_none()
-                                        {
-                                            return None;
-                                        }
+                            }
+                        }
+                        let lhs = term_to_iterm_with(&args[0], sides, steps, rd)?;
+                        let rhs = term_to_iterm_with(&args[1], sides, steps, rd)?;
+                        if truncated {
+                            // `max(a - b, 0) == a - b` exactly when `b <= a`.
+                            sides.push(PTerm::Cmp(
+                                crate::types::IdxCmp::Le,
+                                Box::new(rhs.clone()),
+                                Box::new(lhs.clone()),
+                            ));
+                        }
+                        let term = ITerm::Bin(op, Box::new(lhs.clone()), Box::new(rhs.clone()));
+                        // A wrapping step is exact arithmetic only while it
+                        // stays inside the carrier's range; past either end it
+                        // comes back round and the "step" is not a step at all
+                        // (`up 0 (2^64 - 1)` increments to the maximum, then
+                        // wraps to `0` and never exits). So a wrapping step
+                        // carries the obligation `min <= sum <= max`, which the
+                        // loop guard must supply. A strict guard does (`lo < hi
+                        // <= max` gives `lo + 1 <= max`); an inclusive one does
+                        // not.
+                        //
+                        // The lower bound is not decoration: a signed sum
+                        // underflows to the maximum word, where the loop's upper
+                        // guard still holds, so a `min <=`-free reading of
+                        // `wrapping-add-i64` accepts `f (-100) (-1)` as a
+                        // descent.
+                        if let Some((min, max, signed)) = wrap_range {
+                            sides.push(PTerm::Cmp(
+                                crate::types::IdxCmp::Le,
+                                Box::new(term.clone()),
+                                Box::new(ITerm::num(max)),
+                            ));
+                            // The lower end, for a signed carrier. The machine
+                            // arithmetic is opaque to the solver (`Bounded`
+                            // sorts stay atoms), so `min <= a + b` is not
+                            // derivable from `min <= a` and `0 <= b` even though
+                            // it holds. State the weaker sufficient pair
+                            // instead: a non-negative operand added to an
+                            // in-range one cannot go below `min`. The upper
+                            // bound above plus these two leave the sum in range,
+                            // which is what the step needs; the pair is exactly
+                            // what the operand sorts and the loop guard supply.
+                            if signed {
+                                let (non_negative, in_range) = match op {
+                                    crate::types::IdxOp::Add => (&rhs, &lhs),
+                                    // A product is below `min` only when its
+                                    // operands differ in sign; requiring both
+                                    // non-negative rules that out.
+                                    crate::types::IdxOp::Mul => {
+                                        sides.push(PTerm::Cmp(
+                                            crate::types::IdxCmp::Le,
+                                            Box::new(ITerm::num(0)),
+                                            Box::new(lhs.clone()),
+                                        ));
+                                        (&rhs, &lhs)
                                     }
-                                }
-                                let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
-                                let rhs = term_to_iterm_with(&args[1], sides, steps, locals)?;
-                                if truncated {
-                                    // `max(a - b, 0) == a - b` exactly when
-                                    // `b <= a`.
-                                    sides.push(PTerm::Cmp(
-                                        crate::types::IdxCmp::Le,
-                                        Box::new(rhs.clone()),
-                                        Box::new(lhs.clone()),
-                                    ));
-                                }
-                                let term = ITerm::Bin(op, Box::new(lhs.clone()), Box::new(rhs.clone()));
-                                // A wrapping step is exact arithmetic only
-                                // while it stays inside the carrier's range;
-                                // past either end it comes back round and the
-                                // "step" is not a step at all (`up 0 (2^64 -
-                                // 1)` increments to the maximum, then wraps to
-                                // `0` and never exits). So a wrapping step
-                                // carries the obligation `min <= sum <= max`,
-                                // which the loop guard must supply. A strict
-                                // guard does (`lo < hi <= max` gives `lo + 1
-                                // <= max`); an inclusive one does not.
-                                //
-                                // The lower bound is not decoration: a signed
-                                // sum underflows to the maximum word, where the
-                                // loop's upper guard still holds, so a
-                                // `min <=`-free reading of `wrapping-add-i64`
-                                // accepts `f (-100) (-1)` as a descent.
-                                if let Some((min, max, signed)) = wrap_range {
+                                    _ => (&rhs, &lhs),
+                                };
+                                sides.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::num(0)),
+                                    Box::new(non_negative.clone()),
+                                ));
+                                sides.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::num(min)),
+                                    Box::new(in_range.clone()),
+                                ));
+                            }
+                        }
+                        if truncated {
+                            // The clamp is exact under `b <= a`, but the true
+                            // difference can still leave a *signed* carrier's
+                            // range: with `b < 0` it overflows above `max` (`max
+                            // - 1 - (-100)` wraps to a large negative), and with
+                            // `b > 0` and `a` near `min` it overflows below
+                            // `min`. Either way the wrapped value is not the
+                            // difference and the step is no descent, so a signed
+                            // `wrapping-sub-*`/`saturating-sub-*` owes both `min
+                            // <= a - b` and `a - b <= max`.
+                            if let Some(suffix) =
+                                name.strip_prefix("wrapping-sub-").or_else(|| name.strip_prefix("saturating-sub-"))
+                            {
+                                // The width was checked before the operands were
+                                // read, so a signed suffix here has a known
+                                // range.
+                                if let (Some(true), Some((_, max, _))) = (wrap_suffix_signed(suffix), wrap_width(suffix)) {
+                                    // Only the top needs stating: the exactness
+                                    // side above is `b <= a`, so the difference
+                                    // is non-negative and already above `min`.
                                     sides.push(PTerm::Cmp(
                                         crate::types::IdxCmp::Le,
                                         Box::new(term.clone()),
                                         Box::new(ITerm::num(max)),
                                     ));
-                                    // The lower end, for a signed carrier. The
-                                    // machine arithmetic is opaque to the
-                                    // solver (`Bounded` sorts stay atoms), so
-                                    // `min <= a + b` is not derivable from
-                                    // `min <= a` and `0 <= b` even though it
-                                    // holds. State the weaker sufficient pair
-                                    // instead: a non-negative operand added to
-                                    // an in-range one cannot go below `min`.
-                                    // The upper bound above plus these two
-                                    // leave the sum in range, which is what the
-                                    // step needs; the pair is exactly what the
-                                    // operand sorts and the loop guard supply.
-                                    if signed {
-                                        let (non_negative, in_range) = match op {
-                                            crate::types::IdxOp::Add => (&rhs, &lhs),
-                                            // A product is below `min` only
-                                            // when its operands differ in
-                                            // sign; requiring both
-                                            // non-negative rules that out.
-                                            crate::types::IdxOp::Mul => {
-                                                sides.push(PTerm::Cmp(
-                                                    crate::types::IdxCmp::Le,
-                                                    Box::new(ITerm::num(0)),
-                                                    Box::new(lhs.clone()),
-                                                ));
-                                                (&rhs, &lhs)
-                                            }
-                                            _ => (&rhs, &lhs),
-                                        };
-                                        sides.push(PTerm::Cmp(
-                                            crate::types::IdxCmp::Le,
-                                            Box::new(ITerm::num(0)),
-                                            Box::new(non_negative.clone()),
-                                        ));
-                                        sides.push(PTerm::Cmp(
-                                            crate::types::IdxCmp::Le,
-                                            Box::new(ITerm::num(min)),
-                                            Box::new(in_range.clone()),
-                                        ));
-                                    }
-                                }
-                                if truncated {
-                                    // The clamp is exact under `b <= a`, but
-                                    // the true difference can still leave a
-                                    // *signed* carrier's range: with `b < 0`
-                                    // it overflows above `max` (`max - 1 -
-                                    // (-100)` wraps to a large negative), and
-                                    // with `b > 0` and `a` near `min` it
-                                    // overflows below `min`. Either way the
-                                    // wrapped value is not the difference and
-                                    // the step is no descent, so a signed
-                                    // `wrapping-sub-*`/`saturating-sub-*` owes
-                                    // both `min <= a - b` and `a - b <= max`.
-                                    if let Some(suffix) = name
-                                        .strip_prefix("wrapping-sub-")
-                                        .or_else(|| name.strip_prefix("saturating-sub-"))
-                                    {
-                                        // The width was checked before the
-                                        // operands were read, so a signed
-                                        // suffix here has a known range.
-                                        if let (Some(true), Some((_, max, _))) =
-                                            (wrap_suffix_signed(suffix), wrap_width(suffix))
-                                        {
-                                            // Only the top needs stating: the
-                                            // exactness side above is `b <= a`,
-                                            // so the difference is non-negative
-                                            // and already above `min`.
-                                            sides.push(PTerm::Cmp(
-                                                crate::types::IdxCmp::Le,
-                                                Box::new(term.clone()),
-                                                Box::new(ITerm::num(max)),
-                                            ));
-                                        }
-                                    }
-                                }
-                                return Some(term);
-                            }
-                            // A step that divides the index (`nat-div n 256`,
-                            // `div-u64 n 10`, `wrapping-shr-u64 n 1`) is not
-                            // linear, so it is not arithmetic the difference
-                            // solver can read. It is still a descent, and a
-                            // sharp one, so it is kept as its own term: the
-                            // measure proof recognises `div(x, k)` at `k >= 2`
-                            // as strictly below `x` once `x >= 1`. The
-                            // carriers these names divide are non-negative by
-                            // their types, so the quotient is too. Signed
-                            // shifts are deliberately absent: their operand may
-                            // be negative, where the quotient is not below it.
-                            if steps {
-                                if let Some(divisor) = division_step(name, &args[1]) {
-                                    let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
-                                    return Some(ITerm::App(
-                                        Box::new(ITerm::Fn("<builtin>.div".into())),
-                                        vec![lhs, divisor],
-                                    ));
                                 }
                             }
+                        }
+                        return Some(term);
+                    }
+                    // A step that divides the index (`nat-div n 256`, `div-u64
+                    // n 10`, `wrapping-shr-u64 n 1`) is not linear, so it is
+                    // not arithmetic the difference solver can read. It is
+                    // still a descent, and a sharp one, so it is kept as its
+                    // own term: the measure proof recognises `div(x, k)` at `k
+                    // >= 2` as strictly below `x` once `x >= 1`. The carriers
+                    // these names divide are non-negative by their types, so
+                    // the quotient is too. Signed shifts are deliberately
+                    // absent: their operand may be negative, where the
+                    // quotient is not below it.
+                    if steps {
+                        if let Some(divisor) = division_step(name, &args[1]) {
+                            let lhs = term_to_iterm_with(&args[0], sides, steps, rd)?;
+                            return Some(ITerm::App(Box::new(ITerm::Fn("<builtin>.div".into())), vec![lhs, divisor]));
                         }
                     }
                     None
@@ -13584,20 +13583,16 @@ impl Checker {
         /// truncating step inside it is not (`max(a - b, 0)` is not `a - b`
         /// for a measure that must be compared with its own earlier value).
         #[crate::grows_stack]
-        fn term_to_iterm(t: &ast::Term, locals: &std::collections::HashSet<String>) -> Option<ITerm> {
+        fn term_to_iterm(t: &ast::Term, rd: Rd<'_>) -> Option<ITerm> {
             let mut sides = Vec::new();
-            term_to_iterm_with(t, &mut sides, false, locals)
+            term_to_iterm_with(t, &mut sides, false, rd)
         }
 
         /// A recursive argument's reading: the step forms a countdown uses
         /// are arithmetic under the guards `sides` collects.
         #[crate::grows_stack]
-        fn arg_to_iterm(
-            t: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            locals: &std::collections::HashSet<String>,
-        ) -> Option<ITerm> {
-            term_to_iterm_with(t, sides, true, locals)
+        fn arg_to_iterm(t: &ast::Term, sides: &mut Vec<PTerm>, rd: Rd<'_>) -> Option<ITerm> {
+            term_to_iterm_with(t, sides, true, rd)
         }
 
         /// Read a call to a tiny same-module helper as the arithmetic step
@@ -13623,8 +13618,7 @@ impl Checker {
         /// nothing, leaving the argument opaque as before.
         #[crate::grows_stack]
         fn helper_step(
-            checker: &Checker,
-            module: &str,
+            rd: Rd<'_>,
             name: &str,
             args: &[ITerm],
             sides: &mut Vec<PTerm>,
@@ -13633,7 +13627,8 @@ impl Checker {
             if depth > 4 || args.is_empty() {
                 return None;
             }
-            let eqs = checker.top_eqs_by_module.get(module)?;
+            let checker = rd.checker;
+            let eqs = checker.top_eqs_by_module.get(rd.module)?;
             let &group = eqs.by_name.get(name)?;
             let positions = eqs.groups.get(group)?;
             if positions.len() != 1 {
@@ -13662,7 +13657,7 @@ impl Checker {
             let mut locals: std::collections::HashSet<String> = formals.iter().cloned().collect();
             collect_local_decl_names(&eq.locals, &mut locals);
             let mut local_sides: Vec<PTerm> = Vec::new();
-            let body = helper_body(checker, module, &eq.body, &mut local_sides, &locals, depth + 1)?;
+            let body = helper_body(rd.with_locals(&locals), &eq.body, &mut local_sides, depth + 1)?;
             // The helper's body *and every side condition its reading
             // collected* must mention nothing but its formals. A free variable
             // in the body would be captured by a same-named name at the call;
@@ -13699,45 +13694,36 @@ impl Checker {
         /// a clamped difference under its guard, or a chain of further helper
         /// calls.
         #[crate::grows_stack]
-        fn helper_body(
-            checker: &Checker,
-            module: &str,
-            body: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            locals: &std::collections::HashSet<String>,
-            depth: usize,
-        ) -> Option<ITerm> {
+        fn helper_body(rd: Rd<'_>, body: &ast::Term, sides: &mut Vec<PTerm>, depth: usize) -> Option<ITerm> {
             if depth > 4 {
                 return None;
             }
             match body {
-                ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => {
-                    helper_body(checker, module, body, sides, locals, depth + 1)
-                }
+                ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => helper_body(rd, body, sides, depth + 1),
                 ast::Term::If { cond, then, els, .. } => {
                     // `if <guard> then <difference> else 0` is the clamp the
                     // stdlib's `minus`/`sub-sat` helpers are written as.
                     if matches!(els.as_ref(), ast::Term::Int(d, _) if d == "0") {
-                        let guard = term_to_pterm(cond, locals)?;
-                        let value = term_to_iterm_with(then, sides, true, locals)?;
+                        let guard = term_to_pterm(cond, rd)?;
+                        let value = term_to_iterm_with(then, sides, true, rd)?;
                         sides.push(guard);
                         return Some(value);
                     }
                     None
                 }
                 other => {
-                    if let Some(it) = term_to_iterm_with(other, sides, true, locals) {
+                    if let Some(it) = term_to_iterm_with(other, sides, true, rd) {
                         return Some(it);
                     }
                     let (head, args) = flatten_term_app(other)?;
-                    if !head.quals.is_empty() || locals.contains(head.name.text.as_str()) {
+                    if !head.quals.is_empty() || rd.locals.contains(head.name.text.as_str()) {
                         return None;
                     }
                     let mut actuals = Vec::with_capacity(args.len());
                     for a in &args {
-                        actuals.push(term_to_iterm_with(a, sides, true, locals)?);
+                        actuals.push(term_to_iterm_with(a, sides, true, rd)?);
                     }
-                    helper_step(checker, module, head.name.text.as_str(), &actuals, sides, depth + 1)
+                    helper_step(rd, head.name.text.as_str(), &actuals, sides, depth + 1)
                 }
             }
         }
@@ -13745,37 +13731,57 @@ impl Checker {
         /// A local binding's arithmetic value: its own term, or the
         /// arithmetic a same-module helper call performs.
         #[crate::grows_stack]
-        fn local_binding_iterm_sided(
-            checker: &Checker,
-            module: &str,
-            rhs: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            bound_names: &std::collections::HashSet<String>,
-        ) -> Option<ITerm> {
+        fn local_binding_iterm_sided(rd: Rd<'_>, rhs: &ast::Term, sides: &mut Vec<PTerm>) -> Option<ITerm> {
             // A binding that is a *step* (`let j = wrapping-sub-u64 i 1`) is
             // read through the step reader, which records the exactness
             // condition the truncating forms assume. Reading it as a plain
             // measure instead would silently drop that condition, and an
             // unguarded countdown would then look like a descent.
-            if let Some(it) = arg_to_iterm(rhs, sides, bound_names) {
+            if let Some(it) = arg_to_iterm(rhs, sides, rd) {
                 return Some(it);
             }
             let (head, args) = flatten_term_app(rhs)?;
-            if !head.quals.is_empty() || bound_names.contains(head.name.text.as_str()) {
+            if !head.quals.is_empty() || rd.locals.contains(head.name.text.as_str()) {
                 return None;
             }
             let mut actuals = Vec::with_capacity(args.len());
             for a in &args {
-                actuals.push(arg_to_iterm(a, sides, bound_names)?);
+                actuals.push(arg_to_iterm(a, sides, rd)?);
             }
-            helper_step(checker, module, head.name.text.as_str(), &actuals, sides, 0)
+            helper_step(rd, head.name.text.as_str(), &actuals, sides, 0)
         }
 
         #[crate::grows_stack]
-        fn term_to_pterm(
-            t: &ast::Term,
-            locals: &std::collections::HashSet<String>,
-        ) -> Option<PTerm> {
+        fn term_to_pterm(t: &ast::Term, rd: Rd<'_>) -> Option<PTerm> {
+            let relation = |name: &str, l: ITerm, r: ITerm| -> Option<PTerm> {
+                let cmp = match name {
+                    "==" => IdxCmp::Eq,
+                    "/=" => IdxCmp::Ne,
+                    "<" => IdxCmp::Lt,
+                    "<=" => IdxCmp::Le,
+                    ">" => IdxCmp::Gt,
+                    ">=" => IdxCmp::Ge,
+                    // The machine comparisons are the spellings a loop
+                    // guard uses (`ge-u64 idx len`, `lt-i64 i lim`), so the
+                    // guard's negation is the bound the measure proof
+                    // needs. The vocabulary admits only the base library's
+                    // comparison of each carrier.
+                    other => match other.split_once('-')?.0 {
+                        "lt" => IdxCmp::Lt,
+                        "le" => IdxCmp::Le,
+                        "gt" => IdxCmp::Gt,
+                        "ge" => IdxCmp::Ge,
+                        "eq" => IdxCmp::Eq,
+                        "ne" => IdxCmp::Ne,
+                        _ => return None,
+                    },
+                };
+                Some(match cmp {
+                    IdxCmp::Eq => PTerm::Eq(Box::new(l), Box::new(r)),
+                    IdxCmp::Ne => PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r)))),
+                    cmp => PTerm::Cmp(cmp, Box::new(l), Box::new(r)),
+                })
+            };
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                     let op = ops[0].text.as_str();
@@ -13787,101 +13793,39 @@ impl Checker {
                     // through `cond_facts`, which knows the polarity.
                     if op == "&&" {
                         return Some(PTerm::And(
-                            Box::new(term_to_pterm(&terms[0], locals)?),
-                            Box::new(term_to_pterm(&terms[1], locals)?),
+                            Box::new(term_to_pterm(&terms[0], rd)?),
+                            Box::new(term_to_pterm(&terms[1], rd)?),
                         ));
                     }
                     // A disjunction needs both sides: neither alternative
                     // alone is a fact.
                     if op == "||" {
                         return Some(PTerm::Or(
-                            Box::new(term_to_pterm(&terms[0], locals)?),
-                            Box::new(term_to_pterm(&terms[1], locals)?),
+                            Box::new(term_to_pterm(&terms[0], rd)?),
+                            Box::new(term_to_pterm(&terms[1], rd)?),
                         ));
                     }
-                    let l = term_to_iterm(&terms[0], locals)?;
-                    let r = term_to_iterm(&terms[1], locals)?;
-                    match op {
-                        "==" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
-                        "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
-                        "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
-                        "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
-                        ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
-                        ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
-                        _ => None,
-                    }
+                    let name = rd.resolve(op)?;
+                    relation(name, term_to_iterm(&terms[0], rd)?, term_to_iterm(&terms[1], rd)?)
                 }
                 ast::Term::App(f, args, _) => {
-                    if let ast::Term::Var(p) = f.as_ref() {
-                        // A name this equation binds is a value, so a
-                        // parameter called `lt-u64` applied to two arguments is
-                        // the caller's function and states no bound. Reading it
-                        // by spelling would invent the guard fact a countdown
-                        // needs.
-                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
-                            return None;
-                        }
-                        if p.name.text == "not" && args.len() == 1 {
-                            return Some(PTerm::Not(Box::new(term_to_pterm(&args[0], locals)?)));
-                        }
-                        if args.len() == 2 {
-                            let l = term_to_iterm(&args[0], locals)?;
-                            let r = term_to_iterm(&args[1], locals)?;
-                            // The machine comparison primitives are the
-                            // spellings a loop guard uses
-                            // (`ge-u64 idx len`, `lt-i64 i lim`), so the
-                            // guard's negation is the bound the measure
-                            // proof needs.
-                            // `nat-from-i64 x <= n` states `x <= n` for the
-                            // machine value too: the conversion is total
-                            // under its own guard and preserves the value,
-                            // so a measure over the machine variable reads
-                            // the same bound.
-                            let (l, r) = match (&args[0], &args[1]) {
-                                (ast::Term::App(g, ga, _), _)
-                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
-                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
-                                        && ga.len() == 1 =>
-                                {
-                                    (term_to_iterm(&ga[0], locals).unwrap_or(l.clone()), r.clone())
-                                }
-                                (_, ast::Term::App(g, ga, _))
-                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
-                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
-                                        && ga.len() == 1 =>
-                                {
-                                    (l.clone(), term_to_iterm(&ga[0], locals).unwrap_or(r.clone()))
-                                }
-                                _ => (l.clone(), r.clone()),
-                            };
-                            let machine = |name: &str| -> Option<IdxCmp> {
-                                let rest = name
-                                    .strip_prefix("lt-")
-                                    .map(|_| IdxCmp::Lt)
-                                    .or_else(|| name.strip_prefix("le-").map(|_| IdxCmp::Le))
-                                    .or_else(|| name.strip_prefix("gt-").map(|_| IdxCmp::Gt))
-                                    .or_else(|| name.strip_prefix("ge-").map(|_| IdxCmp::Ge))
-                                    .or_else(|| name.strip_prefix("eq-").map(|_| IdxCmp::Eq))
-                                    .or_else(|| name.strip_prefix("ne-").map(|_| IdxCmp::Ne))?;
-                                let _ = rest;
-                                Some(rest)
-                            };
-                            return match p.name.text.as_str() {
-                                "==" | "eq" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
-                                "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
-                                "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
-                                "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
-                                ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
-                                ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
-                                other => machine(other).map(|cmp| match cmp {
-                                    IdxCmp::Eq => PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())),
-                                    IdxCmp::Ne => PTerm::Not(Box::new(PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())))),
-                                    cmp => PTerm::Cmp(cmp, Box::new(l.clone()), Box::new(r.clone())),
-                                }),
-                            };
-                        }
+                    // A head states a relation only when it resolves to the
+                    // base library's comparison or negation (`Rd::vocab`): a
+                    // parameter called `lt-u64` is the caller's predicate, and
+                    // a module's own `lt-any` or `not` is an ordinary function,
+                    // so reading either by its spelling would invent the guard
+                    // fact a countdown needs. A converted operand
+                    // (`nat-from-i64 x <= n`) reads as the value itself, which
+                    // the conversion preserves under its own guard.
+                    let ast::Term::Var(p) = f.as_ref() else { return None };
+                    let name = rd.vocab(p)?;
+                    if name == "not" && args.len() == 1 {
+                        return Some(PTerm::Not(Box::new(term_to_pterm(&args[0], rd)?)));
                     }
-                    None
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    relation(name, term_to_iterm(&args[0], rd)?, term_to_iterm(&args[1], rd)?)
                 }
                 _ => None,
             }
@@ -13912,15 +13856,16 @@ impl Checker {
         /// The shape of a boolean condition built from the short-circuit
         /// operators. The fixity pass desugars them to `if` (parser.rs
         /// `reduce`): `A && B` is `if A then B else False` and `A || B` is
-        /// `if A then True else B`. `not x` is the prelude's negation unless
-        /// this equation binds the name `not` itself.
+        /// `if A then True else B`. `not x` is a negation only when `not`
+        /// resolves to the base library's (`Rd::vocab`): a name this equation
+        /// binds, or a module's own top-level `not`, is an ordinary function.
         enum BoolShape<'a> {
             And(&'a ast::Term, &'a ast::Term),
             Or(&'a ast::Term, &'a ast::Term),
             Not(&'a ast::Term),
         }
 
-        fn bool_shape<'a>(t: &'a ast::Term, locals: &std::collections::HashSet<String>) -> Option<BoolShape<'a>> {
+        fn bool_shape<'a>(t: &'a ast::Term, rd: Rd<'_>) -> Option<BoolShape<'a>> {
             let bool_con = |t: &ast::Term, name: &str| {
                 matches!(t, ast::Term::Con(c) if c.segments.last().is_some_and(|s| s.text == name))
             };
@@ -13928,9 +13873,7 @@ impl Checker {
                 ast::Term::If { cond, then, els, .. } if bool_con(els, "False") => Some(BoolShape::And(cond, then)),
                 ast::Term::If { cond, then, els, .. } if bool_con(then, "True") => Some(BoolShape::Or(cond, els)),
                 ast::Term::App(f, args, _) if args.len() == 1 => match f.as_ref() {
-                    ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "not" && !locals.contains("not") => {
-                        Some(BoolShape::Not(&args[0]))
-                    }
+                    ast::Term::Var(p) if rd.vocab(p) == Some("not") => Some(BoolShape::Not(&args[0])),
                     _ => None,
                 },
                 _ => None,
@@ -13940,24 +13883,20 @@ impl Checker {
         /// A condition read as one proposition through `&&`, `||` and `not`;
         /// `None` when any part of it is unreadable.
         #[crate::grows_stack]
-        fn cond_prop(t: &ast::Term, locals: &std::collections::HashSet<String>) -> Option<PTerm> {
-            match bool_shape(t, locals) {
-                Some(BoolShape::And(a, b)) => {
-                    Some(PTerm::And(Box::new(cond_prop(a, locals)?), Box::new(cond_prop(b, locals)?)))
-                }
-                Some(BoolShape::Or(a, b)) => {
-                    Some(PTerm::Or(Box::new(cond_prop(a, locals)?), Box::new(cond_prop(b, locals)?)))
-                }
-                Some(BoolShape::Not(x)) => Some(PTerm::Not(Box::new(cond_prop(x, locals)?))),
-                None => term_to_pterm(t, locals),
+        fn cond_prop(t: &ast::Term, rd: Rd<'_>) -> Option<PTerm> {
+            match bool_shape(t, rd) {
+                Some(BoolShape::And(a, b)) => Some(PTerm::And(Box::new(cond_prop(a, rd)?), Box::new(cond_prop(b, rd)?))),
+                Some(BoolShape::Or(a, b)) => Some(PTerm::Or(Box::new(cond_prop(a, rd)?), Box::new(cond_prop(b, rd)?))),
+                Some(BoolShape::Not(x)) => Some(PTerm::Not(Box::new(cond_prop(x, rd)?))),
+                None => term_to_pterm(t, rd),
             }
         }
 
         /// The facts a condition establishes in the branch where it evaluated
         /// to `holds`, and the ranges of the `bytes-len-i64` counts it reads.
-        fn cond_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
-            polarity_facts(t, holds, locals, out);
-            i64_length_ranges(t, locals, out);
+        fn cond_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+            polarity_facts(t, holds, rd, out);
+            i64_length_ranges(t, rd, out);
         }
 
         /// A true `A && B` and a false `A || B` state each side on its own,
@@ -13968,19 +13907,19 @@ impl Checker {
         /// are readable and dropped otherwise: dropping one side would turn
         /// "`A` or something" into "`A`". `not` flips the polarity.
         #[crate::grows_stack]
-        fn polarity_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
-            match bool_shape(t, locals) {
+        fn polarity_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+            match bool_shape(t, rd) {
                 Some(BoolShape::And(a, b)) if holds => {
-                    polarity_facts(a, true, locals, out);
-                    polarity_facts(b, true, locals, out);
+                    polarity_facts(a, true, rd, out);
+                    polarity_facts(b, true, rd, out);
                 }
                 Some(BoolShape::Or(a, b)) if !holds => {
-                    polarity_facts(a, false, locals, out);
-                    polarity_facts(b, false, locals, out);
+                    polarity_facts(a, false, rd, out);
+                    polarity_facts(b, false, rd, out);
                 }
-                Some(BoolShape::Not(x)) => polarity_facts(x, !holds, locals, out),
+                Some(BoolShape::Not(x)) => polarity_facts(x, !holds, rd, out),
                 _ => {
-                    if let Some(p) = cond_prop(t, locals) {
+                    if let Some(p) = cond_prop(t, rd) {
                         push_pterm_hyps(&if holds { p } else { PTerm::Not(Box::new(p)) }, out);
                     }
                 }
@@ -13991,18 +13930,16 @@ impl Checker {
         /// carrier bounds that count, in whichever branch: a condition that
         /// mentions it states `bytes-len x <= 2^63 - 1`, which a wrapping
         /// step bounded by the count needs (`i < bytes-len-i64 b` gives
-        /// `i + 1 <= 2^63 - 1`).
+        /// `i + 1 <= 2^63 - 1`). Only the base library's `bytes-len-i64`
+        /// carries that bound: a module's own function of that name returns
+        /// whatever it returns.
         #[crate::grows_stack]
-        fn i64_length_ranges(t: &ast::Term, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
+        fn i64_length_ranges(t: &ast::Term, rd: Rd<'_>, out: &mut Vec<PTerm>) {
             match t {
                 ast::Term::App(f, args, _) => {
                     if let ast::Term::Var(p) = f.as_ref() {
-                        if p.quals.is_empty()
-                            && p.name.text == "bytes-len-i64"
-                            && args.len() == 1
-                            && !locals.contains("bytes-len-i64")
-                        {
-                            if let Some(x) = term_to_iterm(&args[0], locals) {
+                        if args.len() == 1 && rd.vocab(p) == Some("bytes-len-i64") {
+                            if let Some(x) = term_to_iterm(&args[0], rd) {
                                 out.push(PTerm::Cmp(
                                     IdxCmp::Le,
                                     Box::new(ITerm::App(Box::new(ITerm::Fn("<builtin>.length".into())), vec![x])),
@@ -14011,22 +13948,22 @@ impl Checker {
                             }
                         }
                     }
-                    i64_length_ranges(f, locals, out);
+                    i64_length_ranges(f, rd, out);
                     for a in args {
-                        i64_length_ranges(a, locals, out);
+                        i64_length_ranges(a, rd, out);
                     }
                 }
                 ast::Term::If { cond, then, els, .. } => {
-                    i64_length_ranges(cond, locals, out);
-                    i64_length_ranges(then, locals, out);
-                    i64_length_ranges(els, locals, out);
+                    i64_length_ranges(cond, rd, out);
+                    i64_length_ranges(then, rd, out);
+                    i64_length_ranges(els, rd, out);
                 }
                 ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) => {
                     for x in terms {
-                        i64_length_ranges(x, locals, out);
+                        i64_length_ranges(x, rd, out);
                     }
                 }
-                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => i64_length_ranges(inner, locals, out),
+                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => i64_length_ranges(inner, rd, out),
                 _ => {}
             }
         }
@@ -14434,7 +14371,7 @@ impl Checker {
                 }
                 let mut its = Vec::with_capacity(args.len());
                 for a in args {
-                    let Some(t) = term_to_iterm(a, &env.bound_names) else { return };
+                    let Some(t) = term_to_iterm(a, Rd { checker, module, locals: &env.bound_names }) else { return };
                     its.push(t.subst(bound, outer));
                 }
                 if let Some(pred) = checker.call_result_refinement(module, &p.name.text, &its, bound) {
@@ -14546,7 +14483,7 @@ impl Checker {
                             // alias records the arithmetic the helper
                             // performs, not an opaque call.
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names }, rhs, &mut alias_sides);
                             let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
                                 if vp.quals.is_empty() {
                                     Some(vp.name.text.clone())
@@ -14647,7 +14584,7 @@ impl Checker {
                         // opaque name.
                         if pats.is_empty() {
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names }, rhs, &mut alias_sides);
                             let fresh = env.shadow_var(&name.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
                             if let Some(it) = &mut rhs_it {
@@ -14752,7 +14689,7 @@ impl Checker {
                         (
                             param_names.to_vec(),
                             measures.to_vec(),
-                            measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect(),
+                            measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names })).collect(),
                         )
                     } else {
                         let callee_id = fn_id(module, callee_name);
@@ -14797,7 +14734,7 @@ impl Checker {
                             }
                         }
                         let c_iterms =
-                            c_measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect();
+                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names })).collect();
                         (c_pnames, c_measures.clone(), c_iterms)
                     };
 
@@ -14856,12 +14793,12 @@ impl Checker {
                                 }
                                 let mut actuals = Vec::with_capacity(hargs.len());
                                 for a in &hargs {
-                                    actuals.push(arg_to_iterm(a, &mut helper_sides, &env.bound_names)?);
+                                    actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names })?);
                                 }
-                                helper_step(checker, module, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
+                                helper_step(Rd { checker, module, locals: &env.bound_names }, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
                             });
                             let mut direct_sides = Vec::new();
-                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, &env.bound_names);
+                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names });
                             let read = match (helper_read, direct_read) {
                                 (Some(it), _) => {
                                     step_sides.append(&mut helper_sides);
@@ -15074,13 +15011,13 @@ impl Checker {
                     // branch. Without this the guard contributes nothing and
                     // a measure bound it states cannot be proved.
                     let mut then_env = env.clone();
-                    cond_facts(cond, true, &env.bound_names, &mut then_env.hyps);
+                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names }, &mut then_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, then, &then_env, shadow_seq, dec_span,
                     )?;
                     let mut else_env = env.clone();
-                    cond_facts(cond, false, &env.bound_names, &mut else_env.hyps);
+                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names }, &mut else_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, els, &else_env, shadow_seq, dec_span,
@@ -15126,8 +15063,8 @@ impl Checker {
                             if let ast::Pat::Con(c, args, _) = &arm.pat {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
-                                        Some("True") => cond_facts(scrut, true, &env.bound_names, &mut alt_env.hyps),
-                                        Some("False") => cond_facts(scrut, false, &env.bound_names, &mut alt_env.hyps),
+                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names }, &mut alt_env.hyps),
+                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names }, &mut alt_env.hyps),
                                         _ => {}
                                     }
                                 }
@@ -15137,7 +15074,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                cond_facts(g, true, &alt_env.bound_names, &mut alt_env.hyps);
+                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names }, &mut alt_env.hyps);
                             }
                             walk_decreases(
                                 checker, module, self_name, group, param_names,
@@ -15263,7 +15200,7 @@ impl Checker {
                                         _ => None,
                                     };
                                     if let (ast::Pat::Var(vn, _), Some(inner_rhs)) = (pat, unwrapped_rhs) {
-                                        let mut rhs_it = term_to_iterm(inner_rhs, &do_env.bound_names);
+                                        let mut rhs_it = term_to_iterm(inner_rhs, Rd { checker, module, locals: &do_env.bound_names });
                                         let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                         if let Some(ref mut it) = rhs_it {
                                             *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15280,7 +15217,7 @@ impl Checker {
                                         }
                                     }
                                 } else if let ast::Pat::Var(vn, _) = pat {
-                                    let mut rhs_it = term_to_iterm(rhs, &do_env.bound_names);
+                                    let mut rhs_it = term_to_iterm(rhs, Rd { checker, module, locals: &do_env.bound_names });
                                     let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                     if let Some(ref mut it) = rhs_it {
                                         *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15634,7 +15571,7 @@ impl Checker {
             names.into_iter().collect()
         };
         let init_measure_iterms: Vec<Option<ITerm>> =
-            measures.iter().map(|m| term_to_iterm(m, &measure_locals)).collect();
+            measures.iter().map(|m| term_to_iterm(m, Rd { checker: self, module, locals: &measure_locals })).collect();
         let init_measure_struct_vars: Vec<Option<String>> = measures
             .iter()
             .map(|m| {
@@ -15752,7 +15689,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                cond_facts(g, true, &env.bound_names, &mut env.hyps);
+                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names }, &mut env.hyps);
             }
             walk_decreases(
                 self,
