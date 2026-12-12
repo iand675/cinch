@@ -64,7 +64,8 @@ fn load_entry_sources(entry: &Path) -> crate::Result<LoadedSources> {
                     continue;
                 }
                 let relative = format!("{mod_name}.cinch");
-                for candidate in std::iter::once(&root).chain(pkg_root.iter()).map(|dir| dir.join(&relative)) {
+                for dir in std::iter::once(root).chain(pkg_root.as_deref()) {
+                    let candidate = dir.join(&relative);
                     if candidate.is_file() {
                         queue.push(candidate);
                         break;
