@@ -24,7 +24,7 @@
 //! sources. The whole-prelude sweep the ladder's contract asks for is
 //! `the_whole_prelude_lexes_and_agrees_with_the_compiler` below, marked
 //! `#[ignore]` because it is not green yet: it runs the same assertions
-//! over every prelude module, both example trees, the toolkit and the
+//! over every prelude module, both example trees and the
 //! synthetics, one bounded run per source, and the sweep stops at
 //! `prelude/data/big-decimal.cinch`, where the compiled program dies on
 //! SIGSEGV with no diagnostic (a runtime crash, not a `LexedFail`). Run it
@@ -249,16 +249,13 @@ fn bounded_corpus(root: &Path) -> Vec<(String, String)> {
 }
 
 /// The whole corpus: every prelude module, both example trees, the `prim`
-/// fixtures, the toolkit the program ships, and the synthetics.
+/// fixtures, and the synthetics.
 fn whole_corpus(root: &Path) -> Vec<(String, String)> {
     let mut corpus = Vec::new();
     collect(&root.join("prelude"), &mut corpus);
     collect(&root.join("../examples/compiler"), &mut corpus);
     collect(&root.join("../examples/source"), &mut corpus);
     collect(&root.join("tests/fixtures/prim"), &mut corpus);
-    for (name, src) in common::TOOLKIT.iter() {
-        corpus.push((format!("toolkit/{name}"), (*src).to_string()));
-    }
     corpus.push(("synthetic-attrs.cinch".into(), ATTRS.to_string()));
     corpus.push(("synthetic-ticks.cinch".into(), TICKS.to_string()));
     corpus.push(("synthetic-sigils.cinch".into(), SIGILS.to_string()));
@@ -291,14 +288,12 @@ fn run_program(exe: &Path, dir: &Path, label: &str) -> i32 {
 /// how many sources the two agreed on. `min_compared` is the floor this test
 /// insists on, so a corpus that silently shrank fails rather than passes.
 fn lex_and_compare(tag: &str, corpus: &[(String, String)], min_compared: usize) -> usize {
-    // The project: the toolkit (the program imports `Text.Lex` and
-    // `Text.Builder` from it) and the driver program itself. Each source
+    // The project: the driver program itself (it imports `text/lex` and
+    // `text/builder` from the base library). Each source
     // goes in a `corpus/` subdirectory and is named by `corpus.txt`: the
     // compiler indexes only the entry directory, so a corpus source is data
     // for the lexer, never a module it compiles.
-    let mut proj: Vec<(&str, &str)> = common::TOOLKIT.iter().map(|(n, s)| (*n, *s)).collect();
-    proj.push(("Main.cinch", RUN));
-    let dir = common::project(tag, &proj);
+    let dir = common::project(tag, &[("Main.cinch", RUN)]);
     std::fs::create_dir_all(dir.join("corpus")).unwrap();
     let exe = common::build_executable(&dir, "Main.cinch", "program")
         .unwrap_or_else(|e| panic!("build Run.Lex: {e}"));
@@ -399,7 +394,7 @@ fn unterminated_assignment_attributes_return_a_lexical_error() {
 }
 
 /// The whole-prelude sweep the ladder's contract asks for: every prelude
-/// module (55 and up), both example trees, the `prim` fixtures, the toolkit
+/// module (55 and up), both example trees, the `prim` fixtures
 /// and the synthetics, one bounded program run per source.
 #[test]
 fn the_whole_prelude_lexes_and_agrees_with_the_compiler() {
@@ -416,9 +411,7 @@ fn the_whole_prelude_lexes_and_agrees_with_the_compiler() {
 /// compiler's own reading of the same sources.
 #[test]
 fn the_self_hosting_forms_lex_to_carrying_tokens() {
-    let mut proj: Vec<(&str, &str)> = common::TOOLKIT.iter().map(|(n, s)| (*n, *s)).collect();
-    proj.push(("Main.cinch", RUN));
-    let dir = common::project("lexer-forms", &proj);
+    let dir = common::project("lexer-forms", &[("Main.cinch", RUN)]);
     std::fs::write(dir.join("attrs.cinch"), ATTRS).unwrap();
     std::fs::write(dir.join("ticks.cinch"), TICKS).unwrap();
     std::fs::write(dir.join("corpus.txt"), "attrs.cinch\nticks.cinch\nMain.cinch\n").unwrap();

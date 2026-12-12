@@ -225,10 +225,6 @@ fn corpus() -> Vec<(String, String, String)> {
         let label = if name == "Main" { stem.to_owned() } else { name };
         out.push((label, format!("compiler/{stem}"), src));
     }
-    for (path, src) in common::TOOLKIT {
-        let name = module_name(src).expect("toolkit module name");
-        out.push((name, format!("toolkit/{path}"), src.to_string()));
-    }
     let exdir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/source");
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&exdir)
         .unwrap_or_else(|e| panic!("read {}: {e}", exdir.display()))

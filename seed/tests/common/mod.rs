@@ -1,15 +1,13 @@
 //! The harness the bootstrap ladder's tests share: the project a rung is
-//! exercised in, and the toolkit sources every project ships.
+//! exercised in.
 //!
-//! The compiler does not embed the P30/P31 toolkit: `Text.Lex`,
-//! `Text.Scan`, `Text.Parse`, `Text.Json` and `Text.Builder` are on disk and absent from
-//! `seed/prelude/package.toml`, so a project ships them as
-//! sources beside its entry. That is the rule
-//! `design/stdlib-and-bootstrap.md` states and the pattern
-//! `seed/tests/parsers.rs` and `json.rs` already use. Everything else
-//! the bootstrap modules import (`Data.*`, `Text.Show`, `Text.Codec`,
-//! `Effect.Io`/`Process`/`Fs`/`Clock`) is in the embedded family and
-//! resolves on its own.
+//! The parsing toolkit (`text/lex`, `text/scan`, `text/parse`, `text/json`,
+//! `text/builder`) is part of the base library (`seed/prelude/package.toml`),
+//! so a project never ships copies of it: a copy beside the entry would be a
+//! project module named like a base module, and its own imports (`text/lex`
+//! imports `text/lex/token`) would have to be found in the project too. The
+//! compiler modules a rung exercises (`cinch/*`) are not base modules; the
+//! project supplies their transitive imports from `compiler/`.
 
 use cinch::check::StageMode;
 use cinch::core::TargetProfile;
@@ -69,41 +67,6 @@ fn inspect_package(path: &Path, projection: &str, argument: Option<&std::ffi::Os
     cpk::canonical(&document)
 }
 
-/// The toolkit a bootstrap project ships. Order follows the modules'
-/// own imports: `Text.Parse` imports `Text.Lex` and `Text.Scan`; the
-/// renderers emit through `Text.Builder`, because a right-nested
-/// `string-concat` over a long sequence recopies its suffix at every step.
-pub const TOOLKIT: &[(&str, &str)] = &[
-    (
-        "text/lex.cinch",
-        include_str!("../../prelude/text/lex.cinch"),
-    ),
-    (
-        "text/scan.cinch",
-        include_str!("../../prelude/text/scan.cinch"),
-    ),
-    (
-        "text/parse.cinch",
-        include_str!("../../prelude/text/parse.cinch"),
-    ),
-    (
-        "text/json.cinch",
-        include_str!("../../prelude/text/json.cinch"),
-    ),
-    (
-        "text/builder.cinch",
-        include_str!("../../prelude/text/builder.cinch"),
-    ),
-    (
-        "data/bytes/word.cinch",
-        include_str!("../../prelude/data/bytes/word.cinch"),
-    ),
-    (
-        "text/fnv.cinch",
-        include_str!("../../prelude/text/fnv.cinch"),
-    ),
-];
-
 /// Write one project source, creating the directories a path-derived module
 /// name needs (`data/mutable/var.cinch` lives under `data/mutable`).
 fn write_source(dir: &Path, name: &str, src: &str) {
@@ -115,7 +78,7 @@ fn write_source(dir: &Path, name: &str, src: &str) {
     std::fs::write(&path, src).unwrap_or_else(|e| panic!("write {name}: {e}"));
 }
 
-/// A fresh project directory holding the toolkit and `files`. The caller
+/// A fresh project directory holding `files`. The caller
 /// owns the directory's lifetime (`cleanup`), because a rung's evidence is
 /// usually a file its program wrote there.
 pub fn assert_source_root(compiled: &Path, active: &Path) {
@@ -182,13 +145,13 @@ fn host_module(directory: &Path) -> String {
     let host = TargetProfile::native();
     // Each fixture compiler owns a separate project and output directory.
     let epoch = cinch::interface::content_hash_bytes(directory.as_os_str().as_encoded_bytes());
-    let mut source = String::from("module Cinch.Host where\n");
+    let mut source = String::new();
     for (name, value) in [
         ("host-triple", host.triple), ("host-os", host.os),
         ("host-arch", host.arch), ("host-libc", host.libc),
         ("compiler-epoch", epoch),
     ] {
-        source.push_str(&format!("  {name} :: String\n  {name} = {value:?}\n"));
+        source.push_str(&format!("{name}: String\n{name} = {value:?}\n"));
     }
     source
 }
@@ -196,7 +159,7 @@ fn host_module(directory: &Path) -> String {
 pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     use std::collections::HashSet;
     let dir = project_directory(tag);
-    for (name, src) in TOOLKIT.iter().chain(files.iter()) {
+    for (name, src) in files {
         write_source(&dir, name, src);
     }
 
@@ -208,23 +171,23 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
         .modules
         .iter()
         .map(|m| m.name.clone())
-        .chain(std::iter::once("Prelude.Generated".to_string()))
+        .chain(std::iter::once("prelude/generated".to_string()))
         .collect();
     let mut provided = HashSet::new();
     let mut pending = Vec::new();
     for (name, source) in files {
-        let is_compiler_fixture = name.starts_with("Cinch.") || source.contains("Cinch.");
+        let is_compiler_fixture = name.starts_with("cinch/") || source.contains("cinch/");
         if let Ok(header) = cinch::driver::scan_file(source, name) {
             for (module, imports) in header.modules {
                 pending.extend(imports.into_iter().map(|(dependency, _)| dependency).filter(|dep| {
                     if !is_compiler_fixture {
                         return false;
                     }
-                    if module.starts_with("Cinch.") {
+                    if module.starts_with("cinch/") {
                         return true;
                     }
                     if matches!(dep.as_str(),
-                        "Cinch.RuntimeAbi" | "Cinch.Index" | "Cinch.CoreBody" | "Cinch.Total")
+                        "cinch/runtime-abi" | "cinch/index" | "cinch/core-body" | "cinch/total")
                     {
                         return true;
                     }
@@ -240,13 +203,13 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
         if base_modules.contains(&module) || !provided.insert(module.clone()) {
             continue;
         }
-        let name = format!("{}.cinch", module.replace('.', "/"));
+        let name = format!("{module}.cinch");
         if dir.join(&name).exists() {
             continue;
         }
-        let source = if module == "Cinch.Host" {
+        let source = if module == "cinch/host" {
             host_module(&dir)
-        } else if module == "Cinch.RuntimeAbi" {
+        } else if module == "cinch/runtime-abi" {
             let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
             let lock_text = std::fs::read_to_string(repo_root.join("compiler/pins/library-provider.lock.json"))
                 .expect("read library-provider.lock.json");
@@ -256,20 +219,19 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
                 .expect("runtime_abi integer in library-provider.lock.json");
             let mut src = String::from_utf8(
                 cinch_bootstrap::bootstrap::runtime_abi_source_for_root(&repo_root, runtime_abi)
-                    .expect("generate Cinch.RuntimeAbi from actual runtime source"),
+                    .expect("generate cinch/runtime-abi from actual runtime source"),
             )
             .expect("RuntimeABI UTF-8");
             src.push_str(&cinch_bootstrap::bootstrap::runtime_abi_manifest::cinch_selected_runtime_declarations(None, None));
             src
-        } else if module.starts_with("Cinch.") {
+        } else if module.starts_with("cinch/") {
             match std::fs::read_to_string(bootstrap_dir.join(&name)) {
                 Ok(source) => source,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => panic!("read compiler fixture dependency {name}: {err}"),
             }
         } else {
-            let rel = format!("{}.cinch", module.replace('.', "/"));
-            match std::fs::read_to_string(prelude_dir.join(&rel)) {
+            match std::fs::read_to_string(prelude_dir.join(&name)) {
                 Ok(source) => source,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(err) => panic!("read stdlib dependency {name}: {err}"),
