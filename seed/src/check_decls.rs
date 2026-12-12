@@ -18428,7 +18428,19 @@ impl Checker {
                         // there is no body here to prove otherwise. Fail
                         // closed: every method of the supplied instance's class
                         // is reached, descent-less.
-                        if self.param_dictionary_order.contains_key(&site.callee) {
+                        // A callee whose body was checked here has an order
+                        // entry but no summary only when it dispatches
+                        // nothing through a parameter; a callee with no order
+                        // entry at all is imported (its body is not here), so
+                        // its dispatch is unknown and the call fails closed.
+                        // Only an *imported* callee (a package object's body,
+                        // absent here) fails closed. A base-library callee is
+                        // compiled into this checker and its own recursion is
+                        // judged where it is defined; its `Binder` actuals are
+                        // ordinary structural dictionary passing.
+                        let imported_callee = !crate::driver::is_prelude_module(&site.callee.0)
+                            && self.imported_modules.contains(&site.callee.0);
+                        if !imported_callee {
                             continue;
                         }
                         let mut added_here = false;
@@ -18534,7 +18546,7 @@ impl Checker {
             for (caller, callee) in added {
                 if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
                     if !sites.iter().any(|site| site.callee == callee) {
-                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
                         changed = true;
                     }
                 } else {
@@ -18754,7 +18766,7 @@ impl Checker {
                 // this descent-less one would let a cycle that turns on the
                 // member's call pass. A duplicate descent-less site is
                 // harmless; a missing one is not.
-                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new() });
+                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), span: None });
             }
             ids.push(mid.clone());
             arities.push(prefix + mparams.len());
@@ -19606,13 +19618,19 @@ impl Checker {
                         {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
-                                args: Vec::new(), dict_actuals: Vec::new() });
+                                args: Vec::new(), dict_actuals: Vec::new(), span: None });
                         }
                     }
                 }
                 ECore::App(f, args) => {
                     // `fn_ref` may already apply dictionaries and implicit
-                    // indices. Audit the complete spine once.
+                    // indices. Audit the complete spine once. A call wrapped in
+                    // `At` carries its source span, which is how a resolved
+                    // dictionary want is matched to its own call.
+                    let call_span = match e {
+                        ECore::At(span, _) => Some(*span),
+                        _ => None,
+                    };
                     let (head, arguments) = flatten_app(e);
                     // Higher-order structural descent through `map`/`foldr`/`foldl`:
                     // elements visited from a collection `xs` are strictly smaller
@@ -19695,7 +19713,7 @@ impl Checker {
                                                     })
                                                     .collect();
                                                 recorded.push((false, elem_origins));
-                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new() });
+                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), span: None });
                                                 for a in extra_args {
                                                     walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
                                                 }
@@ -19769,7 +19787,7 @@ impl Checker {
                                         term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
                                     )
                                 }));
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new() });
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), span: None });
                             } else if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
                                 let recorded = arguments
                                     .iter()
@@ -19797,7 +19815,7 @@ impl Checker {
                                         _ => None,
                                     })
                                     .collect();
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals });
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals, span: call_span });
                             }
                             for argument in arguments {
                                 walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
@@ -19833,7 +19851,7 @@ impl Checker {
                                 let dict_actuals = sub_dict_actuals(checker, dict);
                                 peer_calls.push(LogicalCallSite {
                                     callee: (m.to_string(), n.to_string()),
-                                    args: recorded, dict_actuals });
+                                    args: recorded, dict_actuals, span: None });
                             }
                         }
                         // Walk the dictionary, not the projection: this call
@@ -19863,7 +19881,7 @@ impl Checker {
                         if let Some((m, n)) = unit.0.rsplit_once('.') {
                             peer_calls.push(LogicalCallSite {
                                 callee: (m.to_string(), n.to_string()),
-                                args: Vec::new(), dict_actuals: Vec::new() });
+                                args: Vec::new(), dict_actuals: Vec::new(), span: None });
                         }
                     }
                     walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)

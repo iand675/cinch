@@ -1121,3 +1121,96 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
     built(run(&build, "source"), "source build");
     interface("warm");
 }
+
+/// A dependency whose constrained helper dispatches a method through its
+/// dictionary parameter, so a program instance that hands itself to it can be
+/// called back. This is the shape a source-removed import must still check.
+const DISPATCH_UTIL: &str = "\
+export Run, run, call-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+call-through: Run a => a -> Nat -> Int
+call-through x n = run x n
+";
+
+/// The dependency that dispatches back into the program is linked as a
+/// package object with its source removed; the program's instance hands
+/// itself to `call-through`, which dispatches `run` on it.
+#[test]
+fn a_source_removed_dependency_dispatching_through_a_dictionary_is_a_cycle() {
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, call-through)
+data T | T0: T
+instance Run_T: Run T
+  run t n = call-through t n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    // The source is gone: only the package object and its interfaces remain,
+    // so the program is checked against the compiled dependency.
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "the program hands its instance to a source-removed dependency that dispatches back through the dictionary, so it must be refused; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("not proved terminating"),
+        "the refusal must name the termination failure, got:\n{stderr}"
+    );
+}
+
+/// The same dependency with a structurally total instance: the recursion
+/// descends over the instance's own argument, so it is admitted. This is the
+/// positive half, and it must not be refused by the fail-closed rule.
+#[test]
+fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted() {
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, call-through)
+data Peano | Pz | Ps Peano
+instance Run_Peano: Run Peano
+  run p n = case p of Pz -> 0; Ps q -> run q n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "a descending instance reached through a source-removed dependency's dictionary must be admitted; stderr:\n{stderr}"
+    );
+}

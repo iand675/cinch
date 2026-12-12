@@ -6972,6 +6972,10 @@ struct LogicalCallSite {
     /// binder forwarded from the caller's own parameter, so a chain of
     /// forwarding definitions can be followed.
     dict_actuals: Vec<DictActual>,
+    /// The source span of the call's head. A resolved dictionary want is
+    /// attached to the one site whose span is its own, so two calls to the
+    /// same callee in one definition do not exchange dictionaries.
+    span: Option<ast::Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -18582,16 +18586,27 @@ impl Checker {
                 },
                 _ => continue,
             };
-            let span = (want.span.line(), want.span.col());
             let Some((_, sites)) = self.runtime_call_sites.get(&key) else { continue };
             for site in sites {
-                let Some(order) = self.param_dictionary_order.get(&site.callee) else { continue };
-                let Some(position) = order.iter().position(|(local, class)| {
-                    *class == want.class.class
-                        && self.param_dispatch.borrow().get(&site.callee).and_then(|d| d.get(local)).is_some()
-                }) else { continue };
-                let _ = span;
-                attachments.push((site.callee.clone(), position, actual.clone()));
+                // Match the want to its own call by span: two calls to the
+                // same callee in one definition must not exchange their
+                // dictionaries. A site whose span was not recorded (a body
+                // elaborated without spans) falls back to the class match.
+                if let Some(site_span) = site.span {
+                    if site_span != want.span {
+                        continue;
+                    }
+                }
+                let position = self.param_dictionary_order.get(&site.callee).and_then(|order| {
+                    order.iter().position(|(local, class)| {
+                        *class == want.class.class
+                            && self.param_dispatch.borrow().get(&site.callee).and_then(|d| d.get(local)).is_some()
+                    })
+                });
+                // A callee whose body is not here (an imported package object)
+                // has no order entry; its dictionary actual is still the one
+                // this call supplies, and the fail-closed rule needs it.
+                attachments.push((site.callee.clone(), position.unwrap_or(0), actual.clone()));
             }
         }
         if attachments.is_empty() {
@@ -18672,7 +18687,7 @@ impl Checker {
                 continue;
             }
             if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
-                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
             } else {
                 // A caller with no row (`#[decreases]`, `corec`, a `$`
                 // definition) still reaches the method: record it in the
