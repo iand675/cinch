@@ -804,6 +804,27 @@ pub(crate) fn inline_spec_hash(home: &str, lambda: &ast::Term, resolve: Resolver
     Ok(interface::content_hash(&encoder.carried_term(lambda, &[])?.to_canonical_string()))
 }
 
+/// The declaration decoder preserves bindings but discards aliases.
+/// Hash the admitted syntax itself, never a second lookup by bare name.
+pub(crate) fn packaged_spec_hash(iface: &interface::Iface, member: &str, inline: bool) -> R<String> {
+    let Some(J::Obj(table)) = iface.exports.extra.get("native_module") else {
+        return Err(err("missing specification declaration table"));
+    };
+    let id = interface::interface_global(&format!("{}.{member}", iface.module));
+    let mut found = None;
+    for mut row in array(&table["declarations"])? {
+        while let ("DAttributed", [_, inner]) = parts(row)? { row = inner; }
+        let term = match parts(row)? {
+            ("DPrim", [J::Str(def), _, spec, _]) if inline && def == &id => spec,
+            ("DTransparent", [J::Str(def), _, _, equation]) if !inline && def == &id => equation,
+            _ => continue,
+        };
+        if found.replace(term).is_some() { return Err(err("ambiguous primitive specification")); }
+    }
+    let term = found.ok_or_else(|| err("missing primitive specification"))?;
+    Ok(interface::content_hash(&term.to_canonical_string()))
+}
+
 /// The checked body selects world templates after ordinary declarations
 /// have been encoded (and may already have been spilled to disk).
 pub(crate) fn add_world_equations<'a>(

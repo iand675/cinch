@@ -586,10 +586,12 @@ fn an_imported_primitive_spec_uses_the_equation_named_by_the_receipt() {
         ("main.cinch", "module main\nimport text/util\nmain: Int\nmain = if double 21 == 42 then 42 else 0\n"),
         ("vendor/acme/util/0.1.0/package.toml", &manifest),
         ("vendor/acme/util/0.1.0/text/model.cinch", "\
-import prim/machine (wrapping-add-u32)
+import prim/machine as machine
 export double-spec
+wrapping-add-u32: U32 -> U32 -> U32
+wrapping-add-u32 x y = x
 spec double-spec: U32 -> U32
-double-spec n = wrapping-add-u32 n n
+double-spec n = machine/wrapping-add-u32 n n
 "),
         ("vendor/acme/util/0.1.0/text/util.cinch", "\
 import text/model (double-spec)

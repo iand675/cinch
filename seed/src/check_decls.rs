@@ -19777,19 +19777,11 @@ impl Checker {
             }
         }
         self.pending_prims = remaining;
+        let mut active_module = None;
         for (module, p, s) in selected {
-            self.current_module = module.clone();
-            self.visible = vec![module.clone()];
-            if let Some(imports) = self.module_imports.get(&module).cloned() {
-                for i in imports {
-                    if !self.visible.contains(&i) {
-                        self.visible.push(i);
-                    }
-                }
-            }
-            let prelude = self.prelude_module.clone();
-            if !self.visible.contains(&prelude) {
-                self.visible.push(prelude);
+            if active_module.as_deref() != Some(module.as_str()) {
+                self.set_scope(&module);
+                active_module = Some(module.clone());
             }
             let unit = fn_id(&module, &p.name.text).0;
             let arity = arity_of_arrows(&s.ty);
@@ -19801,7 +19793,7 @@ impl Checker {
             let mut all_justified = true;
             let mut all_verified = !p.bodies.is_empty();
             let spec_id = match &p.spec {
-                Some(spec_term) => Some(self.resolve_prim_spec(&module, spec_term)?),
+                Some(spec_term) => Some(self.resolve_prim_spec(&module, &p.name.text, spec_term)?),
                 None => None,
             };
             for (body_idx, b) in p.bodies.iter().enumerate() {
@@ -20214,7 +20206,7 @@ impl Checker {
         }
     }
 
-    fn resolve_prim_spec(&mut self, module: &str, spec_term: &ast::Term) -> Result<String> {
+    fn resolve_prim_spec(&mut self, module: &str, primitive: &str, spec_term: &ast::Term) -> Result<String> {
         match spec_term {
             ast::Term::Var(vp) => {
                 let v = self.resolve_var(vp, vp.span())?;
@@ -20226,24 +20218,28 @@ impl Checker {
                 let Some(eq) = self.spec_equations.get(&key).cloned() else {
                     return Ok(format!("{home}.{name}#external"));
                 };
-                let current = std::mem::take(&mut self.current_module);
-                let visible = std::mem::take(&mut self.visible);
-                let views = std::mem::take(&mut self.scope_views);
-                let prelude = std::mem::take(&mut self.prelude_module);
-                self.set_scope(home);
-                let hash = crate::native_wire::spec_equation_hash(home, &eq,
-                    &|kind, parts| native_reference(self, kind, parts));
-                self.current_module = current;
-                self.visible = visible;
-                self.scope_views = views;
-                self.prelude_module = prelude;
+                if self.top_equation_indices(home, name).len() > 1 {
+                    return Err(Error::at(vp.span(), "a primitive specification must have a single equation"));
+                }
+                let hash = if let Some(iface) = self.fold_scx.as_ref().and_then(|cx| cx.imported.get(home)) {
+                    crate::native_wire::packaged_spec_hash(iface, name, false)
+                } else {
+                    if home != module { self.set_scope(home); }
+                    let hash = crate::native_wire::spec_equation_hash(home, &eq,
+                        &|kind, parts| native_reference(self, kind, parts));
+                    if home != module { self.set_scope(module); }
+                    hash
+                };
                 let hash = hash.map_err(|e| Error::at(vp.span(), format!("primitive specification {home}.{name}: {e}")))?;
                 Ok(format!("{home}.{name}#{hash}"))
             }
             ast::Term::Lam(..) => {
-                let hash = crate::native_wire::inline_spec_hash(module, spec_term,
-                    &|kind, parts| native_reference(self, kind, parts))
-                    .map_err(|e| Error::at(spec_term.span(), format!("inline primitive specification: {e}")))?;
+                let hash = if let Some(iface) = self.fold_scx.as_ref().and_then(|cx| cx.imported.get(module)) {
+                    crate::native_wire::packaged_spec_hash(iface, primitive, true)
+                } else {
+                    crate::native_wire::inline_spec_hash(module, spec_term,
+                        &|kind, parts| native_reference(self, kind, parts))
+                }.map_err(|e| Error::at(spec_term.span(), format!("inline primitive specification: {e}")))?;
                 Ok(format!("inline#{hash}"))
             }
             other => Err(Error::at(

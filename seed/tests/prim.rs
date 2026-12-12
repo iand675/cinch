@@ -408,7 +408,7 @@ prim twice: U32 -> U32
   llvm {
     %s = add i32 %0, %0
     ret i32 %s
-  } justify twiceLaw
+  } justify TwiceLaws/twiceLaw
 
 signature TwiceLaws
   law twiceLaw: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
@@ -1285,21 +1285,23 @@ main =
 fn verified_prim_jpl_profile_rejects_compiled_lrat_tier() {
     let compiled_in_jpl = r#"
 #[profile("jpl")]
-  spec id-spec: U32 -> U32
-  id-spec x = x
+module Main
 
-  prim id-u32: U32 -> U32 spec id-spec
-    llvm {
-      ret i32 %0
-    } justify verify-compiled-lrat
+spec id-spec: U32 -> U32
+id-spec x = x
 
-  main: Int
-  main = case 2 + 2 of
-    n -> case decide (n < 5) of
-      Yes _ -> case decide (n < 3) of
-        Yes _ -> 1
-        No _ -> if id-u32 7 == 7 then 0 else 1
-      No _ -> 1
+prim id-u32: U32 -> U32 spec id-spec
+  llvm {
+    ret i32 %0
+  } justify verify-compiled-lrat
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> if id-u32 7 == 7 then 0 else 1
+    No _ -> 1
 "#;
     expect_err("jpl-rejects-compiled-cert", compiled_in_jpl, "rejected by policy");
 
@@ -1316,21 +1318,23 @@ fn lax_and_off_prim_verify_modes_relax_prereqs_honestly() {
     // module and records `compiled-cert` + `prim_verify: "lax"` honestly.
     let compiled_in_jpl = r#"
 #[profile("jpl")]
-  spec id-spec: U32 -> U32
-  id-spec x = x
+module Main
 
-  prim id-u32: U32 -> U32 spec id-spec
-    llvm {
-      ret i32 %0
-    } justify verify-compiled-lrat
+spec id-spec: U32 -> U32
+id-spec x = x
 
-  main: Int
-  main = case 2 + 2 of
-    n -> case decide (n < 5) of
-      Yes _ -> case decide (n < 3) of
-        Yes _ -> 1
-        No _ -> if id-u32 7 == 7 then 0 else 1
-      No _ -> 1
+prim id-u32: U32 -> U32 spec id-spec
+  llvm {
+    ret i32 %0
+  } justify verify-compiled-lrat
+
+main: Int
+main = case 2 + 2 of
+  n -> case decide (n < 5) of
+    Yes _ -> case decide (n < 3) of
+      Yes _ -> 1
+      No _ -> if id-u32 7 == 7 then 0 else 1
+    No _ -> 1
 "#;
     let lax_profile = TargetProfile {
         prim_verify: PrimVerifyMode::Lax,
