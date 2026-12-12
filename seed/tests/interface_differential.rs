@@ -1260,6 +1260,84 @@ meta answer-decl n = quote-value
 }
 
 #[test]
+fn staged_quote_failure_names_the_template_after_the_producer_is_removed() {
+    let (dir, object) = linked_with(r#"module main
+import text/util (bad)
+import meta/compiler (decl)
+wrong: Int
+wrong = 42
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here bad)
+main: Int
+main = answer
+"#, "\
+export bad
+wrong: Bool
+wrong = False
+meta bad: ValueDeclAst
+meta bad = quote-value
+  answer: Int
+  answer = wrong
+");
+    let check = |mode: &str| {
+        let cache = tempfile::tempdir().unwrap();
+        let result = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+            object.to_str().unwrap(), "--dependency-checking", mode]);
+        assert!(!result.status.success(), "the package's Bool must not resolve to the consumer's Int");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let source = check("source");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let imported = check("interface");
+    assert_eq!(source, imported);
+    assert!(imported.contains("acme/util/text/util.cinch:7:") && imported.contains("in expansion of")
+        && imported.contains("bad") && imported.contains("Bool") && imported.contains("Int"), "{imported}");
+}
+
+#[test]
+fn staged_instance_first_demand_after_header_admission_uses_the_original_dictionary() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+#[invariant(Gate)]
+closed: Bool -> Bool
+closed bit = if bit then False else True
+main: Int
+main = case advance False of
+  Some True -> 42
+  _ -> 0
+", "\
+export advance
+signature Next a
+  step: a -> Option a
+instance NextBool: Next Bool
+  step False = Some True
+  step True = None
+advance: Bool -> Option Bool
+advance bit = step bit
+machine Gate
+  state = Bool
+  init = False
+  actions = [advance]
+  max_states = 4
+");
+    let check = |mode: &str| {
+        let cache = tempfile::tempdir().unwrap();
+        let result = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+            object.to_str().unwrap(), "--dependency-checking", mode]);
+        assert!(!result.status.success(), "the transition must reach True");
+        String::from_utf8(result.stderr).unwrap()
+    };
+    let source = check("source");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let imported = check("interface");
+    assert_eq!(source, imported);
+    assert!(imported.contains("temporal safety violation") && imported.contains("closed")
+        && imported.contains("State 1"), "{imported}");
+}
+
+#[test]
 fn staged_instance_uses_packaged_clauses_and_inherited_defaults() {
     let util = "\
 export Shape, Square, Circle, Score, score, bonus
