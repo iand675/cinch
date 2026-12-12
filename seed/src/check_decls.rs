@@ -25569,21 +25569,30 @@ fn validate_module_attrs(
                 out.global_alloc = Some((policy, a.span));
             }
             "allow" | "deny" => {}
-            other => {
-                let suggestion = crate::meta_driver::suggest_attr_typo(other, std::iter::empty())
-                    .map(|best| format!("; did you mean `#[{best}]`?"))
-                    .unwrap_or_default();
-                return Err(Error::at(
-                    a.span,
-                    format!(
-                        "unknown module attribute `{other}`{suggestion}: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[global-allocator(...)]`, `#[hotpatch(...)]`, `#[allow(...)]`, `#[deny(...)]`, and `#[meta(...)]` (attribute annotations specification section 10)"
-                    ),
-                ))
-            }
+            // Any other name is a `meta attr ... on Module`, checked once
+            // every module's `meta attr` declarations are collected
+            // (`Checker::validate_module_meta_attrs`).
+            _ => {}
         }
     }
     Ok((out, hotpatch))
 }
+
+/// The module header attributes the compiler owns (attribute annotations
+/// specification section 10); any other is declared by a `meta attr`.
+const BUILTIN_MODULE_ATTRS: &[&str] = &[
+    "meta",
+    "hotpatch",
+    "profile",
+    "no-instrument",
+    "no_instrument",
+    "test-only",
+    "test_only",
+    "deny-warnings",
+    "global-allocator",
+    "allow",
+    "deny",
+];
 
 // ------------------------------ the body facts walker ------------------------------
 
@@ -37110,6 +37119,7 @@ fn check_program_multi_full_prepared_core(
     // parameters, layouts, foreign contracts, statics, task forwarders,
     // native source proof cohorts, and the base's `prim` bodies.
     let finish_headers = |c: &mut Checker, family_names: &[String]| -> Result<()> {
+        c.validate_module_meta_attrs()?;
         if c.defer_generated_headers { c.finish_deferred_headers(false)?; }
         // Module parameter types convert once every name is collected (module
         // parameters as module arguments).
@@ -45935,6 +45945,47 @@ impl Checker {
         Ok(out)
     }
 
+    /// Check each module header attribute the compiler does not own against
+    /// the `meta attr` that declares it, which must allow a module target.
+    fn validate_module_meta_attrs(&self) -> Result<()> {
+        let mut modules: Vec<&String> = self.meta_state.module_attrs.keys().collect();
+        modules.sort();
+        for module in modules {
+            for a in &self.meta_state.module_attrs[module] {
+                let name = a.name();
+                if BUILTIN_MODULE_ATTRS.contains(&name.as_str()) {
+                    continue;
+                }
+                let checked = match self.meta_state.attr_defs.get(&name) {
+                    Some(def) => crate::meta_driver::validate_user_attr_attachment(
+                        def,
+                        crate::meta_tables::AttrTargetSite::Module,
+                        a,
+                    ),
+                    None => {
+                        let suggestion = crate::meta_driver::suggest_attr_typo(
+                            &name,
+                            BUILTIN_MODULE_ATTRS
+                                .iter()
+                                .copied()
+                                .chain(self.meta_state.attr_defs.keys().map(String::as_str)),
+                        )
+                        .map(|best| format!("; did you mean `#[{best}]`?"))
+                        .unwrap_or_default();
+                        Err(Error::at(
+                            a.span,
+                            format!(
+                                "unknown module attribute `{name}`{suggestion}: a module header carries `#[profile \"jpl\"]`, `#[deny-warnings]`, `#[global-allocator(...)]`, `#[hotpatch(...)]`, `#[allow(...)]`, `#[deny(...)]`, `#[meta(...)]`, or an attribute declared with `meta attr {name} on Module` (attribute annotations specification section 10)"
+                            ),
+                        ))
+                    }
+                };
+                checked.map_err(|e| in_named_module(&self.module_files, module, e))?;
+            }
+        }
+        Ok(())
+    }
+
     fn register_collected_meta_attr(
         &mut self,
         module: &str,
@@ -46132,6 +46183,11 @@ impl Checker {
                         MetaValue::Span(1, 1),
                     ],
                 );
+            }
+            // A module header attribute a `meta attr` declares has its
+            // typed `attr/<name>` row too, naming the module as its target.
+            for a in self.meta_state.module_attrs.get(mname).into_iter().flatten() {
+                Self::insert_attr_row(engine, mname, None, mname, a);
             }
             if let Some(tid) = imp_tid {
                 if let Some(imps) = self.module_imports.get(mname) {
@@ -46437,13 +46493,22 @@ impl Checker {
         joined
     }
 
-    /// Each use of an attribute a `meta attr` declares, on a source
-    /// declaration or one of its record fields: the declaration's module,
-    /// its symbol (the owning type's for a field), and the module that
-    /// declares the attribute. Using the attribute delegates to that
+    /// Each use of an attribute a `meta attr` declares, on a module
+    /// header, a source declaration or one of its record fields: the
+    /// carrier's module, its symbol (the module itself for a header, the
+    /// owning type's for a field), and the module that declares the
+    /// attribute. Using the attribute delegates to that
     /// module's scoped rules (specification section 7.1, channel 1).
     fn declared_attr_uses(&self) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
+        // A module header attribute names its module as the carrier.
+        let mut headers: Vec<_> = self.meta_state.module_attrs.iter().collect();
+        headers.sort_by(|a, b| a.0.cmp(b.0));
+        for (module, attrs) in headers {
+            for def in attrs.iter().filter_map(|a| self.meta_state.attr_defs.get(&a.name())) {
+                out.push((module.clone(), module.clone(), def.module.clone()));
+            }
+        }
         for (module, flat) in &self.meta_state.source_decls_snap {
             for (attrs, decl) in flat {
                 let field_attrs = match decl {

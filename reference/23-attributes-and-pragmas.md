@@ -561,7 +561,7 @@ Several additional compiler-owned attributes govern termination, target selectio
 
 # Module policy: `profile` and module `deny-warnings`
 
-Module-wide policy attributes appear as inner attributes (`#![...]`) at the top of a file or at the start of a nested `module` block, most commonly `#![profile("jpl")]`, `#![deny-warnings]`, and `#![allow(...)]` (see the module policy tables above). Any unsupported inner module attribute fails checking.
+Module-wide policy attributes appear as inner attributes (`#![...]`) at the top of a file or at the start of a nested `module` block, most commonly `#![profile("jpl")]`, `#![deny-warnings]`, and `#![allow(...)]` (see the module policy tables above). A module header also carries any attribute declared with `meta attr name on Module` (or with no target list), checked against that declaration; compile-time rules read it from `meta/modules.attrs` and from its `attr/name` table, whose row names the module. Any other inner module attribute fails checking.
 
 - `#![profile("jpl")]` accepts only `"jpl"` and may appear at most once per module. See [Chapter 22](22-safety-assertions-and-llvm.md#the-jpl-profile) for the exact rule baseline and stricter-only override rules.
 - `#![deny-warnings]` takes no arguments, may appear at most once per module, and promotes all warnings in the module to errors.

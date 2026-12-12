@@ -977,3 +977,118 @@ main = if empty == \"\" && greeting == \"h\u{e9}llo \u{2713}\" then 0 else 1
     let _ = BASE.as_path();
     assert_eq!(run_files("computed_string", &[("Main.cinch", main)]), Ok(0));
 }
+
+/// A module header carries an attribute a `meta attr ... on Module`
+/// declares: it is checked against that declaration, a rule reads it from
+/// `meta/modules.attrs`, and its typed `attr/<name>` row names the module.
+/// A name no declaration allows on a module is refused.
+#[test]
+fn a_module_header_carries_a_declared_meta_attr() {
+    let main = "\
+#![safe]
+
+meta attr safe on Module
+
+meta table SafeModule = { path: ModulePath }
+
+meta rule safe-modules = do
+  m <- meta/modules
+  guard (has-attr-in m.attrs \"safe\")
+  insert SafeModule { path = m.path }
+
+main: Int
+main = 0
+";
+    let (dir, ok, out) = check_files("module_attr", &[("Main.cinch", main)]);
+    assert!(ok, "{out}");
+    let inspect = |table: &str| {
+        let out = cinch_cmd(&dir).args(["meta", "inspect", table, "Main.cinch"]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let safe = inspect("SafeModule");
+    assert!(safe.contains("(1 rows)") && safe.lines().any(|l| l.trim() == "Main"), "{safe}");
+    let rows = inspect("attr/safe");
+    assert!(rows.contains("(1 rows)") && rows.contains("'Main"), "{rows}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (tag, src, expected) in [
+        ("module_attr_unknown", "#![bogus]\n\nmain: Int\nmain = 0\n", "unknown module attribute `bogus`"),
+        (
+            "module_attr_misplaced",
+            "#![tagged]\n\nmeta attr tagged on Type\n\nmain: Int\nmain = 0\n",
+            "`#[tagged]` attaches to a `data` or `record` declaration",
+        ),
+        (
+            "module_attr_arguments",
+            "#![safe(3)]\n\nmeta attr safe on Module\n\nmain: Int\nmain = 0\n",
+            "`#[safe]` takes no arguments",
+        ),
+    ] {
+        let (dir, ok, out) = check_files(tag, &[("Main.cinch", src)]);
+        assert!(!ok && out.contains(expected), "{tag}: expected `{expected}` in:\n{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Design walkthrough 7 ("Safe Cinch"): `#![safe]` hides every function
+/// that transitively reaches an `#[unsafe]` one. Written against the
+/// tables that exist: `meta/functions` has no `is_prim`/`is_foreign`
+/// columns, attributes are read from `f.attrs` (there is no symbol-level
+/// `has-attr`), and a lattice cell is bound whole and its value guarded.
+#[test]
+fn walkthrough_safe_modules_hide_transitively_unsafe_functions() {
+    let lib = "\
+meta attr unsafe on Fn
+
+export poke, wrapped
+
+#[unsafe]
+poke: Int -> Int
+poke x = x
+
+wrapped: Int -> Int
+wrapped x = poke x
+";
+    let main = "\
+#![safe]
+import Lib
+
+meta attr safe on Module
+meta attr trustworthy on Fn
+
+meta lattice UsesUnsafe (fn: Symbol): BoolOr
+
+meta rule seed-unsafe = do
+  f <- world/meta/functions
+  guard (has-attr-in f.attrs \"unsafe\")
+  join-cell UsesUnsafe f.symbol True
+
+meta rule propagate-unsafe = do
+  c <- world/meta/calls
+  u <- world/UsesUnsafe[c.callee]
+  guard u
+  join-cell UsesUnsafe c.caller True
+
+#[allow(meta-cartesian)]
+meta rule enforce-safe-modules = do
+  m <- package/meta/modules
+  guard (has-attr-in m.attrs \"safe\")
+  cell <- world/UsesUnsafe
+  guard cell.value
+  insert compiler/HideSymbol {
+    in_module = m.path,
+    symbol    = cell.fn,
+    reason    = \"transitively uses unsafe code (forbidden in #![safe] module)\",
+    span      = m.span,
+  }
+
+main: Int
+main = wrapped 0
+";
+    let (dir, ok, out) = check_files("walkthrough_safe", &[("Lib.cinch", lib), ("Main.cinch", main)]);
+    assert!(
+        !ok && out.contains("E-META-HIDDEN-SYMBOL: `Main/main` references hidden symbol `Lib/"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
