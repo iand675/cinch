@@ -111,6 +111,9 @@ fn compiler_exe_fingerprint() -> &'static str {
 }
 
 fn prelude_fingerprint() -> String {
+    if let Some(digest) = crate::driver::installed_base::fingerprint() {
+        return digest.to_owned();
+    }
     let sources = crate::driver::prelude_sources();
     if std::env::var_os("CINCH_BASE").is_none() {
         static DEFAULT_PRELUDE_FP: OnceLock<String> = OnceLock::new();

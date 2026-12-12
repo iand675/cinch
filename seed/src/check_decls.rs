@@ -38330,7 +38330,7 @@ fn check_program_multi_full_prepared_core(
     trace_checker_phase(phase_trace, "prepare", "source_bodies.begin", None);
     // Install the checked templates before an imported instance records
     // whether its dictionary needs closed-type copies.
-    for module in modules {
+    for module in prelude.iter().chain(modules) {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
             c.import_iface_assertions(iface);

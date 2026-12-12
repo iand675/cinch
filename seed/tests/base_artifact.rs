@@ -458,6 +458,37 @@ fn agrees_with_the_closed_program(source: &str) -> (Outcome, String) {
 }
 
 #[test]
+fn relocated_base_checks_and_links_without_sources_or_snapshots() {
+    let (built, _) = artifact(shared_cache(), &base_dir());
+    let install = tempfile::tempdir().unwrap();
+    let base = install.path();
+    std::fs::create_dir(base.join("build")).unwrap();
+    for file in ["base.o", "build/package.cpk"] {
+        std::fs::copy(built.join(file), base.join(file)).unwrap();
+    }
+    let project = Project::new(LISTS);
+    let cache = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        let mut cmd = cinch(project.path(), cache.path(), base, args);
+        cmd.env_remove("CINCH_STDLIB").env("CINCH_BASE_CACHE", "0")
+            .env("CINCH_STORE", cache.path().join("store"));
+        outcome(cmd.output().expect("run consumer"))
+    };
+    for args in [&["check", "Main.cinch"][..], &["build", "Main.cinch", "-o", "app"]] {
+        let (result, notes) = invoke(args);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(notes.iter().any(|line| line.starts_with("imported ") && line.contains("package.cpk")), "{notes:?}");
+    }
+    let status = Command::new(project.path().join("app")).status().unwrap();
+    assert_eq!(status.code(), Some(27));
+
+    std::fs::write(base.join("base.o"), b"wrong object").unwrap();
+    let (result, _) = invoke(&["check", "Main.cinch"]);
+    assert_ne!(result.code, Some(0));
+    assert!(result.stderr.contains("object content hash"), "{}", result.stderr);
+}
+
+#[test]
 fn base_instances_and_meta_reflection_run_against_the_artifact() {
     assert_eq!(agrees_with_the_closed_program(RICH).0.code, Some(42));
 }

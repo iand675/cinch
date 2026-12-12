@@ -139,6 +139,9 @@ pub(crate) fn hex(h: Sha256) -> String {
 /// The base's bytes: the manifest and every module source the facade
 /// reaches, with their paths.
 pub(crate) static BASE_DIGEST: LazyLock<String> = LazyLock::new(|| {
+    if let Some(digest) = crate::driver::installed_base::fingerprint() {
+        return digest.to_owned();
+    }
     let mut h = Sha256::new();
     let manifest = crate::driver::base_package_manifest();
     h.update(b"manifest\0");

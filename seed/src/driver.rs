@@ -5,6 +5,8 @@ use crate::{check, codegen, layout, lexer, Error, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+pub(crate) mod installed_base;
+
 /// P29: Blaze-style incremental recompilation (the REAPER item graph,
 /// the INCR persistent session, and the LINK object cache). Declared
 /// here, as a child of the driver, so the session reaches the driver's
@@ -1284,7 +1286,11 @@ pub fn base_source(path: &str) -> Option<(&'static str, &'static str)> {
 /// The base package, parsed once from `package.toml` on disk with its
 /// `modules` topologically ordered from the prelude facade's imports.
 pub fn base_package() -> &'static Package {
-    &loaded_base().package
+    match installed_base::selected() {
+        Ok(Some(base)) => &base.package,
+        Ok(None) => &loaded_base().package,
+        Err(e) => panic!("{e}"),
+    }
 }
 
 /// The base prelude family's sources in derived dependency order.
@@ -1319,6 +1325,13 @@ pub fn is_prelude_module(name: &str) -> bool {
 ///    or `prelude/package.toml`.
 /// 5. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
 pub fn stdlib_dir() -> Option<PathBuf> {
+    // An installed base is not an invitation to discover a second
+    // prelude beside the compiler executable.
+    if let Some(object) = installed_base::requested() {
+        let explicit = PathBuf::from(std::env::var_os("CINCH_STDLIB")?);
+        return (Some(explicit.as_path()) != object.parent() && has_pkg_manifest(&explicit))
+            .then_some(explicit);
+    }
     fn has_pkg_manifest(dir: &Path) -> bool {
         dir.join(crate::manifest::PACKAGE_MANIFEST).is_file()
     }
@@ -1439,6 +1452,9 @@ pub struct PreludeSources {
 /// vocabulary appended to the facade's source file (the vocabulary
 /// declares inside the facade and joins its export list).
 pub fn parse_prelude(adapters: &[crate::interface::WitAdapter]) -> Result<PreludeSources> {
+    if installed_base::selected()?.is_some() {
+        return Err(Error::plain("the installed base has no source prelude; use the package driver"));
+    }
     let pkg = base_package();
     let facade_src = prelude_source_with(adapters);
     parse_prelude_package(pkg, |path| base_source(path).map(|(_, s)| s), Some(facade_src.as_str()))
@@ -4762,7 +4778,7 @@ fn write_artifacts<'a>(
     // embedded sources, so it cannot happen, and silently ignoring it
     // would hide a real inconsistency.
     let store = crate::store::Store::user();
-    if mode != Mode::EmitObject && store.ensure_root().is_ok() {
+    if mode != Mode::EmitObject && installed_base::selected()?.is_none() && store.ensure_root().is_ok() {
         if let Err(e) = store.write_with_hashes(base_package(), profile, wit, ifaces, &[], opts.rebuild_store, contract_hashes) {
             if matches!(&e, crate::store::StoreError::Package { .. }) {
                 return Err(Error::plain(e.to_string()));
@@ -8861,6 +8877,10 @@ fn driver_with_profile_opts_impl(
         DependencyChecking::Interface => import_package_interfaces(&opts.package_objects, profile)?,
         DependencyChecking::Source => ImportedPackages::default(),
     };
+    let installed = installed_base::selected()?;
+    if installed.is_some() && (proof_attachment.is_some() || opts.shared || opts.per_module) {
+        return Err(Error::plain("the requested output requires a source base, not a compiled base"));
+    }
     // Refuse a lowering scope the build's inputs contradict before any work.
     effective_lowering_scope(opts)?;
     let project = load_project_importing(
@@ -8940,7 +8960,10 @@ fn driver_with_profile_opts_impl(
     // (`crate::base_artifact`): the program's own modules are the ones this
     // compile defines, and the base units the artifact's object defines are
     // declared and linked from it instead of being emitted again.
-    let use_base_artifact = base_artifact_eligible(
+    if let Some(base) = installed {
+        base.check_inputs(profile, &project.order, &adapters)?;
+    }
+    let use_base_artifact = installed.is_some() || base_artifact_eligible(
         mode,
         opts,
         profile,
@@ -8949,7 +8972,7 @@ fn driver_with_profile_opts_impl(
         &project.module_preludes,
         proof_attachment.is_some(),
     );
-    if use_base_artifact && opts.package_objects.is_empty() {
+    if use_base_artifact && opts.package_objects.is_empty() && emit_modules.is_empty() {
         // Package selection above has already excluded linked modules.
         emit_modules = project.order.clone();
     }
@@ -9063,7 +9086,7 @@ fn driver_with_profile_opts_impl(
                         let mut objects = object_paths(&opts.package_objects);
                         objects.extend(object_paths(&instantiated));
                         if use_base_artifact {
-                            let artifact = crate::base_artifact::ensure(profile)?;
+                            let artifact = installed_base::artifact(profile)?;
                             objects.push(artifact.object.display().to_string());
                         }
                         objects.extend(
@@ -9115,11 +9138,14 @@ fn driver_with_profile_opts_impl(
         None
     };
     let base_artifact = if use_base_artifact {
-        Some(crate::base_artifact::ensure(profile)?)
+        Some(installed_base::artifact(profile)?)
     } else {
         None
     };
-    let prelude = parse_prelude(&adapters)?;
+    let prelude = match installed {
+        Some(base) => base.import(&mut imported, profile)?,
+        None => parse_prelude(&adapters)?,
+    };
     let prelude_fixities = prelude.base.clone();
     let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
     let mut exported_fixities = prelude.exported_fixities.clone();
@@ -9231,13 +9257,20 @@ fn driver_with_profile_opts_impl(
         files.insert(name.clone(), key);
     }
     drop(source_hashes);
-    // The embedded family is hashed too, so its interfaces witness their
-    // sources. A source module beside the entry shadows a family copy of
-    // the same name and keeps its own hash (the insert above).
-    for (name, hash) in family_source_hashes() {
-        let file = base_module_display(&name);
-        hashes.entry(name.clone()).or_insert(hash);
-        files.entry(name).or_insert(file);
+    // A source module beside the entry can shadow a source family copy.
+    // Installed modules already carry the producer's source witnesses.
+    if let Some(base) = installed {
+        for module in &base.package.modules {
+            let name = &module.name;
+            hashes.insert(name.clone(), imported.ifaces[name].source_hash.clone());
+            files.insert(name.clone(), base_module_display(name));
+        }
+    } else {
+        for (name, hash) in family_source_hashes() {
+            let file = base_module_display(&name);
+            hashes.entry(name.clone()).or_insert(hash);
+            files.entry(name).or_insert(file);
+        }
     }
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let entry_stem = path
@@ -9276,11 +9309,9 @@ fn driver_with_profile_opts_impl(
     if let Some(cpk) = &opts.interface_optimisations {
         push_world_cpk(cpk);
     }
-    // The base artifact's object is a lent dependency from here on: its
-    // unit ABI, lent conventions and higher-order summaries are imported
-    // exactly as a vendored package object's are. The base is checked from
-    // source in this same compile, so its interfaces are not world
-    // interfaces above.
+    // A source-checked base only lends its ABI. An installed base supplies
+    // instantiation templates and dictionaries like any other package.
+    // Neither is a second copy of the program's world meta facts.
     // Query lookup used the caller's options. The epoch already includes
     // the base artifact key; its derived lent object is not a second input.
     let query_opts = opts;
@@ -9288,7 +9319,12 @@ fn driver_with_profile_opts_impl(
     let opts = match &base_artifact {
         Some(artifact) => {
             let mut with_base = opts.clone();
-            with_base.lent_objects.push(artifact.object.clone());
+            if installed.is_some() {
+                with_base.package_objects.push(artifact.object.clone());
+                with_base.lowering_scope = Some(effective_lowering_scope(opts)?);
+            } else {
+                with_base.lent_objects.push(artifact.object.clone());
+            }
             base_object_opts = with_base;
             &base_object_opts
         }
@@ -9368,7 +9404,8 @@ fn driver_with_profile_opts_impl(
         // The checked base comes from the base library cache when it can
         // (`crate::base_cache`); the proof attachment path above checks the
         // base itself, since it retains every source table it read.
-        check::with_base_cache(crate::base_cache::Store::for_driver(), || {
+        let cache = if installed.is_some() { None } else { crate::base_cache::Store::for_driver() };
+        check::with_base_cache(cache, || {
             check::with_compact_native_tables(|| {
                 check::check_program_with_interface_hashes_owned(
                     prelude_modules,
@@ -9809,7 +9846,7 @@ fn driver_with_profile_opts_impl(
     // link whose packages demand some.
     let instantiator = (!package_templates.is_empty()
         && mode != Mode::Check
-        && (opts.dependency_checking == DependencyChecking::Interface
+        && (installed.is_some() || opts.dependency_checking == DependencyChecking::Interface
             || lowering_scope != crate::interface::LoweringScope::Whole
             || !package_demands.is_empty()))
     .then(|| -> Result<crate::instantiate::Instantiator> {
@@ -10615,7 +10652,9 @@ fn driver_with_profile_opts_impl(
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
             objects.extend(object_paths(&instantiations));
-            objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
+            if installed.is_none() {
+                objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
+            }
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
             let target = LinkTarget { dead_strip: base_artifact.is_some(), ..link_target(profile, opts) };
@@ -10664,7 +10703,9 @@ fn driver_with_profile_opts_impl(
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
             objects.extend(object_paths(&instantiations));
-            objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
+            if installed.is_none() {
+                objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
+            }
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
             if is_freestanding(profile) {
@@ -10880,6 +10921,12 @@ fn write_object(
         fields.insert("kind".into(), "package-execution".into());
         fields.insert("checking_profile".into(), checking_profile(profile).into());
         fields.insert("modules".into(), J::arr(emit_modules, |name| name.as_str().into()));
+        if path.file_stem().and_then(|s| s.to_str()) == Some(crate::base_artifact::ENTRY_MODULE)
+            && emit_modules == crate::base_artifact::base_module_names()
+        {
+            fields.insert("base_manifest".into(), base_package_manifest().into());
+            fields.insert("base_compiler".into(), crate::base_artifact::COMPILER_IDENTITY.as_str().into());
+        }
         let name = out.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| Error::plain("package object needs a UTF-8 file name"))?;
         fields.insert("object".into(), name.into());
