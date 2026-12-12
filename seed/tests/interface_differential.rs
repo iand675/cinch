@@ -777,6 +777,32 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
 }
 
 #[test]
+fn world_methods_finalize_explicit_and_default_slots_without_sources() {
+    let util = r#"open data Event (scope = world) | Click Int
+export Event, Click, Score, score, bonus
+signature Score a
+  score: a -> Int
+  bonus: a -> Event -> Int
+  bonus _ e = case e of
+    Click x -> x
+    _ -> 2
+instance ScoreEvent: Score Event
+  score (Click n) = n
+  score _ = 40
+"#;
+    let (dir, object) = linked_with("module main\nimport text/util\nextend Event | Extra\nmain: Int\nmain = score Extra + bonus Extra Extra\n", util);
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert_eq!(iface.to_json().matches("\"DWorld\"").count(), 2);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(key, _)| key == "run status").unwrap().1, b"Some(42)");
+}
+
+#[test]
 fn an_unsupported_world_template_refuses_import_not_the_source_build() {
     let util = format!("{OPEN_EVENTS}
 score: Event -> Int

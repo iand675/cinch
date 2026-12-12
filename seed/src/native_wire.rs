@@ -825,11 +825,40 @@ pub(crate) fn packaged_spec_hash(iface: &interface::Iface, member: &str, inline:
     Ok(interface::content_hash(&term.to_canonical_string()))
 }
 
+pub(crate) type WorldMethods = BTreeMap<String, Vec<ast::Equation>>;
+
+/// A method is checked under its instance, not as an ordinary top-level
+/// equation. Its declaration row names the exact exported dictionary slot.
+pub(crate) fn world_methods(iface: &interface::Iface) -> R<WorldMethods> {
+    let mut methods = WorldMethods::new();
+    let Some(J::Obj(fields)) = iface.exports.extra.get("native_module") else { return Ok(methods) };
+    let mut origins = None;
+    for (index, row) in array(&fields["declarations"])?.iter().enumerate() {
+        let ("DWorld", [def, J::Arr(clauses)]) = parts(row)? else { continue };
+        let id = raw(text(def)?)?;
+        if !iface.exports.instances.iter().any(|inst| inst.methods.contains(&id)) {
+            return Err(err(&format!("unknown world method `{id}`")));
+        }
+        if origins.is_none() {
+            let document = iface.provenance.as_ref().ok_or_else(|| err("missing world method provenance"))?;
+            origins = Some(provenance_rows(document)?.1);
+        }
+        let (_, spans) = origins.as_ref().and_then(|rows| rows.get(index))
+            .ok_or_else(|| err("missing world method location"))?;
+        let mut decoder = Decoder::new(spans);
+        let equations = clauses.iter().map(|clause| decoder.equation(clause)).collect::<R<Vec<_>>>()?;
+        decoder.finish()?;
+        if methods.insert(id, equations).is_some() { return Err(err("duplicate world method")); }
+    }
+    Ok(methods)
+}
+
 /// The checked body selects world templates after ordinary declarations
 /// have been encoded (and may already have been spilled to disk).
 pub(crate) fn add_world_equations<'a>(
     home: &str,
     equations: impl Iterator<Item = (usize, &'a ast::Equation)>,
+    methods: Option<&WorldMethods>,
     resolve: Resolver<'_>,
     table: &mut J,
     provenance: &mut RowProvenance,
@@ -855,6 +884,17 @@ pub(crate) fn add_world_equations<'a>(
         let row = node("DWorld", [encoder.definition(member), J::Num(ordinal as u64), J::Null, body]);
         index += 1;
         ordered.push((row, (index, encoder.spans.take())));
+    }
+    for (id, clauses) in methods.into_iter().flatten() {
+        let encoded = clauses.iter().map(|eq| encoder.equation(eq)).collect::<R<Vec<_>>>();
+        let spans = encoder.spans.take();
+        let Ok(encoded) = encoded else {
+            unsupported.insert(format!("{id}: open-type method template"));
+            continue;
+        };
+        index += 1;
+        let row = node("DWorld", [interface::interface_global(id).into(), J::Arr(encoded)]);
+        ordered.push((row, (index, spans)));
     }
     ordered.sort_by(|a, b| a.0.cmp(&b.0));
     for (row, origin) in ordered {
@@ -1300,6 +1340,7 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
         let (tag, _) = parts(row)?;
         if tag == "DModule" { return Err(err("duplicate module row")); }
         if !headers::is_header(tag) { continue; }
+        if matches!(parts(row)?, ("DWorld", [_, J::Arr(_)])) { continue; }
         let mut decoder = Decoder::new(spans);
         if index <= header.imports {
             imports.push(decoder.import(row)?);

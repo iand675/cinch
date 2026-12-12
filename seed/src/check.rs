@@ -7320,6 +7320,9 @@ struct Checker {
     instance_defs: Vec<InstanceDef>,
     /// Instances awaiting body checking, keyed by module.
     instance_defs_pending: HashMap<String, Vec<ast::InstDecl>>,
+    /// World-sensitive dictionary slots by defining module and method
+    /// unit. An empty group selects the signature's own default.
+    world_methods: HashMap<String, crate::native_wire::WorldMethods>,
     /// Instance heads awaiting conversion, in declaration order: an
     /// instance head names a class and a target type, and both may live
     /// in modules collected later (the prelude split's family), so the
@@ -8567,6 +8570,7 @@ impl Checker {
             top_recursion_groups: RefCell::new(HashMap::new()),
             instance_defs: Vec::new(),
             instance_defs_pending: HashMap::new(),
+            world_methods: HashMap::new(),
             pending_instance_heads: Vec::new(),
             embedded_modules: std::collections::HashSet::new(),
             imported_modules: std::collections::HashSet::new(),

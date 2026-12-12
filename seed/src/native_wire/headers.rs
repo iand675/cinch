@@ -11,6 +11,7 @@
 //! DSig def modifier? type
 //! DTransparent def ordinal modifier? equation
 //! DWorld def ordinal null equation
+//! DWorld method_def [equation] (empty for an inherited default)
 //! DProp def [binder] type
 //! DPrim def type spec? [PrimBody]
 //! DData def [binder] kind? [[def, [attr], type]]
@@ -432,6 +433,17 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
+        ("DWorld", [def, J::Arr(clauses)]) => {
+            let id = raw(text(def)?)?;
+            let (instance, method) = owned(home, &id)?.split_once('.').ok_or_else(|| err("missing method owner"))?;
+            local(instance)?;
+            local(method)?;
+            for clause in clauses {
+                super::terms::equation_syntax(clause)?;
+                let ("Eq", [_, name, ..]) = parts(clause)? else { return Err(err("invalid world method")) };
+                if text(name)? != method { return Err(err("world method has the wrong head")); }
+            }
+        }
         (tag @ ("DTransparent" | "DWorld"), [def, J::Num(_), modifier, equation]) => {
             if tag == "DWorld" && modifier != &J::Null { return Err(err("modified world equation")); }
             let identity = raw(text(def)?)?;

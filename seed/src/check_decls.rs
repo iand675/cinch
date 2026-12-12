@@ -11029,6 +11029,9 @@ impl Checker {
             self.check_instance(module, &inst)?;
             self.discard_pending_instance(module, &inst_decl_name(&inst));
         }
+        if let Some(method) = self.world_methods.remove(module).and_then(|methods| methods.into_keys().next()) {
+            return Err(Error::plain(format!("unmatched open-type template for `{method}`")));
+        }
         Ok(())
     }
 
@@ -11830,15 +11833,22 @@ impl Checker {
             defaults
         });
         for (mname, mscheme) in &sig.methods {
+            let gid = GlobalId(format!("{module}.{inst_name}.{mname}").into());
+            let template = if imported {
+                self.world_methods.get_mut(module).and_then(|methods| methods.remove(gid.0.as_str()))
+            } else {
+                None
+            };
+            let check_method = !imported || template.is_some();
             let mut eqs: Vec<ast::Equation> = if imported {
-                Vec::new()
+                template.unwrap_or_default()
             } else {
                 match &equations {
                     Some(by_method) => by_method.get(mname.as_str()).into_iter().flatten().copied().cloned().collect(),
                     None => inst.methods.iter().filter(|equation| equation.name.text == mname.as_str()).cloned().collect(),
                 }
             };
-            let from_default = !imported && eqs.is_empty();
+            let from_default = check_method && eqs.is_empty();
             if from_default {
                 let default = match &default_equations {
                     Some(defaults) => defaults.get(mname.as_str()).copied(),
@@ -12047,7 +12057,6 @@ impl Checker {
                     ),
                 ));
             }
-            let gid = GlobalId(format!("{module}.{inst_name}.{mname}").into());
             let mut own_obligs: Vec<PropOblig> = Vec::new();
             if let Some((sname, sty)) = inst.method_sigs.iter().find(|(n, _)| n.text == mname.as_str()) {
                 if transfer {
@@ -12185,7 +12194,7 @@ impl Checker {
             method_own.push(own_names.len());
             let mut tparams = params.clone();
             tparams.extend(own_names);
-            if !imported {
+            if check_method {
                 self.method_tparams = Some(tparams);
                 let saved_aliases = self.method_annotation_aliases.take();
                 if from_default {
@@ -12193,6 +12202,11 @@ impl Checker {
                 }
                 let equation_refs: Vec<_> = eqs.iter().collect();
                 let checked = self.check_equations(mname, &gid, &scheme, &equation_refs, Vec::new());
+                if !imported && !from_default {
+                    if let Some(clauses) = self.world_methods.get_mut(module).and_then(|m| m.get_mut(gid.0.as_str())) {
+                        *clauses = eqs;
+                    }
+                }
                 self.method_annotation_aliases = saved_aliases;
                 self.method_tparams = None;
                 if from_default {
@@ -19562,7 +19576,10 @@ impl Checker {
                     if !self.imported_modules.contains(module)
                         && !self.staging.contains(&(module.into(), member.into()))
                     {
-                        if let Some(groups) = self.top_eqs_by_module.get_mut(module) {
+                        if self.self_instance.is_some() && member.contains('.') {
+                            self.world_methods.entry(module.to_owned()).or_default()
+                                .entry(done[0].id.0.to_string()).or_default();
+                        } else if let Some(groups) = self.top_eqs_by_module.get_mut(module) {
                             if let Some(&group) = groups.by_name.get(member) {
                                 groups.world_groups.insert(group);
                             }
@@ -38499,6 +38516,8 @@ fn check_program_multi_full_prepared_core(
     for module in prelude.iter().chain(modules) {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
+            let methods = crate::native_wire::world_methods(iface).map_err(Error::plain)?;
+            if !methods.is_empty() { c.world_methods.insert(iface.module.clone(), methods); }
             c.import_iface_assertions(iface);
             for fact in &iface.sealed {
                 if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }
@@ -38689,10 +38708,11 @@ fn check_program_multi_full_prepared_core(
         .filter(|_| !base_native_hit && entry_checkpoint.is_some())
         .map(|_| std::collections::BTreeMap::new());
     let mut publish = |c: &Checker, module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
-        if let Some(clauses) = world_clauses.get(module) {
-            let equations = clauses.iter().map(|(ordinal, eq)| (*ordinal, eq.as_ref()));
+        let methods = c.world_methods.get(module);
+        if refs.is_none() && (world_clauses.contains_key(module) || methods.is_some()) {
+            let equations = world_clauses.get(module).into_iter().flatten().map(|(ordinal, eq)| (*ordinal, eq.as_ref()));
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
-            crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
+            crate::native_wire::add_world_equations(module, equations, methods, &resolve, &mut table, &mut provenance)
                 .map_err(Error::plain)?;
         }
         native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
@@ -38762,7 +38782,7 @@ fn check_program_multi_full_prepared_core(
     if let Some(mut spill) = native_decls_spill {
         use std::io::{Read, Seek, SeekFrom};
         for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings) in spilled_jobs {
-            if world_clauses.contains_key(module) { c.set_scope(module); }
+            if world_clauses.contains_key(module) || c.world_methods.contains_key(module) { c.set_scope(module); }
             spill.seek(SeekFrom::Start(off))
                 .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
             let mut raw = vec![0u8; len];
