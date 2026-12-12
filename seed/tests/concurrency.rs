@@ -431,7 +431,9 @@ fn source_task_forwarders_check_actual_captures() {
     expect_ok("forwarded-closed-callback", &run, 0);
     let interfaces = check_source_interfaces(safe, "source-forwarder.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
-    assert!(!main.exports.values.iter().any(|value| value.name == "fork"));
+    // The forwarder's obligation is its `Concurrent` row, which its
+    // interface carries, so an importer's calls are checked too.
+    assert!(main.exports.values.iter().any(|value| value.name == "fork"));
     let escaped = safe.replace(
         "  main: Int",
         "  alias: forall r s x a e. Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a\n  alias = fork\n  main: Int",

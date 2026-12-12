@@ -21,19 +21,17 @@
 -- a cancellation request; at the deadline either outcome is allowed.
 -- Cancellation is cooperative (concurrency specification section 4):
 -- the computation is not killed, it observes the request at its next
--- suspension point.
+-- suspension point. The computation runs on another task, so its row
+-- ends in a `Concurrent` tail: the tail carries to every caller the
+-- obligation that what the computation captures can be shared across
+-- tasks (surface syntax v2 section 7.5).
 --
 -- Named refusals (boundaries this module deliberately does not
 -- cross):
 --   compile-time readings: see above (D45; there is no staging path);
 --   pre-epoch or far-future wall times: `cinch_clock_wall_ns` clamps
 --     to `0..=i64::MAX` nanoseconds (the Unix epoch to the year 2262);
---   killing a timed-out computation: P12 cancellation is cooperative;
---   a work row wider than `{IO r, Cancel r}`: the worked shape is the
---     delayed computation (sleeps and observes cancellation); wider
---     rows need the checker's row-variable unification to carry
---     labels through a rigid tail, which it currently drops (see the
---     report), so `timeout` states its worked row exactly.
+--   killing a timed-out computation: P12 cancellation is cooperative.
 --
 -- Module scheme (design/base-library.md): `Effect.*` is the effect
 -- system's vocabulary.
@@ -106,7 +104,7 @@ data Timeout a
 -- observed during the run, the value is discarded and the timeout
 -- is reported instead.
 #[diverges]
-worker-body: forall r a. ( [IO r, Cancel r] a) %1 -> [IO r, Cancel r] Result (Timeout a) Unit
+worker-body: forall r a e. ( [IO r, Cancel r, ..e] a) %1 -> [IO r, Cancel r, ..e] Result (Timeout a) Unit
 worker-body work = case work of
   x -> case pollCancel () of
     True -> Err TimedOut
@@ -125,7 +123,7 @@ watchdog-body d = case ioSleep (nat-from-u64 (duration-millis d)) of
 -- first one observed: the computation's `Finished` or the watchdog's
 -- `TimedOut`.
 #[diverges]
-run-timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Result (Timeout a) (Unit, Unit)
+run-timeout: forall r a e. Concurrent e => Duration -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Result (Timeout a) (Unit, Unit)
 run-timeout d work = withScope $ \s -> do
   h <- spawn s (worker-body work)
   h2 <- spawn s (watchdog-body d)
@@ -135,7 +133,7 @@ run-timeout d work = withScope $ \s -> do
 -- ran first, `TimedOut` when the deadline fired first and cancelled
 -- it (the worked shape and its boundary above).
 #[diverges]
-timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Timeout a
+timeout: forall r a e. Concurrent e => Duration -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Timeout a
 timeout d work = case run-timeout d work of
   Ok _ -> TimedOut
   Err o -> o

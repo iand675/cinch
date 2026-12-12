@@ -10906,6 +10906,7 @@ impl Checker {
                 index.entry(symbol.to_string()).or_default().push(position);
             }
             self.core_fn_def_spans.entry(symbol.to_string()).or_insert(eq.span);
+            self.top_visible_arity.entry(symbol.to_string()).or_insert(eq.pats.len());
             self.top_eqs.push((module.to_owned(), name, eq));
         }
     }
@@ -10921,67 +10922,6 @@ impl Checker {
         self.top_equation_indices(module, name)
             .iter()
             .map(|&position| &self.top_eqs[position].2)
-    }
-
-    fn prepare_task_forwarders(&mut self) {
-        let candidates: Vec<_> = self.top_eqs.iter().filter_map(|(module, name, eq)| {
-            let [ast::Pat::Var(token, _), ast::Pat::Var(callback, _)] = eq.pats.as_slice() else {
-                return None;
-            };
-            let ast::Term::App(head, args, _) = &eq.body else { return None };
-            let [ast::Term::Var(scope), ast::Term::Var(body)] = args.as_slice() else {
-                return None;
-            };
-            let ast::Term::Var(callee) = &**head else { return None };
-            let bound = |use_: &ast::VarPath, param: &ast::Name| {
-                use_.quals.is_empty() && use_.name.text == param.text
-                    && use_.name.local_binding() == param.local_binding()
-                    && use_.name.resolved_binding().is_none()
-                    && use_.name.scoped_reference().is_none()
-                    && use_.name.declaration_binding().is_none()
-            };
-            if eq.guard.is_some() || !eq.locals.is_empty() || callee.name.text == token.text || callee.name.text == callback.text
-                || !bound(scope, token) || !bound(body, callback)
-                || self.top_equation_indices(module, name).len() != 1
-            {
-                return None;
-            }
-            let scheme = self.top_schemes.get(&(module.clone(), name.clone()))?;
-            let Ty::Fun(domain, _, effects, rest) = &scheme.ty else { return None };
-            let Ty::Fun(callback, _, _, result) = &**rest else { return None };
-            if !scheme.val_params.is_empty() || !scheme.ctx.is_empty() || !scheme.obligs.is_empty()
-                || !effects.is_pure()
-                || !matches!(&**domain, Ty::Adt(name, _) if name == "Scope")
-                || !matches!(&**callback, Ty::Fun(..))
-                || !matches!(&**result, Ty::Adt(name, _) if name == "Task")
-            {
-                return None;
-            }
-            Some((module.clone(), fn_id(module, name), (**head).clone()))
-        }).collect();
-        self.task_forwarders.clear();
-        if candidates.is_empty() {
-            return;
-        }
-        let current = std::mem::take(&mut self.current_module);
-        let visible = std::mem::take(&mut self.visible);
-        let views = std::mem::take(&mut self.scope_views);
-        let env = Env::default();
-        let mut installed_module = None;
-        for (module, id, head) in candidates {
-            if installed_module.as_deref() != Some(module.as_str()) {
-                self.build_scope(&module, true);
-                installed_module = Some(module);
-            }
-            if self.conc_builtin(&env, &head)
-                .is_some_and(|value| matches!(value.kind, ValueKind::Prim(PrimOp::Conc(ConcOp::Spawn))))
-            {
-                self.task_forwarders.insert(id);
-            }
-        }
-        self.current_module = current;
-        self.visible = visible;
-        self.scope_views = views;
     }
 
     /// An imported module's bodies were checked when its package was
@@ -17294,8 +17234,7 @@ impl Checker {
         let saved = self.code_quantifiers.clone();
         let saved_annotations = std::mem::take(&mut self.body_annotation_scope);
         let annotation_aliases = self.method_annotation_aliases.take();
-        let saved_forwarder = self.checking_task_forwarder;
-        self.checking_task_forwarder = self.task_forwarders.contains(id);
+        let saved_concurrent_params = std::mem::take(&mut self.concurrent_params);
         if self.compile_time {
             self.stage_definition_scopes.insert(id.0.to_string(), (scheme.clone(), Scheme::mono(Ty::Unit)));
         }
@@ -17337,7 +17276,7 @@ impl Checker {
         self.body_tparams = saved_tparams;
         self.code_quantifiers = saved;
         self.body_annotation_scope = saved_annotations;
-        self.checking_task_forwarder = saved_forwarder;
+        self.concurrent_params = saved_concurrent_params;
         result
     }
 
@@ -17387,6 +17326,11 @@ impl Checker {
                     Self::subst_namespaces(&actual, &map.types, &map.rows, &map.regions, &map.evidence));
             }
         }
+        // Only a top-level definition is called through its scheme, where
+        // a caller checks what it passes at a `Concurrent` position.
+        let called_through_scheme = self.method_tparams.is_none()
+            && *id == fn_id(&self.current_module, name)
+            && self.top_schemes.contains_key(&(self.current_module.clone(), name.to_string()));
         // The class-vector order: an instance method's list (the instance's
         // parameters, then its own), else the scheme's parameters' rigid
         // names. It is re-set before lowering, since a nested check (a
@@ -17673,6 +17617,23 @@ impl Checker {
                 eqs[0].pats[i].span(),
             );
         }
+        // A parameter whose type carries a `Concurrent` computation holds
+        // what every caller checked as shareable across tasks at the call
+        // (surface syntax v2 section 7.5): it may cross a task boundary as
+        // it is. A definition reached some other way (a method, a default)
+        // has no such caller check, so its parameters stay unknown.
+        let concurrent = if called_through_scheme {
+            concurrent_rows(ctx.iter().map(|(_, class, _)| class))
+        } else {
+            Vec::new()
+        };
+        if !concurrent.is_empty() {
+            for (i, l) in value_params.iter().enumerate() {
+                if mentions_concurrent_row(&self.uni.zonk(&doms[i]), &concurrent) {
+                    self.concurrent_params.insert(*l);
+                }
+            }
+        }
         // Clause weights (attribute annotations specification section
         // 2): every clause of the group is one alternative of the
         // function's match, all-or-nothing.
@@ -17813,6 +17774,9 @@ impl Checker {
             },
             _ => rest.clone(),
         };
+        // The domains are consumed by the row compiler; the one-shot
+        // recording below reads them after the body is checked.
+        let param_domains = doms.clone();
         let body = if n_pats == 0 && rows.iter().all(|row| row.guard.is_none()) {
             self.check_pattern_row(&rows[0], &mut env.clone(), &body_rest, eqs[0].span, &CoveragePath::Root("an argument combination"))
         } else {
@@ -17839,6 +17803,36 @@ impl Checker {
         let mut body = body?;
         if let Some(rt_local) = main_root_rt_local {
             body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
+        }
+        // Record, on the checked Core, whether each `%1` computation
+        // parameter is used exactly once without laundering its one-shot
+        // promise. The Core names a callee by its global identity, so a
+        // local shadowing a top-level name is a `Var` (a local, which
+        // refuses), never the shadowed definition. The verdict is a
+        // premise about this definition alone; its callers read it, and the
+        // transitive walk is resolved later to a least fixed point.
+        // Only a definition reached through its scheme has caller-checked
+        // parameters (a method or default does not), and only a `Thunk`
+        // parameter is *forced*: a `case` on a function value aliases it
+        // rather than running it, so a `Fun`/`Pi` parameter's uses are judged
+        // by the task-builtin and global-position rules alone.
+        if called_through_scheme {
+            let unit = fn_id(&self.current_module, name).0.to_string();
+            for (i, local) in value_params.iter().enumerate() {
+                let Some(domain) = param_domains.get(i) else { continue };
+                let domain = self.uni.zonk(domain);
+                if matches!(domain, Ty::Thunk { .. }) && mults.get(i) == Some(&Mult::One) {
+                    let direct = core_one_shot_uses(&body, *local);
+                    self.core_param_uses.insert((unit.clone(), i), direct);
+                }
+            }
+        }
+        // A result whose type carries a `Concurrent` computation is one a
+        // caller may send to another task as it is: what this definition
+        // returns must be shareable across tasks (surface syntax v2 section
+        // 7.5; concurrency specification, section 3).
+        if !concurrent.is_empty() && mentions_concurrent_row(&self.uni.zonk(&rest), &concurrent) {
+            self.note_spawned_closure(&body, "", &[], eqs[0].span, &env.dicts)?;
         }
         let performed = self.exit_perf(saved);
         if name.starts_with('$') {
@@ -35403,11 +35397,6 @@ impl Checker {
             }
         };
         for (local, d) in &surface {
-            // Until the interface carries checked transfer obligations, a
-            // direct forwarding helper is callable only from source.
-            if !self.task_forwarders.is_empty() && self.task_forwarders.contains(&fn_id(&d.module, &d.name)) {
-                continue;
-            }
             if let Some(v) = self.qualified.get(&(d.module.clone(), d.name.clone())) {
                 match &v.kind {
                     ValueKind::TopFn | ValueKind::Prim(_) | ValueKind::PrimDecl { .. } | ValueKind::Foreign { .. } | ValueKind::EffectOp { .. } => {
@@ -38103,7 +38092,6 @@ fn check_program_multi_full_prepared_core(
         // section 2).
         c.build_foreign_contracts()?;
         c.check_statics()?;
-        c.prepare_task_forwarders();
         c.prepare_native_source_proofs()?;
         let prelude_names: HashSet<&str> = family_names.iter().map(String::as_str).collect();
         c.check_prims_for(|m| prelude_names.contains(m))?;
@@ -38179,6 +38167,9 @@ fn check_program_multi_full_prepared_core(
                 (c, completed)
             }
         };
+        // Only a base checked here supplies checked one-shot facts.
+        // Missing artifact evidence stays conservative.
+        c.resolve_concurrent_param_oneshot();
         apply_program(&mut c)?;
         let base_set: HashSet<&str> = base_names.iter().map(String::as_str).collect();
         let is_base_unit = |id: &str| id.rsplit_once('.').is_some_and(|(m, _)| base_set.contains(m));
@@ -38257,13 +38248,7 @@ fn check_program_multi_full_prepared_core(
                     }) {
                         Some("the program declares a base class instance in a bucket the base searched")
                     } else {
-                        // Task forwarders found for base definitions before
-                        // the base bodies were checked stay as they were;
-                        // the program's own are found now.
-                        let base_forwarders = c.task_forwarders.clone();
                         finish_headers(&mut c, &base_names)?;
-                        c.task_forwarders.retain(|id| !is_base_unit(&id.0));
-                        c.task_forwarders.extend(base_forwarders);
                         // Base units the program's proofs pull into the
                         // native source proof cohort. A primitive's capture
                         // is recorded from its checked shape, in unit order;
@@ -38325,6 +38310,10 @@ fn check_program_multi_full_prepared_core(
             let mut completed_body_headers = CheckedModuleBodyHeaders::default();
             c.check_module_bodies(family_names.iter().map(String::as_str), None,
                 &mut completed_body_headers, BodyRelease::Program)?;
+            // The family's own one-shot facts are recorded now; resolve them
+            // before the program's bodies are checked, so a program caller
+            // reads a prelude forwarder's verdict.
+            c.resolve_concurrent_param_oneshot();
             trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
             (c, family_names, completed_body_headers)
         }
@@ -38447,7 +38436,6 @@ fn check_program_multi_full_prepared_core(
     c.compute_unpack_plans()?;
     c.build_foreign_contracts()?;
     c.check_statics()?;
-    c.prepare_task_forwarders();
     trace_checker_phase(phase_trace, "prepare", "generated_layout.end", None);
     // Pre-encode native_wire declaration rows and release module AST bodies
     // before `source_bodies` builds Core, so the ~350 MiB parsed AST does not

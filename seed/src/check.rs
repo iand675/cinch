@@ -6560,6 +6560,266 @@ enum StructuralUsage {
     Transfer,
 }
 
+/// The row variables a context constrains `Concurrent` (or `ParSafe`,
+/// which implies it): a computation whose row ends in one of them may be
+/// sent to another task (surface syntax v2 section 7.5).
+fn concurrent_rows<'a>(ctx: impl IntoIterator<Item = &'a ClassApp>) -> Vec<crate::intern::Interned> {
+    ctx.into_iter()
+        .filter(|class| matches!(class.class.as_str(), "Concurrent" | "ParSafe"))
+        .filter_map(|class| match class.args.as_slice() {
+            [Ty::Row(EffRow { labels, tail: RowTail::Rigid(name) })] if labels.is_empty() => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether a type mentions a computation (a function, a thunk, or a type
+/// applied to a row) whose row ends in one of `rows`: a value of it may
+/// carry a closure its signature promises can cross a task boundary.
+#[crate::grows_stack]
+fn mentions_concurrent_row(ty: &Ty, rows: &[crate::intern::Interned]) -> bool {
+    let concurrent = |row: &EffRow| matches!(&row.tail, RowTail::Rigid(name) if rows.contains(name));
+    match ty {
+        Ty::Fun(dom, _, eff, cod) | Ty::Pi { dom, eff, cod, .. } =>
+            concurrent(eff) || mentions_concurrent_row(dom, rows) || mentions_concurrent_row(cod, rows),
+        Ty::Thunk { eff, inner } | Ty::Lazy { eff, inner, .. } => concurrent(eff) || mentions_concurrent_row(inner, rows),
+        Ty::Row(row) => concurrent(row),
+        Ty::Adt(_, args) | Ty::Tuple(args) | Ty::App(_, args) => args.iter().any(|arg| mentions_concurrent_row(arg, rows)),
+        Ty::Via(inner, _) | Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Later { inner, .. } => mentions_concurrent_row(inner, rows),
+        Ty::Sigma { dom, cod, .. } => mentions_concurrent_row(dom, rows) || mentions_concurrent_row(cod, rows),
+        _ => false,
+    }
+}
+
+/// The argument positions of a scheme whose parameter carries a
+/// `Concurrent` computation: a caller checks the captures of what it
+/// passes there, because the definition may send it to another task.
+fn concurrent_positions(scheme: &Scheme) -> Vec<usize> {
+    let rows = concurrent_rows(scheme.ctx.iter().map(|(_, class)| class));
+    let mut positions = Vec::new();
+    if rows.is_empty() {
+        return positions;
+    }
+    let mut rest = &scheme.ty;
+    let mut position = 0;
+    while let Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } = rest {
+        if mentions_concurrent_row(dom, &rows) {
+            positions.push(position);
+        }
+        position += 1;
+        rest = cod;
+    }
+    positions
+}
+
+/// How one use of a `%1` computation parameter appears in checked Core.
+#[derive(Clone, Debug, crate::Snap)]
+pub(crate) enum CoreParamUse {
+    /// The scrutinee of a `case`: a direct force, exactly once.
+    Force,
+    /// The argument of a global application: the callee's identity, the
+    /// argument's index in the flattened spine (implicit arguments
+    /// included), and the spine's length. The visible parameter position
+    /// follows once the callee's implicit count is known.
+    Global { callee: String, index: usize, spine: usize },
+    /// The argument of a task builtin that runs the computation once and
+    /// joins it.
+    TaskBuiltin,
+    /// Anything else: an alias, a tuple element, a projection, a partial
+    /// application, a call to a local. Nothing preserves the promise.
+    Opaque,
+}
+
+/// The uses of `local` in `core`, as checked Core records them. A callee is
+/// an `ECore::Global` (an unambiguous identity); a `Var` head is a local and
+/// refuses. A value under a lambda body or a nested task body is a capture
+/// of that closure, not a use of the computation itself, so it is opaque.
+fn core_one_shot_uses(core: &ECore, local: LocalId) -> Vec<CoreParamUse> {
+    let mut uses = Vec::new();
+    core_one_shot_uses_in(core, local, &mut uses);
+    uses
+}
+
+fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
+    let opaque_below = |c: &ECore, out: &mut Vec<CoreParamUse>| {
+        if core_mentions_local(c, local) {
+            out.push(CoreParamUse::Opaque);
+        }
+    };
+    match core {
+        ECore::Var(l) => {
+            if *l == local {
+                out.push(CoreParamUse::Opaque);
+            }
+        }
+        ECore::App(head, args)
+            if matches!(&**head, ECore::Prim(PrimOp::Conc(ConcOp::WithScope))) =>
+        {
+            // `withScope` runs its scope body exactly once and joins it, so
+            // the body is a one-shot position, not a closure capture: look
+            // inside it, entering its lambda.
+            for a in args {
+                core_one_shot_uses_in_oneshot(a, local, out);
+            }
+        }
+        ECore::App(head, args) => {
+            // A callee identity, and the visible parameter position the
+            // value occupies, are read from the flattened spine.
+            let mut flat: Vec<&ECore> = args.iter().collect();
+            let mut head = &**head;
+            while let ECore::App(inner, more) = head {
+                flat.splice(0..0, more.iter());
+                head = inner;
+            }
+            let value_at = flat.iter().position(|a| matches!(a, ECore::Var(l) if *l == local));
+            match head {
+                ECore::Global(id, _) => {
+                    if let Some(index) = value_at {
+                        out.push(CoreParamUse::Global {
+                            callee: id.0.to_string(),
+                            index,
+                            spine: flat.len(),
+                        });
+                    } else {
+                        for a in &flat {
+                            core_one_shot_uses_in(a, local, out);
+                        }
+                    }
+                }
+                ECore::Prim(PrimOp::Force)
+                    if matches!(flat.as_slice(), [ECore::Var(l)] if *l == local) =>
+                {
+                    out.push(CoreParamUse::Force);
+                }
+                ECore::Prim(PrimOp::Conc(
+                    ConcOp::Spawn
+                        | ConcOp::WithBackground
+                        | ConcOp::Timeout
+                        | ConcOp::Race
+                        | ConcOp::RunBlocking
+                        | ConcOp::RunBlockingWithCancel,
+                )) => {
+                    // A task runs its computation once. A direct `Var c`
+                    // argument is the computation itself, so the task forces
+                    // it exactly once (the prelude's `spawn s f`). Any other
+                    // argument builds the computation, and how it *uses* the
+                    // parameter inside is what decides: walk it as a one-shot
+                    // body (`spawn s (worker-body work)` reaches
+                    // `worker-body`, `spawn s (Ok (both c))` reaches `both`).
+                    for a in &flat {
+                        if matches!(a, ECore::Var(l) if *l == local) {
+                            out.push(CoreParamUse::TaskBuiltin);
+                        } else {
+                            core_one_shot_uses_in_oneshot(a, local, out);
+                        }
+                    }
+                }
+                _ => opaque_below(core, out),
+            }
+        }
+        ECore::Case { scrut, alts } => {
+            if matches!(**scrut, ECore::Var(l) if l == local) {
+                // A `case` on a *function* value aliases it; the domain check
+                // at the definition site only records thunks, so a scrutinee
+                // here is a forced thunk. The arms bind its result, but a
+                // second occurrence of the parameter inside one is still a
+                // use, so walk them too.
+                out.push(CoreParamUse::Force);
+            } else {
+                core_one_shot_uses_in(scrut, local, out);
+            }
+            for alt in alts {
+                core_one_shot_uses_in(&alt.body, local, out);
+            }
+        }
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::BoxGet(inner, _)
+        | ECore::BoxClear(inner, _)
+        | ECore::EffCheck(inner, _)
+        | ECore::Demand(inner, _) => core_one_shot_uses_in(inner, local, out),
+        ECore::Let(bound, value, body) => {
+            core_one_shot_uses_in(value, local, out);
+            core_one_shot_uses_in(body, local, out);
+            let _ = bound;
+        }
+        ECore::If(cond, yes, no) => {
+            core_one_shot_uses_in(cond, local, out);
+            core_one_shot_uses_in(&yes.body, local, out);
+            core_one_shot_uses_in(&no.body, local, out);
+        }
+        // A closure body is a capture of the closure, not a use of the
+        // computation at this point.
+        ECore::Lam { .. } => opaque_below(core, out),
+        _ => opaque_below(core, out),
+    }
+}
+
+/// Like [`core_one_shot_uses_in`], but a lambda here is a body that runs
+/// exactly once (the argument of a one-shot builtin), so its body is walked.
+fn core_one_shot_uses_in_oneshot(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
+    match core {
+        ECore::Lam { body, .. } => core_one_shot_uses_in_oneshot(body, local, out),
+        // `delay (\() -> e)` builds the thunk a one-shot position forces
+        // once, so its body is walked as a one-shot body too.
+        ECore::App(head, args) if matches!(&**head, ECore::Prim(PrimOp::Delay)) => {
+            for a in args {
+                core_one_shot_uses_in_oneshot(a, local, out);
+            }
+        }
+        ECore::At(_, inner) | ECore::EffCheck(inner, _) => core_one_shot_uses_in_oneshot(inner, local, out),
+        ECore::Let(_, value, body) => {
+            core_one_shot_uses_in_oneshot(value, local, out);
+            core_one_shot_uses_in_oneshot(body, local, out);
+        }
+        other => core_one_shot_uses_in(other, local, out),
+    }
+}
+
+/// Whether `local` occurs free in `core`.
+fn core_mentions_local(core: &ECore, local: LocalId) -> bool {
+    let mut free = Vec::new();
+    free_locals(core, &mut Vec::new(), &mut free);
+    free.contains(&local)
+}
+
+/// Whether a pattern binds the source name `binder` anywhere inside it.
+fn pat_binds(pat: &ast::Pat, binder: &str) -> bool {
+    match pat {
+        ast::Pat::Var(n, _) => n.text == binder,
+        ast::Pat::As(n, inner, _) => n.text == binder || pat_binds(inner, binder),
+        ast::Pat::Con(_, args, _) | ast::Pat::Tuple(args, _) | ast::Pat::List(args, _) => {
+            args.iter().any(|p| pat_binds(p, binder))
+        }
+        ast::Pat::Cons(head, tail, _) => pat_binds(head, binder) || pat_binds(tail, binder),
+        ast::Pat::Record { fields, .. } => fields.iter().any(|f| match f {
+            ast::PatRecordField::Field(_, Some(inner)) => pat_binds(inner, binder),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether what a definition of `arity` visible parameters returns
+/// carries a `Concurrent` computation: the definition checks the captures
+/// of the value it returns, so its callers may send the result to another
+/// task.
+fn concurrent_result(scheme: &Scheme, arity: usize) -> bool {
+    let rows = concurrent_rows(scheme.ctx.iter().map(|(_, class)| class));
+    if rows.is_empty() {
+        return false;
+    }
+    let mut rest = &scheme.ty;
+    for _ in 0..arity {
+        match rest {
+            Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => rest = cod,
+            _ => return false,
+        }
+    }
+    mentions_concurrent_row(rest, &rows)
+}
+
 /// Region names a type mentions in `Ref`/`Mut` borrow positions, with
 /// whether each is an exclusive borrow.
 #[crate::grows_stack]
@@ -7312,6 +7572,25 @@ struct Checker {
     syntax_context_values: HashMap<(String, String), Vec<ast::Name>>,
     /// Top-level equations in declaration order, with positions stable across macro expansion.
     top_eqs: Vec<(String, String, Arc<ast::Equation>)>,
+    /// Each definition's visible parameter count, recorded when its
+    /// equations are registered. A checked module's equations are
+    /// replaced by a placeholder once its bodies are done, so the
+    /// equation no longer carries its patterns; the arity must not be
+    /// read from the released equation.
+    top_visible_arity: HashMap<String, usize>,
+    /// Which `(module, name, position)` `%1` `Concurrent` parameters are
+    /// used exactly once in a form that preserves the caller's one-shot
+    /// promise. A caller's `%1` capture may move into such a position and
+    /// nowhere else.
+    concurrent_param_oneshot: HashMap<String, bool>,
+    /// Per definition unit, its `%1` computation parameters and how the
+    /// checked Core uses each one: the uses recorded at the definition's
+    /// end, before any caller is judged. Resolved to a least fixed point by
+    /// [`Checker::resolve_concurrent_param_oneshot`].
+    core_param_uses: HashMap<(String, usize), Vec<CoreParamUse>>,
+    /// The number of `core_param_uses` entries the last resolution saw, so a
+    /// later caller re-resolves once new definitions have recorded facts.
+    concurrent_param_resolved_facts: usize,
     top_eqs_by_module: HashMap<String, ModuleEquations>,
     /// Built only if index reduction needs the source equations for a symbol.
     top_eqs_by_symbol: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
@@ -7652,10 +7931,20 @@ struct Checker {
     body_tparams: Vec<String>,
     /// Free locals of known closures before local aliases erase their shape.
     local_closure_captures: HashMap<LocalId, Vec<LocalId>>,
-    /// Source definitions whose entire body directly forwards its parameters
-    /// to the task kernel. The call site checks their capture obligation.
-    task_forwarders: HashSet<GlobalId>,
-    checking_task_forwarder: bool,
+    /// What a let-bound value reaches when it is not a plain closure: a
+    /// thunk's captures, a constructor's or tuple's fields, a partial
+    /// application's arguments. A value whose construction is not visible
+    /// (a call result, a mutable constant) has no entry, so the task capture
+    /// rule falls back to its type (concurrency specification, section 3).
+    local_value_parts: HashMap<LocalId, Vec<LocalId>>,
+    /// The scrutinee each constructor or tuple field was matched out of:
+    /// a field reaches nothing its scrutinee does not.
+    pattern_parents: HashMap<LocalId, LocalId>,
+    /// The parameters of the definition being checked whose types carry a
+    /// computation with a `Concurrent` row. Every caller checked the
+    /// captures of what it passed there (surface syntax v2 section 7.5), so
+    /// they may cross a task boundary without further evidence.
+    concurrent_params: HashSet<LocalId>,
     /// Record-projection path accumulated for a `Proj` operand place.
     place_path: Vec<String>,
     /// User-declared effects by name (`effect L where ...`).
@@ -8571,6 +8860,10 @@ impl Checker {
             syntax_implicit_values: HashMap::new(),
             syntax_context_values: HashMap::new(),
             top_eqs: Vec::new(),
+            top_visible_arity: HashMap::new(),
+            concurrent_param_oneshot: HashMap::new(),
+            core_param_uses: HashMap::new(),
+            concurrent_param_resolved_facts: 0,
             top_eqs_by_module: HashMap::new(),
             top_eqs_by_symbol: std::cell::OnceCell::new(),
             top_recursion_groups: RefCell::new(HashMap::new()),
@@ -8692,8 +8985,9 @@ impl Checker {
             arena_checks: Vec::new(),
             body_tparams: Vec::new(),
             local_closure_captures: HashMap::new(),
-            task_forwarders: HashSet::new(),
-            checking_task_forwarder: false,
+            local_value_parts: HashMap::new(),
+            pattern_parents: HashMap::new(),
+            concurrent_params: HashSet::new(),
             place_path: Vec::new(),
             effects: HashMap::new(),
             type_param_effects: HashSet::new(),
@@ -9357,6 +9651,8 @@ impl Checker {
         self.local_origin.retain(|k, _| k.0 < saved_next_local);
         self.value_aliases.retain(|k, _| k.0 < saved_next_local);
         self.local_closure_captures.retain(|k, _| k.0 < saved_next_local);
+        self.local_value_parts.retain(|k, _| k.0 < saved_next_local);
+        self.pattern_parents.retain(|k, _| k.0 < saved_next_local);
         self.gen_locals.retain(|k, _| k.0 < saved_next_local);
         self.gen_defs.retain(|k, _| k.0 < saved_next_local);
         self.proof_pattern_equalities.retain(|k, _| k.0 < saved_next_local);
@@ -9612,6 +9908,9 @@ impl Checker {
         self.par_captures.clear();
         self.arena_checks.clear();
         self.local_closure_captures.clear();
+        self.local_value_parts.clear();
+        self.pattern_parents.clear();
+        self.concurrent_params.clear();
         self.place_path.clear();
         self.conts.clear();
         self.cont_depth = 0;
@@ -11014,6 +11313,36 @@ impl Checker {
                 .all(|d| self.oneshot_frames.iter().any(|f| f.lam == d));
         if crosses_lam {
             let t = self.uni.zonk(&ty);
+            // Every task body between the binder and this use captures the
+            // binder, however deep inside the body the use sits: a closure
+            // nested in a task body is built inside the task from what the
+            // body captured (concurrency specification section 3). The
+            // ownership rules are validated at the definition's end, when
+            // the binder's type is fully resolved; only a use reached
+            // through one-shot bodies alone can be a transfer.
+            let crossed: Vec<(String, Vec<String>)> = self
+                .oneshot_frames
+                .iter()
+                .filter(|f| f.task && f.lam > lam && f.lam <= self.lam_depth)
+                .map(|f| (f.scope.clone(), f.outer.clone()))
+                .collect();
+            if !crossed.is_empty() {
+                let scopes: Vec<String> = self.scope_frames.iter().map(|f| f.region.clone()).collect();
+                for (scope, outer) in crossed {
+                    self.task_captures.push(TaskCapture {
+                        binder: l,
+                        name: name.clone(),
+                        ty: t.clone(),
+                        span,
+                        dicts: dicts.to_vec(),
+                        scope,
+                        scopes: scopes.clone(),
+                        active: self.active_regions.clone(),
+                        outer,
+                        transfer_allowed: oneshot,
+                    });
+                }
+            }
             if oneshot {
                 let frame = self
                     .oneshot_frames
@@ -11021,24 +11350,7 @@ impl Checker {
                     .rev()
                     .find(|f| f.lam == self.lam_depth)
                     .expect("the innermost layer is a one-shot frame");
-                if frame.task {
-                    // A task capture (concurrency specification section
-                    // 3): the ownership rules are validated at the
-                    // definition's end, when the binder's type is fully
-                    // resolved.
-                    self.task_captures.push(TaskCapture {
-                        binder: l,
-                        name: name.clone(),
-                        ty: t,
-                        span,
-                        dicts: dicts.to_vec(),
-                        scope: frame.scope.clone(),
-                        scopes: self.scope_frames.iter().map(|f| f.region.clone()).collect(),
-                        active: self.active_regions.clone(),
-                        outer: frame.outer.clone(),
-                        transfer_allowed: true,
-                    });
-                } else if !frame.parallel {
+                if !frame.task && !frame.parallel {
                     // A `withScope` body capture: the borrowed
                     // environment rule (core specification, section 7)
                     // still applies. A parallel callback is exempt: it
@@ -11321,85 +11633,154 @@ impl Checker {
     /// crosses a task boundary; a borrowed region released inside the
     /// task's scope never crosses it; a scope's handles stay in their
     /// scope; and a capture is transferred exactly once or shareable.
+    ///
+    /// A type says nothing about what a closure or a suspended computation
+    /// captured, so such a capture is judged by what it reaches: a value
+    /// whose construction this definition can see, through the locals its
+    /// construction reaches; a field, through the scrutinee it came from;
+    /// a parameter whose type carries a `Concurrent` computation, by the
+    /// check every caller made at the call. A closure of unknown origin
+    /// never crosses, whatever its multiplicity: moving it does not move
+    /// what it shares.
     fn check_task_captures(&mut self) -> Result<()> {
-        for c in std::mem::take(&mut self.task_captures) {
-            let t = self.uni.zonk(&c.ty);
-            // A memo cell is single-threaded by construction: a
-            // thread-shared memo needs an explicit synchronized
-            // structure, not `Lazy` (lazy specification, sections 5 and
-            // 9's required rejection cases).
-            if crate::types::mentions_memo(&t) {
-                return Err(Error::at(
-                    c.span,
-                    format!(
-                        "a thread-shared memo cell cannot cross a task boundary: {} holds a `Lazy` cell, which is single-threaded by construction (a shared memo needs an explicit synchronized structure) (lazy specification, section 9)",
-                        c.name
-                    ),
-                ));
-            }
-            let mut borrows = Vec::new();
-            borrow_regions(&t, &mut borrows);
-            if borrows.iter().any(|(_, is_mut)| *is_mut) {
-                return Err(Error::at(
-                    c.span,
-                    format!(
-                        "an exclusive `Mut` borrow cannot cross a task boundary: {} holds one (concurrency specification, section 3)",
-                        c.name
-                    ),
-                ));
-            }
-            let mut regions = Vec::new();
-            escape_regions(&t, &mut regions);
-            for r in &regions {
-                if c.active.contains(r) && !c.outer.contains(r) {
-                    return Err(Error::at(
-                        c.span,
-                        format!(
-                            "region escape: {} is captured by a task that outlives region {r} (the borrow's region is released inside the task's scope)",
-                            c.name
-                        ),
-                    ));
-                }
-            }
-            // A captured task handle or scope value belongs to this
-            // task's scope or to a scope that encloses it.
-            let mut names = Vec::new();
-            all_regions(&t, &mut names);
-            let scope_pos = c.scopes.iter().position(|s| *s == c.scope);
-            for r in &names {
-                let is_scope = c.scopes.iter().any(|s| s == r);
-                if !is_scope {
+        for root in std::mem::take(&mut self.task_captures) {
+            let mut seen: HashSet<(LocalId, bool)> = HashSet::new();
+            let mut work = vec![root];
+            while let Some(c) = work.pop() {
+                let origin = self.value_aliases.get(&c.binder).copied().unwrap_or(c.binder);
+                if self.concurrent_params.contains(&origin) || !seen.insert((origin, c.transfer_allowed)) {
                     continue;
                 }
-                let outlives = r == &c.scope
-                    || match (scope_pos, c.scopes.iter().position(|s| s == r)) {
-                        (Some(sp), Some(rp)) => rp < sp,
-                        _ => false,
+                let t = self.uni.zonk(&c.ty);
+                self.check_task_capture_regions(&c, &t)?;
+                let transferred = c.transfer_allowed && matches!(
+                    self.effective_mult(c.binder),
+                    Some(Mult::One) | Some(Mult::Aff)
+                );
+                let closures = self.has_closure_parts(&t, &mut Vec::new());
+                let safe = !closures && if transferred {
+                    self.structural_usage(&t, &c.dicts, &mut Vec::new(), StructuralUsage::Transfer)
+                } else {
+                    self.share_safe(&t, &c.dicts)
+                };
+                if safe {
+                    continue;
+                }
+                let reached = match self.local_closure_captures.get(&origin)
+                    .or_else(|| self.local_value_parts.get(&origin))
+                {
+                    Some(parts) => parts.clone(),
+                    None => match self.pattern_parents.get(&origin) {
+                        Some(&parent) => vec![parent],
+                        None if closures => {
+                            return Err(Error::at(
+                                c.span,
+                                format!(
+                                    "a task capture must be `Copy`, a shared `Ref`, or transferred exactly once: {} holds a callback or suspended computation whose captures are not known here, so it crosses tasks without shareable evidence (a forwarded task body needs a `Concurrent` row) (concurrency specification, section 3)",
+                                    c.name
+                                ),
+                            ));
+                        }
+                        None => {
+                            return Err(Error::at(
+                                c.span,
+                                format!(
+                                    "a task capture must be `Copy`, a shared `Ref`, or transferred exactly once: {} is shared across tasks without shareable evidence (concurrency specification, section 3)",
+                                    c.name
+                                ),
+                            ));
+                        }
+                    },
+                };
+                for part in reached {
+                    let (name, ty) = match self.obligations.get(&part) {
+                        Some(binding) => (binding.name.clone(), binding.ty.clone()),
+                        None => match self.local_tys.get(&part) {
+                            Some(ty) => (c.name.clone(), ty.clone()),
+                            // A dictionary or evidence local: an immutable
+                            // record of global code.
+                            None => continue,
+                        },
                     };
-                if !outlives {
-                    return Err(Error::at(
-                        c.span,
-                        format!(
-                            "region escape: {} belongs to a scope that does not outlive the task's scope (region {r}) (concurrency specification, section 2)",
-                            c.name
-                        ),
-                    ));
+                    work.push(TaskCapture {
+                        binder: part,
+                        name,
+                        ty,
+                        span: c.span,
+                        dicts: c.dicts.clone(),
+                        scope: c.scope.clone(),
+                        scopes: c.scopes.clone(),
+                        active: c.active.clone(),
+                        outer: c.outer.clone(),
+                        transfer_allowed: transferred,
+                    });
                 }
             }
-            let transferred = c.transfer_allowed && matches!(
-                self.effective_mult(c.binder),
-                Some(Mult::One) | Some(Mult::Aff)
-            );
-            let safe = if transferred {
-                self.structural_usage(&t, &c.dicts, &mut Vec::new(), StructuralUsage::Transfer)
-            } else {
-                self.share_safe(&t, &c.dicts)
-            };
-            if !safe {
+        }
+        Ok(())
+    }
+
+    /// The region rules of one task capture: no memo cell, no exclusive
+    /// borrow, no borrow of a region released inside the task's scope, and
+    /// no handle of a scope the task outlives.
+    fn check_task_capture_regions(&self, c: &TaskCapture, t: &Ty) -> Result<()> {
+        // A memo cell is single-threaded by construction: a
+        // thread-shared memo needs an explicit synchronized
+        // structure, not `Lazy` (lazy specification, sections 5 and
+        // 9's required rejection cases).
+        if crate::types::mentions_memo(t) {
+            return Err(Error::at(
+                c.span,
+                format!(
+                    "a thread-shared memo cell cannot cross a task boundary: {} holds a `Lazy` cell, which is single-threaded by construction (a shared memo needs an explicit synchronized structure) (lazy specification, section 9)",
+                    c.name
+                ),
+            ));
+        }
+        let mut borrows = Vec::new();
+        borrow_regions(t, &mut borrows);
+        if borrows.iter().any(|(_, is_mut)| *is_mut) {
+            return Err(Error::at(
+                c.span,
+                format!(
+                    "an exclusive `Mut` borrow cannot cross a task boundary: {} holds one (concurrency specification, section 3)",
+                    c.name
+                ),
+            ));
+        }
+        let mut regions = Vec::new();
+        escape_regions(t, &mut regions);
+        for r in &regions {
+            if c.active.contains(r) && !c.outer.contains(r) {
                 return Err(Error::at(
                     c.span,
                     format!(
-                        "a task capture must be `Copy`, a shared `Ref`, or transferred exactly once: {} is shared across tasks without shareable evidence (concurrency specification, section 3)",
+                        "region escape: {} is captured by a task that outlives region {r} (the borrow's region is released inside the task's scope)",
+                        c.name
+                    ),
+                ));
+            }
+        }
+        // A captured task handle or scope value belongs to this
+        // task's scope or to a scope that encloses it.
+        let mut names = Vec::new();
+        all_regions(t, &mut names);
+        let scope_pos = c.scopes.iter().position(|s| *s == c.scope);
+        for r in &names {
+            let is_scope = c.scopes.iter().any(|s| s == r);
+            if !is_scope {
+                continue;
+            }
+            let outlives = r == &c.scope
+                || match (scope_pos, c.scopes.iter().position(|s| s == r)) {
+                    (Some(sp), Some(rp)) => rp < sp,
+                    _ => false,
+                };
+            if !outlives {
+                return Err(Error::at(
+                    c.span,
+                    format!(
+                        "region escape: {} belongs to a scope that does not outlive the task's scope (region {r}) (concurrency specification, section 2)",
                         c.name
                     ),
                 ));
@@ -11537,6 +11918,43 @@ impl Checker {
                 args.iter().all(|a| self.share_safe(a, dicts))
             }
             _ => self.structural_usage(t, dicts, &mut Vec::new(), StructuralUsage::Share),
+        }
+    }
+
+    /// Whether a value of `t` can hold a closure or a suspended computation
+    /// (a function, a thunk, a handler, a polymorphic value, a codata
+    /// record), whose captures its type does not show. A class dictionary
+    /// is an immutable record of global code and holds none.
+    #[crate::grows_stack]
+    fn has_closure_parts(&self, t: &Ty, seen: &mut Vec<(String, Vec<Ty>)>) -> bool {
+        match t {
+            Ty::Fun(..) | Ty::Pi { .. } | Ty::Thunk { .. } | Ty::Later { .. } | Ty::Lazy { .. }
+            | Ty::Handler { .. } | Ty::Forall(_) | Ty::Qual(..) => true,
+            Ty::Via(inner, _) | Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.has_closure_parts(inner, seen),
+            Ty::Tuple(items) => items.iter().any(|item| self.has_closure_parts(item, seen)),
+            Ty::Sigma { dom, cod, .. } => self.has_closure_parts(dom, seen) || self.has_closure_parts(cod, seen),
+            Ty::Adt(name, _)
+                if self.class_sigs.contains_key(name.as_str())
+                    && (name.contains('.') || self.lookup_type(&[name]).is_err()) => false,
+            Ty::Adt(name, args) => {
+                if args.iter().any(|arg| self.has_closure_parts(arg, seen)) {
+                    return true;
+                }
+                if seen.iter().any(|(n, a)| n == name.as_str() && a == args) {
+                    return false;
+                }
+                seen.push((name.to_string(), args.clone()));
+                let Ok(info) = self.lookup_known_type(name) else { return false };
+                if self.codata_types.contains(&(info.module.clone(), info.name.clone())) {
+                    return true;
+                }
+                info.ctors.iter().any(|(cname, _)| {
+                    self.ctor_of_type(&info, cname).ok()
+                        .and_then(|ctor| self.ctor_parts(&ctor, args).ok())
+                        .is_some_and(|parts| parts.fields.iter().any(|(_, field, erased)| !erased && self.has_closure_parts(field, seen)))
+                })
+            }
+            _ => false,
         }
     }
 
