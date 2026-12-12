@@ -548,6 +548,7 @@ test-source-boundary = with-fixture "eos-source-boundary" 0 9223372036854775807 
   and-then (task-store f.runtime 0 2) (\_ ->
   Ok ())))))))))))
 
+#[diverges]
 await-owner-offset: forall (r: Region). Consumer r -> I64 -> U64 -> [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 await-owner-offset offsets expected deadline =
   if ge-u64 (clock-monotonic-ns) deadline then Err "default EOS owner did not publish its actual source offset before deadline"

@@ -237,6 +237,7 @@ fold-range tp end apply records acc = case records of
       Err e -> Err e
       Ok next -> fold-range tp end apply rest next
 
+#[diverges]
 fetch-range: forall (r: Region) a. Consumer r -> TopicPartition -> I64 -> I32 -> (ConsumerRecord -> a -> Result KafkaError a) -> a -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 fetch-range reader tp end timeout-ms apply acc = case consumer-position reader tp of
   None -> Err (streams-error "restore reader lost its position")
@@ -990,6 +991,7 @@ finish-streams runtime commit-clean =
               Err e -> Err e
               Ok _ -> case reader-cleared of Err e -> Err e; Ok _ -> closed
 
+#[diverges]
 owned-eos-loop: forall (r: Region). KafkaStreams r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 owned-eos-loop runtime =
   if pollCancel () then Ok ()
@@ -1049,6 +1051,7 @@ run-streams-eos config builder raw connection instance-id =
   if same-string instance-id "" || le-i32 config.close-timeout-ms 0 then Err (streams-error "EOS requires a unique process instance id and positive close timeout")
   else run-prepared-eos config builder raw connection instance-id None Nil None
 
+#[diverges]
 run-prepared-eos: forall (r: Region). StreamsConfig -> StreamsBuilder r -> BrokerPool r -> ConnectionConfig -> String -> Option String -> List (String, I32) -> Option EosPendingLeave -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-prepared-eos config builder raw connection instance-id pinned hosts pending =
   if pollCancel () then case pending of
@@ -1072,6 +1075,7 @@ run-prepared-eos config builder raw connection instance-id pinned hosts pending 
               Ok _ -> Ok ()
               Err failure -> restart-prepared-eos config builder raw connection instance-id (Some actual) hosts None (var-read origin) failure
 
+#[diverges]
 restart-prepared-eos: forall (r: Region). StreamsConfig -> StreamsBuilder r -> BrokerPool r -> ConnectionConfig -> String -> Option String -> List (String, I32) -> Option EosPendingLeave -> EosFailureOrigin -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 restart-prepared-eos config builder raw connection instance-id pinned hosts pending origin failure = case origin of
   EosProcessor -> Err failure
