@@ -274,13 +274,21 @@ retained-positions keep positions = case positions of
 
 cooperative-release: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
 cooperative-release service c group strategy counts hooks previous membership =
+  cooperative-release-rounds service c group strategy counts hooks previous membership (list-length previous)
+
+-- Each round that revokes something keeps a strict subset of `previous`, so
+-- `previous` is empty (and nothing is revoked) after at most its length in
+-- rounds; `rounds` counts that bound down.
+#[decreases(rounds)]
+cooperative-release-rounds: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> Nat -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
+cooperative-release-rounds service c group strategy counts hooks previous membership rounds =
   case service-set-membership service membership of
     Err error -> Err error
     Ok _ ->
       let revoked = subtract-tps previous membership.assigned-partitions in
       case revoked of
         Nil -> Ok membership
-        _ -> case hooks.revoked revoked of
+        _ -> if rounds == 0 then Ok membership else case hooks.revoked revoked of
           Err error -> Err error
           Ok _ -> case c of
             MkConsumer _ pool state ->
@@ -289,7 +297,7 @@ cooperative-release service c group strategy counts hooks previous membership =
               let _ = var-write state (subscription-state current current.subscription keep (retained-positions keep current.positions)) in
               case group-rejoin-and-sync pool group strategy counts membership keep of
                 Err error -> Err error
-                Ok next -> cooperative-release service c group strategy counts hooks keep next
+                Ok next -> cooperative-release-rounds service c group strategy counts hooks keep next (rounds - 1)
 
 checked-subscription-hook: GroupService -> Result KafkaError Unit -> [MVar] Result KafkaError Unit
 checked-subscription-hook service outcome = case outcome of
