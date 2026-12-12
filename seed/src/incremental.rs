@@ -54,7 +54,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{
-    load_project, load_project_for, parse_prelude, parse_source, wit_for_source, write_artifacts,
+    load_project, load_project_for, parse_prelude, wit_for_source, write_artifacts,
     PreludeSources, Project,
 };
 
@@ -900,6 +900,8 @@ pub struct Session {
     prelude: PreludeSources,
     /// Module name to declaring file key (user modules).
     module_file: BTreeMap<String, String>,
+    file_root: HashMap<String, String>,
+    file_allow_multi: HashMap<String, bool>,
     /// Module name to import names (user modules).
     imports: BTreeMap<String, Vec<String>>,
     /// User modules in dependency order (the driver's project order:
@@ -1011,6 +1013,8 @@ impl Session {
             wit,
             prelude,
             module_file: BTreeMap::new(),
+            file_root: HashMap::new(),
+            file_allow_multi: HashMap::new(),
             imports: BTreeMap::new(),
             order: Vec::new(),
             entry_modules: Vec::new(),
@@ -1149,6 +1153,8 @@ impl Session {
             .collect();
         let imports: BTreeMap<_, _> = project.imports.into_iter().collect();
         if self.module_file != module_file
+            || self.file_root != project.file_root
+            || self.file_allow_multi != project.file_allow_multi
             || self.imports != imports
             || self.order != project.order
             || self.entry_modules != project.entry_modules
@@ -1158,6 +1164,8 @@ impl Session {
                 .chain(module_file.keys().cloned())
                 .collect();
             self.module_file = module_file;
+            self.file_root = project.file_root;
+            self.file_allow_multi = project.file_allow_multi;
             self.imports = imports;
             self.order = project.order;
             self.entry_modules = project.entry_modules;
@@ -1799,7 +1807,7 @@ impl Session {
         for name in slice {
             let file = self.module_file[name].clone();
             if !parsed_by_file.contains_key(&file) {
-                let parsed = parse_source(&self.texts[&file], &file, &prelude_fixities, &exported_fixities)?;
+                let parsed = self.parse_file(&file, &self.texts[&file], &prelude_fixities, &exported_fixities)?;
                 for (m, f) in &parsed.fixities {
                     module_fixities.insert(m.clone(), f.clone());
                 }
@@ -2802,6 +2810,26 @@ impl Session {
         out
     }
 
+    /// Both checking and reference discovery need the project root
+    /// identity. A file stem alone loses prefixes such as `meta/`.
+    fn parse_file(
+        &self,
+        file: &str,
+        text: &str,
+        base: &FixityTable,
+        tables: &HashMap<String, FixityTable>,
+    ) -> Result<crate::parser::ParsedModules> {
+        let tokens = super::source_tokens(text, file)?;
+        super::parse_source_tokens_with_root_opts(
+            &tokens,
+            file,
+            self.file_root.get(file).map(String::as_str).unwrap_or(""),
+            self.file_allow_multi.get(file).copied().unwrap_or(true),
+            base,
+            tables,
+        )
+    }
+
     /// Parse one file for graph construction, threading the prelude and
     /// already-parsed siblings' fixities (an operator-heavy module must
     /// parse the same way the checker parsed it, or edges would be
@@ -2825,13 +2853,13 @@ impl Session {
                 break;
             }
             let Some(t) = self.texts.get(f) else { continue };
-            if let Ok(pm) = parse_source(t, f, &prelude.base, &tables) {
+            if let Ok(pm) = self.parse_file(f, t, &prelude.base, &tables) {
                 for (m, fix) in &pm.exported_fixities {
                     tables.insert(m.clone(), fix.clone());
                 }
             }
         }
-        parse_source(text, file, &prelude.base, &tables)
+        self.parse_file(file, text, &prelude.base, &tables)
     }
 
     // -------------------------------------------------------- rebuild manifest
