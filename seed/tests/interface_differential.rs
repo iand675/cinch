@@ -589,6 +589,11 @@ scoped meta rule derive-size = do
   ctx <- derived-constraints req.signature req.target
   insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst req.target ctx))
 ");
+    let producer = cinch::interface::read_package(&object.parent().unwrap().join("build/package.cpk")).unwrap();
+    let input = &producer.iter().find(|(i, _)| i.module == "text/util").unwrap().0;
+    let document: serde_json::Value = serde_json::from_str(&input.to_json()).unwrap();
+    let missing = &document["exports"]["native_module"]["unsupported_headers"];
+    assert_eq!(missing, &serde_json::json!([]), "incomplete deriver: {missing}");
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");

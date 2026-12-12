@@ -606,9 +606,12 @@ impl Encoder<'_> {
             match header {
                 Ok(Some(row)) => emit(row, self.spans.take(), index)?,
                 Ok(None) => { self.spans.take(); }
-                Err(_) => {
+                Err(reason) => {
                     self.spans.take();
-                    headers.insert(header_label(self.home, decl));
+                    let label = header_label(self.home, decl);
+                    headers.insert(if matches!(decl, Decl::Meta(_)) {
+                        format!("{label}: {}", reason.trim_start_matches("native module: "))
+                    } else { label });
                 }
             }
             let source_index = index;
