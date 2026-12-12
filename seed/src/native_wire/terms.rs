@@ -9,6 +9,9 @@
 //!       | EApp t [t] | ELam [p] t | ELet [l] t | ELetrec [l] t
 //!       | EIf t t t | ECase t [alt] | EAnn t type | EInfix [t] [ref]
 //!       | ENeg t | ETuple [t] | EList [t] | EProj t field | ETyApp t type?
+//!       | EInstance [param] [context] target [eq]
+//! quoted target = QType type | QApply target target | QSplice term
+//! quoted context = QBounds [obligation] | QSplice term
 //! alt   = [p, guard?, t]
 //! pat   = PVar name | PWild | PUnit | PLit kind text | PCon ref [p]
 //!       | PAs name p | PTuple [p] | PList [p] | PCons p p
@@ -143,9 +146,50 @@ impl Encoder<'_> {
         })
     }
 
+    /// The type being built has its own binders. Expressions in its
+    /// splices instead close over the deriver's lexical environment.
+    #[crate::grows_stack]
+    fn quote_target(&self, ty: &ast::Type, scope: &[String]) -> R<J> {
+        Ok(match ty {
+            ast::Type::Splice(term, span) => {
+                self.at(*span);
+                node("QSplice", [self.carried_term(term, scope)?])
+            }
+            ast::Type::App(head, operand, span) => {
+                self.at(*span);
+                node("QApply", [self.quote_target(head, scope)?, self.quote_target(operand, scope)?])
+            }
+            _ => node("QType", [self.ty(ty)?]),
+        })
+    }
+
+    fn quote_instance(&self, inst: &ast::InstDecl, scope: &[String]) -> R<J> {
+        if inst.named || inst.name.is_some() || !inst.forall_binders.is_empty()
+            || !inst.method_sigs.is_empty() || !inst.repr_builders.is_empty()
+            || !inst.repr_justifies.is_empty() || !inst.repr_specializes.is_empty() {
+            return Err(err("unsupported quoted instance header"));
+        }
+        self.at(inst.span);
+        let params = self.segments(&inst.params);
+        let bounds = inst.ctx.iter().map(|bound| Ok(match bound {
+            ast::Oblig::Splice(term, span) => {
+                self.at(*span);
+                node("QSplice", [self.carried_term(term, scope)?])
+            }
+            _ => node("QBounds", [self.bounds(std::slice::from_ref(bound))?]),
+        })).collect::<R<Vec<_>>>()?;
+        let target = self.quote_target(&inst.target, scope)?;
+        let methods = inst.methods.iter().map(|eq| self.equation(eq)).collect::<R<Vec<_>>>()?;
+        Ok(node("EInstance", [params, J::Arr(bounds), target, J::Arr(methods)]))
+    }
+
     #[crate::grows_stack]
     pub(super) fn carried_term(&self, term: &Term, scope: &[String]) -> R<J> {
         Ok(match term {
+            Term::QuoteBlock { kind: ast::QuoteKind::Instance, body: ast::QuoteBody::Instance(inst), span } => {
+                self.at(*span);
+                self.quote_instance(inst, scope)?
+            }
             Term::TableQuery { table, kind, span } => {
                 self.at(*span);
                 self.query(table, kind, scope)?
@@ -383,6 +427,27 @@ fn local_syntax(value: &J) -> R<()> {
 pub(super) fn term_syntax(value: &J) -> R<()> {
     match parts(value)? {
         (tag @ ("EQuery" | "EProbe"), [table, args]) => super::meta::query_syntax(tag, table, args)?,
+        ("EInstance", [params, bounds, target, methods]) => {
+            #[crate::grows_stack]
+            fn quoted_type(value: &J) -> R<()> {
+                match parts(value)? {
+                    ("QSplice", [term]) => term_syntax(term),
+                    ("QType", [ty]) => super::types::type_syntax(ty),
+                    ("QApply", [head, operand]) => { quoted_type(head)?; quoted_type(operand) }
+                    _ => Err(err("invalid quoted instance target")),
+                }
+            }
+            for name in array(params)? { super::local(text(name)?)?; }
+            for bound in array(bounds)? {
+                match parts(bound)? {
+                    ("QSplice", [term]) => term_syntax(term)?,
+                    ("QBounds", [items]) => super::types::bounds_syntax(items)?,
+                    _ => return Err(err("invalid quoted instance context")),
+                }
+            }
+            quoted_type(target)?;
+            for method in array(methods)? { equation_syntax(method)?; }
+        }
         ("EBoundRecord", [path, fields]) => {
             super::raw(text(path)?)?;
             super::meta::fields_syntax(fields)?;
@@ -528,8 +593,48 @@ impl Decoder<'_> {
     }
 
     #[crate::grows_stack]
+    fn quote_target(&mut self, value: &J) -> R<ast::Type> {
+        Ok(match parts(value)? {
+            ("QType", [ty]) => self.ty(ty)?,
+            ("QSplice", [term]) => {
+                let span = self.span()?;
+                ast::Type::Splice(Box::new(self.term(term)?), span)
+            }
+            ("QApply", [head, operand]) => {
+                let span = self.span()?;
+                ast::Type::App(Box::new(self.quote_target(head)?), Box::new(self.quote_target(operand)?), span)
+            }
+            _ => return Err(err("invalid quoted instance target")),
+        })
+    }
+
+    #[crate::grows_stack]
     pub(crate) fn term(&mut self, value: &J) -> R<Term> {
         Ok(match parts(value)? {
+            ("EInstance", [params, bounds, target, methods]) => {
+                let span = self.span()?;
+                let instance_span = self.span()?;
+                let params = self.segments(params)?;
+                let mut ctx = Vec::new();
+                for bound in array(bounds)? {
+                    match parts(bound)? {
+                        ("QSplice", [term]) => {
+                            let at = self.span()?;
+                            ctx.push(ast::Oblig::Splice(Box::new(self.term(term)?), at));
+                        }
+                        ("QBounds", [items]) => ctx.extend(self.bounds(items)?),
+                        _ => return Err(err("invalid quoted instance context")),
+                    }
+                }
+                let target = self.quote_target(target)?;
+                let methods = array(methods)?.iter().map(|eq| self.equation(eq)).collect::<R<Vec<_>>>()?;
+                let inst = ast::InstDecl {
+                    named: false, name: None, params, forall_binders: Vec::new(), ctx, target,
+                    methods, method_sigs: Vec::new(), repr_builders: Vec::new(),
+                    repr_justifies: Vec::new(), repr_specializes: Vec::new(), span: instance_span,
+                };
+                Term::QuoteBlock { kind: ast::QuoteKind::Instance, body: ast::QuoteBody::Instance(Box::new(inst)), span }
+            }
             (tag @ ("EQuery" | "EProbe"), [table, args]) => self.query(tag, table, args)?,
             ("EBoundRecord", [path, fields]) => {
                 let span = self.span()?;

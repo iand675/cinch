@@ -555,6 +555,55 @@ choose False n = private-step n
 }
 
 #[test]
+fn packaged_deriver_splices_the_consumers_type_and_constraints_without_source() {
+    let main = "\
+module main
+import text/util
+use meta text/util
+
+data Box a deriving (Size)
+  | Box a
+
+main: Int
+main = size (Box (3: Int))
+";
+    let (dir, object) = linked_with(main, "\
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, derived-constraints)
+export Size, size
+
+signature Size a
+  size: a -> Int
+
+instance Size Int
+  size _ = 1
+
+meta size-inst: Symbol -> List DerivedConstraint -> InstanceDeclAst
+meta size-inst t ctx = quote-instance
+  instance $(#constraints ctx) => Size ($(t) a)
+    size _ = 42
+
+scoped meta rule derive-size = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/util/Size)
+  ctx <- derived-constraints req.signature req.target
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst req.target ctx))
+");
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let field = |key| &actual.iter().find(|(k, _)| k == key).unwrap().1;
+    assert_eq!(field("run status"), b"Some(42)", "{}", String::from_utf8_lossy(field("build stderr")));
+    std::fs::write(dir.path().join("main.cinch"), main.replace("(3: Int)", "True")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    let diagnostic = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && diagnostic.contains("no instance for Size Bool"), "{diagnostic}");
+}
+
+#[test]
 fn meta_snapshot_replays_the_producers_rows_not_the_consumers_file() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
