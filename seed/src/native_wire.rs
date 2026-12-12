@@ -616,7 +616,15 @@ impl Encoder<'_> {
             let mut inner = decl;
             let mut attributes_supported = true;
             while let Decl::Attributed { attrs, inner: next } = inner {
-                attributes_supported &= attrs.iter().all(|a| a.path.len() == 1 && a.path[0].text == "mutator" && a.args.is_none());
+                // Temporal annotations are preserved by the attributed
+                // header. Their ordinary predicate bodies are also needed
+                // for exploration and the machine's contract commitment.
+                attributes_supported &= attrs.iter().all(|a| a.path.len() == 1 && match a.path[0].text.as_str() {
+                    "mutator" => a.args.is_none(),
+                    "invariant" | "deadlock-free" | "stable" | "liveness" | "recurrence"
+                    | "refines" | "measure" => matches!(&**next, Decl::ValueSig { .. }),
+                    _ => false,
+                });
                 inner = next;
             }
             // Body rows carry their own provenance, outside the body hash.
