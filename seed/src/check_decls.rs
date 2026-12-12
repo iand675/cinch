@@ -18139,6 +18139,7 @@ impl Checker {
         // its body was being checked, and the body's own references are a
         // separate set. Overwriting would drop the dispatch edge.
         let refs_copy = self.pending_refs.clone();
+        self.definition_refs.insert((owner.to_owned(), member.to_owned()), refs_copy.clone());
         let row = self.runtime_refs.entry((owner.to_owned(), member.to_owned())).or_default();
         for reference in &refs_copy {
             if !row.contains(reference) {
@@ -18420,8 +18421,34 @@ impl Checker {
             }
             let mut changed = false;
             let mut added: Vec<((String, String), (String, String))> = Vec::new();
+            // Every supplied call, from the row when present and from the
+            // transported actuals otherwise: a rowless supplier's call is
+            // still a call whose callee dispatches through the dictionary.
+            let mut supplied_calls: Vec<((String, String), (String, String))> = Vec::new();
             for (caller, (_, sites)) in &self.runtime_call_sites {
                 for site in sites.iter() {
+                    supplied_calls.push((caller.clone(), site.callee.clone()));
+                }
+            }
+            for (caller, entries) in &self.applied_dict_actuals {
+                for (callee, _, _) in entries {
+                    let pair = (caller.clone(), callee.clone());
+                    if !supplied_calls.contains(&pair) {
+                        supplied_calls.push(pair);
+                    }
+                }
+            }
+            for (caller, callee) in &supplied_calls {
+                let sites_owned = [LogicalCallSite { callee: callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), span: None }];
+                let sites: &[LogicalCallSite] = match self.runtime_call_sites.get(caller) {
+                    Some((_, row)) if row.iter().any(|site| site.callee == *callee) => row,
+                    _ => &sites_owned,
+                };
+                let site = match sites.iter().find(|site| site.callee == *callee) {
+                    Some(site) => site.clone(),
+                    None => sites_owned[0].clone(),
+                };
+                {
                     let Some(dispatch) = summary.get(&site.callee) else {
                         // The callee's body is not here (an imported package
                         // object), so its dispatch is unknown. If the call
@@ -18431,7 +18458,7 @@ impl Checker {
                         if !self.imported_modules.contains(&site.callee.0) {
                             continue;
                         }
-                        let actuals = self.site_actuals(caller, site);
+                        let actuals = self.site_actuals(caller, &site);
                         for actual in &actuals {
                             for (owner, member) in self.instance_methods(actual) {
                                 added.push((site.callee.clone(), (owner, member)));
@@ -18439,7 +18466,7 @@ impl Checker {
                         }
                         continue;
                     };
-                    let actuals = self.site_actuals(caller, site);
+                    let actuals = self.site_actuals(caller, &site);
                     for (position, (binder, class, slots)) in dispatch.iter().enumerate() {
                         let _ = binder;
                         // The actual this call supplies at the binder's own
@@ -18502,20 +18529,31 @@ impl Checker {
     /// position: the applied-want transport when present, else the walk's own
     /// recorded actuals.
     fn site_actuals(&self, caller: &(String, String), site: &LogicalCallSite) -> Vec<DictActual> {
-        // Prefer the transported resolution tree: it carries sub-dictionaries
-        // and forwarded binders, which the walk's lowered `InstDict` shape
-        // loses. The walk's own actuals are the fallback for a call the
-        // transport did not record.
+        // Prefer the transported resolution tree for this callee: it carries
+        // sub-dictionaries and forwarded binders, which the walk's lowered
+        // `InstDict` shape loses. The walk's own actuals are the fallback for
+        // a call the transport did not record.
         if let Some(entries) = self.applied_dict_actuals.get(caller) {
-            if !entries.is_empty() {
-                let mut by_position: Vec<(usize, DictActual)> =
-                    entries.iter().map(|(_, position, actual)| (*position, actual.clone())).collect();
+            let mut by_position: Vec<(usize, DictActual)> = entries
+                .iter()
+                .filter(|(callee, _, _)| *callee == site.callee)
+                .map(|(_, position, actual)| (*position, actual.clone()))
+                .collect();
+            if !by_position.is_empty() {
                 by_position.sort_by_key(|(position, _)| *position);
                 by_position.dedup_by_key(|(position, _)| *position);
                 return by_position.into_iter().map(|(_, actual)| actual).collect();
             }
         }
-        site.dict_actuals.clone()
+        // Finding 6: a lowered actual list includes every argument, not only
+        // the dictionary prefix, so only the leading erased positions are
+        // dictionaries. Filter to them.
+        let prefix = self
+            .param_dictionary_order
+            .get(&site.callee)
+            .map(|order| order.len())
+            .unwrap_or_else(|| site.dict_actuals.iter().take_while(|_| true).count());
+        site.dict_actuals.iter().take(prefix).cloned().collect()
     }
 
     /// The methods of the instance `actual` names, when its class matches

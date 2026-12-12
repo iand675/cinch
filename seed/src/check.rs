@@ -7290,12 +7290,16 @@ struct Checker {
     /// another call to the same unit was resolved with descent.
     walk_resolved_wants: std::cell::RefCell<std::collections::HashSet<usize>>,
     /// The resolution tree each applied dictionary argument transports, keyed
-    /// by the *applied call's* want id and the dictionary's position. A
+    /// by the supplying definition and then by the callee it supplies. A
     /// `fill_evidence`-solved dictionary argument becomes an `InstDict` in the
     /// core, but the tree (including sub-dictionaries and forwarded binders)
     /// is what a callee that dispatches through the parameter needs, so it is
     /// carried here from resolution, not re-derived from the lowered shape.
-    applied_dict_actuals: HashMap<(String, String), Vec<(usize, usize, DictActual)>>,
+    ///
+    /// Recorded independently of `runtime_call_sites`: a supplier with no row
+    /// (`#[decreases]`, `corec`, `$`) still has a checked call and still
+    /// supplies its dictionary, and its callee's dispatch edges must be found.
+    applied_dict_actuals: HashMap<(String, String), Vec<((String, String), usize, DictActual)>>,
     /// Each definition's parameter dictionaries in signature order: the local,
     /// the class it is a dictionary for, and its position in the definition's
     /// leading argument list (the erased dictionary arguments a call passes
@@ -7451,6 +7455,10 @@ struct Checker {
     current_logical: Option<(String, String)>,
     /// Logical references recorded while checking one definition.
     pending_refs: Vec<(String, String)>,
+    /// Every unit a definition referenced, kept per definition so a rowless
+    /// supplier's callees are known when its dictionary actuals are recorded
+    /// (the same list `pending_refs` becomes after the body is checked).
+    definition_refs: HashMap<(String, String), Vec<(String, String)>>,
     /// Each logical definition's logical references, for the mutual
     /// recursion check (a looping function must not inhabit a `Prop`).
     logical_refs: HashMap<(String, String), Vec<(String, String)>>,
@@ -8622,6 +8630,7 @@ impl Checker {
             wit_adapters: Vec::new(),
             current_logical: None,
             pending_refs: Vec::new(),
+            definition_refs: HashMap::new(),
             logical_refs: HashMap::new(),
             logical_call_sites: HashMap::new(),
             logical_refs_dirty: false,
@@ -18589,54 +18598,59 @@ impl Checker {
     /// supplying instance's method, so the caller's edge is added from here.
     fn record_call_dict_actuals(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
         // Transport each applied dictionary argument's *resolution tree*,
-        // keyed by the caller, the callee it belongs to, and its position in
-        // that callee's parameter order. The want's span picks its own call,
-        // so two calls to one callee do not exchange dictionaries. The tree
-        // (sub-dictionaries and forwarded binders included) is what a callee
-        // that dispatches through the parameter needs.
+        // keyed by the supplying definition and the callee it supplies, at the
+        // dictionary's position in that callee's parameter order. This runs
+        // from the wants, not from the caller's call-site row: a supplier with
+        // no row (`#[decreases]`, `corec`, `$`) still supplies its dictionary.
+        //
+        // The call a want belongs to is found by span when spans were
+        // recorded; a body elaborated without them attaches to every callee
+        // whose parameter order names the want's class.
         let caller = self.current_declaration.clone();
         let Some((module, name)) = caller.rsplit_once('.') else { return };
         let key = (module.to_string(), name.to_string());
-        let Some((_, sites)) = self.runtime_call_sites.get(&key) else { return };
-        let sites: Vec<(String, String, Option<ast::Span>, Option<Vec<String>>)> = sites
-            .iter()
-            .map(|site| {
-                let classes = self
-                    .param_dictionary_order
-                    .get(&site.callee)
-                    .map(|order| order.iter().map(|(_, class)| class.clone()).collect());
-                (site.callee.0.clone(), site.callee.1.clone(), site.span, classes)
-            })
-            .collect();
-        let mut entries: Vec<(usize, usize, DictActual)> = Vec::new();
+        // The callees this definition calls: its row when it has one, and the
+        // references it has recorded so far. A rowless supplier (`#[decreases]`,
+        // `corec`, `$`) still records each referenced unit as it elaborates
+        // the body, and the dictionary it supplies to that unit is what the
+        // callee's dispatch needs, so those references are the callees here.
+        let mut callees: Vec<((String, String), Option<ast::Span>)> = self
+            .runtime_call_sites
+            .get(&key)
+            .map(|(_, sites)| sites.iter().map(|site| (site.callee.clone(), site.span)).collect())
+            .unwrap_or_default();
+        for callee in self.pending_refs.iter().chain(self.definition_refs.get(&key).into_iter().flatten()) {
+            if !callees.iter().any(|(seen, _)| seen == callee) {
+                callees.push((callee.clone(), None));
+            }
+        }
+        let mut entries: Vec<((String, String), usize, DictActual)> = Vec::new();
         for want in wants.iter().filter(|want| !want.method) {
             let Some(dictionary) = solutions.get(&want.id) else { continue };
             let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else { continue };
-            // The call this want belongs to: the site whose span is the want's
-            // own. A body elaborated without spans falls back to every site
-            // whose order has the want's class.
-            let mut chosen: Vec<(usize, usize)> = Vec::new();
-            for (callee_m, callee_n, span, classes) in &sites {
-                // An imported callee has no parameter order here; its
-                // dictionary actual is still what this call supplies, so
-                // record it at position 0 for the fail-closed rule.
-                let Some(classes) = classes else {
-                    if span.map(|span| span == want.span).unwrap_or(true) {
-                        let _ = (callee_m, callee_n);
-                        entries.push((want.id, 0, actual.clone()));
+            for (callee, span) in &callees {
+                let classes = self
+                    .param_dictionary_order
+                    .get(callee)
+                    .map(|order| order.iter().map(|(_, class)| class.clone()).collect::<Vec<_>>());
+                match classes {
+                    None => {
+                        // An imported callee has no parameter order here; its
+                        // dictionary actual is still what this call supplies,
+                        // at position 0 for the fail-closed rule.
+                        if span.map(|span| span == want.span).unwrap_or(true) {
+                            entries.push((callee.clone(), 0, actual.clone()));
+                        }
                     }
-                    continue;
-                };
-                let by_span = span.map(|span| span == want.span).unwrap_or(false);
-                if let Some(position) = classes.iter().position(|class| *class == want.class.class) {
-                    if by_span || span.is_none() {
-                        let _ = (callee_m, callee_n);
-                        chosen.push((position, want.id));
+                    Some(classes) => {
+                        let by_span = span.map(|span| span == want.span).unwrap_or(false);
+                        if by_span || span.is_none() {
+                            if let Some(position) = classes.iter().position(|class| *class == want.class.class) {
+                                entries.push((callee.clone(), position, actual.clone()));
+                            }
+                        }
                     }
                 }
-            }
-            for (position, want_id) in chosen {
-                entries.push((want_id, position, actual.clone()));
             }
         }
         if !entries.is_empty() {
