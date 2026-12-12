@@ -17046,10 +17046,21 @@ impl Checker {
             if binding.kind() != ast::RefKind::Value {
                 return Err(Error::at(span, "a resolved type is not an index value"));
             }
-            let value = self
-                .qualified
-                .get(&(binding.module().into(), binding.name().into()))
-                .ok_or_else(|| Error::at(span, "resolved syntax index is no longer available"))?;
+            // Class laws are collected before primitive and foreign
+            // values. Their schemes are already indexed by definition
+            // identity. Never retry the decoded name in caller scope.
+            let key = (binding.module().to_owned(), binding.name().to_owned());
+            let header;
+            let value = if let Some(value) = self.qualified.get(&key) {
+                value
+            } else {
+                let scheme = self.top_schemes.get(&key)
+                    .ok_or_else(|| Error::at(span, "resolved syntax index is no longer available"))?;
+                header = ValueInfo {
+                    module: key.0, name: key.1, scheme: Arc::clone(scheme), kind: ValueKind::TopFn,
+                };
+                &header
+            };
             if self.is_opaque_diverging_id(fn_id(&value.module, &value.name).0.as_str()) {
                 return Err(Error::at(
                     span,
