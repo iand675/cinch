@@ -5748,15 +5748,15 @@ fn type_decl_source(
     let mut ctors = Vec::new();
     match &d.kind {
         K::Enum(cases) => {
-            src.push_str(&format!("  data {surface}\n"));
+            src.push_str(&format!("data {surface}\n"));
             for c in cases {
                 let n = pascal_case(&c.name);
                 ctors.push(n.clone());
-                src.push_str(&format!("    | {n}: {surface}\n"));
+                src.push_str(&format!("  | {n}: {surface}\n"));
             }
         }
         K::Variant(cases) => {
-            src.push_str(&format!("  data {surface}\n"));
+            src.push_str(&format!("data {surface}\n"));
             for c in cases {
                 let n = pascal_case(&c.name);
                 ctors.push(n.clone());
@@ -5772,34 +5772,34 @@ fn type_decl_source(
                         arrow.push_str(" -> ");
                     }
                 }
-                src.push_str(&format!("    | {n}: {arrow}{surface}\n"));
+                src.push_str(&format!("  | {n}: {arrow}{surface}\n"));
             }
         }
         K::Record(fields) => {
             if fields.is_empty() {
-                src.push_str(&format!("  data {surface} = {{}}\n"));
+                src.push_str(&format!("data {surface} = {{}}\n"));
             } else {
-                src.push_str(&format!("  data {surface} = {{\n"));
+                src.push_str(&format!("data {surface} = {{\n"));
                 for f in fields {
                     let (s, _) = cx.surface(&f.ty, Pos::Out)?;
-                    src.push_str(&format!("    {}: {},\n", camel_case(&f.name), s.spelling()));
+                    src.push_str(&format!("  {}: {},\n", camel_case(&f.name), s.spelling()));
                 }
-                src.push_str("  }\n");
+                src.push_str("}\n");
             }
         }
         K::Flags(_) => {
             ctors.push(surface.to_string());
             src.push_str(&format!(
-                "  data {surface}\n    | {surface}: U32 -> {surface}\n"
+                "data {surface}\n  | {surface}: U32 -> {surface}\n"
             ));
         }
         K::Union(ts) => {
-            src.push_str(&format!("  data {surface}\n"));
+            src.push_str(&format!("data {surface}\n"));
             for (i, t) in ts.iter().enumerate() {
                 let n = format!("{surface}Case{i}");
                 ctors.push(n.clone());
                 let (s, _) = cx.surface(t, Pos::Out)?;
-                src.push_str(&format!("    | {n}: {} -> {surface}\n", s.spelling()));
+                src.push_str(&format!("  | {n}: {} -> {surface}\n", s.spelling()));
             }
         }
         // `type n = t` resolves away: the vocabulary names the
@@ -6043,7 +6043,7 @@ pub fn build_wit_adapter(
         // A resource value is the adapter's `i32` handle-table index
         // under the exact lifetime rules of the crossing (section 4):
         // `own` transfers once, `borrow` is call-scoped.
-        let src = format!("  data {surface}\n    | {surface}: U32 -> {surface}\n");
+        let src = format!("data {surface}\n  | {surface}: U32 -> {surface}\n");
         if ctor_names.iter().any(|x| x == &surface) {
             return Err(crate::Error::plain(format!(
                 "WIT: two generated constructors share the name `{surface}` (one vocabulary namespace)"
@@ -6165,7 +6165,7 @@ pub fn build_wit_adapter(
             }
             ctor_names.push(c.to_string());
         }
-        vocab.push_str("  data ForeignFailure\n    | ForeignFailure: U32 -> ForeignFailure\n");
+        vocab.push_str("data ForeignFailure\n  | ForeignFailure: U32 -> ForeignFailure\n");
         declared_types.push("ForeignFailure".to_string());
     }
     for c in ["ForeignError", "ContractViolation"] {
@@ -6177,7 +6177,7 @@ pub fn build_wit_adapter(
         ctor_names.push(c.to_string());
     }
     vocab.push_str(&format!(
-        "  data BoundaryError\n    | ForeignError: {payload} -> BoundaryError\n    | ContractViolation: BoundaryError\n"
+        "data BoundaryError\n  | ForeignError: {payload} -> BoundaryError\n  | ContractViolation: BoundaryError\n"
     ));
     declared_types.push("BoundaryError".to_string());
     if streams {
@@ -6190,9 +6190,9 @@ pub fn build_wit_adapter(
             ctor_names.push(c.to_string());
         }
         vocab.push_str(
-            "  data WasiStream a\n    | WasiStream: U32 -> WasiStream a\n\
-             \x20 data WasiFuture a\n    | WasiFuture: U32 -> WasiFuture a\n\
-             \x20 data StreamError\n    | StreamFailed: StreamError\n",
+            "data WasiStream a\n  | WasiStream: U32 -> WasiStream a\n\
+             data WasiFuture a\n  | WasiFuture: U32 -> WasiFuture a\n\
+             data StreamError\n  | StreamFailed: StreamError\n",
         );
         for t in ["WasiStream", "WasiFuture", "StreamError"] {
             declared_types.push(t.to_string());

@@ -82,22 +82,50 @@ fn boundary_error_vocabulary_has_the_documented_shape() {
     assert_eq!(ad.boundary_error_payload, "DecodeError");
     let v = &ad.vocab;
     assert!(v.contains("data DecodeError"), "{v}");
-    assert!(v.contains("Malformed :: DecodeError"), "{v}");
-    assert!(v.contains("TooLarge :: DecodeError"), "{v}");
+    assert!(v.contains("| Malformed: DecodeError"), "{v}");
+    assert!(v.contains("| TooLarge: DecodeError"), "{v}");
     assert!(
         v.contains("data BoundaryError"),
         "{v}"
     );
-    assert!(v.contains("ForeignError :: DecodeError -> BoundaryError"), "{v}");
-    assert!(v.contains("ContractViolation :: BoundaryError"), "{v}");
+    assert!(v.contains("| ForeignError: DecodeError -> BoundaryError"), "{v}");
+    assert!(v.contains("| ContractViolation: BoundaryError"), "{v}");
     assert!(!v.contains("ForeignFailure"), "one error type needs no opaque failure: {v}");
+}
+
+/// A `.wit` file beside a source adds its vocabulary to the prelude the
+/// source checks against. The prelude facade declares at column 1, so the
+/// generated declarations must too: indented ones end the facade's
+/// top-level block early and every check in the directory fails to parse
+/// the prelude.
+#[test]
+fn a_source_beside_a_wit_file_checks_against_its_vocabulary() {
+    let dir = std::env::temp_dir().join(format!("cinch-wit-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
+    std::fs::write(
+        dir.join("main.cinch"),
+        "classify: BoundaryError -> Int\n\
+         classify e = case e of\n  \
+           ForeignError Malformed -> 1\n  \
+           ForeignError TooLarge -> 2\n  \
+           ContractViolation -> 3\n\
+         \n\
+         main: Int\n\
+         main = classify ContractViolation - 3\n",
+    )
+    .expect("write main.cinch");
+    let checked = common::check(&dir, "main.cinch");
+    let _ = std::fs::remove_dir_all(&dir);
+    checked.expect("the WIT vocabulary joins the prelude the source checks against");
 }
 
 /// A WASI stream is not a productive `Stream a` (section 6): the
 /// adapter maps `stream<t>` to its own `WasiStream t` with the degraded
-/// observation vocabulary (`Diverge` on the arrows, separate data and
-/// completion channels through `stream` and `future`), never to the
-/// codata `Stream`.
+/// observation vocabulary (a foreign computation per observation, separate
+/// data and completion channels through `stream` and `future`), never to
+/// the codata `Stream`.
 #[test]
 fn wasi_stream_is_an_asynchronous_source_not_a_productive_stream() {
     let pkg = parse_wit(
@@ -114,12 +142,12 @@ interface feeder {
     assert!(ad.streams, "the adapter notices stream types");
     let feed = &ad.bindings[0];
     assert_eq!(feed.result.spelling(), "WasiStream U8");
-    // The degraded observation type: the observation rows carry the
-    // `Diverge` label and the vocabulary never names the codata `Stream`.
+    // The degraded observation type: each observation is a foreign
+    // computation, and the vocabulary never names the codata `Stream`.
     assert!(ad.vocab.contains("data WasiStream a"), "{}", ad.vocab);
-    assert!(ad.vocab.contains("StreamFailed :: StreamError"), "{}", ad.vocab);
+    assert!(ad.vocab.contains("| StreamFailed: StreamError"), "{}", ad.vocab);
     assert!(!ad.vocab.contains("codata"), "{}", ad.vocab);
-    assert!(feed.scheme.contains("Diverge"), "{}", feed.scheme);
+    assert_eq!(feed.scheme, "feed: [Foreign Component] WasiStream U8");
 }
 
 /// `Usize` width keys on the target (primitive types specification

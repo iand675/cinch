@@ -4717,10 +4717,11 @@ pub fn wit_for_source(file: &Path) -> Result<Vec<crate::interface::WitAdapter>> 
 }
 
 /// The facade source with the adapters' generated vocabulary appended
-/// inside the prelude module and named in the facade's export list
-/// (the WIT adapter vocabulary is the prelude's worked vocabulary,
-/// like the sketch types of earlier chapters; the surface rule names
-/// every one of its declarations).
+/// as top-level declarations of the prelude root module and named in the
+/// facade's export list (the WIT adapter vocabulary is the prelude's
+/// worked vocabulary, like the sketch types of earlier chapters; the
+/// surface rule names every one of its declarations). The facade's
+/// declarations sit at column 1, so the vocabulary and its export do too.
 fn prelude_source_with(adapters: &[crate::interface::WitAdapter]) -> String {
     let mut src = prelude_facade().to_string();
     for a in adapters {
@@ -4738,7 +4739,7 @@ fn prelude_source_with(adapters: &[crate::interface::WitAdapter]) -> String {
             }
         }
     }
-    src.push_str(&format!("\n  export {}\n", names.join(", ")));
+    src.push_str(&format!("\nexport {}\n", names.join(", ")));
     src
 }
 
