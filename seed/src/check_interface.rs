@@ -1352,7 +1352,7 @@ impl Checker {
                     None
                 } else {
                     Some(info.ctors.iter()
-                        .filter(|(c, _)| !self.open_type_scopes.contains_key(&info.identity)
+                        .filter(|(c, _)| self.open_type_scopes.get(&info.identity) != Some(&ast::OpenScope::World)
                             || self.qualified.contains_key(&(module.clone(), c.clone())))
                         .map(|(c, _)| format!("{module}.{c}")).collect())
                 },
