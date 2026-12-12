@@ -422,15 +422,11 @@ main =
     let m = manifest_of("tier-justified", src, &TargetProfile::native());
     assert!(m.contains("\"tier\":\"justified\""), "{m}");
     assert!(m.contains("Main.twiceLaw"), "{m}");
-    let interface = |source: &str| {
-        common::source_frontend::check_source_interfaces(source, "justified-prim.cinch")
-            .unwrap().into_iter().find(|iface| iface.module == "Main").unwrap()
-    };
-    let original = interface(src);
+    let original = main_interface(src);
     assert!(original.assumptions.declared.iter().any(|law| law == "Main.twiceLaw"));
     assert!(original.assumptions.primitives.is_empty());
     let equivalent = src.replace("add i32 %0, %0", "shl i32 %0, 1");
-    assert_eq!(original.iface_hash(), interface(&equivalent).iface_hash());
+    assert_eq!(original.iface_hash(), main_interface(&equivalent).iface_hash());
     let other_equation = src.replace("Eq (twice x)", "Eq (wrapping-add-u32 x x)");
     expect_err("wrong-primitive-law", &other_equation, "equation");
 }
@@ -456,17 +452,9 @@ main =
     assert!(m.contains("prim:Main.addB#"), "{m}");
     assert!(m.contains("\"family\":\"llvm\""), "{m}");
 
-    let with_intrinsic = src.replace(
-        "",
-        "foreign import ccall \"cinch.prim.eqI64\" equal: I64 -> I64 -> Bool",
-    );
-    let interface = |source: &str| {
-        let interfaces = common::source_frontend::check_source_interfaces(source, "assumed-prim.cinch")
-            .expect("the assumed primitive interface checks");
-        interfaces.into_iter().find(|iface| iface.module == "Main").unwrap()
-    };
-    let original = interface(&with_intrinsic);
-    let updated = interface(&with_intrinsic.replace("add i32", "sub i32"));
+    let with_intrinsic = format!("foreign import ccall \"cinch.prim.eqI64\" equal: I64 -> I64 -> Bool\n{src}");
+    let original = main_interface(&with_intrinsic);
+    let updated = main_interface(&with_intrinsic.replace("add i32", "sub i32"));
     let assumed = |iface: &cinch::interface::Iface| {
         assert!(iface.assumptions.primitives.iter().any(|id| id == "cinch.prim.eqI64"));
         iface.assumptions.primitives.iter().find(|id| id.starts_with("prim:Main.addB#"))
@@ -1237,6 +1225,14 @@ main =
     assert!(!body_of(&irtriple, "Main.probe.asm").contains("nottriplemarker"), "{irtriple}");
 }
 
+fn main_interface(source: &str) -> cinch::interface::Iface {
+    common::source_frontend::check_source_interfaces(source, "Main.cinch")
+        .expect("check primitive contract")
+        .into_iter()
+        .find(|iface| iface.module == "Main")
+        .expect("the entry module's interface")
+}
+
 #[test]
 fn verified_prim_with_source_spec_emits_receipts_and_preserves_iface_hash() {
     let src = r#"
@@ -1262,14 +1258,7 @@ main =
     assert!(m.contains("\"checker_id\":\"cinch-kernel-lrat@1\""), "{m}");
     assert!(m.contains("Main.twice-spec#"), "{m}");
 
-    let interface = |source: &str| {
-        common::source_frontend::check_source_interfaces(source, "verified-prim.cinch")
-            .unwrap()
-            .into_iter()
-            .find(|iface| iface.module == "Main")
-            .unwrap()
-    };
-    let original = interface(src);
+    let original = main_interface(src);
     // Formally verified prims carry zero assumed body hashes or unproved laws.
     assert!(original.assumptions.primitives.is_empty(), "{:?}", original.assumptions);
     assert!(original.assumptions.declared.is_empty(), "{:?}", original.assumptions);
@@ -1280,7 +1269,7 @@ main =
     // Replacing the LLVM body with a different, formally equivalent implementation
     // (`shl i32 %0, 1`) keeps the exact same `.cinchif` contract `iface_hash`!
     let equivalent = src.replace("add i32 %0, %0", "shl i32 %0, 1");
-    assert_eq!(original.iface_hash(), interface(&equivalent).iface_hash());
+    assert_eq!(original.iface_hash(), main_interface(&equivalent).iface_hash());
 
     // Replacing the LLVM body with a non-equivalent implementation fails at compile
     // time with a concrete counterexample!
