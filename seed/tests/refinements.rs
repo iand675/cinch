@@ -1006,3 +1006,61 @@ fn signature_predicates_keep_checked_index_carrier_kinds() {
             result.as_ref().err().map(ToString::to_string).unwrap_or_else(|| "accepted".into()));
     }
 }
+
+#[test]
+fn the_refined_former_needs_a_free_refined_binder() {
+    // The `refined P T` former has no stated binder: its refined value is
+    // the predicate's free name absent from the enclosing scope. A predicate
+    // with no free name states nothing about the refined value.
+    expect_err(
+        "former-binder-free-constant",
+        r#"
+v: refined (3 < 5) Nat
+v = 3
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The same through a signature: `i` is already a parameter, so it cannot
+    // be the former's refined value either.
+    expect_err(
+        "former-binder-free-parameter",
+        r#"
+f: (i: Nat) -> refined (i < 5) Nat
+f i = 0
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // And through an alias whose own parameter is the only free name.
+    expect_err(
+        "former-alias-parameter",
+        r#"
+type Bad (i: Nat) = refined (i < 5) Nat
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The former still takes a free name absent from the enclosing scope, and
+    // a predicate that names both the refined value and a parameter is fine
+    // (`out` is the refined value, `n` the parameter).
+    expect_checks(
+        "former-free-binder",
+        r#"
+v: refined (0 <= z) Nat
+v = 3
+
+f: (n: Nat) -> refined (out == n) Nat
+f n = n
+
+main: Int
+main = 0
+"#,
+    );
+}

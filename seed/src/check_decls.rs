@@ -6385,6 +6385,69 @@ impl Checker {
         Ok(())
     }
 
+    /// The first of the alias's own parameters that its `refined P T`
+    /// former's predicate names (`type Bad (i: Nat) = refined (i < 5) Nat`).
+    /// The former's binder is the one free name absent from the enclosing
+    /// scope, and an alias parameter is never free for it, so such a
+    /// predicate states nothing about the refined value.
+    fn alias_former_uses_parameter(rhs: &ast::Type, params: &[String]) -> Option<String> {
+        #[crate::grows_stack]
+        fn names_in(ty: &ast::Type, out: &mut Vec<String>) {
+            match ty {
+                ast::Type::Var(n, _) => out.push(n.text.clone()),
+                ast::Type::App(f, a, _) => {
+                    names_in(f, out);
+                    names_in(a, out);
+                }
+                ast::Type::Infix(terms, _, _) | ast::Type::Tuple(terms, _) | ast::Type::List(terms, _) => {
+                    for t in terms {
+                        names_in(t, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The former is `refined (P) T` / `refined (P)`, an application spine
+        // whose head is the `refined` constructor.
+        let mut args: Vec<&ast::Type> = Vec::new();
+        let mut head = rhs;
+        while let ast::Type::App(f, a, _) = head {
+            args.push(a);
+            head = f;
+        }
+        args.reverse();
+        // `refined` is spelled like a value name, so the parser yields
+        // `Type::Var`; a qualified `Con` spelling is accepted too.
+        let is_former = match head {
+            ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
+            ast::Type::Var(name, _) => name.text == "refined",
+            _ => false,
+        };
+        if !is_former {
+            return None;
+        }
+        let pred = args.first()?;
+        let mut names = Vec::new();
+        names_in(pred, &mut names);
+        // Operators (`<`, `&&`, `+`) also arrive as `Type::Var`, and they are
+        // not value binders: keep only identifier-shaped names.
+        let values: Vec<&String> = names
+            .iter()
+            .filter(|n| n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'))
+            .collect();
+        // The former's refined value is the predicate's free name that is not
+        // an enclosing parameter: `refined (out == n) Nat` binds `out` and
+        // names the parameter `n`, which is fine. The alias is refused only
+        // when the predicate's *only* free value names are its own parameters,
+        // so the former would take a parameter as the refined value
+        // (`type Bad (i: Nat) = refined (i < 5) Nat`).
+        let own: Vec<&&String> = values.iter().filter(|n| params.iter().any(|p| p == **n)).collect();
+        if own.len() == values.len() && !own.is_empty() {
+            return own.first().map(|n| (***n).clone());
+        }
+        None
+    }
+
     fn expand_pending_type_aliases(&mut self, defer_unknown: bool) -> Result<()> {
         let saved_module = self.current_module.clone();
         let mut keys: Vec<(String, String)> = self
@@ -6439,6 +6502,21 @@ impl Checker {
                 .get(&(alias.module.clone(), alias.name.clone()))
                 .cloned()
                 .unwrap_or_default();
+            // The alias's own value parameters are in scope in its right
+            // hand side, so a `refined P T` there cannot take one of them as
+            // its refined binder: `type Bad (i: Nat) = refined (i < 5) Nat`
+            // states nothing about the refined value, exactly as the inline
+            // `{ r: Nat | i < 5 }` does not. The former's own check reads
+            // the enclosing telescope, which does not carry the alias's
+            // parameters here, so the alias is checked against them here.
+            if let Some(parameter) = Self::alias_former_uses_parameter(&alias.rhs_ast, &alias.params) {
+                return Err(Error::at(
+                    alias.span,
+                    format!(
+                        "a refinement predicate must mention the refined binder: this alias's `refined` former names its parameter `{parameter}`, not the refined value"
+                    ),
+                ));
+            }
             let rhs_res = self.with_declared_parameter_kinds(&binders, |c| {
                 match alias.return_kind.as_ref() {
                     Some(ParamKind::Prop) => {

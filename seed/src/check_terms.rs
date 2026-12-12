@@ -2874,8 +2874,16 @@ impl Checker {
                         }
                         if removed {
                             let base = view.base.expect("checked comparison refinement base");
+                            // The kept conjuncts are stated over the source
+                            // view's binder, so the rebuilt point names it
+                            // too (`align_view_binder`): a fresh `$it` would
+                            // read a predicate naming `r` as if it named the
+                            // refined value.
                             tty = match kept {
-                                Some(predicate) => Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base]),
+                                Some(predicate) => {
+                                    let predicate = Checker::align_view_binder(&predicate, &view.binder);
+                                    Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base])
+                                }
                                 None => base,
                             };
                         }
@@ -3010,6 +3018,9 @@ impl Checker {
                 for c in it {
                     pred = PTerm::And(Box::new(pred), Box::new(c));
                 }
+                // The surviving conjuncts name the source view's binder, so
+                // the result point does too (`align_view_binder`).
+                pred = Checker::align_view_binder(&pred, &view.binder);
                 let mut args = vec![Ty::Prp(Box::new(pred))];
                 if let Some(b) = view.base {
                     args.push(b);
@@ -4665,8 +4676,13 @@ impl Checker {
                 conjoin(&mut proved, conjunct);
             }
         }
+        // The joined conjuncts come from `first`, whose binder they name, so
+        // the rebuilt points keep that binder (`align_view_binder`).
         let refine = |predicate: Option<PTerm>| match predicate {
-            Some(predicate) => Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base.clone()]),
+            Some(predicate) => {
+                let predicate = Checker::align_view_binder(&predicate, &first.binder);
+                Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base.clone()])
+            }
             None => base.clone(),
         };
         let joined = match (&entered, proved) {

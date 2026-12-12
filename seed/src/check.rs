@@ -562,6 +562,19 @@ struct InstantiatedConstraint {
     witness: ITerm,
 }
 
+/// Whether a type is the `refined` former's head. The parser spells it like
+/// a value name, so it arrives as `Type::Var`; a qualified `Con` spelling is
+/// accepted too. The auto-binder scan must not generalize the former's own
+/// refined value (its implicit binder), and must skip the names a predicate
+/// over it introduces.
+pub(crate) fn is_refined_former_head(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
+        ast::Type::Var(name, _) => name.text == "refined",
+        _ => false,
+    }
+}
+
 /// The instance-solver's hint when a wanted class mentions an unresolved
 /// type: the likeliest cause is a literal nothing has typed yet (primitive
 /// types specification, section 7).
@@ -17972,6 +17985,20 @@ impl Checker {
         ranges(&rv.pred)
     }
 
+    /// A rebuilt anonymous point whose conjuncts were taken from a view
+    /// stated over `binder`. Those conjuncts name that binder, so the new
+    /// point must name it too: leaving them as written and reading the view
+    /// with a fresh `$it` would treat `r` in `0 <= r` as a free name rather
+    /// than the refined value (the bug `pred_binder`'s first-free-name
+    /// fallback used to hide). Renaming `binder` to `$it` keeps every
+    /// consumer that substitutes `$it` correct.
+    pub(crate) fn align_view_binder(predicate: &PTerm, binder: &str) -> PTerm {
+        if binder == "$it" {
+            return predicate.clone();
+        }
+        predicate.subst(binder, &ITerm::Var("$it".to_string().into()))
+    }
+
     /// `refined P T` (the anonymous lattice point of `T` by `P`), and
     /// `refined P` where the container is left to the ascription (the
     /// everyday form of partial weakening, refinement types design).
@@ -18011,6 +18038,36 @@ impl Checker {
             [binder] => pred.subst(binder, &ITerm::Var("$it".to_string().into())),
             _ => pred,
         };
+        // The former has no stated binder, so its refined value is the one
+        // name its predicate leaves free for it. Two cases leave none, and
+        // both are refused by the rule `{ x: T | P }` states explicitly:
+        // a predicate with no free name at all (`refined (3 < 5) Nat`)
+        // states nothing about the refined value, and a name the enclosing
+        // telescope already binds (`refined (i < 5) Nat` inside `(i: Nat)
+        // -> ...`) is that parameter, not the refined value, so the same
+        // predicate would be read as a fact about the parameter.
+        //
+        // The enclosing telescope's value binders are `index_carriers`; a
+        // signature binder the auto-binder scan generalized from the
+        // predicate itself is not one (`refined (0 <= r) Nat` leaves `r`
+        // free for the former).
+        if !pred.mentions("$it") {
+            let in_scope = self.index_carriers.borrow();
+            let candidate = free.iter().any(|name| {
+                !crate::types::is_positional_arg(name)
+                    && !in_scope.iter().any(|(local, _)| local == name)
+            });
+            drop(in_scope);
+            let _ = vars;
+            if !candidate {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "a refinement predicate must mention the refined binder: `{pred}` states nothing about the refined value of the `refined` former (name it with one free variable absent from the enclosing scope, as `refined (0 <= r) Nat` does)"
+                    ),
+                ));
+            }
+        }
         let mut out = vec![Ty::Prp(Box::new(pred))];
         if let Some(t) = args.get(1) {
             out.push(self.conv_type(t, vars)?);
@@ -20791,11 +20848,11 @@ impl Checker {
                 ast::Type::Var(n, _) => usize::from(n.text == target),
                 ast::Type::App(f, a, _) => {
                     if let ast::Type::App(rf, _, _) = f.as_ref() {
-                        if matches!(rf.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                        if is_refined_former_head(rf) {
                             return walk(a, target);
                         }
                     }
-                    if matches!(f.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                    if is_refined_former_head(f) {
                         return 0;
                     }
                     walk(f, target) + walk(a, target)
@@ -21014,7 +21071,7 @@ impl Checker {
             ast::Type::App(f, a, _) => {
                 // Handle legacy `refined P T` / `refined P` without capturing its implicit value binder.
                 if let ast::Type::App(rf, pred, _) = f.as_ref() {
-                    if matches!(rf.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                    if is_refined_former_head(rf) {
                         self.scan_auto_binders_in_ty(root_ty, a, top_dep, bound, in_idx, out);
                         let mut pred_binders = Vec::new();
                         self.scan_auto_binders_in_ty(root_ty, pred, top_dep, bound, true, &mut pred_binders);
@@ -21028,7 +21085,7 @@ impl Checker {
                         return;
                     }
                 }
-                if matches!(f.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                if is_refined_former_head(f) {
                     let mut pred_binders = Vec::new();
                     self.scan_auto_binders_in_ty(root_ty, a, top_dep, bound, true, &mut pred_binders);
                     for b in pred_binders {
