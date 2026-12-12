@@ -8009,6 +8009,12 @@ struct Checker {
     /// length at its derivation and the derivation span (the site an
     /// invalidation error names).
     ev_derivs: HashMap<LocalId, (usize, ast::Span)>,
+    /// The mutable locations a carrier's evidence is about: the regions a
+    /// `Dec (copyOut m < 5)` or a refined value observes, plus the global
+    /// byte-content epoch when it reads buffer content. A use of the
+    /// carrier is invalidated by a write to any of them. Absent means the
+    /// byte-content epoch alone, the conservative default.
+    ev_footprints: HashMap<LocalId, Vec<String>>,
     /// Evidence uses recorded during elaboration (a stale check is deferred
     /// until regions unify, since a call's effect-row region may only
     /// resolve during constraint solving). Each is the evidence local, the
@@ -8814,6 +8820,7 @@ impl Checker {
             rewrites: Vec::new(),
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
+            ev_footprints: HashMap::new(),
             ev_uses: RefCell::new(Vec::new()),
             tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
@@ -9269,6 +9276,7 @@ impl Checker {
         let saved_ev_writes_len = self.ev_writes.len();
         let saved_ev_uses_len = self.ev_uses.borrow().len();
         let saved_ev_derivs = self.ev_derivs.clone();
+        let saved_ev_footprints = self.ev_footprints.clone();
         let saved_ev_pre = self.ev_pre.clone();
         let saved_task_captures_len = self.task_captures.len();
         let saved_par_captures_len = self.par_captures.len();
@@ -9366,6 +9374,7 @@ impl Checker {
         self.ev_writes.truncate(saved_ev_writes_len);
         self.ev_uses.borrow_mut().truncate(saved_ev_uses_len);
         self.ev_derivs = saved_ev_derivs;
+        self.ev_footprints = saved_ev_footprints;
         self.ev_pre = saved_ev_pre;
         self.task_captures.truncate(saved_task_captures_len);
         self.par_captures.truncate(saved_par_captures_len);
@@ -9579,6 +9588,7 @@ impl Checker {
         self.obligations.clear();
         self.ev_writes.clear();
         self.ev_derivs.clear();
+        self.ev_footprints.clear();
         self.ev_uses.get_mut().clear();
         self.tactic_memo.get_mut().clear();
         self.ev_erased_depth = 0;
@@ -9668,6 +9678,9 @@ impl Checker {
         let source = self.value_aliases.get(&source).copied().unwrap_or(source);
         if let Some(derivation) = self.ev_derivs.get(&source).copied() {
             self.ev_derivs.insert(target, derivation);
+            if let Some(footprint) = self.ev_footprints.get(&source).cloned() {
+                self.ev_footprints.insert(target, footprint);
+            }
         }
     }
 
@@ -9727,6 +9740,23 @@ impl Checker {
             }
             _ => true,
         }
+    }
+
+    /// The mutable locations a value of this type carries evidence about:
+    /// the regions its refinement or `Dec` proposition observes, plus the
+    /// global byte-content epoch when it reads buffer content. Empty means
+    /// none beyond the byte-content default.
+    fn ty_evidence_footprint(&self, ty: &Ty, env: &Env) -> Vec<String> {
+        let ty = self.uni.zonk(ty);
+        let prop = match &ty {
+            Ty::Adt(name, args) if name == "Dec" => match args.as_slice() {
+                [Ty::Prp(p)] => Some((**p).clone()),
+                _ => None,
+            },
+            _ => self.refine_view(&ty).map(|view| view.pred),
+        };
+        let Some(prop) = prop else { return Vec::new() };
+        self.ev_footprint(&prop, env).0
     }
 
     fn local_may_hold_evidence(&self, local: LocalId) -> bool {
@@ -9796,8 +9826,11 @@ impl Checker {
     /// carries none, whatever it was computed from.
     fn note_ev_carrier(&mut self, local: LocalId, core: &ECore) {
         if !self.local_may_hold_evidence(local) { return; }
-        if let Some(derivation) = self.ev_carrier_derivation(core) {
-            self.ev_derivs.insert(local, derivation);
+        if let Some(source) = self.ev_carrier_local(core) {
+            self.ev_derivs.insert(local, self.ev_derivs[&source]);
+            if let Some(footprint) = self.ev_footprints.get(&source).cloned() {
+                self.ev_footprints.insert(local, footprint);
+            }
         }
     }
 
@@ -9815,6 +9848,21 @@ impl Checker {
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, (epoch, span));
+        ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
+    }
+
+    /// [`Self::capture_ev_carrier_at`] recording the evidence footprint the
+    /// value's type states (`Dec (copyOut m < 5)` observes `region#m`), so a
+    /// use of the carrier is invalidated by a region write, not only a
+    /// byte-content one.
+    fn capture_ev_carrier_typed(&mut self, core: ECore, span: ast::Span, ty: &Ty, env: &Env) -> ECore {
+        let footprint = self.ty_evidence_footprint(ty, env);
+        let origin = self.fresh_local();
+        self.note_local_ty(origin, &Ty::Unit);
+        self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
+        if !footprint.is_empty() {
+            self.ev_footprints.insert(origin, footprint);
+        }
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 

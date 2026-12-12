@@ -5352,8 +5352,13 @@ impl Checker {
             let decided = self.infer_builtin_app(env, name, args, span);
             self.decide_origin_pending = false;
             let (core, ty) = decided?;
-            let core = if self.native_type_carries_byte_evidence(&self.uni.zonk(&ty)) {
-                self.capture_ev_carrier(core, span)
+            // A decision about a `Mut` region (`copyOut m < 5`) observes
+            // the region, not buffer content, so it needs a carrier too:
+            // a later `refSet m` must invalidate it.
+            let carries = self.native_type_carries_byte_evidence(&self.uni.zonk(&ty))
+                || !self.ty_evidence_footprint(&ty, env).is_empty();
+            let core = if carries {
+                self.capture_ev_carrier_typed(core, span, &ty, env)
             } else {
                 core
             };

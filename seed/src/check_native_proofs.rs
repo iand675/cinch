@@ -444,7 +444,14 @@ impl Checker {
     fn record_ev_carrier_use(&self, local: LocalId, span: ast::Span) {
         if self.ev_derivs.contains_key(&local) {
             self.note_pattern_scope_read();
-            self.ev_uses.borrow_mut().push((local, vec![BYTE_CONTENT_EPOCH.to_owned()], self.ev_writes.len(), span));
+            // The footprint the carrier's evidence is about: the regions a
+            // `Dec (copyOut m < 5)` or a refined value observes, else the
+            // byte-content epoch. A region write then invalidates it.
+            let mut footprint = self.ev_footprints.get(&local).cloned().unwrap_or_default();
+            if footprint.is_empty() {
+                footprint.push(BYTE_CONTENT_EPOCH.to_owned());
+            }
+            self.ev_uses.borrow_mut().push((local, footprint, self.ev_writes.len(), span));
         }
     }
 
