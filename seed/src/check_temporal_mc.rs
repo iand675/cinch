@@ -1296,22 +1296,31 @@ fn find_fair_violating_lasso(
     None
 }
 
-/// Resolve an attribute's machine target against the explored machines. The
-/// target must name exactly one machine, by short name only when that name is
-/// unambiguous; a typo or a short-name collision refuses instead of silently
-/// checking nothing (or checking the wrong machine).
+/// Resolve an attribute's machine target against the explored machines. A
+/// qualified target (`mm.mn` or `mm/mn`) names exactly that machine. A bare
+/// name resolves lexically: a machine of that name in the attribute's own
+/// module wins, and otherwise the name must be unique across the build. A
+/// typo or a remaining collision refuses instead of silently checking nothing
+/// (or checking the wrong machine).
 fn resolve_machine_target(
     order: &[(String, String)],
-    target: &str,
-    span: ast::Span,
+    pending: &PendingTemporalAttr,
     attr: &str,
 ) -> Result<(String, String)> {
-    let matches: Vec<&(String, String)> = order
+    let (target, span) = (pending.target.as_str(), pending.span);
+    let mut matches: Vec<&(String, String)> = order
         .iter()
         .filter(|(mm, mn)| {
             mn == target || format!("{mm}.{mn}") == target || format!("{mm}/{mn}") == target
         })
         .collect();
+    if matches.len() > 1 && !target.contains(['.', '/']) {
+        let own: Vec<&(String, String)> =
+            matches.iter().copied().filter(|(mm, _)| *mm == pending.module).collect();
+        if own.len() == 1 {
+            matches = own;
+        }
+    }
     match matches.as_slice() {
         [one] => Ok((*one).clone()),
         [] => Err(Error::at(
@@ -1450,7 +1459,7 @@ impl Checker {
                     | TemporalAttrKind::Recurrence { .. }
                     | TemporalAttrKind::Stable
             ) {
-                if let Some(key) = resolve_machine_target(&order, &attr.target, attr.span, attr.kind.attr_name()).ok() {
+                if let Some(key) = resolve_machine_target(&order, attr, attr.kind.attr_name()).ok() {
                     if let Some(m) = explored.get_mut(&key) {
                         m.has_liveness = true;
                     }
@@ -1594,7 +1603,7 @@ impl Checker {
         order: &[(String, String)],
         attr: &PendingTemporalAttr,
     ) -> Result<()> {
-        let mkey = resolve_machine_target(order, &attr.target, attr.span, "invariant")?;
+        let mkey = resolve_machine_target(order, attr, "invariant")?;
         self.current_module = attr.module.clone();
         let term = self.temporal_predicate_term(attr);
         let (preds, states_len, machine_module) = {
@@ -1640,7 +1649,7 @@ impl Checker {
         order: &[(String, String)],
         attr: &PendingTemporalAttr,
     ) -> Result<()> {
-        let mkey = resolve_machine_target(order, &attr.target, attr.span, "deadlock-free")?;
+        let mkey = resolve_machine_target(order, attr, "deadlock-free")?;
         self.current_module = attr.module.clone();
         let term = self.temporal_predicate_term(attr);
         let (preds, deadlocked, states_len, machine_module) = {
@@ -1688,7 +1697,7 @@ impl Checker {
         order: &[(String, String)],
         attr: &PendingTemporalAttr,
     ) -> Result<()> {
-        let mkey = resolve_machine_target(order, &attr.target, attr.span, "stable")?;
+        let mkey = resolve_machine_target(order, attr, "stable")?;
         self.current_module = attr.module.clone();
         let term = self.temporal_predicate_term(attr);
         let preds = {
@@ -1775,7 +1784,7 @@ impl Checker {
         else {
             unreachable!("check_liveness_attr on a non-liveness attribute")
         };
-        let mkey = resolve_machine_target(order, &attr.target, attr.span, "liveness")?;
+        let mkey = resolve_machine_target(order, attr, "liveness")?;
         self.current_module = attr.module.clone();
 
         let mut weak_fair = explored.get(&mkey).unwrap().fair.clone();
@@ -2004,7 +2013,7 @@ impl Checker {
         else {
             unreachable!("check_recurrence_attr on a non-recurrence attribute")
         };
-        let mkey = resolve_machine_target(order, &attr.target, attr.span, "recurrence")?;
+        let mkey = resolve_machine_target(order, attr, "recurrence")?;
         self.current_module = attr.module.clone();
 
         let mut weak_fair = explored.get(&mkey).unwrap().fair.clone();
@@ -2152,7 +2161,7 @@ impl Checker {
         let TemporalAttrKind::Refines { measure } = &attr.kind else {
             unreachable!("check_refines_attr on a non-refines attribute")
         };
-        let abs_key = resolve_machine_target(order, &attr.target, attr.span, "refines")?;
+        let abs_key = resolve_machine_target(order, attr, "refines")?;
         self.current_module = attr.module.clone();
         let view_term = self.temporal_predicate_term(attr);
         // The concrete machine is the one whose state type is the view's

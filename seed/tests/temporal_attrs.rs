@@ -681,3 +681,107 @@ fn recurrence_naming_nothing_is_an_error() {
         &["E-RECURRENCE-NOT-FOUND", "nothinghere"],
     );
 }
+
+// ------------------------------------------------- machine name resolution
+
+/// Two modules each declare a machine named `Walk` whose single action stops
+/// at a different state: `a` stops at `2`, `b` stops at `1`.
+const TWO_WALKS: &str = "\
+module a
+  data St = { n: Nat }
+
+  step: St -> Option St
+  step s = if s.n < 2 then Some (St { n = s.n + 1 }) else None
+
+  machine Walk
+    state = St
+    init = St { n = 0 }
+    max_states = 8
+    actions = [step]
+
+  #[invariant(Walk)]
+  below3: St -> Bool
+  below3 s = s.n < 3
+module b
+  data St = { n: Nat }
+
+  step: St -> Option St
+  step s = if s.n < 1 then Some (St { n = s.n + 1 }) else None
+
+  machine Walk
+    state = St
+    init = St { n = 0 }
+    max_states = 8
+    actions = [step]
+";
+
+#[test]
+fn a_bare_machine_name_resolves_to_the_attributes_own_module_first() {
+    // `a.below3` names `Walk`, which both modules declare: it means `a`'s.
+    // `b`'s own `#[invariant(Walk)]` checks `b`'s machine, so the bound that
+    // only `b` satisfies passes there.
+    expect_ok(
+        "own-module machine",
+        &format!(
+            "{TWO_WALKS}
+  #[invariant(Walk)]
+  below2: St -> Bool
+  below2 s = s.n < 2
+module main
+  main: Int
+  main = 0
+"
+        ),
+    );
+}
+
+#[test]
+fn a_bare_machine_name_checks_the_own_modules_machine_not_a_namesake() {
+    // `a`'s `Walk` reaches `n = 2`, so the bound `n < 2` fails there even
+    // though `b`'s `Walk` would satisfy it.
+    expect_err(
+        "own-module machine is the one checked",
+        &format!(
+            "{}module main\n  main: Int\n  main = 0\n",
+            TWO_WALKS.replace("below3 s = s.n < 3", "below3 s = s.n < 2")
+        ),
+        &["temporal safety violation", "below3"],
+    );
+}
+
+#[test]
+fn a_bare_machine_name_declared_elsewhere_twice_is_ambiguous() {
+    expect_err(
+        "ambiguous foreign machine",
+        &format!(
+            "{TWO_WALKS}module main
+  import a
+  #[invariant(Walk)]
+  anything: a/St -> Bool
+  anything _ = True
+
+  main: Int
+  main = 0
+"
+        ),
+        &["E-MACHINE-AMBIGUOUS", "Walk"],
+    );
+}
+
+#[test]
+fn a_qualified_machine_name_reaches_another_modules_machine() {
+    expect_ok(
+        "qualified foreign machine",
+        &format!(
+            "{TWO_WALKS}module main
+  import b
+  #[invariant(b/Walk)]
+  small: b/St -> Bool
+  small s = s.n < 2
+
+  main: Int
+  main = 0
+"
+        ),
+    );
+}
