@@ -562,8 +562,7 @@ fn the_frame_limit_keeps_allocations_on_the_heap() {
     assert!(refused(&stack, "frame-limit") >= 1, "{stack}");
     // The manifest carries the census's byte column too, over the whole
     // program: under `CINCH_NO_PRUNE` the library's unreached units are in
-    // it, and one of them (`Data.Producer.scalar-sum-wrap32`) holds a pair
-    // of its own. So the census is at least this block's 16 bytes, and the
+    // it. So the census is at least this block's 16 bytes, and the
     // block itself is pinned by the per-binder trace: the limit kept
     // `Main.local`'s pair, a 16-byte payload, on the heap.
     assert!(class_bytes(&stack, "frame-limit") >= 16, "{stack}");

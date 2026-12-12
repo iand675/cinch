@@ -66,5 +66,17 @@ prod-fold z k p = case p of
 vec-stream: forall n a region. Ref region (Vec n a) -> Producer (Ref region (Vec n a)) a
 vec-stream xs = Producer vecStreamStep xs
 
+-- The instruction law needs a total scalar model. Unlike a general
+-- producer, vecStreamStep consumes one cell per Yield and never skips.
+-- Keep the linear walk and use the original length as its bound.
+#[decreases(remaining)]
+sum-steps: forall n region. Ref region (Vec n U32) -> Nat -> U32 -> U32
+sum-steps xs remaining acc =
+  if remaining == 0 then acc
+  else case vecStreamStep xs of
+    Done -> acc
+    Skip rest -> sum-steps rest (remaining - 1) acc
+    Yield x rest -> sum-steps rest (remaining - 1) (wrapping-add-u32 acc x)
+
 scalar-sum-wrap32: forall n region. Ref region (Vec n U32) -> U32
-scalar-sum-wrap32 xs = prod-fold zero-u32 wrapping-add-u32 (vec-stream xs)
+scalar-sum-wrap32 xs = sum-steps xs n zero-u32

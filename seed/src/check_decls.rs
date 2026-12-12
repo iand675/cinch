@@ -13220,6 +13220,16 @@ impl Checker {
                 }
             }
         }
+        // Keep the manifest and interface in agreement after the fixed
+        // point, including functions which only call a divergent wrapper.
+        for record in &mut self.safety_records {
+            if self.reaches_uncancellable_diverges.contains(&record.key) {
+                record.attrs.diverges_cancellable = false;
+                if let Some(facts) = self.safety_facts.get(&record.key) {
+                    record.fact_strings.clone_from(facts);
+                }
+            }
+        }
         // Reject logical/proof/spec definitions reaching uncancellable divergence.
         let mut logical_keys: Vec<(String, String)> = self.logical.iter().cloned().collect();
         logical_keys.sort();
