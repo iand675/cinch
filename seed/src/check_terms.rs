@@ -2835,12 +2835,11 @@ impl Checker {
                     s.in_branch(env, &reading, &BranchKey::Bool(true), cspan, |s, env| s.infer(env, then))
                 })?;
                 // A branch's strict argument temporaries exist only in that
-                // branch. Their scalar equations cannot constrain the other
-                // branch, but parent-visible predicates and ranges still do.
+                // branch. Their equations cannot constrain the other branch,
+                // but parent-visible predicates and ranges still do.
                 let mut tty = self.uni.zonk(&tty);
                 if let Some(view) = self.refine_view(&tty) {
-                    if Checker::is_comparison_refinement(&view)
-                        && view.base.as_ref().is_some_and(|base| self.int_view(base).is_some() || self.is_float_ty(base)) {
+                    if Checker::is_comparison_refinement(&view) && view.base.is_some() {
                         let mut kept = None;
                         let mut removed = false;
                         for conjunct in pred_conjuncts(&view.pred) {
@@ -2863,7 +2862,7 @@ impl Checker {
                             } else { removed = true; }
                         }
                         if removed {
-                            let base = view.base.expect("checked numeric refinement base");
+                            let base = view.base.expect("checked comparison refinement base");
                             tty = match kept {
                                 Some(predicate) => Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base]),
                                 None => base,
@@ -2871,58 +2870,27 @@ impl Checker {
                         }
                     }
                 }
-                // In inference position, the first arm's range is not an
-                // expectation for the second arm. Join actual numeric results
-                // at their common parent-visible predicates instead.
-                let numeric_view = self.refine_view(&tty)
-                    .filter(|view| self.is_range_refinement(view));
+                // In inference position, the first arm's comparison
+                // refinement (a range, or a call's result relation such as
+                // `bytes-len out == n`) is a fact about that arm's value on
+                // its own path, never an expectation for the second arm. The
+                // `if` keeps the conjuncts the second arm's value satisfies
+                // as well (`join_arm_refinement`).
+                let first_view = self.refine_view(&tty)
+                    .filter(|view| view.base.is_some() && Checker::is_comparison_refinement(view));
                 let ((ecore, joined), em) = self.isolate(|s| {
                     s.in_branch(env, &reading, &BranchKey::Bool(false), cspan, |s, env| {
-                        let Some(first) = &numeric_view else {
+                        let Some(first) = &first_view else {
                             return Ok((s.check(env, els, &tty)?, tty.clone()));
                         };
                         let (core, actual) = s.infer(env, els)?;
                         let actual = s.uni.zonk(&actual);
-                        let base = first.base.as_ref().expect("numeric range carrier");
-                        let joined = match s.refine_view(&actual) {
-                            Some(second) if s.is_range_refinement(&second) => {
-                                s.uni.unify(base, second.base.as_ref().expect("numeric range carrier"))
-                                    .map_err(|message| Error::at(els.span(), message))?;
-                                let predicate = second.pred.subst(
-                                    &second.binder, &ITerm::Var(first.binder.clone().into()),
-                                );
-                                let mut common = None;
-                                for conjunct in pred_conjuncts(&first.pred) {
-                                    if pred_entails_for_base(&predicate, &conjunct, false) {
-                                        common = Some(match common {
-                                            None => conjunct,
-                                            Some(previous) => PTerm::And(
-                                                Box::new(previous), Box::new(conjunct),
-                                            ),
-                                        });
-                                    }
-                                }
-                                match common {
-                                    Some(predicate) => Ty::Adt("refined".into(), vec![
-                                        Ty::Prp(Box::new(predicate)), base.clone(),
-                                    ]),
-                                    None => base.clone(),
-                                }
-                            }
-                            None if matches!(actual, Ty::Meta(_))
-                                || s.int_view(&actual).is_some_and(|(_, inner)| inner.is_none()) =>
-                            {
-                                // An unresolved literal retains its actual
-                                // pending literal and takes this carrier.
-                                base.clone()
-                            }
-                            _ => tty.clone(),
-                        };
-                        s.check_subsume(env, els, &actual, &joined)?;
+                        let (entered, joined) = s.join_arm_refinement(env, els, first, &actual)?;
+                        s.check_subsume(env, els, &actual, &entered)?;
                         Ok((core, joined))
                     })
                 })?;
-                if numeric_view.is_some() {
+                if first_view.is_some() {
                     self.in_branch(env, &reading, &BranchKey::Bool(true), cspan, |s, env|
                         s.check_subsume(env, then, &tty, &joined))?;
                 }
@@ -4646,6 +4614,71 @@ impl Checker {
         }
         self.check_subsume(env, term, inferred, expected)?;
         Ok(core)
+    }
+
+    /// The refinement an inferred `if` gives its value, from its first
+    /// arm's comparison refinement `first` and its second arm's actual
+    /// type: the container, refined by each conjunct of `first` that holds
+    /// of the second arm's value too. Returned as the type the second arm's
+    /// value enters by its own refinement, then the joined type with the
+    /// conjuncts the second arm's branch facts prove of its index reading
+    /// added (their evidence is recorded by that proof). A conjunct neither
+    /// establishes is dropped, never demanded of the second arm: `if 0 <= n
+    /// then bytes-new (nat-from-i64 n) else bytes-new 0` is a `Bytes`, the
+    /// first arm's length a fact of that arm alone. An unresolved literal or
+    /// a plain number takes the container and keeps its pending literal.
+    fn join_arm_refinement(&mut self, env: &Env, arm: &ast::Term, first: &RefineView, actual: &Ty)
+        -> Result<(Ty, Ty)> {
+        let base = first.base.clone().expect("checked comparison refinement base");
+        let second = self.refine_view(actual);
+        match &second {
+            Some(view) => if let Some(other) = &view.base {
+                self.uni.unify(&base, other).map_err(|message| Error::at(arm.span(), message))?;
+            },
+            None if matches!(actual, Ty::Meta(_))
+                || self.int_view(actual).is_some_and(|(_, inner)| inner.is_none()) => return Ok((base.clone(), base)),
+            None => {}
+        }
+        let float = self.is_float_ty(&base);
+        let stated = second.map(|view| view.pred.subst(&view.binder, &ITerm::Var(first.binder.clone().into())));
+        let reading = self.required_term_index(arm, env).ok();
+        let (mut entered, mut proved): (Option<PTerm>, Option<PTerm>) = (None, None);
+        let conjoin = |kept: &mut Option<PTerm>, conjunct: PTerm| *kept = Some(match kept.take() {
+            None => conjunct,
+            Some(previous) => PTerm::And(Box::new(previous), Box::new(conjunct)),
+        });
+        for conjunct in pred_conjuncts(&first.pred) {
+            if stated.as_ref().is_some_and(|predicate| pred_entails_for_base(predicate, &conjunct, float)) {
+                conjoin(&mut entered, conjunct);
+            } else if reading.as_ref().is_some_and(|it| self.facts_prove(env, &conjunct.subst(&first.binder, it), arm.span())) {
+                conjoin(&mut proved, conjunct);
+            }
+        }
+        let refine = |predicate: Option<PTerm>| match predicate {
+            Some(predicate) => Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(predicate)), base.clone()]),
+            None => base.clone(),
+        };
+        let joined = match (&entered, proved) {
+            (Some(entered), Some(proved)) => Some(PTerm::And(Box::new(entered.clone()), Box::new(proved))),
+            (entered, proved) => entered.clone().or(proved),
+        };
+        Ok((refine(entered), refine(joined)))
+    }
+
+    /// Whether the facts in scope prove `obligation` without reading
+    /// evidence a write has made stale; a proof records the evidence it
+    /// reads. A join keeps what this proves and drops what it does not,
+    /// where an expected refinement would refuse the program.
+    fn facts_prove(&self, env: &Env, obligation: &PTerm, span: ast::Span) -> bool {
+        match self.static_obligation(obligation) {
+            Ok(ObligStatus::Checked) => true,
+            Ok(ObligStatus::Disproved | ObligStatus::Timeout) => false,
+            Ok(ObligStatus::Unsupported | ObligStatus::Unresolved) | Err(_) => {
+                let evidence = self.evidence_in(env);
+                let evidence = self.evidence_fresh_only(&evidence).unwrap_or(evidence);
+                self.discharge_oblig_inner(&evidence, obligation, span).is_ok()
+            }
+        }
     }
 
     /// The inferred type of a checked term meets its expected type. A
