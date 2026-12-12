@@ -675,6 +675,13 @@ impl Checker {
         let Ok(v) = self.lookup_value(qual, name) else {
             return Ok(None);
         };
+        // A law quantifies over the class dictionary. A built-in
+        // implementation for one carrier (such as List.map) cannot
+        // interpret that method on an arbitrary f, nor demand promoted
+        // bodies for ordinary functions passed to it.
+        if self.law_index_context.borrow().is_some() && matches!(v.kind, ValueKind::Method { .. }) {
+            return Ok(None);
+        }
         if matches!(v.kind, ValueKind::EffectOp { .. }) {
             return Err(Error::at(
                 span,

@@ -113,9 +113,9 @@ fn checked_class_laws_travel_with_the_defining_interfaces() {
     let interfaces = check_source_interfaces(source, "portable-laws.cinch").unwrap();
     verify_chain(&interfaces).unwrap();
     for (module, class, names) in [
-        ("Algebra.Semigroup", "Semigroup", &["assoc"][..]),
-        ("Algebra.Monoid", "Monoid", &["left-unit", "right-unit"][..]),
-        ("Category.Functor", "Functor", &["map-identity", "map-compose"][..]),
+        ("algebra/semigroup", "Semigroup", &["assoc"][..]),
+        ("algebra/monoid", "Monoid", &["left-unit", "right-unit"][..]),
+        ("category/functor", "Functor", &["map-identity", "map-compose"][..]),
     ] {
         let owner = interfaces.iter().find(|iface| iface.module == module).unwrap();
         let readback = Iface::from_json(&owner.to_json()).unwrap();
