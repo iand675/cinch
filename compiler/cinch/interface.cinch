@@ -90,16 +90,42 @@ export iface-schema-version
 export iface-parse, iface-module, iface-schema, iface-source-hash
 export iface-import-names, iface-value-names, iface-value-schemes, iface-fixity-rows
 export iface-hash, iface-contract, iface-report
+export iface-schema-supported, contract-document, iface-hash-document, iface-implementation-hash
 export iface-schemes-non-empty, iface-schemes-stable
 export iface-import-names-match, iface-value-names-match, iface-fixity-rows-match
 export fnv-source-hash, fnv-ordered-json, sha256-hex
 export fnv-byte, fnv-json-value, fnv-json-string, u64-decimal
 
--- The interface schema version this reader understands
--- (`interface::SCHEMA_VERSION`). A later schema is answered as a mismatch
--- rather than guessed at.
+-- The interface schema this writer emits, and the newest contract rule this
+-- reader implements. They are different numbers on purpose.
+--
+-- `iface-schema-version` is what `cinch/export` stamps into a document. It
+-- stays 10 until the pinned library provider (`compiler/pins/
+-- library-provider.lock.json`) and the bootstrap tool's `validate_contract`
+-- move to 12 together; moving one without the other makes the ladder gate
+-- reject every document this compiler writes. That move is an integration
+-- (main) item, recorded in design/interface-checking.md section 3.1.
+--
+-- `iface-schema-contract` is the newest schema whose identity rule this
+-- module implements. The Rust seed writes 12 today
+-- (`interface::SCHEMA_VERSION`), so a consumer that reads a seed-written
+-- package must project the schema-12 contract even though this compiler does
+-- not yet write one. The two rules differ: schema 12 moved `provenance` out
+-- of the contract, moved the declaration table's bodies, `typed_templates`
+-- and `prim_evidence` to the implementation hash, dropped
+-- `family_layout.units`, and reduced `call_summary` to its digest. Applying
+-- the wrong rule gives a plausible-looking but wrong identity, so the schema
+-- is read from the document and never assumed.
 iface-schema-version: Nat
 iface-schema-version = 10
+
+iface-schema-contract: Nat
+iface-schema-contract = 12
+
+-- Whether this reader can recompute the identity of a document written at
+-- schema `n`.
+iface-schema-supported: Nat -> Bool
+iface-schema-supported n = nat-cmp n iface-schema-contract == 0 || nat-cmp n iface-schema-version == 0
 
 -- ----------------------------------------------------------------- bytes
 
@@ -477,29 +503,251 @@ iface-fixity-rows doc = case json-field "exports" doc of
   None -> None
 
 -- ------------------------------------------------------- the identity rule
-
--- The contract text the interface identity covers: the artifact's own bytes
--- with `source_hash` and `compiler` blanked and `units` cleared
--- (interface.rs's `Iface::iface_hash`). `None` when one of those three
--- fields is absent or shaped differently from the schema, because the
--- identity cannot be recomputed from a document that does not record them.
+--
+-- Two schemas, two rules. `iface-contract` picks by the document's own
+-- `schema`, because the rules are not interchangeable and neither producer
+-- stamps a rule into the bytes.
+--
+-- Schema 10 (`Iface::iface_hash` before the contract/body split): the
+-- artifact's own bytes with `source_hash` and `compiler` blanked and `units`
+-- cleared. Nothing else moves, so a byte substitution is the whole rule.
+--
+-- Schema 12 (`Iface::iface_hash` now, design/interface-checking.md section
+-- 3.3, decision 3): the same three fields, plus
+--   * `provenance` removed (source positions are representation),
+--   * `exports.typed_templates` and `exports.prim_evidence` removed (checked
+--     instantiation bodies are implementation, covered by the body hash),
+--   * `exports.family_layout.units` removed (the closed-type copy list is
+--     implementation; `dependent` and the rest of the table stay),
+--   * `exports.native_module` reduced to its header half: the function
+--     bodies (`DFun` rows), `source_hash`, `bindings` and `unsupported` move
+--     to the body hash, so only `schema`, `module`, `declarations` (the
+--     non-`DFun` rows) and `unsupported_headers` remain,
+--   * `call_summary` reduced to `{summary_digest}` (the full call tables are
+--     analysis output, only the digest is a contract fact).
+-- Removals and nested edits cannot be expressed by splicing the artifact's
+-- bytes, so schema 12 is projected structurally and reprinted canonically.
+-- That reprint is the same canonical form the artifact was written in (the
+-- reader's own `fnv-ordered-json` check pins that), so the projection is
+-- byte-identical to the seed's `json_document(contract = true)`.
+--
+-- `None` when the schema is unknown or the three root fields the rule needs
+-- are absent or shaped differently from the schema: the identity cannot be
+-- recomputed from a document that does not record them.
 iface-contract: Bytes -> Json -> Option Bytes
-iface-contract src doc = case string-field "source_hash" doc of
+iface-contract src doc = case iface-schema doc of
+  None -> None
+  Some n ->
+    if nat-cmp n iface-schema-version == 0 then legacy-contract src doc
+    else if nat-cmp n iface-schema-contract == 0 then schema12-contract doc
+    else None
+
+-- The three root fields both rules blank, as a presence check and the
+-- substitution they need.
+identity-fields-present: Json -> Bool
+identity-fields-present doc = case string-field "source_hash" doc of
   Some sh -> case string-field "compiler" doc of
     Some cv -> case json-field "units" doc of
       Some uv -> case uv of
-        JArr item rest -> Some (empty-array-field (blank-field-string (blank-field-string src "source_hash") "compiler") "units")
-        JArrEnd -> Some (empty-array-field (blank-field-string (blank-field-string src "source_hash") "compiler") "units")
-        other -> None
-      None -> None
-    None -> None
-  None -> None
+        JArr item rest -> True
+        JArrEnd -> True
+        other -> False
+      None -> False
+    None -> False
+  None -> False
+
+legacy-contract: Bytes -> Json -> Option Bytes
+legacy-contract src doc =
+  if identity-fields-present doc then
+    Some (empty-array-field (blank-field-string (blank-field-string src "source_hash") "compiler") "units")
+  else None
+
+schema12-contract: Json -> Option Bytes
+schema12-contract doc =
+  if identity-fields-present doc then Some (canonical-bytes (project-contract doc)) else None
+
+-- The contract projection of a document, as a document. The schema 12 rule
+-- is structural; the schema 10 rule is the same three blankings the byte
+-- substitution performs, applied to the parsed value. On a canonical
+-- document the two spellings are byte-identical (the writer reprints
+-- canonically), so a producer can use this one function for either schema and
+-- never keep a second copy of the rule. An unknown schema projects to
+-- itself, which no producer should rely on.
+contract-document: Json -> Json
+contract-document doc = case iface-schema doc of
+  None -> doc
+  Some n ->
+    if nat-cmp n iface-schema-contract == 0 then project-contract doc
+    else if nat-cmp n iface-schema-version == 0 then legacy-projection doc
+    else doc
+
+-- Schema 10's projection structurally: blank the two strings, clear `units`.
+legacy-projection: Json -> Json
+legacy-projection doc = case doc of
+  JObj key value rest -> JObj key (legacy-projection-value key value) (legacy-projection rest)
+  JObjEnd -> JObjEnd
+  other -> other
+
+legacy-projection-value: String -> Json -> Json
+legacy-projection-value key value =
+  if key == "compiler" || key == "source_hash" then JStr ""
+  else if key == "units" then JArrEnd
+  else value
+
+-- The contract identity of a document a producer holds in memory: the FNV-1a
+-- 64 of its projected canonical bytes. This is the rule the writer applies,
+-- so a producer and this reader cannot disagree about what the identity is.
+iface-hash-document: Json -> String
+iface-hash-document doc = fnv-source-hash (canonical-bytes (contract-document doc))
+
+-- Drop the object entry named `name`, keeping every other entry in order.
+drop-entry: String -> Json -> Json
+drop-entry name doc = case doc of
+  JObj key value rest -> if key == name then drop-entry name rest else JObj key value (drop-entry name rest)
+  JObjEnd -> JObjEnd
+  other -> other
+
+-- The root projection: `provenance` removed, `source_hash` and `compiler`
+-- blanked, `units` cleared, `exports` and `call_summary` projected.
+project-contract: Json -> Json
+project-contract doc = case doc of
+  JObj key value rest ->
+    if key == "provenance" then project-contract rest
+    else JObj key (project-root-value key value) (project-contract rest)
+  JObjEnd -> JObjEnd
+  other -> other
+
+project-root-value: String -> Json -> Json
+project-root-value key value =
+  if key == "compiler" || key == "source_hash" then JStr ""
+  else if key == "units" then JArrEnd
+  else if key == "exports" then project-exports value
+  else if key == "call_summary" then project-call-summary value
+  else value
+
+-- The exports projection: the two implementation tables removed,
+-- `family_layout.units` removed, `native_module` reduced to its headers.
+project-exports: Json -> Json
+project-exports doc = case doc of
+  JObj key value rest ->
+    if key == "typed_templates" || key == "prim_evidence" then project-exports rest
+    else JObj key (project-exports-value key value) (project-exports rest)
+  JObjEnd -> JObjEnd
+  other -> other
+
+project-exports-value: String -> Json -> Json
+project-exports-value key value =
+  if key == "family_layout" then drop-entry "units" value
+  else if key == "native_module" then native-header-table value
+  else value
+
+-- `{summary_digest: <digest>}`: the one call-summary field the contract
+-- keeps. The full tables live in the body document.
+project-call-summary: Json -> Json
+project-call-summary value = JObj "summary_digest" (call-summary-digest value) JObjEnd
+
+call-summary-digest: Json -> Json
+call-summary-digest value = case json-field "summary_digest" value of
+  Some digest -> digest
+  None -> JStr ""
+
+-- The declaration table's header half: `source_hash`, `bindings` and
+-- `unsupported` removed, and the `DFun` body rows removed from
+-- `declarations`. A row is a body row exactly when its own tag is `DFun`; a
+-- `DAttributed` wrapper keeps its row in the headers, matching the seed's
+-- partition (`native_wire::split_implementation`).
+native-header-table: Json -> Json
+native-header-table table =
+  native-header-entries (drop-entry "unsupported" (drop-entry "bindings" (drop-entry "source_hash" table)))
+
+native-header-entries: Json -> Json
+native-header-entries doc = case doc of
+  JObj key value rest ->
+    if key == "declarations" then JObj key (header-declarations value) (native-header-entries rest)
+    else JObj key value (native-header-entries rest)
+  JObjEnd -> JObjEnd
+  other -> other
+
+header-declarations: Json -> Json
+header-declarations rows = case rows of
+  JArr row rest -> if row-tag row == "DFun" then header-declarations rest else JArr row (header-declarations rest)
+  JArrEnd -> JArrEnd
+  other -> other
+
+row-tag: Json -> String
+row-tag row = case row of
+  JArr (JStr tag) _ -> tag
+  other -> ""
+
+-- The implementation half of the declaration table. The seed's
+-- `native_wire::split_implementation` puts exactly four keys in the body:
+-- `bindings`, `declarations` (the `DFun` rows only), `source_hash` and
+-- `unsupported`. `schema`, `module` and `unsupported_headers` stay in the
+-- contract half, so they are not rebuilt here; the four keys are emitted in
+-- the canonical (byte) order the seed's `BTreeMap` produces.
+body-table: Json -> Json
+body-table table = case table of
+  JObj key value rest -> JObj "bindings" (field-of "bindings" table)
+    (JObj "declarations" (body-declarations (field-of "declarations" table))
+      (JObj "source_hash" (field-of "source_hash" table)
+        (JObj "unsupported" (field-of "unsupported" table) JObjEnd)))
+  other -> JNull
+
+body-declarations: Json -> Json
+body-declarations rows = case rows of
+  JArr row rest -> if row-tag row == "DFun" then JArr row (body-declarations rest) else body-declarations rest
+  JArrEnd -> JArrEnd
+  other -> other
 
 -- The artifact's interface identity, recomputed from its own bytes.
 iface-hash: Bytes -> Json -> Option String
 iface-hash src doc = case iface-contract src doc of
   Some c -> Some (u64-decimal (fnv64a c))
   None -> None
+
+-- ------------------------------------------------- the implementation rule
+--
+-- The identity of a module's implementation, outside the contract hash
+-- (`Iface::body_hash`, design/interface-checking.md decision 3): the
+-- declaration table's body half, then `typed_templates` and `prim_evidence`
+-- when present, each as its key name followed by its canonical bytes, hashed
+-- with the same FNV-1a 64 as the contract. Only a build that lowers across
+-- the module boundary depends on it, so a body-only edit keeps every
+-- module-scope consumer's key stable.
+--
+-- Schema 10 has no body half (its contract kept every body), so the answer is
+-- `None`: a schema 10 artifact predates the split and cannot be keyed this
+-- way.
+iface-implementation-hash: Json -> Option String
+iface-implementation-hash doc = case iface-schema doc of
+  Some n ->
+    if nat-cmp n iface-schema-contract == 0 then
+      Some (fnv-source-hash (string-to-bytes (implementation-text (field-of "exports" doc))))
+    else None
+  None -> None
+
+-- The exact byte stream `Iface::body_hash` hashes: the declaration table's
+-- body half, then each implementation table as its key name followed by its
+-- canonical bytes, in the seed's order.
+implementation-text: Json -> String
+implementation-text exports = string-concat-all
+  [ canonical-json (body-table (field-of "native_module" exports))
+  , implementation-tail "typed_templates" exports
+  , implementation-tail "prim_evidence" exports ]
+
+-- `key ++ canonical(value)` when the table is present, else nothing. The
+-- seed appends exactly the key name and the canonical table, in that order.
+implementation-tail: String -> Json -> String
+implementation-tail key doc = case json-field key doc of
+  Some value -> string-concat key (canonical-json value)
+  None -> empty-string
+
+-- A root or nested object entry, or `JNull` when absent. `json-field`
+-- answers `Option`; the projection callers here want the value itself.
+field-of: String -> Json -> Json
+field-of key doc = case json-field key doc of
+  Some value -> value
+  None -> JNull
 
 -- --------------------------------------------------------- list predicates
 

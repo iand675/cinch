@@ -13,7 +13,7 @@ import cinch/ast (TypeExpr)
 import cinch/ast/codec (portable-law-syntax)
 import cinch/runtime-abi (runtime-abi)
 import cinch/total
-import cinch/interface (iface-parse, iface-schema-version, iface-hash, fnv-source-hash)
+import cinch/interface (iface-parse, iface-schema-version, iface-schema-supported, iface-hash, fnv-source-hash, contract-document)
 import cinch/package (PackageContract, PackedBodyTable, package-contract)
 import cinch/parse/type (parse-scheme)
 import cinch/nominal (interface-global, raw-interface-global, resolved-entry-valid, resolved-text, resolved-nominals, resolved-measures, nominal-entry-valid)
@@ -910,15 +910,15 @@ core-value-foreign-valid home rows = case rows of
   JArrEnd -> True
   other -> False
 
--- Project root fields structurally. A nested field named `compiler`
--- or `units` is part of the contract and must never be blanked.
+-- Project the contract fields structurally. A nested field named `compiler`
+-- or `units` is part of the contract and must never be blanked, so only root
+-- entries are rewritten. Schema 12 projects more than schema 10 (it also
+-- drops `provenance`, the declaration table's bodies, `typed_templates`,
+-- `prim_evidence`, `family_layout.units`, and reduces `call_summary` to its
+-- digest); the reader owns that rule, so this defers to it rather than
+-- restating a schema it would then have to keep in step.
 contract-projection: Json -> Json
-contract-projection doc = case doc of
-  JObj key value rest -> JObj key
-    (if key == "compiler" || key == "source_hash" then JStr ""
-     else if key == "units" then JArrEnd else value)
-    (contract-projection rest)
-  other -> doc
+contract-projection doc = contract-document doc
 
 read-values: Json -> List ImportedValue
 read-values values = case values of
@@ -939,10 +939,12 @@ read-refs refs = case refs of
 -- What every consumer of a contract must agree with before its rows
 -- mean anything: the module it claims to be, the schema and runtime ABI
 -- this reader understands, and the contract's own internal consistency.
+-- The schema is accepted when the reader knows its identity rule (10 or 12);
+-- an unknown version is refused rather than guessed at.
 check-contract-envelope: Option PackedBodyTable -> String -> Json -> Result String Unit
 check-contract-envelope bodies expected-name doc =
   if not (expected-name == text (field "module" doc)) then Err "interface module name mismatch"
-  else if not (nat-p (field "schema" doc)) || number (field "schema" doc) /= iface-schema-version then Err "unsupported interface schema"
+  else if not (nat-p (field "schema" doc)) || not (iface-schema-supported (number (field "schema" doc))) then Err "unsupported interface schema"
   else if not (nat-p (field "runtime_abi" doc)) || number (field "runtime_abi" doc) /= runtime-abi then Err "interface runtime ABI mismatch"
   else if not (envelope-valid bodies doc) then Err "malformed interface contract envelope"
   else Ok ()

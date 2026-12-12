@@ -81,9 +81,12 @@ check-module doc = case iface-module doc of
   Some m -> zero-if (string-compare m expected-module == 0) 2
   None -> 2
 
+-- The reader understands more than one schema (10 and 12 today), so the
+-- answer is "a schema this reader can recompute the identity of", not "the
+-- one version this compiler currently writes".
 check-schema: Json -> Int
 check-schema doc = case iface-schema doc of
-  Some s -> zero-if (nat-cmp s iface-schema-version == 0) 3
+  Some s -> zero-if (iface-schema-supported s) 3
   None -> 3
 
 check-source: Bytes -> Json -> Int
