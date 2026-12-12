@@ -38,6 +38,9 @@ pub struct Step3Demand {
     pub machine_states: bool,
     pub machine_transitions: bool,
     pub elab_info: bool,
+    /// Reads of eager Step 3 tables depend on bodies even when no
+    /// demand-driven Core analysis runs.
+    pub reads_body_facts: bool,
     pub materialize_all: bool,
 }
 
@@ -86,6 +89,10 @@ impl Step3Demand {
             "meta/machine-states" => self.machine_states = true,
             "meta/machine-transitions" => self.machine_transitions = true,
             "meta/elab-info" => self.elab_info = true,
+            "meta/calls" | "meta/method-calls" | "meta/effect-ops" | "meta/handler-bindings"
+            | "meta/param-calls" | "meta/arg-fns" | "meta/fn-effects" | "meta/fn-allocs" => {
+                self.reads_body_facts = true;
+            }
             _ => {}
         }
     }

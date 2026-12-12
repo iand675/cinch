@@ -36567,7 +36567,9 @@ pub fn check_program_multi_full_recorded(
     // A relational read can range over every module's Core, including
     // definitions with no direct call edge to the rule's owner.
     let demand = &prepared.checker.step3_demand;
-    if prepared.checker.record_call_spans_demand || demand.any_core() || demand.any_machine_graph() || demand.elab_info {
+    if prepared.checker.record_call_spans_demand || demand.reads_body_facts
+        || demand.any_core() || demand.any_machine_graph() || demand.elab_info
+    {
         report.staged_body_reads.extend(modules.iter().map(|m| m.name.text.clone()));
     }
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
