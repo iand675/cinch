@@ -776,7 +776,10 @@ fn total_dictionary(expression: &ECore, dictionaries: &[(LocalId, String)]) -> O
 fn pending_total_expr_inner(body: &ECore, scope: &[LocalId], dictionaries: &[(LocalId, String)]) -> Option<crate::total::PendingExpr> {
     use crate::total::{PendingExpr as P, Sort};
     let arguments = |args: &[ECore]| args.iter().map(|arg| pending_total_expr_inner(arg, scope, dictionaries)).collect::<Option<Vec<_>>>();
-    Some(match body {
+    // A proof consumer can cause the checker to name a result with
+    // `let r = e in r`. The producer's total graph must not depend on
+    // that consumer. Project e once; keep all non-identity bindings.
+    Some(match identity_let_value(body) {
         ECore::Var(id) => P::Local(scope.iter().rposition(|bound| bound == id)?),
         ECore::ConstBig { nat, digits } => P::Number(if *nat { Sort::Nat } else { Sort::Int }, digits.clone()),
         ECore::Int(value) => P::Number(Sort::I64, value.to_string()),
