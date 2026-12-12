@@ -181,7 +181,7 @@ main = 0
 #[test]
 fn selected_scalar_llvm_uses_actual_payload_and_rejects_mutated_body() {
     let positive = common::project("machine-proof-selected-llvm", &[
-        ("Fixture.Prims.cinch", SELECTED_LLVM_PRIMITIVE_SOURCE),
+        ("fixture/prims.cinch", SELECTED_LLVM_PRIMITIVE_SOURCE),
         ("Main.cinch", SELECTED_LLVM_SOURCE),
     ]);
     let result = common::drive(Mode::Check, &positive, "Main.cinch", None);
@@ -190,7 +190,7 @@ fn selected_scalar_llvm_uses_actual_payload_and_rejects_mutated_body() {
 
     let mutant = SELECTED_LLVM_PRIMITIVE_SOURCE.replace("lshr i32 %0, 8", "shl i32 %0, 8");
     let negative = common::project("machine-proof-selected-llvm-mutant", &[
-        ("Fixture.Prims.cinch", &mutant),
+        ("fixture/prims.cinch", &mutant),
         ("Main.cinch", SELECTED_LLVM_SOURCE),
     ]);
     let result = common::drive(Mode::Check, &negative, "Main.cinch", None);
@@ -203,7 +203,7 @@ fn selected_scalar_llvm_uses_actual_payload_and_rejects_mutated_body() {
     let wide_client = SELECTED_LLVM_SOURCE.replace("U32", "U64")
         .replace("wrapping-shr-u32", "wrapping-shr-u64");
     let abi_mismatch = common::project("machine-proof-selected-llvm-abi", &[
-        ("Fixture.Prims.cinch", &wide_primitive),
+        ("fixture/prims.cinch", &wide_primitive),
         ("Main.cinch", &wide_client),
     ]);
     let result = common::drive(Mode::Check, &abi_mismatch, "Main.cinch", None);
@@ -216,7 +216,7 @@ shifted: U32 -> U32
 shifted value = value
 "#;
     let changed_declaration = common::project("machine-proof-selected-llvm-declaration", &[
-        ("Fixture.Prims.cinch", ordinary_source),
+        ("fixture/prims.cinch", ordinary_source),
         ("Main.cinch", SELECTED_LLVM_SOURCE),
     ]);
     let result = common::drive(Mode::Check, &changed_declaration, "Main.cinch", None);
