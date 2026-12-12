@@ -68,8 +68,18 @@ xml-stream-channel capacity =
   let cap = nat-to-u64-clamped (if capacity == 0 then 1 else capacity) in
   SaxChannel (tbqueue-new-io cap) (tvar-new-io False)
 
--- | Send the events of an immutable XML input, ending with EOF or a parse error.
 #[diverges]
+send-events: forall r. XmlSaxChannel -> XmlSaxDecoder -> [STM, Cancel r] Result XmlError Unit
+send-events queue cursor = case xml-sax-next cursor of
+  Err error -> send-finish queue (SAXFailure error)
+  Ok None -> send-finish queue SAXEnd
+  Ok (Some (event, next)) -> case share-event event of
+    None -> send-finish queue (SAXFailure (XmlSyntaxError "invalid UTF-8 in XML event" 1))
+    Some shared -> do
+      queued <- enqueue queue (SAXItem shared)
+      if not queued then Err (XmlSyntaxError "XML stream cancelled" 1) else if pollCancel () then Err (XmlSyntaxError "XML stream cancelled" 1) else send-events queue next
+
+-- | Send the events of an immutable XML input, ending with EOF or a parse error.
 xml-stream-send: forall r. XmlSaxChannel -> String -> [STM, Cancel r] Result XmlError Unit
 xml-stream-send channel source =
   send-events channel (xml-sax-decoder (string-to-bytes source))
@@ -118,24 +128,11 @@ close-on-error (SaxChannel _ closed) result = case result of
   Ok _ -> ()
   Err _ -> atomically (tvar-write closed True)
 
-#[diverges]
-send-events: forall r. XmlSaxChannel -> XmlSaxDecoder -> [STM, Cancel r] Result XmlError Unit
-send-events queue cursor = case xml-sax-next cursor of
-  Err error -> send-finish queue (SAXFailure error)
-  Ok None -> send-finish queue SAXEnd
-  Ok (Some (event, next)) -> case share-event event of
-    None -> send-finish queue (SAXFailure (XmlSyntaxError "invalid UTF-8 in XML event" 1))
-    Some shared -> do
-      queued <- enqueue queue (SAXItem shared)
-      if not queued then Err (XmlSyntaxError "XML stream cancelled" 1) else if pollCancel () then Err (XmlSyntaxError "XML stream cancelled" 1) else send-events queue next
-
-#[diverges]
 send-finish: forall r. XmlSaxChannel -> QueueEntry -> [STM, Cancel r] Result XmlError Unit
 send-finish queue item = do
   queued <- enqueue queue item
   if queued then Ok () else Err (XmlSyntaxError "XML stream cancelled" 1)
 
-#[diverges]
 enqueue: forall r. XmlSaxChannel -> QueueEntry -> [STM, Cancel r] Bool
 enqueue (SaxChannel queue closed) item = do
   queued <- atomically-or-cancel (stm-bind (tvar-read closed) (\stopped ->

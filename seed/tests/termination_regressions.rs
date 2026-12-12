@@ -15,7 +15,19 @@
 //!                   (`case i < bytes-len b of`) needs no annotation, and
 //!                   an unbounded one is refused;
 //!   guard hypotheses   `case i < n of` supplies the branch fact an
-//!                   explicit `#[decreases(n - i)]` needs.
+//!                   explicit `#[decreases(n - i)]` needs;
+//!   short-circuit guards  a true `&&` and a false `||` state each side on
+//!                   its own, and a partly unreadable chain is never
+//!                   negated;
+//!   callee postconditions  a checked result refinement that names its own
+//!                   binder is a fact about the value a `let` binds, stated
+//!                   over the arguments the call passed (a trusted foreign
+//!                   contract is not), and the declared result type gives
+//!                   that value its sort;
+//!   vocabulary      a call reads as arithmetic, a comparison or a length
+//!                   only when its head resolves to the base library's
+//!                   definition, so a module's own `not` or `lt-any` is an
+//!                   ordinary function.
 
 mod common;
 
@@ -52,7 +64,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64, lt-i64, gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -72,6 +84,8 @@ foreign import ccall \"cinch.runtime.bytesLen\" bytes-len: Bytes -> Nat
 length: Nat -> Nat
 length x = x
 -- The machine comparisons and countdown steps the measure proofs read.
+-- They live in the base: the reader gives a step its meaning only when the
+-- name resolves to the base library's definition.
 foreign import ccall \"cinch.prim.eqU64\" eq-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
@@ -80,6 +94,13 @@ foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 
 foreign import ccall \"cinch.prim.wrappingAddU64\" wrapping-add-u64: U64 -> U64 -> U64
 foreign import ccall \"cinch.prim.ltU64\" lt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.wrappingShrU64\" wrapping-shr-u64: U64 -> U32 -> U64
+foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool
+foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64
+foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64
+foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool
+foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize
 ",
         )
         .expect("write fixture prelude");
@@ -1018,11 +1039,7 @@ fn a_signed_wrapping_add_owes_its_lower_bound() {
     // word, where `a > -100` still holds and the loop runs forever.
     rejects(
         "signed-add-underflow",
-        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64\n\
-         \n\
-         #[decreases(a + 100)]\n\
+        "#[decreases(a + 100)]\n\
          f: I64 -> I64 -> I64\n\
          f a b = if gt-i64 a (-100) then (if lt-i64 b 0 then f (wrapping-add-i64 a b) b else 0) else 0\n\
          \n\
@@ -1040,11 +1057,7 @@ fn a_signed_wrapping_sub_owes_its_lower_bound() {
     // step is no descent.
     rejects(
         "signed-sub-overflow",
-        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64\n\
-         \n\
-         #[decreases(9223372036854775807 - a)]\n\
+        "#[decreases(9223372036854775807 - a)]\n\
          g: I64 -> I64 -> I64\n\
          g a b = if lt-i64 b 0 then (if le-i64 b a then g (wrapping-sub-i64 a b) b else 0) else 0\n\
          \n\
@@ -1255,10 +1268,7 @@ fn a_signed_truncating_step_on_an_unknown_width_is_unreadable() {
     // would claim a step for a form that can overflow.
     rejects(
         "unknown-width-signed-sub",
-        "foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool\n\
-         foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize\n\
-         \n\
-         #[decreases(n - i)]\n\
+        "#[decreases(n - i)]\n\
          f: Isize -> Isize -> Isize\n\
          f i n = if lt-isize i n then f (wrapping-sub-isize i 16) n else i\n\
          \n\
@@ -1327,5 +1337,669 @@ fn a_memo_bound_function_is_not_the_top_level_one() {
          main: Int\n\
          main = 0\n",
         "not proved terminating",
+    );
+}
+
+// ------------------------------------------------- short-circuit guards
+
+#[test]
+fn a_true_conjunction_states_each_conjunct() {
+    // `&&` reaches the verifier desugared to `if A then B else False`. A true
+    // conjunction states both sides on their own, so the bound `i < n` holds
+    // beside a conjunct the arithmetic cannot read, and the loop needs no
+    // annotation.
+    let source = "keep: Nat -> Bool\n\
+         keep i = True\n\
+         \n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n && keep i then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "true-conjunction.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("true-conjunction: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_false_disjunction_states_each_negation() {
+    // `A || B` is `if A then True else B`. A false disjunction is `not A` and
+    // `not B`, each on its own, so the exit guard's first disjunct bounds the
+    // measure whatever the second one reads.
+    let source = "stop: Nat -> Bool\n\
+         stop i = False\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i >= n || stop i then i else walk n (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "false-disjunction.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("false-disjunction: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_partly_unreadable_conjunction_is_not_negated() {
+    // The else branch of `A && B && C` knows only `not (A && B && C)`. Reading
+    // the chain as its first two conjuncts and negating them claimed `n >= 1`
+    // here, which admitted `f 0`, a loop: `minus 0 1` is `0`.
+    let source = "minus: Nat -> Nat -> Nat\n\
+         minus a b = if b <= a then a - b else 0\n\
+         \n\
+         stop: Nat -> Bool\n\
+         stop n = False\n\
+         \n\
+         f: Nat -> Nat\n\
+         f n = if n < 1 && n < 1 && stop n then 0 else f (minus n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "partial-conjunction.cinch") {
+        Ok(()) => panic!("partial-conjunction: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "partial-conjunction: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_true_disjunction_states_no_single_disjunct() {
+    // A true `A || B` is only the disjunction, and with `B` unreadable nothing
+    // is known: this loop runs forever once `i` reaches `n`.
+    let source = "again: Nat -> Bool\n\
+         again i = True\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n || again i then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "true-disjunction.cinch") {
+        Ok(()) => panic!("true-disjunction: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "true-disjunction: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+// ------------------------------------------------- callee postconditions
+
+#[test]
+fn a_dependent_result_refinement_is_a_fact_at_the_call() {
+    // `skip`'s result is at least its argument, which its declaration states
+    // and its body proves. The refinement names a parameter, so its arrow is
+    // dependent; the caller reads it with the actual arguments substituted,
+    // and `j < n` with `i <= j` bounds the measure.
+    let source = "skip: (lim: Nat) -> (i: Nat) -> { r: Nat | i <= r }\n\
+         skip lim i = if i < lim then skip lim (i + 1) else i\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = let j = skip 10 i in if j < n then walk n (j + 1) else j\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "dependent-result-refinement.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("dependent-result-refinement: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_rebound_argument_is_the_outer_value_in_a_result_refinement() {
+    // `let i = up i` passes the outer `i`. Reading the argument as the new
+    // binding states `i < i`, a contradiction that proves any measure, and
+    // `walk 1` climbs forever.
+    let source = "up: (i: Nat) -> { r: Nat | i < r }\n\
+         up i = if i < 5 then i + 1 else i + 2\n\
+         \n\
+         #[decreases(i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = if i > 0 then (let i = up i in walk i) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "rebound-refinement-argument.cinch") {
+        Ok(()) => panic!("rebound-refinement-argument: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "rebound-refinement-argument: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_let_bound_call_has_its_declared_result_sort() {
+    // `width` returns a `Nat`, so the value `w` binds is non-negative and
+    // `w /= 0` is `w >= 1`: the step `i + w` advances. The call is not
+    // arithmetic the reader can state, so only its declared type says so.
+    let source = "width: Nat -> Nat\n\
+         width i = if i < 3 then 1 else 2\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n then (let w = width i in if w == 0 then i else walk n (i + w)) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "call-result-sort.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("call-result-sort: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn an_i64_byte_count_bounds_a_wrapping_index() {
+    // `bytes-len-i64 b` is the byte count as an `I64`. Read as the length,
+    // with the range its carrier gives it, it bounds the measure and keeps
+    // the wrapping step `i + 1` below the maximum word.
+    let source = "import data/bytes\n\
+         import data/machine\n\
+         \n\
+         #[decreases(bytes-len b - i)]\n\
+         walk: Bytes -> I64 -> I64\n\
+         walk b i = if 0 <= i && i < bytes-len-i64 b then walk b (wrapping-add-i64 i 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "i64-byte-count.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("i64-byte-count: expected the module to check, got: {e}"),
+    }
+}
+
+// --------------------------- round four: the vocabulary is read by identity
+
+#[test]
+fn a_module_s_own_byte_count_carries_no_machine_bound() {
+    // This `bytes-len-i64` is the module's own function, not the base
+    // library's byte count. Reading it by its spelling stated
+    // `bytes-len x <= 2^63 - 1` beside the guard `2^63 - 1 < bytes-len x`,
+    // a contradiction that proved any recursion, and `walk 0 3` loops.
+    rejects(
+        "own-bytes-len-i64",
+        "bytes-len-i64: Nat -> Nat\n\
+         bytes-len-i64 x = 100000000000000000000\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk x n = if 9223372036854775807 < bytes-len-i64 x then walk x n else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_length_name_is_not_the_length_measure() {
+    // `bytes-length` is not a base-library name, so this is an ordinary
+    // function. Read as the baked length measure it was a `Nat`, and the
+    // guard `bytes-length x < 0` contradicted that sort.
+    rejects(
+        "own-bytes-length",
+        "bytes-length: Nat -> Nat\n\
+         bytes-length x = 5\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk x n = if bytes-length x < 0 then walk x n else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_not_is_not_negation() {
+    // A top-level `not` shadows the prelude's, and this one is the identity.
+    // Read as negation, the else branch knew `i < n`, but `walk 3 5` takes
+    // that branch with `i >= n` and climbs forever.
+    rejects(
+        "own-not",
+        "not: Bool -> Bool\n\
+         not x = x\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if not (i < n) then i else walk n (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_comparison_name_states_no_guard_fact() {
+    // Every base comparison is spelled `lt-<carrier>`, but this `lt-any` is
+    // the module's own predicate and always holds. Read as `<`, it supplied
+    // the bound `i < n` the step needs.
+    rejects(
+        "own-lt-prefix",
+        "lt-any: Nat -> Nat -> Bool\n\
+         lt-any a b = True\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if lt-any i n then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_module_s_own_conversion_name_is_not_the_identity() {
+    // This `nat-to-int` ignores its argument. Read as the value-preserving
+    // conversion, the measure `5 - nat-to-int i` was `5 - i` and the guard
+    // bounded it, but the guard is `0 < 5` at every `i`.
+    rejects(
+        "own-conversion",
+        "nat-to-int: Nat -> Nat\n\
+         nat-to-int x = 0\n\
+         \n\
+         #[decreases(5 - nat-to-int i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = if nat-to-int i < 5 then walk (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "must be an integer arithmetic expression",
+    );
+}
+
+#[test]
+fn a_name_ending_in_sub_is_not_subtraction() {
+    // The old reader took every `*-sub` name for the exact difference. Two
+    // clauses keep this helper from being unfolded, and it returns its first
+    // argument, so `walk 1` never moves.
+    rejects(
+        "suffix-sub",
+        "keep-sub: Nat -> Nat -> Nat\n\
+         keep-sub 0 b = 0\n\
+         keep-sub a b = a\n\
+         \n\
+         #[decreases(n)]\n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (keep-sub n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not a decidable arithmetic expression",
+    );
+}
+
+// ------------------------------------------- non-negativity of a measure
+
+#[test]
+fn a_mixed_sort_sum_keeps_its_non_negative_obligation() {
+    // `i + j` adds a `Nat` and an `Int`, and a measure is not type-checked,
+    // so its first operand's sort says nothing about the sum: at `j = -1 - i`
+    // it is negative. The floor `i + j >= 0` is owed at every recursive call
+    // and nothing here proves it. Taking the sort from `i` skipped it and
+    // accepted `walk 0 0`, which counts `j` down forever.
+    let source = "#[decreases(i + j)]\n\
+         walk: Nat -> Int -> Int\n\
+         walk i j = if j < 1000 then walk i (j - 1) else j\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "mixed-sort-sum.cinch") {
+        Ok(()) => panic!("mixed-sort-sum: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not provably non-negative"),
+            "mixed-sort-sum: error {e:?} does not name the missing floor"
+        ),
+    }
+}
+
+// ------------------------------------------------- the sort of an alias
+
+#[test]
+fn a_difference_is_never_a_nat() {
+    // `nat-to-int i - 5` is an `Int` difference, negative for `i < 5`. The
+    // reader drops the conversion and reads `i - 5`; taking the sort of its
+    // first operand made `m` a `Nat`, which contradicted the guard `m < 0`
+    // and proved `walk 0` terminating, though it never moves.
+    let source = "#[decreases(i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let m = nat-to-int i - 5 in if m < 0 then walk i else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "difference-sort.cinch") {
+        Ok(()) => panic!("difference-sort: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "difference-sort: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_declared_result_type_outranks_the_arithmetic_sort() {
+    // The sum of two `Nat`s is a `Nat`, but `wrapping-add-i64` returns an
+    // `I64`, and past the maximum word the sum wraps negative: `walk (2^63 -
+    // 1) 1` binds `k = -2^63` and loops. The arithmetic reading is the value
+    // only under its range side, so the declared result type gives `k` its
+    // sort.
+    let source = "#[decreases(n)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n m = if n <= 9223372036854775807 && m <= 9223372036854775807 then (let k = wrapping-add-i64 (nat-to-i64 n) (nat-to-i64 m) in if lt-i64 k 0 then walk n m else n) else n\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "declared-result-sort.cinch") {
+        Ok(()) => panic!("declared-result-sort: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "declared-result-sort: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_signed_count_difference_is_not_a_nat() {
+    // `bytes-len-i64 b - i` is negative once `i` passes the length, and
+    // `skip (bytes-new 4) 10` then sticks at `i = 10`. Read as a `Nat`, the
+    // alias contradicted the guard `k < 0` and this loop needed no
+    // annotation to pass.
+    let source = "skip: Bytes -> I64 -> I64\n\
+         skip b i = if lt-i64 i 100 then (let k = wrapping-sub-i64 (bytes-len-i64 b) i in if lt-i64 k 0 then skip b i else skip b (wrapping-add-i64 i 1)) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "signed-count-difference.cinch") {
+        Ok(()) => panic!("signed-count-difference: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "signed-count-difference: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+// ----------------------------------- callee postconditions, round two
+
+#[test]
+fn a_result_refinement_that_never_names_its_binder_states_nothing() {
+    // `{ r: Nat | i < 5 }` says nothing about `r`. The callee's check used to
+    // read it as a bound on its result (`0 < 5` holds of `f i = 0`), so
+    // `i < 5` was never checked, and reading it at the call as a fact about
+    // the argument let `walk 0` climb forever under the measure `5 - i`. The
+    // declaration is now refused outright, before any body is checked.
+    let source = "f: (i: Nat) -> { r: Nat | i < 5 }\n\
+         f i = 0\n\
+         \n\
+         #[decreases(5 - i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let j = f i in walk (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "binder-free-refinement.cinch") {
+        Ok(()) => panic!("binder-free-refinement: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("must mention the refined binder"),
+            "binder-free-refinement: error {e:?} does not name the declaration rule"
+        ),
+    }
+}
+
+#[test]
+fn a_result_refinement_binder_may_not_be_a_parameter() {
+    // The second parameter's refinement keeps the arrows dependent, so the
+    // result predicate `n < 5` names the parameter `n`, and `pred_binder`'s
+    // fallback made that same `n` the refined value. Substituting the
+    // argument for both stated `i < 5` at the call, a bound the callee never
+    // proved. The declaration is now refused outright.
+    let source = "f: (n: Nat) -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }\n\
+         f n m = 0\n\
+         \n\
+         #[decreases(5 - i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let j = f i 0 in walk (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "parameter-binder-refinement.cinch") {
+        Ok(()) => panic!("parameter-binder-refinement: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("must mention the refined binder"),
+            "parameter-binder-refinement: error {e:?} does not name the declaration rule"
+        ),
+    }
+}
+
+#[test]
+fn a_trusted_foreign_contract_proves_no_termination() {
+    // `labs` is a C function whose refined result is only an assumption the
+    // build manifest records (`#[trust-contract]`); nothing checked `i < r`.
+    // The real `labs 5` is `5`, so `walk 10 5` never moves. A totality claim
+    // must not rest on such a contract, so the measure has no step.
+    let source = "#[trust-contract(\"probe\")]\n\
+         foreign import ccall \"labs\" up: (i: I64) -> [IO] { r: I64 | i < r }\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: I64 -> I64 -> [IO] I64\n\
+         walk n i = if lt-i64 i n then (let j = up i in walk n j) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "trusted-foreign-contract.cinch") {
+        Ok(()) => panic!("trusted-foreign-contract: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "trusted-foreign-contract: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+// ------------------------------------------------- case arms with guards
+
+#[test]
+fn a_guarded_literal_arm_excludes_nothing() {
+    // When `stop n` is false the `0` arm does not match, and `n = 0` falls
+    // through to `k`. Excluding the literal anyway gave that arm `k /= 0`,
+    // which discharged the clamp's `1 <= k`, but `minus 0 1` is `0` and
+    // `f 0` never returns.
+    rejects(
+        "guarded-literal-arm",
+        "stop: Nat -> Bool\n\
+         stop n = False\n\
+         \n\
+         minus: Nat -> Nat -> Nat\n\
+         minus a b = if b <= a then a - b else 0\n\
+         \n\
+         #[decreases(n)]\n\
+         f: Nat -> Nat\n\
+         f n = case n of\n\
+         \x20 0 | stop n -> 0\n\
+         \x20 k -> f (minus k 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+// ------------------------------------- the size-change fallback's vocabulary
+
+#[test]
+fn a_module_s_own_nat_sub_is_no_size_change() {
+    // With no annotation the size-change fallback reads the recursion. This
+    // `nat-sub` is the module's own and returns its first argument; read by
+    // its spelling as the base subtraction, `nat-sub n 1` was a strict
+    // descent and `walk 1` passed, though it never moves.
+    rejects(
+        "own-nat-sub-sct",
+        "nat-sub: Nat -> Nat -> Nat\n\
+         nat-sub a b = a\n\
+         \n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (nat-sub n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_module_s_own_nat_div_is_no_size_change() {
+    // The same for division: under the guard `0 < n` the base `nat-div n 2`
+    // halves `n`, but this one returns `n` unchanged.
+    rejects(
+        "own-nat-div-sct",
+        "nat-div: Nat -> Nat -> Nat\n\
+         nat-div a b = a\n\
+         \n\
+         walk: Nat -> Nat\n\
+         walk n = if 0 < n then walk (nat-div n 2) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+// ------------------------------------------- the instance a method runs
+
+#[test]
+fn a_user_instance_s_plus_is_not_arithmetic() {
+    // The base defines `Add` only at `Nat` and `Int`, so this module may
+    // give `U64` one, and its `+` ignores the step. The name `+` resolves to
+    // the base method, but the call dispatches through this instance, so
+    // `i + 1` is no step and `walk 10 0` never moves.
+    let source = "instance Add_U64: Add U64\n\
+         \x20 (+) a b = a\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: U64 -> U64 -> U64\n\
+         walk n i = if lt-u64 i n then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "user-add-instance.cinch") {
+        Ok(()) => panic!("user-add-instance: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "user-add-instance: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_user_instance_s_minus_is_no_size_change() {
+    // The same through the size-change fallback: with no annotation, `n - 1`
+    // read as the base subtraction was a strict descent, but this `Sub U64`
+    // instance returns `n`.
+    let source = "instance Sub_U64: Sub U64\n\
+         \x20 (-) a b = a\n\
+         \n\
+         walk: U64 -> U64\n\
+         walk n = if gt-u64 n 0 then walk (n - 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "user-sub-instance.cinch") {
+        Ok(()) => panic!("user-sub-instance: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "user-sub-instance: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_with_supplied_wrapping_instance_reads_as_its_intrinsic() {
+    // The base's `WrappingSubI64: Sub I64` is defined as `(-) x y =
+    // wrapping-sub-i64 x y`, so a `with (sub = WrappingSubI64)` supply makes
+    // the operator mean that intrinsic: the call reads as `wrapping-sub-i64`,
+    // exact under the guard `1 <= n` the branch supplies, and the loop is a
+    // real countdown. This is the accepted half of the dictionary-selected
+    // reading; the refused half is a module's own instance
+    // (`a_user_instance_s_plus_is_not_arithmetic`).
+    let source = "#[decreases(n)]\n\
+         walk: I64 -> I64\n\
+         walk n = with (sub = WrappingSubI64) in if gt-i64 n 0 then walk (n - 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("with-supplied-wrapping: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_with_supplied_wrapping_instance_still_needs_its_side_condition() {
+    // The same supply, but the step runs under a guard that does not bound
+    // it: `lt-i64 n 100` gives no `1 <= n`, so the wrapping subtraction's
+    // exactness side is unproved and the increment has no reading. A
+    // dictionary-supplied instance grants the intrinsic's meaning, never a
+    // reading free of the intrinsic's side conditions.
+    let source = "#[decreases(n)]\n\
+         walk: I64 -> I64\n\
+         walk n = with (sub = WrappingSubI64) in if lt-i64 n 100 then walk (n + 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping-refused.cinch") {
+        Ok(()) => panic!("with-supplied-wrapping-refused: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not a decidable arithmetic expression"),
+            "with-supplied-wrapping-refused: error {e:?} does not name the unreadable step"
+        ),
+    }
+}
+
+#[test]
+fn a_rebound_measure_variable_drops_its_stale_alias_equations() {
+    // `let m = n + 1` records `m == n + 1`, and the inner `let n = m - 10`
+    // rebinds `n`. The alias equations name the same variable the hypothesis
+    // does, so the rebinding must rewrite them too: left stale, the step
+    // resolution substituted through the cycle (`m -> n + 1 -> m - 9 -> ...`)
+    // and "proved" `m - 36 < n` from the correct `m == n + 1`, accepting
+    // `walk 20 -> walk 21 -> ...` forever.
+    rejects(
+        "shadow-stale-alias-equation",
+        "#[decreases(n)]\n\
+         walk: U64 -> U64\n\
+         walk n =\n\
+         \x20 let m = wrapping-add-u64 n 1 in\n\
+         \x20 if gt-u64 m 10 then (let n = wrapping-sub-u64 m 10 in walk m) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_rebound_measure_variable_keeps_a_real_descent() {
+    // The same rebinding shape, but the step really descends: the inner
+    // `let k = m - 1` is a genuine countdown, so the loop is total. This is
+    // the positive half of the stale-alias rule, and it must not be lost to
+    // the fix.
+    accepts(
+        "shadow-real-descent",
+        "#[decreases(n)]\n\
+         walk: U64 -> U64\n\
+         walk n =\n\
+         \x20 let m = n in\n\
+         \x20 if gt-u64 m 1 then (let k = wrapping-sub-u64 m 1 in walk k) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
     );
 }

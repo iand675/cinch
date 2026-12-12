@@ -6385,6 +6385,216 @@ impl Checker {
         Ok(())
     }
 
+    /// The first of the alias's own parameters that its `refined P T`
+    /// former's predicate names (`type Bad (i: Nat) = refined (i < 5) Nat`).
+    /// The former's binder is the one free name absent from the enclosing
+    /// scope, and an alias parameter is never free for it, so such a
+    /// predicate states nothing about the refined value.
+    fn alias_former_uses_parameter(rhs: &ast::Type, params: &[String]) -> Option<String> {
+        #[crate::grows_stack]
+        fn names_in(ty: &ast::Type, out: &mut Vec<String>) {
+            match ty {
+                ast::Type::Var(n, _) => out.push(n.text.clone()),
+                ast::Type::App(f, a, _) => {
+                    names_in(f, out);
+                    names_in(a, out);
+                }
+                ast::Type::Fun { arg, res, .. } => {
+                    names_in(arg, out);
+                    names_in(res, out);
+                }
+                ast::Type::DepFun(_, dom, _, res, _) => {
+                    names_in(dom, out);
+                    names_in(res, out);
+                }
+                ast::Type::Forall(binders, body, _) => {
+                    for b in binders {
+                        if let Some(ann) = &b.ann {
+                            names_in(ann, out);
+                        }
+                    }
+                    names_in(body, out);
+                }
+                // A constraint's clauses are propositions over the value
+                // telescope, and its body is the type they guard.
+                ast::Type::Constraint(obligs, body, _) => {
+                    for o in obligs {
+                        match o {
+                            ast::Oblig::Class(c) => {
+                                for a in &c.args {
+                                    names_in(a, out);
+                                }
+                            }
+                            ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
+                                names_in(p, out)
+                            }
+                            ast::Oblig::Splice(..) => {}
+                        }
+                    }
+                    names_in(body, out);
+                }
+                ast::Type::SpliceConstraint(_, body, _) => names_in(body, out),
+                ast::Type::Infix(terms, _, _)
+                | ast::Type::Tuple(terms, _)
+                | ast::Type::List(terms, _) => {
+                    for t in terms {
+                        names_in(t, out);
+                    }
+                }
+                ast::Type::Sigma(_, dom, cod, _) | ast::Type::Exists(_, dom, cod, _) => {
+                    names_in(dom, out);
+                    names_in(cod, out);
+                }
+                ast::Type::Comp(row, inner, _) => {
+                    for lt in row.label_tys.iter().flatten() {
+                        names_in(lt, out);
+                    }
+                    names_in(inner, out);
+                }
+                ast::Type::Via(inner, _, _)
+                | ast::Type::Lam(_, inner, _)
+                | ast::Type::Proj(inner, _, _)
+                | ast::Type::IndexAnnotated(inner, _, _) => names_in(inner, out),
+                _ => {}
+            }
+        }
+
+        /// The first of the alias's parameters, or a binder the path already
+        /// scoped, that a `refined` former at `ty` takes as its refined value.
+        ///
+        /// The former has no stated binder, so its refined value is the
+        /// predicate's one free value name absent from the enclosing scope. A
+        /// parameter of the alias, or a name a dependent arrow, sigma,
+        /// existential, `forall` or lambda on the path binds, is not free for
+        /// it: a predicate whose only free value names are those would make
+        /// the former read one of them as the refined value. The check
+        /// recurses through every type former, including constraints, and
+        /// extends `bound` at every binder it crosses.
+        #[crate::grows_stack]
+        fn former_parameter(ty: &ast::Type, params: &[String], bound: &[String]) -> Option<String> {
+            let is_own = |n: &str| params.iter().any(|p| p == n) || bound.iter().any(|b| b == n);
+            match ty {
+                ast::Type::App(..) => {
+                    // An application spine whose head is the former.
+                    let mut args: Vec<&ast::Type> = Vec::new();
+                    let mut head = ty;
+                    while let ast::Type::App(f, a, _) = head {
+                        args.push(a);
+                        head = f;
+                    }
+                    args.reverse();
+                    // `refined` is spelled like a value name, so the parser
+                    // yields `Type::Var`; a qualified `Con` spelling is
+                    // accepted too.
+                    let is_former = match head {
+                        ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
+                        ast::Type::Var(name, _) => name.text == "refined",
+                        _ => false,
+                    };
+                    if is_former {
+                        if let Some(pred) = args.first() {
+                            let mut names = Vec::new();
+                            names_in(pred, &mut names);
+                            // Operators (`<`, `&&`, `+`) also arrive as
+                            // `Type::Var`, and they are not value binders.
+                            let values: Vec<&String> = names
+                                .iter()
+                                .filter(|n| {
+                                    n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                                })
+                                .collect();
+                            // `refined (out == n) Nat` binds `out` and names
+                            // the parameter `n`, which is fine; only a
+                            // predicate whose *every* free value name is an
+                            // alias parameter or a path binder is refused.
+                            let own: Vec<&&String> =
+                                values.iter().filter(|n| is_own(n)).collect();
+                            if own.len() == values.len() && !own.is_empty() {
+                                return own.first().map(|n| (***n).clone());
+                            }
+                        }
+                    }
+                    for a in args {
+                        if let Some(hit) = former_parameter(a, params, bound) {
+                            return Some(hit);
+                        }
+                    }
+                    former_parameter(head, params, bound)
+                }
+                ast::Type::Fun { arg, res, .. } => former_parameter(arg, params, bound)
+                    .or_else(|| former_parameter(res, params, bound)),
+                ast::Type::DepFun(name, dom, _, res, _) => {
+                    if let Some(hit) = former_parameter(dom, params, bound) {
+                        return Some(hit);
+                    }
+                    let mut inner = bound.to_vec();
+                    inner.push(name.text.clone());
+                    former_parameter(res, params, &inner)
+                }
+                ast::Type::Forall(binders, body, _) => {
+                    for b in binders {
+                        if let Some(ann) = &b.ann {
+                            if let Some(hit) = former_parameter(ann, params, bound) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                    let mut inner = bound.to_vec();
+                    inner.extend(binders.iter().map(|b| b.name.text.clone()));
+                    former_parameter(body, params, &inner)
+                }
+                ast::Type::Constraint(obligs, body, _) => {
+                    for o in obligs {
+                        let found = match o {
+                            ast::Oblig::Class(c) => {
+                                c.args.iter().find_map(|a| former_parameter(a, params, bound))
+                            }
+                            ast::Oblig::Pred(p) | ast::Oblig::Preserves { pred: p, .. } => {
+                                former_parameter(p, params, bound)
+                            }
+                            ast::Oblig::Splice(..) => None,
+                        };
+                        if found.is_some() {
+                            return found;
+                        }
+                    }
+                    former_parameter(body, params, bound)
+                }
+                ast::Type::SpliceConstraint(_, body, _) => former_parameter(body, params, bound),
+                ast::Type::Infix(terms, _, _)
+                | ast::Type::Tuple(terms, _)
+                | ast::Type::List(terms, _) => {
+                    terms.iter().find_map(|t| former_parameter(t, params, bound))
+                }
+                ast::Type::Sigma(name, dom, cod, _) | ast::Type::Exists(name, dom, cod, _) => {
+                    if let Some(hit) = former_parameter(dom, params, bound) {
+                        return Some(hit);
+                    }
+                    let mut inner = bound.to_vec();
+                    inner.push(name.text.clone());
+                    former_parameter(cod, params, &inner)
+                }
+                ast::Type::Comp(row, inner, _) => row
+                    .label_tys
+                    .iter()
+                    .flatten()
+                    .find_map(|lt| former_parameter(lt, params, bound))
+                    .or_else(|| former_parameter(inner, params, bound)),
+                ast::Type::Lam(name, inner, _) => {
+                    let mut scoped = bound.to_vec();
+                    scoped.push(name.text.clone());
+                    former_parameter(inner, params, &scoped)
+                }
+                ast::Type::Via(inner, _, _)
+                | ast::Type::Proj(inner, _, _)
+                | ast::Type::IndexAnnotated(inner, _, _) => former_parameter(inner, params, bound),
+                _ => None,
+            }
+        }
+
+        former_parameter(rhs, params, &[])
+    }
+
     fn expand_pending_type_aliases(&mut self, defer_unknown: bool) -> Result<()> {
         let saved_module = self.current_module.clone();
         let mut keys: Vec<(String, String)> = self
@@ -6439,6 +6649,21 @@ impl Checker {
                 .get(&(alias.module.clone(), alias.name.clone()))
                 .cloned()
                 .unwrap_or_default();
+            // The alias's own value parameters are in scope in its right
+            // hand side, so a `refined P T` there cannot take one of them as
+            // its refined binder: `type Bad (i: Nat) = refined (i < 5) Nat`
+            // states nothing about the refined value, exactly as the inline
+            // `{ r: Nat | i < 5 }` does not. The former's own check reads
+            // the enclosing telescope, which does not carry the alias's
+            // parameters here, so the alias is checked against them here.
+            if let Some(parameter) = Self::alias_former_uses_parameter(&alias.rhs_ast, &alias.params) {
+                return Err(Error::at(
+                    alias.span,
+                    format!(
+                        "a refinement predicate must mention the refined binder: this alias's `refined` former names its parameter `{parameter}`, not the refined value"
+                    ),
+                ));
+            }
             let rhs_res = self.with_declared_parameter_kinds(&binders, |c| {
                 match alias.return_kind.as_ref() {
                     Some(ParamKind::Prop) => {
@@ -12760,8 +12985,16 @@ impl Checker {
             if dec_flags.iter().all(|&d| d) {
                 // Every member in this mutual SCC has `#[decreases(...)]`; verify
                 // pairwise mutual descent now that `self.runtime_refs` is complete.
+                // A cycle lies within one module (imports are acyclic) and was
+                // verified when that module finished checking. A later module's
+                // pass would read its calls in the wrong scope, since the reader
+                // resolves each call head through the module being checked, so
+                // only the current module's cycles are verified here.
                 for &m_idx in &members {
-                    let (ref mod_m, ref name_m) = names[m_idx];
+                    let (mod_m, name_m) = &names[m_idx];
+                    if *mod_m != self.current_module {
+                        continue;
+                    }
                     let id = fn_id(mod_m, name_m);
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         let eq_arcs: Vec<Arc<ast::Equation>> = self
@@ -13264,6 +13497,55 @@ impl Checker {
         use crate::omega::omega_entails;
         use crate::types::IdxCmp;
 
+        /// How the reader resolves a call head. A name this equation binds
+        /// is a *value* in scope, never the primitive or helper its spelling
+        /// matches: a parameter called `div-u64` applied to two arguments is
+        /// the caller's function (`halve 5 (\x y -> x)` never moves), and a
+        /// parameter called `add` must not read as `+`. Every other
+        /// unqualified head means what the module's scope resolves it to, and
+        /// only the base library's own definitions have an arithmetic meaning
+        /// (`Checker::termination_vocab`): a module's own top-level
+        /// `bytes-len-i64`, `not` or `lt-any` is an ordinary function, and a
+        /// method call means arithmetic only where the base library's own
+        /// instance runs. `measure` marks a measure expression: it is written
+        /// in arithmetic and never elaborated, so its operators are read
+        /// without a dispatch.
+        #[derive(Clone, Copy)]
+        struct Rd<'a> {
+            checker: &'a Checker,
+            module: &'a str,
+            locals: &'a std::collections::HashSet<String>,
+            measure: bool,
+        }
+
+        impl<'a> Rd<'a> {
+            /// The same scope with another equation's bound names.
+            fn with_locals<'b>(self, locals: &'b std::collections::HashSet<String>) -> Rd<'b>
+            where
+                'a: 'b,
+            {
+                Rd { checker: self.checker, module: self.module, locals, measure: self.measure }
+            }
+
+            /// The canonical vocabulary name an unqualified head resolves to,
+            /// or `None` for an ordinary function.
+            fn vocab(self, p: &ast::VarPath) -> Option<&'static str> {
+                if !p.quals.is_empty() {
+                    return None;
+                }
+                self.resolve(&p.name.text, p.span())
+            }
+
+            /// The same for a bare name at `site`, such as an operator
+            /// written infix.
+            fn resolve(self, name: &str, site: ast::Span) -> Option<&'static str> {
+                if self.locals.contains(name) {
+                    return None;
+                }
+                self.checker.termination_vocab(self.module, name, (!self.measure).then_some(site))
+            }
+        }
+
         /// Convert a measure expression to arithmetic.
         ///
         /// `steps` selects the reading of a recursive *argument*: with it, a
@@ -13278,12 +13560,15 @@ impl Checker {
         /// Wrapping subtraction is never arithmetic here, in either reading:
         /// `wrapping-sub-u64 0 1` is `2^64 - 1`, so `n - 1 < n` is false at
         /// the wrap and the measure relation would be a lie.
+        ///
+        /// Every call is read by the definition its head resolves to
+        /// (`Rd::vocab`), never by its spelling.
         #[crate::grows_stack]
         fn term_to_iterm_with(
             t: &ast::Term,
             sides: &mut Vec<PTerm>,
             steps: bool,
-            locals: &std::collections::HashSet<String>,
+            rd: Rd<'_>,
         ) -> Option<ITerm> {
             match t {
                 ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
@@ -13293,304 +13578,264 @@ impl Checker {
                     other => Some(ITerm::Bin(
                         crate::types::IdxOp::Sub,
                         Box::new(ITerm::Num("0".into())),
-                        Box::new(term_to_iterm_with(other, sides, steps, locals)?),
+                        Box::new(term_to_iterm_with(other, sides, steps, rd)?),
                     )),
                 },
-                ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
-                    let mut acc = term_to_iterm_with(&terms[0], sides, steps, locals)?;
+                ast::Term::Infix(terms, ops, span) if terms.len() == ops.len() + 1 => {
+                    // An operator means what its call runs (`Rd::resolve`).
+                    // The `-` a `with (sub = WrappingSubI64)` supply runs is
+                    // `wrapping-sub-i64`, so it reads exactly as the prefix
+                    // call of the operator does, which is that intrinsic's
+                    // reading with its side conditions.
+                    if let ([lhs, rhs], [op]) = (terms.as_slice(), ops.as_slice()) {
+                        if !matches!(rd.resolve(&op.text, op.span)?, "+" | "-" | "*") {
+                            let head = ast::Term::Var(ast::VarPath { quals: Vec::new(), name: op.clone() });
+                            let call = ast::Term::App(Box::new(head), vec![lhs.clone(), rhs.clone()], *span);
+                            return term_to_iterm_with(&call, sides, steps, rd);
+                        }
+                    }
+                    let mut acc = term_to_iterm_with(&terms[0], sides, steps, rd)?;
                     for (op, rhs) in ops.iter().zip(&terms[1..]) {
-                        let bin = match op.text.as_str() {
+                        let bin = match rd.resolve(&op.text, op.span)? {
                             "+" => crate::types::IdxOp::Add,
                             "-" => crate::types::IdxOp::Sub,
                             "*" => crate::types::IdxOp::Mul,
                             _ => return None,
                         };
-                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps, locals)?));
+                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps, rd)?));
                     }
                     Some(acc)
                 }
                 ast::Term::App(f, args, _) => {
+                    let ast::Term::Var(p) = f.as_ref() else { return None };
+                    let name = rd.vocab(p)?;
+                    // The baked length measures are the numeric terms a
+                    // loop over a container states its bound with
+                    // (`#[decreases(bytes-len b - i)]`). `bytes-len-i64 b`
+                    // is the same count as an `I64` (its contract is `r ==
+                    // bytes-len b`); the range that carrier gives it is a
+                    // fact `cond_facts` states beside the guard reading it.
+                    if args.len() == 1
+                        && matches!(name, "bytes-len" | "length" | "string-length" | "bytes-len-i64")
+                    {
+                        return Some(ITerm::App(
+                            Box::new(ITerm::Fn("<builtin>.length".into())),
+                            vec![term_to_iterm_with(&args[0], sides, steps, rd)?],
+                        ));
+                    }
                     // The value-preserving conversions are the identity on
-                    // their operand for a measure: `nat-from-i64 x` is `x`
-                    // under its own guard, and the measure proof supplies
-                    // that guard.
-                    if let ast::Term::Var(p) = f.as_ref() {
-                        // A name this equation binds is a *value* in scope, not
-                        // the primitive or helper its spelling matches. A
-                        // parameter called `div-u64` applied to two arguments is
-                        // the caller's function (`halve 5 (\x y -> x)` never
-                        // moves), so the name table must not read it as the
-                        // division step, and a parameter called `add` must not
-                        // read as `+`.
-                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
+                    // their operand: `nat-from-i64 x` is `x` under its own
+                    // guard, which the call already discharged.
+                    if args.len() == 1
+                        && matches!(
+                            name,
+                            "nat-from-i64" | "nat-to-i64" | "nat-from-int" | "nat-to-int" | "int-to-i64" | "u32-to-nat"
+                        )
+                    {
+                        return term_to_iterm_with(&args[0], sides, steps, rd);
+                    }
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    // The machine step a bounded loop uses (`wrapping-add-u64
+                    // idx 1`, `wrapping-add-i64 i 16`) is arithmetic on the
+                    // index: a `#[decreases(len - idx)]` measure reads it as
+                    // `idx + k`. Wrapping is exact for a loop that stays inside
+                    // the range, which the loop guard proves, so the measure
+                    // relation holds.
+                    //
+                    // `saturating-sub-*` is `max(a - b, 0)` and
+                    // `wrapping-sub-*` is `a - b` modulo the width. Both equal
+                    // the true difference `a - b` exactly under `b <= a`, and
+                    // outside that range neither descends: the clamp stays at
+                    // `0` (a non-decreasing step) and the wrap lands at the
+                    // maximum value. So a recursive argument in either family
+                    // reads as arithmetic only with the guard `b <= a`
+                    // recorded as a side condition the measure proof must
+                    // discharge. An unguarded loop in either family has no such
+                    // fact and stays refused. `saturating-sub` (the `Nat`
+                    // monus) and `sub-sat-u64` (`property.cinch`) are the same
+                    // clamp, and likewise the exact difference under `b <= a`.
+                    let truncated = steps
+                        && (name == "saturating-sub"
+                            || name.starts_with("saturating-sub-")
+                            || name.starts_with("wrapping-sub-")
+                            || name.starts_with("sub-sat-"));
+                    // A `wrapping-*` name is only arithmetic when this reader
+                    // knows the carrier's range. `wrapping-add-` and
+                    // `wrapping-mul-` are the families whose step can leave the
+                    // range at the top; their width comes from the intrinsic's
+                    // own suffix, and a suffix that names no `i128` range
+                    // (`u128`) or no width at all (an unknown target word)
+                    // leaves the step unreadable rather than trusted.
+                    // `wrapping-sub-` is handled by the truncating family
+                    // above, whose exactness side is `b <= a`; the arithmetic
+                    // below adds the range obligations that keep it inside the
+                    // carrier.
+                    let wrap_range = if steps {
+                        match name.strip_prefix("wrapping-add-").or_else(|| name.strip_prefix("wrapping-mul-")) {
+                            Some(suffix) => match wrap_width(suffix) {
+                                Some(range) => Some(range),
+                                None => return None,
+                            },
+                            None => None,
+                        }
+                    } else {
+                        // A *measure* or *guard* reading charges no side
+                        // conditions, so a wrapping form there would be an
+                        // unproved exactness claim. `lt-u64 (wrapping-add-u64
+                        // i 16) n` states a bound on the wrapped value, which
+                        // is not the sum: at `i = 2^64 - 8` it is `8 < n` while
+                        // the sum is far above `n`. Such a form is not
+                        // arithmetic at all in this reading.
+                        if name.starts_with("wrapping-") {
                             return None;
                         }
-                        // The baked length measures are the numeric terms a
-                        // loop over a container states its bound with
-                        // (`#[decreases(bytes-len b - i)]`).
-                        if p.quals.is_empty()
-                            && args.len() == 1
-                            && matches!(
-                                p.name.text.as_str(),
-                                "bytes-len" | "length" | "string-length" | "bytes-length"
-                            )
-                        {
-                            return Some(ITerm::App(
-                                Box::new(ITerm::Fn("<builtin>.length".into())),
-                                vec![term_to_iterm_with(&args[0], sides, steps, locals)?],
-                            ));
+                        None
+                    };
+                    let bin = if truncated {
+                        Some(crate::types::IdxOp::Sub)
+                    } else {
+                        match name {
+                            "+" | "nat-add" | "int-add" => Some(crate::types::IdxOp::Add),
+                            "-" | "nat-sub" | "int-sub" => Some(crate::types::IdxOp::Sub),
+                            "*" | "nat-mul" => Some(crate::types::IdxOp::Mul),
+                            _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
+                            _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
+                            _ => None,
                         }
-                        if p.quals.is_empty()
-                            && args.len() == 1
-                            && matches!(
-                                p.name.text.as_str(),
-                                "nat-from-i64" | "nat-to-i64" | "nat-from-int" | "nat-to-int"
-                                    | "int-to-i64" | "i64-to-int" | "u32-to-nat" | "nat-to-u32"
-                            )
-                        {
-                            return term_to_iterm_with(&args[0], sides, steps, locals);
-                        }
-                        if p.quals.is_empty() && args.len() == 2 {
-                            // The machine step a bounded loop uses
-                            // (`wrapping-add-u64 idx 1`, `wrapping-add-i64 i
-                            // 16`) is arithmetic on the index: a
-                            // `#[decreases(len - idx)]` measure reads it as
-                            // `idx + k`. Wrapping is exact for a loop that
-                            // stays inside the range, which the loop guard
-                            // proves, so the measure relation holds.
-                            let name = p.name.text.as_str();
-                            // The fixed-width families are decided by their
-                            // prefix, before any suffix rule can claim them:
-                            // `saturating-sub-u64` and `wrapping-sub-u64` both
-                            // end in `-sub`, and reading either as the exact
-                            // difference unconditionally would be a false
-                            // measure step.
-                            //
-                            // `saturating-sub-*` is `max(a - b, 0)` and
-                            // `wrapping-sub-*` is `a - b` modulo the width.
-                            // Both equal the true difference `a - b` exactly
-                            // under `b <= a`, and outside that range neither
-                            // descends: the clamp stays at `0` (a
-                            // non-decreasing step) and the wrap lands at the
-                            // maximum value. So a recursive argument in either
-                            // family reads as arithmetic only with the guard
-                            // `b <= a` recorded as a side condition the
-                            // measure proof must discharge. An unguarded loop
-                            // in either family has no such fact and stays
-                            // refused.
-                            // `sub-sat-*` is the stdlib's own name for the
-                            // same clamp (`property.cinch`), and it is
-                            // likewise the exact difference under `b <= a`.
-                            let truncated = steps
-                                && (name.starts_with("saturating-sub-")
-                                    || name.starts_with("wrapping-sub-")
-                                    || name.starts_with("sub-sat-"));
-                            // A `wrapping-*` name is only arithmetic when this
-                            // reader knows the carrier's range. `wrapping-add-`
-                            // and `wrapping-mul-` are the families whose step
-                            // can leave the range at the top; their width comes
-                            // from the intrinsic's own suffix, and a suffix that
-                            // names no `i128` range (`u128`) or no width at all
-                            // (`u24`, an unknown target word) leaves the step
-                            // unreadable rather than trusted. `wrapping-sub-`
-                            // is handled by the truncating family above, whose
-                            // exactness side is `b <= a`; the arithmetic below
-                            // adds the range obligations that keep it inside
-                            // the carrier.
-                            let wrap_range = if steps {
-                                match name
-                                    .strip_prefix("wrapping-add-")
-                                    .or_else(|| name.strip_prefix("wrapping-mul-"))
-                                {
-                                    Some(suffix) => match wrap_width(suffix) {
-                                        Some(range) => Some(range),
-                                        None => return None,
-                                    },
-                                    None => None,
-                                }
-                            } else {
-                                // A *measure* or *guard* reading charges no side
-                                // conditions, so a wrapping form there would be
-                                // an unproved exactness claim. `lt-u64
-                                // (wrapping-add-u64 i 16) n` states a bound on
-                                // the wrapped value, which is not the sum: at
-                                // `i = 2^64 - 8` it is `8 < n` while the sum is
-                                // far above `n`. Such a form is not arithmetic
-                                // at all in this reading.
-                                if name.starts_with("wrapping-") {
+                    };
+                    if let Some(op) = bin {
+                        // A signed truncating step on a carrier whose range
+                        // this reader cannot state (`isize`: the word width
+                        // depends on the target) has no overflow side to
+                        // charge, so the difference is not known to stay in
+                        // range and the step is unreadable. Refuse before
+                        // reading the operands, so a failed attempt leaves no
+                        // side behind.
+                        if truncated {
+                            if let Some(suffix) =
+                                name.strip_prefix("wrapping-sub-").or_else(|| name.strip_prefix("saturating-sub-"))
+                            {
+                                if wrap_suffix_signed(suffix) == Some(true) && wrap_width(suffix).is_none() {
                                     return None;
                                 }
-                                None
-                            };
-                            let bin = if truncated {
-                                Some(crate::types::IdxOp::Sub)
-                            } else {
-                                match name {
-                                    "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
-                                    "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
-                                    "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
-                                    _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
-                                    _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
-                                    // The stdlib's exact-index step names are
-                                    // the same arithmetic on a checked
-                                    // carrier (`string-count-add at 16`,
-                                    // `nat-add n 1`).
-                                    _ if name.ends_with("-add") || name == "add" => Some(crate::types::IdxOp::Add),
-                                    _ if name.ends_with("-sub") || name == "sub" => Some(crate::types::IdxOp::Sub),
-                                    _ => None,
-                                }
-                            };
-                            if let Some(op) = bin {
-                                // A signed truncating step on a carrier whose
-                                // range this reader cannot state (`isize`: the
-                                // word width depends on the target) has no
-                                // overflow side to charge, so the difference is
-                                // not known to stay in range and the step is
-                                // unreadable. Refuse before reading the operands,
-                                // so a failed attempt leaves no side behind.
-                                if truncated {
-                                    if let Some(suffix) = name
-                                        .strip_prefix("wrapping-sub-")
-                                        .or_else(|| name.strip_prefix("saturating-sub-"))
-                                    {
-                                        if wrap_suffix_signed(suffix) == Some(true)
-                                            && wrap_width(suffix).is_none()
-                                        {
-                                            return None;
-                                        }
+                            }
+                        }
+                        let lhs = term_to_iterm_with(&args[0], sides, steps, rd)?;
+                        let rhs = term_to_iterm_with(&args[1], sides, steps, rd)?;
+                        if truncated {
+                            // `max(a - b, 0) == a - b` exactly when `b <= a`.
+                            sides.push(PTerm::Cmp(
+                                crate::types::IdxCmp::Le,
+                                Box::new(rhs.clone()),
+                                Box::new(lhs.clone()),
+                            ));
+                        }
+                        let term = ITerm::Bin(op, Box::new(lhs.clone()), Box::new(rhs.clone()));
+                        // A wrapping step is exact arithmetic only while it
+                        // stays inside the carrier's range; past either end it
+                        // comes back round and the "step" is not a step at all
+                        // (`up 0 (2^64 - 1)` increments to the maximum, then
+                        // wraps to `0` and never exits). So a wrapping step
+                        // carries the obligation `min <= sum <= max`, which the
+                        // loop guard must supply. A strict guard does (`lo < hi
+                        // <= max` gives `lo + 1 <= max`); an inclusive one does
+                        // not.
+                        //
+                        // The lower bound is not decoration: a signed sum
+                        // underflows to the maximum word, where the loop's upper
+                        // guard still holds, so a `min <=`-free reading of
+                        // `wrapping-add-i64` accepts `f (-100) (-1)` as a
+                        // descent.
+                        if let Some((min, max, signed)) = wrap_range {
+                            sides.push(PTerm::Cmp(
+                                crate::types::IdxCmp::Le,
+                                Box::new(term.clone()),
+                                Box::new(ITerm::num(max)),
+                            ));
+                            // The lower end, for a signed carrier. The machine
+                            // arithmetic is opaque to the solver (`Bounded`
+                            // sorts stay atoms), so `min <= a + b` is not
+                            // derivable from `min <= a` and `0 <= b` even though
+                            // it holds. State the weaker sufficient pair
+                            // instead: a non-negative operand added to an
+                            // in-range one cannot go below `min`. The upper
+                            // bound above plus these two leave the sum in range,
+                            // which is what the step needs; the pair is exactly
+                            // what the operand sorts and the loop guard supply.
+                            if signed {
+                                let (non_negative, in_range) = match op {
+                                    crate::types::IdxOp::Add => (&rhs, &lhs),
+                                    // A product is below `min` only when its
+                                    // operands differ in sign; requiring both
+                                    // non-negative rules that out.
+                                    crate::types::IdxOp::Mul => {
+                                        sides.push(PTerm::Cmp(
+                                            crate::types::IdxCmp::Le,
+                                            Box::new(ITerm::num(0)),
+                                            Box::new(lhs.clone()),
+                                        ));
+                                        (&rhs, &lhs)
                                     }
-                                }
-                                let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
-                                let rhs = term_to_iterm_with(&args[1], sides, steps, locals)?;
-                                if truncated {
-                                    // `max(a - b, 0) == a - b` exactly when
-                                    // `b <= a`.
-                                    sides.push(PTerm::Cmp(
-                                        crate::types::IdxCmp::Le,
-                                        Box::new(rhs.clone()),
-                                        Box::new(lhs.clone()),
-                                    ));
-                                }
-                                let term = ITerm::Bin(op, Box::new(lhs.clone()), Box::new(rhs.clone()));
-                                // A wrapping step is exact arithmetic only
-                                // while it stays inside the carrier's range;
-                                // past either end it comes back round and the
-                                // "step" is not a step at all (`up 0 (2^64 -
-                                // 1)` increments to the maximum, then wraps to
-                                // `0` and never exits). So a wrapping step
-                                // carries the obligation `min <= sum <= max`,
-                                // which the loop guard must supply. A strict
-                                // guard does (`lo < hi <= max` gives `lo + 1
-                                // <= max`); an inclusive one does not.
-                                //
-                                // The lower bound is not decoration: a signed
-                                // sum underflows to the maximum word, where the
-                                // loop's upper guard still holds, so a
-                                // `min <=`-free reading of `wrapping-add-i64`
-                                // accepts `f (-100) (-1)` as a descent.
-                                if let Some((min, max, signed)) = wrap_range {
+                                    _ => (&rhs, &lhs),
+                                };
+                                sides.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::num(0)),
+                                    Box::new(non_negative.clone()),
+                                ));
+                                sides.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::num(min)),
+                                    Box::new(in_range.clone()),
+                                ));
+                            }
+                        }
+                        if truncated {
+                            // The clamp is exact under `b <= a`, but the true
+                            // difference can still leave a *signed* carrier's
+                            // range: with `b < 0` it overflows above `max` (`max
+                            // - 1 - (-100)` wraps to a large negative), and with
+                            // `b > 0` and `a` near `min` it overflows below
+                            // `min`. Either way the wrapped value is not the
+                            // difference and the step is no descent, so a signed
+                            // `wrapping-sub-*`/`saturating-sub-*` owes both `min
+                            // <= a - b` and `a - b <= max`.
+                            if let Some(suffix) =
+                                name.strip_prefix("wrapping-sub-").or_else(|| name.strip_prefix("saturating-sub-"))
+                            {
+                                // The width was checked before the operands were
+                                // read, so a signed suffix here has a known
+                                // range.
+                                if let (Some(true), Some((_, max, _))) = (wrap_suffix_signed(suffix), wrap_width(suffix)) {
+                                    // Only the top needs stating: the exactness
+                                    // side above is `b <= a`, so the difference
+                                    // is non-negative and already above `min`.
                                     sides.push(PTerm::Cmp(
                                         crate::types::IdxCmp::Le,
                                         Box::new(term.clone()),
                                         Box::new(ITerm::num(max)),
                                     ));
-                                    // The lower end, for a signed carrier. The
-                                    // machine arithmetic is opaque to the
-                                    // solver (`Bounded` sorts stay atoms), so
-                                    // `min <= a + b` is not derivable from
-                                    // `min <= a` and `0 <= b` even though it
-                                    // holds. State the weaker sufficient pair
-                                    // instead: a non-negative operand added to
-                                    // an in-range one cannot go below `min`.
-                                    // The upper bound above plus these two
-                                    // leave the sum in range, which is what the
-                                    // step needs; the pair is exactly what the
-                                    // operand sorts and the loop guard supply.
-                                    if signed {
-                                        let (non_negative, in_range) = match op {
-                                            crate::types::IdxOp::Add => (&rhs, &lhs),
-                                            // A product is below `min` only
-                                            // when its operands differ in
-                                            // sign; requiring both
-                                            // non-negative rules that out.
-                                            crate::types::IdxOp::Mul => {
-                                                sides.push(PTerm::Cmp(
-                                                    crate::types::IdxCmp::Le,
-                                                    Box::new(ITerm::num(0)),
-                                                    Box::new(lhs.clone()),
-                                                ));
-                                                (&rhs, &lhs)
-                                            }
-                                            _ => (&rhs, &lhs),
-                                        };
-                                        sides.push(PTerm::Cmp(
-                                            crate::types::IdxCmp::Le,
-                                            Box::new(ITerm::num(0)),
-                                            Box::new(non_negative.clone()),
-                                        ));
-                                        sides.push(PTerm::Cmp(
-                                            crate::types::IdxCmp::Le,
-                                            Box::new(ITerm::num(min)),
-                                            Box::new(in_range.clone()),
-                                        ));
-                                    }
-                                }
-                                if truncated {
-                                    // The clamp is exact under `b <= a`, but
-                                    // the true difference can still leave a
-                                    // *signed* carrier's range: with `b < 0`
-                                    // it overflows above `max` (`max - 1 -
-                                    // (-100)` wraps to a large negative), and
-                                    // with `b > 0` and `a` near `min` it
-                                    // overflows below `min`. Either way the
-                                    // wrapped value is not the difference and
-                                    // the step is no descent, so a signed
-                                    // `wrapping-sub-*`/`saturating-sub-*` owes
-                                    // both `min <= a - b` and `a - b <= max`.
-                                    if let Some(suffix) = name
-                                        .strip_prefix("wrapping-sub-")
-                                        .or_else(|| name.strip_prefix("saturating-sub-"))
-                                    {
-                                        // The width was checked before the
-                                        // operands were read, so a signed
-                                        // suffix here has a known range.
-                                        if let (Some(true), Some((_, max, _))) =
-                                            (wrap_suffix_signed(suffix), wrap_width(suffix))
-                                        {
-                                            // Only the top needs stating: the
-                                            // exactness side above is `b <= a`,
-                                            // so the difference is non-negative
-                                            // and already above `min`.
-                                            sides.push(PTerm::Cmp(
-                                                crate::types::IdxCmp::Le,
-                                                Box::new(term.clone()),
-                                                Box::new(ITerm::num(max)),
-                                            ));
-                                        }
-                                    }
-                                }
-                                return Some(term);
-                            }
-                            // A step that divides the index (`nat-div n 256`,
-                            // `div-u64 n 10`, `wrapping-shr-u64 n 1`) is not
-                            // linear, so it is not arithmetic the difference
-                            // solver can read. It is still a descent, and a
-                            // sharp one, so it is kept as its own term: the
-                            // measure proof recognises `div(x, k)` at `k >= 2`
-                            // as strictly below `x` once `x >= 1`. The
-                            // carriers these names divide are non-negative by
-                            // their types, so the quotient is too. Signed
-                            // shifts are deliberately absent: their operand may
-                            // be negative, where the quotient is not below it.
-                            if steps {
-                                if let Some(divisor) = division_step(name, &args[1]) {
-                                    let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
-                                    return Some(ITerm::App(
-                                        Box::new(ITerm::Fn("<builtin>.div".into())),
-                                        vec![lhs, divisor],
-                                    ));
                                 }
                             }
+                        }
+                        return Some(term);
+                    }
+                    // A step that divides the index (`nat-div n 256`, `div-u64
+                    // n 10`, `wrapping-shr-u64 n 1`) is not linear, so it is
+                    // not arithmetic the difference solver can read. It is
+                    // still a descent, and a sharp one, so it is kept as its
+                    // own term: the measure proof recognises `div(x, k)` at `k
+                    // >= 2` as strictly below `x` once `x >= 1`. The carriers
+                    // these names divide are non-negative by their types, so
+                    // the quotient is too. Signed shifts are deliberately
+                    // absent: their operand may be negative, where the
+                    // quotient is not below it.
+                    if steps {
+                        if let Some(divisor) = division_step(name, &args[1]) {
+                            let lhs = term_to_iterm_with(&args[0], sides, steps, rd)?;
+                            return Some(ITerm::App(Box::new(ITerm::Fn("<builtin>.div".into())), vec![lhs, divisor]));
                         }
                     }
                     None
@@ -13637,20 +13882,16 @@ impl Checker {
         /// truncating step inside it is not (`max(a - b, 0)` is not `a - b`
         /// for a measure that must be compared with its own earlier value).
         #[crate::grows_stack]
-        fn term_to_iterm(t: &ast::Term, locals: &std::collections::HashSet<String>) -> Option<ITerm> {
+        fn term_to_iterm(t: &ast::Term, rd: Rd<'_>) -> Option<ITerm> {
             let mut sides = Vec::new();
-            term_to_iterm_with(t, &mut sides, false, locals)
+            term_to_iterm_with(t, &mut sides, false, rd)
         }
 
         /// A recursive argument's reading: the step forms a countdown uses
         /// are arithmetic under the guards `sides` collects.
         #[crate::grows_stack]
-        fn arg_to_iterm(
-            t: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            locals: &std::collections::HashSet<String>,
-        ) -> Option<ITerm> {
-            term_to_iterm_with(t, sides, true, locals)
+        fn arg_to_iterm(t: &ast::Term, sides: &mut Vec<PTerm>, rd: Rd<'_>) -> Option<ITerm> {
+            term_to_iterm_with(t, sides, true, rd)
         }
 
         /// Read a call to a tiny same-module helper as the arithmetic step
@@ -13676,8 +13917,7 @@ impl Checker {
         /// nothing, leaving the argument opaque as before.
         #[crate::grows_stack]
         fn helper_step(
-            checker: &Checker,
-            module: &str,
+            rd: Rd<'_>,
             name: &str,
             args: &[ITerm],
             sides: &mut Vec<PTerm>,
@@ -13686,7 +13926,8 @@ impl Checker {
             if depth > 4 || args.is_empty() {
                 return None;
             }
-            let eqs = checker.top_eqs_by_module.get(module)?;
+            let checker = rd.checker;
+            let eqs = checker.top_eqs_by_module.get(rd.module)?;
             let &group = eqs.by_name.get(name)?;
             let positions = eqs.groups.get(group)?;
             if positions.len() != 1 {
@@ -13715,7 +13956,7 @@ impl Checker {
             let mut locals: std::collections::HashSet<String> = formals.iter().cloned().collect();
             collect_local_decl_names(&eq.locals, &mut locals);
             let mut local_sides: Vec<PTerm> = Vec::new();
-            let body = helper_body(checker, module, &eq.body, &mut local_sides, &locals, depth + 1)?;
+            let body = helper_body(rd.with_locals(&locals), &eq.body, &mut local_sides, depth + 1)?;
             // The helper's body *and every side condition its reading
             // collected* must mention nothing but its formals. A free variable
             // in the body would be captured by a same-named name at the call;
@@ -13752,45 +13993,36 @@ impl Checker {
         /// a clamped difference under its guard, or a chain of further helper
         /// calls.
         #[crate::grows_stack]
-        fn helper_body(
-            checker: &Checker,
-            module: &str,
-            body: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            locals: &std::collections::HashSet<String>,
-            depth: usize,
-        ) -> Option<ITerm> {
+        fn helper_body(rd: Rd<'_>, body: &ast::Term, sides: &mut Vec<PTerm>, depth: usize) -> Option<ITerm> {
             if depth > 4 {
                 return None;
             }
             match body {
-                ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => {
-                    helper_body(checker, module, body, sides, locals, depth + 1)
-                }
+                ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => helper_body(rd, body, sides, depth + 1),
                 ast::Term::If { cond, then, els, .. } => {
                     // `if <guard> then <difference> else 0` is the clamp the
                     // stdlib's `minus`/`sub-sat` helpers are written as.
                     if matches!(els.as_ref(), ast::Term::Int(d, _) if d == "0") {
-                        let guard = term_to_pterm(cond, locals)?;
-                        let value = term_to_iterm_with(then, sides, true, locals)?;
+                        let guard = term_to_pterm(cond, rd)?;
+                        let value = term_to_iterm_with(then, sides, true, rd)?;
                         sides.push(guard);
                         return Some(value);
                     }
                     None
                 }
                 other => {
-                    if let Some(it) = term_to_iterm_with(other, sides, true, locals) {
+                    if let Some(it) = term_to_iterm_with(other, sides, true, rd) {
                         return Some(it);
                     }
                     let (head, args) = flatten_term_app(other)?;
-                    if !head.quals.is_empty() || locals.contains(head.name.text.as_str()) {
+                    if !head.quals.is_empty() || rd.locals.contains(head.name.text.as_str()) {
                         return None;
                     }
                     let mut actuals = Vec::with_capacity(args.len());
                     for a in &args {
-                        actuals.push(term_to_iterm_with(a, sides, true, locals)?);
+                        actuals.push(term_to_iterm_with(a, sides, true, rd)?);
                     }
-                    helper_step(checker, module, head.name.text.as_str(), &actuals, sides, depth + 1)
+                    helper_step(rd, head.name.text.as_str(), &actuals, sides, depth + 1)
                 }
             }
         }
@@ -13798,145 +14030,101 @@ impl Checker {
         /// A local binding's arithmetic value: its own term, or the
         /// arithmetic a same-module helper call performs.
         #[crate::grows_stack]
-        fn local_binding_iterm_sided(
-            checker: &Checker,
-            module: &str,
-            rhs: &ast::Term,
-            sides: &mut Vec<PTerm>,
-            bound_names: &std::collections::HashSet<String>,
-        ) -> Option<ITerm> {
+        fn local_binding_iterm_sided(rd: Rd<'_>, rhs: &ast::Term, sides: &mut Vec<PTerm>) -> Option<ITerm> {
             // A binding that is a *step* (`let j = wrapping-sub-u64 i 1`) is
             // read through the step reader, which records the exactness
             // condition the truncating forms assume. Reading it as a plain
             // measure instead would silently drop that condition, and an
             // unguarded countdown would then look like a descent.
-            if let Some(it) = arg_to_iterm(rhs, sides, bound_names) {
+            if let Some(it) = arg_to_iterm(rhs, sides, rd) {
                 return Some(it);
             }
             let (head, args) = flatten_term_app(rhs)?;
-            if !head.quals.is_empty() || bound_names.contains(head.name.text.as_str()) {
+            if !head.quals.is_empty() || rd.locals.contains(head.name.text.as_str()) {
                 return None;
             }
             let mut actuals = Vec::with_capacity(args.len());
             for a in &args {
-                actuals.push(arg_to_iterm(a, sides, bound_names)?);
+                actuals.push(arg_to_iterm(a, sides, rd)?);
             }
-            helper_step(checker, module, head.name.text.as_str(), &actuals, sides, 0)
+            helper_step(rd, head.name.text.as_str(), &actuals, sides, 0)
         }
 
         #[crate::grows_stack]
-        fn term_to_pterm(
-            t: &ast::Term,
-            locals: &std::collections::HashSet<String>,
-        ) -> Option<PTerm> {
+        fn term_to_pterm(t: &ast::Term, rd: Rd<'_>) -> Option<PTerm> {
+            let relation = |name: &str, l: ITerm, r: ITerm| -> Option<PTerm> {
+                let cmp = match name {
+                    "==" => IdxCmp::Eq,
+                    "/=" => IdxCmp::Ne,
+                    "<" => IdxCmp::Lt,
+                    "<=" => IdxCmp::Le,
+                    ">" => IdxCmp::Gt,
+                    ">=" => IdxCmp::Ge,
+                    // The machine comparisons are the spellings a loop
+                    // guard uses (`ge-u64 idx len`, `lt-i64 i lim`), so the
+                    // guard's negation is the bound the measure proof
+                    // needs. The vocabulary admits only the base library's
+                    // comparison of each carrier.
+                    other => match other.split_once('-')?.0 {
+                        "lt" => IdxCmp::Lt,
+                        "le" => IdxCmp::Le,
+                        "gt" => IdxCmp::Gt,
+                        "ge" => IdxCmp::Ge,
+                        "eq" => IdxCmp::Eq,
+                        "ne" => IdxCmp::Ne,
+                        _ => return None,
+                    },
+                };
+                Some(match cmp {
+                    IdxCmp::Eq => PTerm::Eq(Box::new(l), Box::new(r)),
+                    IdxCmp::Ne => PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r)))),
+                    cmp => PTerm::Cmp(cmp, Box::new(l), Box::new(r)),
+                })
+            };
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                     let op = ops[0].text.as_str();
-                    // A conjunction's convertible conjuncts are all
-                    // hypotheses; an unconvertible one (`ascii-block b i`, a
-                    // call the arithmetic world does not model) contributes
-                    // nothing rather than discarding the bound beside it
-                    // (`i + 8 <= bytes-len b && ascii-block b i`).
+                    // A conjunction is one proposition only when both sides
+                    // are: this reading has no polarity, and its result may
+                    // be negated for an else branch, where keeping the
+                    // readable side alone would claim `not A` from `not (A
+                    // && B)`. Each side of a true conjunction is still a fact
+                    // through `cond_facts`, which knows the polarity.
                     if op == "&&" {
-                        let l = term_to_pterm(&terms[0], locals);
-                        let r = term_to_pterm(&terms[1], locals);
-                        return match (l, r) {
-                            (Some(a), Some(b)) => Some(PTerm::And(Box::new(a), Box::new(b))),
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        };
+                        return Some(PTerm::And(
+                            Box::new(term_to_pterm(&terms[0], rd)?),
+                            Box::new(term_to_pterm(&terms[1], rd)?),
+                        ));
                     }
                     // A disjunction needs both sides: neither alternative
                     // alone is a fact.
                     if op == "||" {
                         return Some(PTerm::Or(
-                            Box::new(term_to_pterm(&terms[0], locals)?),
-                            Box::new(term_to_pterm(&terms[1], locals)?),
+                            Box::new(term_to_pterm(&terms[0], rd)?),
+                            Box::new(term_to_pterm(&terms[1], rd)?),
                         ));
                     }
-                    let l = term_to_iterm(&terms[0], locals)?;
-                    let r = term_to_iterm(&terms[1], locals)?;
-                    match op {
-                        "==" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
-                        "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
-                        "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
-                        "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
-                        ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
-                        ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
-                        _ => None,
-                    }
+                    let name = rd.resolve(op, ops[0].span)?;
+                    relation(name, term_to_iterm(&terms[0], rd)?, term_to_iterm(&terms[1], rd)?)
                 }
                 ast::Term::App(f, args, _) => {
-                    if let ast::Term::Var(p) = f.as_ref() {
-                        // A name this equation binds is a value, so a
-                        // parameter called `lt-u64` applied to two arguments is
-                        // the caller's function and states no bound. Reading it
-                        // by spelling would invent the guard fact a countdown
-                        // needs.
-                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
-                            return None;
-                        }
-                        if p.name.text == "not" && args.len() == 1 {
-                            return Some(PTerm::Not(Box::new(term_to_pterm(&args[0], locals)?)));
-                        }
-                        if args.len() == 2 {
-                            let l = term_to_iterm(&args[0], locals)?;
-                            let r = term_to_iterm(&args[1], locals)?;
-                            // The machine comparison primitives are the
-                            // spellings a loop guard uses
-                            // (`ge-u64 idx len`, `lt-i64 i lim`), so the
-                            // guard's negation is the bound the measure
-                            // proof needs.
-                            // `nat-from-i64 x <= n` states `x <= n` for the
-                            // machine value too: the conversion is total
-                            // under its own guard and preserves the value,
-                            // so a measure over the machine variable reads
-                            // the same bound.
-                            let (l, r) = match (&args[0], &args[1]) {
-                                (ast::Term::App(g, ga, _), _)
-                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
-                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
-                                        && ga.len() == 1 =>
-                                {
-                                    (term_to_iterm(&ga[0], locals).unwrap_or(l.clone()), r.clone())
-                                }
-                                (_, ast::Term::App(g, ga, _))
-                                    if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
-                                        && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
-                                        && ga.len() == 1 =>
-                                {
-                                    (l.clone(), term_to_iterm(&ga[0], locals).unwrap_or(r.clone()))
-                                }
-                                _ => (l.clone(), r.clone()),
-                            };
-                            let machine = |name: &str| -> Option<IdxCmp> {
-                                let rest = name
-                                    .strip_prefix("lt-")
-                                    .map(|_| IdxCmp::Lt)
-                                    .or_else(|| name.strip_prefix("le-").map(|_| IdxCmp::Le))
-                                    .or_else(|| name.strip_prefix("gt-").map(|_| IdxCmp::Gt))
-                                    .or_else(|| name.strip_prefix("ge-").map(|_| IdxCmp::Ge))
-                                    .or_else(|| name.strip_prefix("eq-").map(|_| IdxCmp::Eq))
-                                    .or_else(|| name.strip_prefix("ne-").map(|_| IdxCmp::Ne))?;
-                                let _ = rest;
-                                Some(rest)
-                            };
-                            return match p.name.text.as_str() {
-                                "==" | "eq" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
-                                "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
-                                "<" => Some(PTerm::Cmp(IdxCmp::Lt, Box::new(l), Box::new(r))),
-                                "<=" => Some(PTerm::Cmp(IdxCmp::Le, Box::new(l), Box::new(r))),
-                                ">" => Some(PTerm::Cmp(IdxCmp::Gt, Box::new(l), Box::new(r))),
-                                ">=" => Some(PTerm::Cmp(IdxCmp::Ge, Box::new(l), Box::new(r))),
-                                other => machine(other).map(|cmp| match cmp {
-                                    IdxCmp::Eq => PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())),
-                                    IdxCmp::Ne => PTerm::Not(Box::new(PTerm::Eq(Box::new(l.clone()), Box::new(r.clone())))),
-                                    cmp => PTerm::Cmp(cmp, Box::new(l.clone()), Box::new(r.clone())),
-                                }),
-                            };
-                        }
+                    // A head states a relation only when it resolves to the
+                    // base library's comparison or negation (`Rd::vocab`): a
+                    // parameter called `lt-u64` is the caller's predicate, and
+                    // a module's own `lt-any` or `not` is an ordinary function,
+                    // so reading either by its spelling would invent the guard
+                    // fact a countdown needs. A converted operand
+                    // (`nat-from-i64 x <= n`) reads as the value itself, which
+                    // the conversion preserves under its own guard.
+                    let ast::Term::Var(p) = f.as_ref() else { return None };
+                    let name = rd.vocab(p)?;
+                    if name == "not" && args.len() == 1 {
+                        return Some(PTerm::Not(Box::new(term_to_pterm(&args[0], rd)?)));
                     }
-                    None
+                    if args.len() != 2 {
+                        return None;
+                    }
+                    relation(name, term_to_iterm(&args[0], rd)?, term_to_iterm(&args[1], rd)?)
                 }
                 _ => None,
             }
@@ -13961,6 +14149,121 @@ impl Checker {
                     other => hyps.push(PTerm::Not(Box::new(other.clone()))),
                 },
                 other => hyps.push(other.clone()),
+            }
+        }
+
+        /// The shape of a boolean condition built from the short-circuit
+        /// operators. The fixity pass desugars them to `if` (parser.rs
+        /// `reduce`): `A && B` is `if A then B else False` and `A || B` is
+        /// `if A then True else B`. `not x` is a negation only when `not`
+        /// resolves to the base library's (`Rd::vocab`): a name this equation
+        /// binds, or a module's own top-level `not`, is an ordinary function.
+        enum BoolShape<'a> {
+            And(&'a ast::Term, &'a ast::Term),
+            Or(&'a ast::Term, &'a ast::Term),
+            Not(&'a ast::Term),
+        }
+
+        fn bool_shape<'a>(t: &'a ast::Term, rd: Rd<'_>) -> Option<BoolShape<'a>> {
+            let bool_con = |t: &ast::Term, name: &str| {
+                matches!(t, ast::Term::Con(c) if c.segments.last().is_some_and(|s| s.text == name))
+            };
+            match t {
+                ast::Term::If { cond, then, els, .. } if bool_con(els, "False") => Some(BoolShape::And(cond, then)),
+                ast::Term::If { cond, then, els, .. } if bool_con(then, "True") => Some(BoolShape::Or(cond, els)),
+                ast::Term::App(f, args, _) if args.len() == 1 => match f.as_ref() {
+                    ast::Term::Var(p) if rd.vocab(p) == Some("not") => Some(BoolShape::Not(&args[0])),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        /// A condition read as one proposition through `&&`, `||` and `not`;
+        /// `None` when any part of it is unreadable.
+        #[crate::grows_stack]
+        fn cond_prop(t: &ast::Term, rd: Rd<'_>) -> Option<PTerm> {
+            match bool_shape(t, rd) {
+                Some(BoolShape::And(a, b)) => Some(PTerm::And(Box::new(cond_prop(a, rd)?), Box::new(cond_prop(b, rd)?))),
+                Some(BoolShape::Or(a, b)) => Some(PTerm::Or(Box::new(cond_prop(a, rd)?), Box::new(cond_prop(b, rd)?))),
+                Some(BoolShape::Not(x)) => Some(PTerm::Not(Box::new(cond_prop(x, rd)?))),
+                None => term_to_pterm(t, rd),
+            }
+        }
+
+        /// The facts a condition establishes in the branch where it evaluated
+        /// to `holds`, and the ranges of the `bytes-len-i64` counts it reads.
+        fn cond_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+            polarity_facts(t, holds, rd, out);
+            i64_length_ranges(t, rd, out);
+        }
+
+        /// A true `A && B` and a false `A || B` state each side on its own,
+        /// so a side the arithmetic cannot read (`is-space (at s i)`) leaves
+        /// the other side's fact standing: `i < bytes-len s` still holds
+        /// whatever the other conjunct says. A false `A && B` and a true
+        /// `A || B` state only a disjunction, which is kept when both sides
+        /// are readable and dropped otherwise: dropping one side would turn
+        /// "`A` or something" into "`A`". `not` flips the polarity.
+        #[crate::grows_stack]
+        fn polarity_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+            match bool_shape(t, rd) {
+                Some(BoolShape::And(a, b)) if holds => {
+                    polarity_facts(a, true, rd, out);
+                    polarity_facts(b, true, rd, out);
+                }
+                Some(BoolShape::Or(a, b)) if !holds => {
+                    polarity_facts(a, false, rd, out);
+                    polarity_facts(b, false, rd, out);
+                }
+                Some(BoolShape::Not(x)) => polarity_facts(x, !holds, rd, out),
+                _ => {
+                    if let Some(p) = cond_prop(t, rd) {
+                        push_pterm_hyps(&if holds { p } else { PTerm::Not(Box::new(p)) }, out);
+                    }
+                }
+            }
+        }
+
+        /// `bytes-len-i64 x` reads as the byte count of `x`, and its `I64`
+        /// carrier bounds that count, in whichever branch: a condition that
+        /// mentions it states `bytes-len x <= 2^63 - 1`, which a wrapping
+        /// step bounded by the count needs (`i < bytes-len-i64 b` gives
+        /// `i + 1 <= 2^63 - 1`). Only the base library's `bytes-len-i64`
+        /// carries that bound: a module's own function of that name returns
+        /// whatever it returns.
+        #[crate::grows_stack]
+        fn i64_length_ranges(t: &ast::Term, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+            match t {
+                ast::Term::App(f, args, _) => {
+                    if let ast::Term::Var(p) = f.as_ref() {
+                        if args.len() == 1 && rd.vocab(p) == Some("bytes-len-i64") {
+                            if let Some(x) = term_to_iterm(&args[0], rd) {
+                                out.push(PTerm::Cmp(
+                                    IdxCmp::Le,
+                                    Box::new(ITerm::App(Box::new(ITerm::Fn("<builtin>.length".into())), vec![x])),
+                                    Box::new(ITerm::num(i64::MAX as i128)),
+                                ));
+                            }
+                        }
+                    }
+                    i64_length_ranges(f, rd, out);
+                    for a in args {
+                        i64_length_ranges(a, rd, out);
+                    }
+                }
+                ast::Term::If { cond, then, els, .. } => {
+                    i64_length_ranges(cond, rd, out);
+                    i64_length_ranges(then, rd, out);
+                    i64_length_ranges(els, rd, out);
+                }
+                ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) => {
+                    for x in terms {
+                        i64_length_ranges(x, rd, out);
+                    }
+                }
+                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => i64_length_ranges(inner, rd, out),
+                _ => {}
             }
         }
 
@@ -14158,14 +14461,25 @@ impl Checker {
                     || self.hyps.iter().any(|p| pterm_mentions(p, name))
                     || self.subterms.iter().any(|(k, v)| k == name || v == name)
                     || self.sorts.vars.iter().any(|(v, _)| v == name)
+                    // The alias equations and their exactness sides are read
+                    // by the step resolution, so a rebinding must rewrite them
+                    // too (`shadow_var`); a `let n = ...` that left the old
+                    // `n` in them let the resolution substitute through a
+                    // cycle and "prove" a step the loop does not take.
+                    || self.local_eqs.iter().any(|(k, v)| k == name || iterm_mentions(v, name))
+                    || self
+                        .alias_sides
+                        .iter()
+                        .any(|(k, sides)| k == name || sides.iter().any(|p| pterm_mentions(p, name)))
             }
 
             /// Record `name`'s integer sort from the term it is bound to.
-            /// `let m = n - 1` makes `m` a `Nat` when `n` is, so the
+            /// `let m = n + 1` makes `m` a `Nat` when `n` is, so the
             /// non-negativity of a measure that reads `m` follows from the
-            /// binding rather than needing an extra hypothesis. A sort the
-            /// environment already knows wins: it came from the declared
-            /// domain, which is the authority.
+            /// binding rather than needing an extra hypothesis; a difference
+            /// is never a `Nat` (`Sorts::term`). A sort the environment
+            /// already knows wins: it came from a declared domain or result
+            /// type, which is the authority.
             fn record_sort_from(&mut self, name: &str, rhs: &ITerm) {
                 if self.sorts.vars.iter().any(|(v, _)| v == name) {
                     return;
@@ -14206,6 +14520,25 @@ impl Checker {
                 for (v, _) in &mut self.sorts.vars {
                     if v == name {
                         *v = fresh.clone();
+                    }
+                }
+                // The alias equations and their exactness sides name the same
+                // variable the hypothesis does, so a rebinding rewrites them
+                // the same way. Leaving the old name there let the step
+                // resolution substitute through a stale cycle (`let m = n + 1`
+                // then `let n = m - 10` made `m - 36 < n` look like a step).
+                for (key, rhs) in &mut self.local_eqs {
+                    if *key == name {
+                        *key = fresh.clone();
+                    }
+                    *rhs = rhs.subst(name, &fresh_it);
+                }
+                for (key, sides) in &mut self.alias_sides {
+                    if *key == name {
+                        *key = fresh.clone();
+                    }
+                    for side in sides {
+                        *side = side.subst(name, &fresh_it);
                     }
                 }
                 fresh
@@ -14339,23 +14672,106 @@ impl Checker {
             shadow_seq: &mut usize,
             dec_span: ast::Span,
         ) -> Result<()> {
-            fn call_head_and_args<'a>(t: &'a ast::Term) -> Option<(String, Vec<&'a ast::Term>)> {
+            /// A call's declared result refinement as a fact about the value
+            /// a `let` binds: the callee already checked it, so a measure may
+            /// rely on the callee's postcondition (`let j = space s i` with
+            /// `space: (s: Bytes) -> (i: Nat) -> { j: Nat | i <= j }` knows
+            /// `i <= j`).
+            ///
+            /// The callee has to *be* the top-level declaration, though. A
+            /// head this equation binds is a local value (`down i half` calls
+            /// the caller's `half`), so the top-level `half`'s refinement says
+            /// nothing about its result: `down 5 (\x -> x)` never moves, yet
+            /// the refinement `r < n` would prove that it does.
+            ///
+            /// `outer` is the fresh name the rebinding gave the bound name's
+            /// previous meaning. The arguments speak of that meaning: `let i =
+            /// space s i` passes the outer `i`, and reading it as the new one
+            /// would state `i <= i`, or `i < i` for a strict refinement.
+            fn push_call_refinement(checker: &Checker, module: &str, rhs: &ast::Term, bound: &str, outer: &ITerm, env: &mut DecEnv) {
+                let call = match rhs {
+                    ast::Term::Ann(inner, _, _) => inner.as_ref(),
+                    other => other,
+                };
+                let ast::Term::App(f, args, _) = call else { return };
+                let ast::Term::Var(p) = f.as_ref() else { return };
+                if !p.quals.is_empty() || env.bound_names.contains(p.name.text.as_str()) {
+                    return;
+                }
+                let mut its = Vec::with_capacity(args.len());
+                for a in args {
+                    let Some(t) = term_to_iterm(a, Rd { checker, module, locals: &env.bound_names, measure: false }) else { return };
+                    its.push(t.subst(bound, outer));
+                }
+                if let Some(pred) = checker.call_result_refinement(module, &p.name.text, &its, bound) {
+                    env.hyps.push(baked_lengths(&pred));
+                }
+            }
+            /// A declaration states a byte string's length as the checked
+            /// `bytes-len` index (`bytes-len-i64: (b: Bytes) -> { r: I64 | r ==
+            /// bytes-len b }`), and this reader reads `bytes-len b` as its
+            /// baked length measure. Both are the byte count, so a callee's
+            /// fact is restated in the reader's vocabulary.
+            #[crate::grows_stack]
+            fn baked_lengths(p: &PTerm) -> PTerm {
                 #[crate::grows_stack]
-                fn unwrap_value(t: &ast::Term) -> &ast::Term {
+                fn term(t: &ITerm) -> ITerm {
                     match t {
-                        ast::Term::Ann(inner, _, _) | ast::Term::Proj(inner, _, _) => unwrap_value(inner),
-                        other => other,
+                        ITerm::App(f, args) => {
+                            let head = match f.as_ref() {
+                                ITerm::Fn(k) if k == crate::types::BYTE_LENGTH_INDEX => {
+                                    ITerm::Fn("<builtin>.length".into())
+                                }
+                                other => term(other),
+                            };
+                            ITerm::App(Box::new(head), args.iter().map(term).collect())
+                        }
+                        ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(term(a)), Box::new(term(b))),
+                        other => other.clone(),
                     }
                 }
-                let ast::Term::App(f, args, _) = unwrap_value(t) else { return None };
-                let ast::Term::Var(p) = unwrap_value(f) else { return None };
-                let mut name = p.name.text.clone();
-                if !p.quals.is_empty() {
-                    let mut parts: Vec<&str> = p.quals.iter().map(|q| q.text.as_str()).collect();
-                    parts.push(p.name.text.as_str());
-                    name = parts.join("/");
+                match p {
+                    PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(term(a)), Box::new(term(b))),
+                    PTerm::Eq(a, b) => PTerm::Eq(Box::new(term(a)), Box::new(term(b))),
+                    PTerm::And(a, b) => PTerm::And(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                    PTerm::Or(a, b) => PTerm::Or(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                    PTerm::Not(a) => PTerm::Not(Box::new(baked_lengths(a))),
+                    other => other.clone(),
                 }
-                Some((name, args.iter().collect()))
+            }
+            /// The sort and machine range a call's declared result type gives
+            /// the value a `let` binds: `let n = rune-size b i` binds a `Nat`,
+            /// so `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
+            /// `I64`, so `n <= 2^63 - 1` even where the call also reads as
+            /// arithmetic (`bytes-len s`). The declared type is the authority
+            /// and is recorded first: the arithmetic reading of a wrapping or
+            /// clamping step is its value only under side conditions, so it
+            /// says nothing about the sign of what the call returns
+            /// (`wrapping-sub-i64 len i` is negative for `i > len`). A head
+            /// this equation binds is a local function whose result type this
+            /// reader does not know.
+            fn push_call_result_sort(checker: &Checker, module: &str, rhs: &ast::Term, bound: &str, env: &mut DecEnv) {
+                let call = match rhs {
+                    ast::Term::Ann(inner, _, _) => inner.as_ref(),
+                    other => other,
+                };
+                let ast::Term::App(f, args, _) = call else { return };
+                let ast::Term::Var(p) = f.as_ref() else { return };
+                if !p.quals.is_empty() || env.bound_names.contains(p.name.text.as_str()) {
+                    return;
+                }
+                let Some(result) = checker.call_result_type(module, &p.name.text, args.len()) else { return };
+                let sort = match &result {
+                    Ty::Nat | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128) => {
+                        crate::types::IntSort::Nat
+                    }
+                    Ty::Int | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128) => {
+                        crate::types::IntSort::Int
+                    }
+                    _ => return,
+                };
+                env.sorts.vars.push((bound.to_string(), sort));
+                push_machine_scalar_range(bound, &result, &mut env.hyps);
             }
             // Every lazy binding of this group is in scope for every sibling
             // body, including its own (hygiene allocates all the memo cells
@@ -14398,13 +14814,7 @@ impl Checker {
                             // alias records the arithmetic the helper
                             // performs, not an opaque call.
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
-                            // The binding's own arithmetic value carries its
-                            // sort (`let m = n - 1` over a `Nat` binds a
-                            // `Nat`), and a measure over the alias reads it.
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&vn.text, it);
-                            }
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
                             let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
                                 if vp.quals.is_empty() {
                                     Some(vp.name.text.clone())
@@ -14416,8 +14826,19 @@ impl Checker {
                             };
                             let fresh = env.shadow_var(&vn.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(ref mut it) = rhs_it {
+                            if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&vn.text, &fresh_it);
+                            }
+                            // The callee's declared result type gives the
+                            // binding its sort; failing that, the binding's own
+                            // arithmetic value does (`let m = n + 1` over a
+                            // `Nat` binds a `Nat`), and a measure over the alias
+                            // reads it. Both are recorded after the rebinding,
+                            // which moves every fact about the name to the outer
+                            // binding.
+                            push_call_result_sort(checker, module, rhs, &vn.text, env);
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&vn.text, it);
                             }
                             if rhs_vp.as_deref() == Some(vn.text.as_str()) {
                                 rhs_vp = Some(fresh);
@@ -14457,37 +14878,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((vn.text.clone(), renamed));
                             }
-                            // A call's declared result refinement is a fact
-                            // about the bound value: the callee already
-                            // checked it, so a measure may rely on the
-                            // callee's postcondition.
-                            //
-                            // The callee has to *be* the top-level
-                            // declaration, though. A head this equation binds
-                            // is a local value (`down i half` calls the
-                            // caller's `half`), so the top-level `half`'s
-                            // refinement says nothing about its result:
-                            // `down 5 (\x -> x)` never moves, yet the
-                            // refinement `r < n` would prove that it does.
-                            let locally_bound =
-                                |head: &str| !head.contains('/') && env.bound_names.contains(head);
-                            if let Some((head, call_args)) = call_head_and_args(rhs).filter(|(h, _)| !locally_bound(h)) {
-                                let mut its = Vec::new();
-                                let mut ok = true;
-                                for a in &call_args {
-                                    match term_to_iterm(a, &env.bound_names) {
-                                        Some(t) => its.push(t),
-                                        None => { ok = false; break; }
-                                    }
-                                }
-                                if ok {
-                                    if let Some(pred) =
-                                        checker.call_result_refinement(&head, &its, &vn.text)
-                                    {
-                                        env.hyps.push(pred);
-                                    }
-                                }
-                            }
+                            push_call_refinement(checker, module, rhs, &vn.text, &fresh_it, env);
                             if let Some(parent) = rhs_vp {
                                 let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
                                 env.subterms.insert(vn.text.clone(), anc);
@@ -14526,14 +14917,17 @@ impl Checker {
                         // opaque name.
                         if pats.is_empty() {
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&name.text, it);
-                            }
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
                             let fresh = env.shadow_var(&name.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(ref mut it) = rhs_it {
+                            if let Some(it) = &mut rhs_it {
                                 *it = it.subst(&name.text, &fresh_it);
+                            }
+                            // Recorded after the rebinding, declared type
+                            // first, as for `Bind`.
+                            push_call_result_sort(checker, module, rhs, &name.text, env);
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&name.text, it);
                             }
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((name.text.clone(), it.clone()));
@@ -14557,6 +14951,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((name.text.clone(), renamed));
                             }
+                            push_call_refinement(checker, module, rhs, &name.text, &fresh_it, env);
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
                         }
@@ -14628,7 +15023,7 @@ impl Checker {
                         (
                             param_names.to_vec(),
                             measures.to_vec(),
-                            measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect(),
+                            measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect(),
                         )
                     } else {
                         let callee_id = fn_id(module, callee_name);
@@ -14673,7 +15068,7 @@ impl Checker {
                             }
                         }
                         let c_iterms =
-                            c_measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect();
+                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect();
                         (c_pnames, c_measures.clone(), c_iterms)
                     };
 
@@ -14732,12 +15127,12 @@ impl Checker {
                                 }
                                 let mut actuals = Vec::with_capacity(hargs.len());
                                 for a in &hargs {
-                                    actuals.push(arg_to_iterm(a, &mut helper_sides, &env.bound_names)?);
+                                    actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names, measure: false })?);
                                 }
-                                helper_step(checker, module, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
+                                helper_step(Rd { checker, module, locals: &env.bound_names, measure: false }, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
                             });
                             let mut direct_sides = Vec::new();
-                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, &env.bound_names);
+                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names, measure: false });
                             let read = match (helper_read, direct_read) {
                                 (Some(it), _) => {
                                     step_sides.append(&mut helper_sides);
@@ -14943,64 +15338,20 @@ impl Checker {
                         checker, module, self_name, group, param_names,
                         measures, cond, env, shadow_seq, dec_span,
                     )?;
-                    // `A && B` desugars to nested `if`s in one of two
-                    // shapes, and either way the then-branch's hypotheses
-                    // are both `A` and `B`:
-                    //   if (if A then B else E) then X else E
-                    //   if A then (if B then X else E) else E
-                    // Without this the guard contributes nothing and a
-                    // measure bound it states cannot be proved.
-                    fn conjuncts<'a>(t: &'a ast::Term, out: &mut Vec<&'a ast::Term>) {
-                        if let ast::Term::If { cond, then, els, .. } = t {
-                            // Shape 1: the condition is itself an `if`.
-                            if let ast::Term::If { cond: c, then: b, els: e, .. } = cond.as_ref() {
-                                if e.span() == els.span() {
-                                    out.push(c.as_ref());
-                                    out.push(b.as_ref());
-                                    return;
-                                }
-                            }
-                            // Shape 2: the then-branch is itself an `if`
-                            // whose else is the outer else.
-                            if let ast::Term::If { cond: c, then: x, els: e, .. } = then.as_ref() {
-                                if e.span() == els.span() {
-                                    out.push(cond.as_ref());
-                                    out.push(c.as_ref());
-                                    let _ = x;
-                                    return;
-                                }
-                            }
-                        }
-                        out.push(t);
-                    }
-                    let mut parts: Vec<&ast::Term> = Vec::new();
-                    conjuncts(cond, &mut parts);
-                    let mut cond_p = if parts.len() > 1 {
-                        let mut acc: Option<PTerm> = None;
-                        for part in &parts {
-                            if let Some(p) = term_to_pterm(part, &env.bound_names) {
-                                acc = Some(match acc {
-                                    Some(a) => PTerm::And(Box::new(a), Box::new(p)),
-                                    None => p,
-                                });
-                            }
-                        }
-                        acc
-                    } else {
-                        term_to_pterm(cond, &env.bound_names)
-                    };
+                    // The condition's facts in each branch, read through the
+                    // desugared `&&`/`||`/`not` with their polarity: a true
+                    // `A && B && C` states all three conjuncts, and only a
+                    // fully readable conjunction is negated in the else
+                    // branch. Without this the guard contributes nothing and
+                    // a measure bound it states cannot be proved.
                     let mut then_env = env.clone();
-                    if let Some(ref cp) = cond_p {
-                        push_pterm_hyps(cp, &mut then_env.hyps);
-                    }
+                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut then_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, then, &then_env, shadow_seq, dec_span,
                     )?;
                     let mut else_env = env.clone();
-                    if let Some(cp) = cond_p {
-                        push_pterm_hyps(&PTerm::Not(Box::new(cp)), &mut else_env.hyps);
-                    }
+                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut else_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, els, &else_env, shadow_seq, dec_span,
@@ -15015,16 +15366,16 @@ impl Checker {
                         ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
                         _ => None,
                     };
-                    // `case c of True -> .. ; False -> ..` on a comparison
-                    // carries `c` (or its negation) into the arm, as `if` does.
-                    let scrut_prop = term_to_pterm(scrut, &env.bound_names);
                     // An arm's pattern excludes the earlier arms' patterns
                     // (matching is first-match). A catch-all after a literal
                     // is the literal's negation, which is the branch fact a
                     // countdown written `case n of 0 -> ...; k -> ...` states
                     // for its `k` arm: `k /= 0`, and with `k == n` that is
                     // `n /= 0`. Without it the `n - 1` step in that arm has
-                    // no guard and the measure cannot be proved.
+                    // no guard and the measure cannot be proved. A guarded
+                    // literal arm excludes nothing: when its guard fails the
+                    // scrutinee falls through with the literal's value, so
+                    // `0 | stop n -> ...; k -> f (k - 1)` reaches `k` at `0`.
                     let mut excluded: Vec<PTerm> = Vec::new();
                     for a in alts {
                         if let ast::Alt::Arm(arm) = a {
@@ -15033,7 +15384,7 @@ impl Checker {
                                 alt_env.hyps.push(fact.clone());
                             }
                             record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
-                            if let Some(sn) = scrut_name {
+                            if let (Some(sn), None) = (scrut_name, &arm.guard) {
                                 if let ast::Pat::Int(k, _) = &arm.pat {
                                     if let Ok(v) = k.parse::<i128>() {
                                         excluded.push(PTerm::Not(Box::new(PTerm::Eq(
@@ -15043,11 +15394,14 @@ impl Checker {
                                     }
                                 }
                             }
-                            if let (Some(p), ast::Pat::Con(c, args, _)) = (&scrut_prop, &arm.pat) {
+                            // `case c of True -> .. ; False -> ..` on a
+                            // condition carries `c` (or its negation) into
+                            // the arm, as `if` does.
+                            if let ast::Pat::Con(c, args, _) = &arm.pat {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
-                                        Some("True") => push_pterm_hyps(p, &mut alt_env.hyps),
-                                        Some("False") => push_pterm_hyps(&PTerm::Not(Box::new(p.clone())), &mut alt_env.hyps),
+                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
+                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
                                         _ => {}
                                     }
                                 }
@@ -15057,9 +15411,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                if let Some(gp) = term_to_pterm(g, &alt_env.bound_names) {
-                                    push_pterm_hyps(&gp, &mut alt_env.hyps);
-                                }
+                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names, measure: false }, &mut alt_env.hyps);
                             }
                             walk_decreases(
                                 checker, module, self_name, group, param_names,
@@ -15185,7 +15537,7 @@ impl Checker {
                                         _ => None,
                                     };
                                     if let (ast::Pat::Var(vn, _), Some(inner_rhs)) = (pat, unwrapped_rhs) {
-                                        let mut rhs_it = term_to_iterm(inner_rhs, &do_env.bound_names);
+                                        let mut rhs_it = term_to_iterm(inner_rhs, Rd { checker, module, locals: &do_env.bound_names, measure: false });
                                         let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                         if let Some(ref mut it) = rhs_it {
                                             *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15202,7 +15554,7 @@ impl Checker {
                                         }
                                     }
                                 } else if let ast::Pat::Var(vn, _) = pat {
-                                    let mut rhs_it = term_to_iterm(rhs, &do_env.bound_names);
+                                    let mut rhs_it = term_to_iterm(rhs, Rd { checker, module, locals: &do_env.bound_names, measure: false });
                                     let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                     if let Some(ref mut it) = rhs_it {
                                         *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15556,7 +15908,7 @@ impl Checker {
             names.into_iter().collect()
         };
         let init_measure_iterms: Vec<Option<ITerm>> =
-            measures.iter().map(|m| term_to_iterm(m, &measure_locals)).collect();
+            measures.iter().map(|m| term_to_iterm(m, Rd { checker: self, module, locals: &measure_locals, measure: true })).collect();
         let init_measure_struct_vars: Vec<Option<String>> = measures
             .iter()
             .map(|m| {
@@ -15674,9 +16026,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                if let Some(gp) = term_to_pterm(g, &env.bound_names) {
-                    push_pterm_hyps(&gp, &mut env.hyps);
-                }
+                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names, measure: false }, &mut env.hyps);
             }
             walk_decreases(
                 self,
@@ -17627,7 +17977,7 @@ impl Checker {
                                 }
                             }
                             Err(err) => {
-                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[]);
+                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
                                 let display = format!("{module}.{name}");
                                 let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
                                     || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
@@ -26012,6 +26362,11 @@ struct FactWalk<'a> {
     eq: usize,
     foreign: &'a ForeignMarks,
     constructor_allocations: &'a [(ast::SyntaxNode, bool)],
+    /// The meaning of an unqualified head, by the definition it resolves to
+    /// (`Checker::termination_vocab`): the size changes and positivity
+    /// guards below are read only from the base library's definitions, so a
+    /// module's own `nat-sub` or `not` is an ordinary function.
+    vocab: &'a dyn Fn(&str, ast::Span) -> Option<&'static str>,
     facts: &'a mut BodyFacts,
 }
 
@@ -26242,18 +26597,25 @@ impl<'a> FactWalk<'a> {
         }
     }
 
+    /// A binary operation's canonical vocabulary name and its operands. The
+    /// head must resolve to the base library's definition: a module's own
+    /// `nat-sub a b = a` is an ordinary function, and reading it by its
+    /// spelling as a size change proved `walk (nat-sub n 1)` terminating
+    /// while it never moves. `&&` and `||` are syntax, not definitions.
     fn ast_binop<'b>(&self, t: &'b ast::Term) -> Option<(&'b str, &'b ast::Term, &'b ast::Term)> {
         match Self::unwrap_ast_value(t) {
             ast::Term::App(f, args, _) if args.len() == 2 => {
                 if let ast::Term::Var(p) = &**f {
                     if p.quals.is_empty() && !self.in_scope(&p.name.text) {
-                        return Some((p.name.text.as_str(), &args[0], &args[1]));
+                        return Some(((self.vocab)(&p.name.text, p.span())?, &args[0], &args[1]));
                     }
                 }
                 None
             }
             ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
-                Some((ops[0].text.as_str(), &terms[0], &terms[1]))
+                let op = ops[0].text.as_str();
+                let name = if matches!(op, "&&" | "||") { op } else { (self.vocab)(op, ops[0].span)? };
+                Some((name, &terms[0], &terms[1]))
             }
             _ => None,
         }
@@ -26265,7 +26627,7 @@ impl<'a> FactWalk<'a> {
         if let ast::Term::App(f, args, _) = c {
             if args.len() == 1 {
                 if let ast::Term::Var(p) = &**f {
-                    if p.quals.is_empty() && p.name.text == "not" && !self.in_scope("not") {
+                    if p.quals.is_empty() && !self.in_scope(&p.name.text) && (self.vocab)(&p.name.text, p.span()) == Some("not") {
                         let (t, f) = self.extract_ast_pos_guards(&args[0]);
                         return (f, t);
                     }
@@ -26988,6 +27350,7 @@ fn collect_body_facts(
     eqs: &[&ast::Equation],
     foreign: &ForeignMarks,
     constructor_allocations: &[(ast::SyntaxNode, bool)],
+    vocab: &dyn Fn(&str, ast::Span) -> Option<&'static str>,
 ) -> BodyFacts {
     let mut facts = BodyFacts::default();
     for (i, e) in eqs.iter().enumerate() {
@@ -27009,6 +27372,7 @@ fn collect_body_facts(
             eq: i,
             foreign,
             constructor_allocations,
+            vocab,
             facts: &mut facts,
         };
         for (pos, p) in e.pats.iter().enumerate() {
@@ -28996,68 +29360,51 @@ fn push_machine_scalar_range(name: &str, ty: &Ty, hyps: &mut Vec<PTerm>) {
     }
 }
 
-/// Does this arithmetic term contain a subtraction anywhere?
-#[crate::grows_stack]
-fn iterm_has_sub(t: &ITerm) -> bool {
-    match t {
-        ITerm::Bin(crate::types::IdxOp::Sub, _, _) => true,
-        ITerm::Bin(_, a, b) => iterm_has_sub(a) || iterm_has_sub(b),
-        ITerm::App(f, args) => iterm_has_sub(f) || args.iter().any(iterm_has_sub),
-        ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => {
-            iterm_has_sub(body)
-        }
-        _ => false,
-    }
-}
-
-/// Is this arithmetic term non-negative by its own sort, with no proof
-/// obligation?
+/// Is this arithmetic term non-negative by the sorts of its parts, with no
+/// proof obligation?
 ///
 /// `Nat` is exact arithmetic: the surface `-` on `Nat` is the true
 /// difference, and the type checker demands `b <= a` evidence at the use,
-/// so the value really is `a - b` and cannot be negative. That is what lets
-/// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof.
+/// so a `Nat` value really cannot be negative. That is what lets
+/// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof; an unsigned
+/// machine value is non-negative by its carrier's range in the same way.
 ///
-/// A *subtraction* is the exception, and it is the same exception for `Nat`
+/// A compound term is non-negative only when every part is: a sum or
+/// product of non-negative operands is, and nothing else is by sort alone.
+/// The sort of the whole term is not enough, because a measure is not
+/// type-checked and mixes sorts freely: `i + j` with `i: Nat` and `j: Int`
+/// is negative at `j = -1 - i`, whatever its first operand says.
+///
+/// A *subtraction* earns non-negativity only from the hypotheses, for `Nat`
 /// as for a fixed-width carrier. The type checker's `b <= a` obligation is
-/// discharged at the use site, but the measure proof compares the subtraction
-/// with itself at the next call, where the operands have moved; only the
-/// branch guard states that the new difference is still a difference. Reading
-/// `0 - n` as non-negative because `n` is a `Nat` would accept a measure that
-/// is `-n` and appears to descend while the loop runs away. So a `Sub`-bearing
-/// term earns non-negativity only from the hypotheses (which is exactly what
-/// the guard `lo <= hi` supplies for `hi - lo`).
-///
-/// A fixed-width carrier (`U64` and friends) is different again: its `-` is
-/// wrapping (`WrappingSubU64`), so `n - 1` at `n = 0` is `2^64 - 1`. A
-/// `Sub`-free term is still non-negative by the carrier's range, but a
-/// subtraction over it earns non-negativity only from the branch guard
-/// that makes the subtraction exact, which arrives as a hypothesis.
-/// `Int` is unbounded below and keeps the obligation.
+/// discharged at the use site, but the measure proof compares the
+/// subtraction with itself at the next call, where the operands have moved;
+/// only the branch guard states that the new difference is still a
+/// difference. Reading `0 - n` as non-negative because `n` is a `Nat` would
+/// accept a measure that is `-n` and appears to descend while the loop runs
+/// away (and a fixed-width carrier's `-` wraps besides). `Int` is unbounded
+/// below and keeps the obligation.
+#[crate::grows_stack]
 fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
-    let by_own_sort = match sorts.term(t) {
-        Some(crate::types::IntSort::Nat) => !iterm_has_sub(t),
-        Some(crate::types::IntSort::WideUnsigned) => !iterm_has_sub(t),
-        Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0 && !iterm_has_sub(t),
-        _ => false,
-    };
-    if by_own_sort {
-        return true;
-    }
-    // A quotient of a non-negative dividend by a positive literal is
-    // non-negative: `x / k` for `x >= 0`, `k >= 1` lies in `[0, x]`. This is
-    // the reading a halving measure takes (`x / 2`), and the dividend's own
-    // non-negativity is what supplies it.
     match t {
-        ITerm::App(head, args)
-            if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 =>
-        {
-            let dividend_ok = nonneg_by_sort(&args[0], sorts);
-            let divisor_ok =
-                matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1));
-            dividend_ok && divisor_ok
+        ITerm::Num(k) => !k.starts_with("-"),
+        ITerm::Bin(crate::types::IdxOp::Add | crate::types::IdxOp::Mul, a, b) => {
+            nonneg_by_sort(a, sorts) && nonneg_by_sort(b, sorts)
         }
-        _ => false,
+        ITerm::Bin(crate::types::IdxOp::Sub, ..) => false,
+        // A quotient of a non-negative dividend by a positive literal is
+        // non-negative: `x / k` for `x >= 0`, `k >= 1` lies in `[0, x]`. This
+        // is the reading a halving measure takes (`x / 2`), and the dividend's
+        // own non-negativity is what supplies it.
+        ITerm::App(head, args) if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 => {
+            nonneg_by_sort(&args[0], sorts)
+                && matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1))
+        }
+        atom => match sorts.term(atom) {
+            Some(crate::types::IntSort::Nat | crate::types::IntSort::WideUnsigned) => true,
+            Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0,
+            _ => false,
+        },
     }
 }
 
@@ -29895,7 +30242,7 @@ impl Checker {
         let display = format!("{module}.{name}");
         let exported = self.surface_value(module, name);
         let marks = self.foreign_marks();
-        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations);
+        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations, &|head, site| self.termination_vocab(module, head, Some(site)));
         facts.runtime_decides = std::mem::take(&mut self.cur_runtime_decides);
 
         // Opaque types of the signature (the `#[no-raw-ptr]` rule).

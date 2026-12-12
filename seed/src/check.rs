@@ -562,6 +562,19 @@ struct InstantiatedConstraint {
     witness: ITerm,
 }
 
+/// Whether a type is the `refined` former's head. The parser spells it like
+/// a value name, so it arrives as `Type::Var`; a qualified `Con` spelling is
+/// accepted too. The auto-binder scan must not generalize the former's own
+/// refined value (its implicit binder), and must skip the names a predicate
+/// over it introduces.
+pub(crate) fn is_refined_former_head(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
+        ast::Type::Var(name, _) => name.text == "refined",
+        _ => false,
+    }
+}
+
 /// The instance-solver's hint when a wanted class mentions an unresolved
 /// type: the likeliest cause is a literal nothing has typed yet (primitive
 /// types specification, section 7).
@@ -7215,6 +7228,12 @@ struct Checker {
     forall_binder_counter: Cell<usize>,
     want_counter: usize,
     wants: Vec<Want>,
+    /// Per module, each method occurrence's source span and the instance
+    /// dictionary its want resolved to (`record_method_dispatch`).
+    method_dispatch: HashMap<String, Vec<(ast::Span, Option<GlobalId>)>>,
+    /// The named instance a `with` supply binds to each local (`with (sub
+    /// = WrappingSubI64) in ...`), by its dictionary's unit.
+    supplied_dicts: HashMap<LocalId, GlobalId>,
     /// Module currently being checked, used for unqualified resolution.
     current_module: String,
     /// Modules whose exports are in scope unqualified.
@@ -8476,6 +8495,8 @@ impl Checker {
             forall_binder_counter: Cell::new(0),
             want_counter: 0,
             wants: Vec::new(),
+            method_dispatch: HashMap::new(),
+            supplied_dicts: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
             scope_views: Vec::new(),
@@ -9182,6 +9203,7 @@ impl Checker {
         let saved_uses = self.uses.clone();
         let saved_uses_stack = self.uses_stack.clone();
         let saved_wants_len = self.wants.len();
+        let saved_dispatch_len = self.method_dispatch.get(&self.current_module).map_or(0, Vec::len);
         let saved_want_counter = self.want_counter;
         let saved_next_local = self.next_local;
         let saved_param_counter = self.param_counter;
@@ -9257,6 +9279,10 @@ impl Checker {
         self.uses = saved_uses;
         self.uses_stack = saved_uses_stack;
         self.wants.truncate(saved_wants_len);
+        if let Some(sites) = self.method_dispatch.get_mut(&self.current_module) {
+            sites.truncate(saved_dispatch_len);
+        }
+        self.supplied_dicts.retain(|k, _| k.0 < saved_next_local);
         self.want_counter = saved_want_counter;
         self.next_local = saved_next_local;
         self.param_counter = saved_param_counter;
@@ -17972,6 +17998,20 @@ impl Checker {
         ranges(&rv.pred)
     }
 
+    /// A rebuilt anonymous point whose conjuncts were taken from a view
+    /// stated over `binder`. Those conjuncts name that binder, so the new
+    /// point must name it too: leaving them as written and reading the view
+    /// with a fresh `$it` would treat `r` in `0 <= r` as a free name rather
+    /// than the refined value (the bug `pred_binder`'s first-free-name
+    /// fallback used to hide). Renaming `binder` to `$it` keeps every
+    /// consumer that substitutes `$it` correct.
+    pub(crate) fn align_view_binder(predicate: &PTerm, binder: &str) -> PTerm {
+        if binder == "$it" {
+            return predicate.clone();
+        }
+        predicate.subst(binder, &ITerm::Var("$it".to_string().into()))
+    }
+
     /// `refined P T` (the anonymous lattice point of `T` by `P`), and
     /// `refined P` where the container is left to the ascription (the
     /// everyday form of partial weakening, refinement types design).
@@ -18011,6 +18051,36 @@ impl Checker {
             [binder] => pred.subst(binder, &ITerm::Var("$it".to_string().into())),
             _ => pred,
         };
+        // The former has no stated binder, so its refined value is the one
+        // name its predicate leaves free for it. Two cases leave none, and
+        // both are refused by the rule `{ x: T | P }` states explicitly:
+        // a predicate with no free name at all (`refined (3 < 5) Nat`)
+        // states nothing about the refined value, and a name the enclosing
+        // telescope already binds (`refined (i < 5) Nat` inside `(i: Nat)
+        // -> ...`) is that parameter, not the refined value, so the same
+        // predicate would be read as a fact about the parameter.
+        //
+        // The enclosing telescope's value binders are `index_carriers`; a
+        // signature binder the auto-binder scan generalized from the
+        // predicate itself is not one (`refined (0 <= r) Nat` leaves `r`
+        // free for the former).
+        if !pred.mentions("$it") {
+            let in_scope = self.index_carriers.borrow();
+            let candidate = free.iter().any(|name| {
+                !crate::types::is_positional_arg(name)
+                    && !in_scope.iter().any(|(local, _)| local == name)
+            });
+            drop(in_scope);
+            let _ = vars;
+            if !candidate {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "a refinement predicate must mention the refined binder: `{pred}` states nothing about the refined value of the `refined` former (name it with one free variable absent from the enclosing scope, as `refined (0 <= r) Nat` does)"
+                    ),
+                ));
+            }
+        }
         let mut out = vec![Ty::Prp(Box::new(pred))];
         if let Some(t) = args.get(1) {
             out.push(self.conv_type(t, vars)?);
@@ -18155,46 +18225,365 @@ impl Checker {
         }
     }
 
-    /// The result refinement a named function's declaration states, with
+    /// The result refinement an unqualified callee's declaration states,
+    /// resolved in the current module's scope as the body resolves it, with
     /// its parameter names substituted by the given argument terms and its
     /// refined binder by the bound name. `None` when the callee has no
-    /// result refinement or the arity does not match.
+    /// result refinement, the call does not supply every parameter, or the
+    /// refinement names something other than the parameters (an implicit
+    /// `forall` value, a global) that the caller cannot state.
     ///
-    /// The refinement is already checked at the callee, so reading it as a
-    /// fact about the call's result is sound (a caller's measure may rely
-    /// on a callee's postcondition, exactly as it may rely on an
-    /// argument's precondition).
+    /// Only a refinement the compiler checked is read: a definition's is
+    /// checked against its body, an instance method's against its class, an
+    /// effect operation's at every `resume`, and an intrinsic's against the
+    /// compiler's own promise. Reading such a refinement as a fact about the
+    /// call's result is sound: a caller's measure may rely on a callee's
+    /// postcondition, exactly as it may rely on an argument's precondition. A
+    /// foreign import's refined result is the C side's promise instead,
+    /// recorded in the build manifest as a trusted assumption
+    /// (`#[trust-contract]`, or Cinch's own runtime externs), and a `prim`
+    /// declaration's is its target fragment's claim. Calls rely on those for
+    /// typing, but a totality claim must not rest on them, so neither is read.
+    ///
+    /// A refinement that names a parameter (`(i: Nat) -> { r: Nat | i <= r }`)
+    /// states it positionally (`$a0 <= $it`; an arrow that stays dependent
+    /// keeps its own variable), so the parameters are read off the arrows in
+    /// order and substituted all at once: an argument that mentions another
+    /// parameter's name is not rewritten again.
+    ///
+    /// The refinement must state its fact over the refined value, and that
+    /// value must not be a parameter. A predicate that never names its binder
+    /// (`{ r: Nat | i < 5 }`) has none, and `pred_binder`'s fallback then
+    /// captures the first free name instead: a dependent parameter (`(n: Nat)
+    /// -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }` reads `n` as the
+    /// refined value), or nothing at all once the parameter is positional.
+    /// The callee's own check reads such a predicate through the same
+    /// capture, so it proved `0 < 5` of a body returning `0`, never `n < 5`;
+    /// substituting the arguments here would state of the caller's argument
+    /// a bound nobody checked.
     pub(crate) fn call_result_refinement(
         &self,
+        module: &str,
         callee: &str,
         args: &[ITerm],
         binder: &str,
     ) -> Option<PTerm> {
-        let (module, name) = match callee.rsplit_once('.') {
-            Some((m, n)) => (m, n),
-            None => (self.current_module.as_str(), callee),
+        let value = self.resolve_call_head(module, callee)?;
+        if !matches!(
+            value.kind,
+            ValueKind::TopFn | ValueKind::Prim(_) | ValueKind::Method { .. } | ValueKind::EffectOp { .. }
+        ) {
+            return None;
+        }
+        let mut params: Vec<String> = Vec::new();
+        let mut result = &value.scheme.ty;
+        loop {
+            match result {
+                Ty::Fun(_, _, _, cod) => {
+                    params.push(format!("$a{}", params.len()));
+                    result = cod;
+                }
+                Ty::Pi { var, cod, .. } => {
+                    params.push(var.to_string());
+                    result = cod;
+                }
+                _ => break,
+            }
+        }
+        if params.len() != args.len() {
+            return None;
+        }
+        let RefineView { base: Some(_), pred, binder: refined } = self.refine_view(result)? else {
+            return None;
         };
-        let value = self
-            .qualified
-            .get(&(module.to_string(), name.to_string()))
-            .or_else(|| self.values.get(name).and_then(|vs| vs.iter().find(|v| v.module == module)))?;
-        let scheme = &value.scheme;
-        if args.len() != scheme.params.len().max(0) + arity_of_arrows(&scheme.ty) - scheme.params.len() {
-            // Fall through to the length check below; the count of arrows is
-            // what the substitution needs.
+        let mut mentioned = Vec::new();
+        pred.free_vars(&mut mentioned);
+        if !mentioned.iter().any(|v| *v == refined) || params.iter().any(|p| *p == refined) {
+            return None;
         }
-        let (plain, rv) = self.split_result_refinement(&scheme.ty);
-        let _ = plain;
-        let rv = rv?;
-        // The declaration's parameters, in the order the arrows take them.
-        let mut params: Vec<String> = scheme.params.clone();
-        params.extend(scheme.val_params.iter().map(|(n, _)| n.clone()));
-        let mut pred = rv.pred.clone();
-        for (param, arg) in params.iter().zip(args) {
-            pred = pred.subst(param, arg);
+        let mut actuals: Vec<(String, ITerm)> = params.into_iter().zip(args.iter().cloned()).collect();
+        actuals.push((refined, ITerm::Var(binder.to_string().into())));
+        if !mentioned.iter().all(|v| actuals.iter().any(|(formal, _)| formal == v)) {
+            return None;
         }
-        pred = pred.subst(&rv.binder, &ITerm::Var(binder.to_string().into()));
+        let mut pred = pred;
+        for (i, (formal, _)) in actuals.iter().enumerate() {
+            pred = pred.subst(formal, &ITerm::Var(format!("$__result_ref_{i}").into()));
+        }
+        for (i, (_, actual)) in actuals.iter().enumerate() {
+            pred = pred.subst(&format!("$__result_ref_{i}"), actual);
+        }
         Some(pred)
+    }
+
+    /// The value an unqualified call head in `module` names. In the module
+    /// being checked that is whatever its scope resolves the name to; a
+    /// mutual cycle can be verified after checking has moved on to another
+    /// module, whose scope says nothing about this one's, so there only the
+    /// module's own definition of the name is read.
+    fn resolve_call_head(&self, module: &str, name: &str) -> Option<ValueInfo> {
+        if module == self.current_module {
+            self.lookup_value(None, name).ok()
+        } else {
+            self.qualified.get(&(module.to_string(), name.to_string())).cloned()
+        }
+    }
+
+    /// The meaning the termination reader gives an unqualified call head
+    /// in `module`, decided by the definition the head resolves to rather
+    /// than by its spelling.
+    ///
+    /// The reader reads a fixed vocabulary as arithmetic: the byte and
+    /// element counts are the baked length measure, the value-preserving
+    /// conversions are the identity, the comparisons state their relation
+    /// and the stepping intrinsics are arithmetic under their side
+    /// conditions. That meaning belongs to the base library's definitions,
+    /// not to their names. A module's own top-level `bytes-len-i64`, `not`
+    /// or `lt-any` shadows the prelude and is an ordinary function, and the
+    /// base library itself has names that fit a spelling rule without the
+    /// meaning (`fe-add` is field arithmetic, `nat-to-u32` saturates, the
+    /// B-tree's private `add` wraps). So a head has a meaning only when it
+    /// resolves to the definition of that name in its home module
+    /// (`termination_vocab_home`), or in the base facade, which a minimal
+    /// base uses to declare the vocabulary itself; the real facade only
+    /// re-exports. Either way the module must belong to the base package,
+    /// so no user module can supply the meaning.
+    ///
+    /// The result is the definition's own name, so a renamed import keeps
+    /// its meaning, except that `string-count-add` is defined as
+    /// `wrapping-add-i64` and reads as it.
+    ///
+    /// A class method (`+`, `<`) means what the instance it dispatches
+    /// through computes, and the base defines `Add`, `Sub` and `Mul` only
+    /// at `Nat` and `Int`: a module may give `U64` an `Add` instance whose
+    /// `+` ignores its second operand. So a method call at `site` has a
+    /// meaning only by the instance its dictionary selects there
+    /// (`dispatch_meaning`); a dictionary passed in by a caller, or a
+    /// module's own instance, leaves it an ordinary function. A measure is
+    /// written in arithmetic and never elaborated, so it is read with no
+    /// site.
+    pub(crate) fn termination_vocab(&self, module: &str, name: &str, site: Option<ast::Span>) -> Option<&'static str> {
+        let value = self.resolve_call_head(module, name)?;
+        let (canonical, home) = Self::termination_vocab_home(&value.name)?;
+        let declared_at_home = value.module == home
+            || (!self.prelude_default.is_empty() && value.module == self.prelude_default);
+        if !declared_at_home || !crate::driver::is_prelude_module(&value.module) {
+            return None;
+        }
+        if let (ValueKind::Method { .. }, Some(site)) = (&value.kind, site) {
+            return self.dispatch_meaning(module, site, canonical);
+        }
+        Some(canonical)
+    }
+
+    /// The meaning of the method occurrence at `site`, by the instance its
+    /// dictionary selects. The base library's own implicit instance at an
+    /// integer carrier computes the operator itself (`operator`). A base
+    /// named instance of the machine families, supplied with `with (sub =
+    /// WrappingSubI64)`, is defined as one intrinsic of its carrier
+    /// (`(-) x y = wrapping-sub-i64 x y` in `data/machine`), and the call
+    /// reads as that intrinsic, side conditions and all. Any other
+    /// dictionary, a module's own instance or one a caller passes in,
+    /// leaves the call opaque.
+    ///
+    /// A definition is termination-checked before its own wants are
+    /// solved, so a live want is resolved here exactly as the solver will
+    /// resolve it (`live_dispatch`). An occurrence in an earlier definition
+    /// was recorded when its want was solved (`record_method_dispatch`).
+    /// A class's default method is elaborated once per instance at the
+    /// same span, so a recorded site has a meaning only when every
+    /// recording of it selected the same instance.
+    fn dispatch_meaning(&self, module: &str, site: ast::Span, operator: &'static str) -> Option<&'static str> {
+        let info = match self.wants.iter().rev().find(|want| want.method && want.span == site) {
+            Some(want) => self.live_dispatch(want)?,
+            None => {
+                let mut recorded =
+                    self.method_dispatch.get(module)?.iter().filter(|(span, _)| *span == site).map(|(_, id)| id);
+                let first = recorded.next()?;
+                if recorded.any(|id| id != first) {
+                    return None;
+                }
+                self.instance_header(first.as_ref()?)?
+            }
+        };
+        if !crate::driver::is_prelude_module(&info.module) {
+            return None;
+        }
+        let machine = match info.target.args.first()? {
+            Ty::Nat | Ty::Int => None,
+            Ty::Prim(scalar) if !scalar.is_float() && *scalar != crate::types::Scalar::Char => Some(*scalar),
+            _ => return None,
+        };
+        if info.implicit {
+            return Some(operator);
+        }
+        // `WrappingSubI64: Sub I64` is `(-) x y = wrapping-sub-i64 x y`: the
+        // machine families' named instances (`data/machine`, and `data/wide`
+        // for the 128-bit carriers) each call the intrinsic their name spells.
+        // The family, the operation and the carrier are read off the name,
+        // and the operation must be the one called and the carrier the
+        // instance's own type.
+        let carrier = machine.filter(|_| matches!(info.module.as_str(), "data/machine" | "data/wide"))?;
+        let (family, rest) = [("Wrapping", "wrapping"), ("Saturating", "saturating")]
+            .iter()
+            .find_map(|(prefix, family)| info.name.strip_prefix(prefix).map(|rest| (*family, rest)))?;
+        let op = [("Add", "add", "+"), ("Sub", "sub", "-"), ("Mul", "mul", "*")]
+            .iter()
+            .find(|(prefix, _, spelled)| *spelled == operator && rest.strip_prefix(prefix) == Some(carrier.name()))
+            .map(|(_, op, _)| *op)?;
+        Self::termination_vocab_home(&format!("{family}-{op}-{}", carrier.lower_name())).map(|(canonical, _)| canonical)
+    }
+
+    /// The instance a live method want selects, resolved as the solver
+    /// will resolve it: a dictionary it already selected, else a trial
+    /// resolution under a snapshot of the unifier that commits nothing
+    /// (`checked_comparison_method` reads its comparisons the same way).
+    /// A want whose class still has undetermined types could be answered
+    /// differently once they are known, so it selects nothing yet. A
+    /// dictionary bound in scope is an instance only when a `with` supply
+    /// bound it to a named instance (`supplied_dicts`).
+    fn live_dispatch(&self, want: &Want) -> Option<&InstanceInfo> {
+        let selected;
+        let dictionary = match &want.solved {
+            Some(dictionary) => dictionary,
+            None => {
+                let wanted = self.uni.zonk_class(&want.class);
+                if wanted.args.iter().any(|ty| !self.uni.free_metas(ty).is_empty()) {
+                    return None;
+                }
+                let (_, _guard) = self.uni.enter_snapshot();
+                let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
+                let Solved(dictionary) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
+                selected = dictionary;
+                &selected
+            }
+        };
+        match dictionary {
+            DictExpr::Instance(id, ..) => self.instance_header(id),
+            DictExpr::Binder(local) => self.instance_header(self.supplied_dicts.get(local)?),
+            _ => None,
+        }
+    }
+
+    /// Record, for each method occurrence whose want just resolved, the
+    /// instance dictionary it dispatches through (`None` for one a caller
+    /// passes in), keyed by the occurrence's source span. The termination
+    /// readers consult it to read `+` or `<` as arithmetic only where the
+    /// base library's instance runs (`termination_vocab`).
+    fn record_method_dispatch(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
+        let sites = self.method_dispatch.entry(self.current_module.clone()).or_default();
+        for want in wants.iter().filter(|want| want.method) {
+            let instance = match solutions.get(&want.id) {
+                Some(DictExpr::Instance(id, ..)) => Some(id.clone()),
+                Some(DictExpr::Binder(local)) => self.supplied_dicts.get(local).cloned(),
+                _ => None,
+            };
+            sites.push((want.span, instance));
+        }
+    }
+
+    /// The declared result type of an unqualified call with `nargs`
+    /// arguments, resolved in the current module's scope as the body
+    /// resolves it, with a result refinement erased to its container. `None`
+    /// when the name does not resolve or the call is partial or
+    /// over-applied.
+    pub(crate) fn call_result_type(&self, module: &str, name: &str, nargs: usize) -> Option<Ty> {
+        let value = self.resolve_call_head(module, name)?;
+        let mut result = &value.scheme.ty;
+        for _ in 0..nargs {
+            match result {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
+                _ => return None,
+            }
+        }
+        if matches!(result, Ty::Fun(..) | Ty::Pi { .. }) {
+            return None;
+        }
+        Some(match self.refine_view(result) {
+            Some(RefineView { base: Some(base), .. }) => base,
+            _ => result.clone(),
+        })
+    }
+
+    /// The base-library definitions the termination reader gives a
+    /// meaning: each name's canonical spelling and the module that defines
+    /// it. Names outside this table are ordinary functions to the reader,
+    /// whatever they are called (see `termination_vocab`).
+    fn termination_vocab_home(name: &str) -> Option<(&'static str, &'static str)> {
+        const FIXED: &[(&str, &str)] = &[
+            ("bytes-len", "data/bytes"),
+            ("bytes-len-i64", "data/bytes"),
+            ("string-length", "data/string"),
+            ("length", "data/list"),
+            ("nat-from-i64", "data/nat"),
+            ("nat-to-i64", "data/nat"),
+            ("nat-from-int", "data/nat"),
+            ("nat-to-int", "data/nat"),
+            ("nat-add", "data/nat"),
+            ("nat-sub", "data/nat"),
+            ("nat-mul", "data/nat"),
+            ("nat-div", "data/nat"),
+            ("nat-rem", "data/nat"),
+            ("saturating-sub", "data/nat"),
+            ("saturating-sub-bounded", "data/nat"),
+            ("int-to-i64", "data/int"),
+            ("int-add", "data/int"),
+            ("int-sub", "data/int"),
+            ("u32-to-nat", "data/machine"),
+            ("div-u64", "data/machine"),
+            ("raw-div-u64", "prim/machine"),
+            ("wrapping-shr-u64", "prim/machine"),
+            ("shr-u64", "data/float"),
+            ("sub-sat-u64", "effect/test/property"),
+            ("not", "data/bool"),
+            ("+", "algebra/arithmetic"),
+            ("-", "algebra/arithmetic"),
+            ("*", "algebra/arithmetic"),
+            ("/", "algebra/arithmetic"),
+            ("%", "algebra/arithmetic"),
+            ("==", "relation/eq"),
+            ("/=", "relation/eq"),
+            ("<", "relation/ord"),
+            ("<=", "relation/ord"),
+            (">", "relation/ord"),
+            (">=", "relation/ord"),
+        ];
+        if name == "string-count-add" {
+            return Some(("wrapping-add-i64", "data/string"));
+        }
+        if let Some(&(canonical, home)) = FIXED.iter().find(|(n, _)| *n == name) {
+            return Some((canonical, home));
+        }
+        // The machine families: the stepping intrinsics and the
+        // comparisons, one per scalar carrier, each carrier's family in
+        // one home.
+        const FAMILIES: &[&str] = &[
+            "wrapping-add-", "wrapping-sub-", "wrapping-mul-", "saturating-sub-",
+            "lt-", "le-", "gt-", "ge-", "eq-", "ne-",
+        ];
+        const CARRIERS: &[(&str, &str)] = &[
+            ("u8", "prim/machine"),
+            ("u16", "prim/machine"),
+            ("u32", "prim/machine"),
+            ("u64", "prim/machine"),
+            ("i8", "prim/machine"),
+            ("i16", "prim/machine"),
+            ("i32", "prim/machine"),
+            ("i64", "prim/machine"),
+            ("usize", "data/machine"),
+            ("isize", "data/machine"),
+            ("u128", "data/wide"),
+            ("i128", "data/wide"),
+        ];
+        // The family members live in a static table, so the canonical
+        // spelling borrows from it for the life of the process.
+        static NAMES: std::sync::LazyLock<Vec<(String, &'static str)>> = std::sync::LazyLock::new(|| {
+            FAMILIES
+                .iter()
+                .flat_map(|family| CARRIERS.iter().map(move |(carrier, home)| (format!("{family}{carrier}"), *home)))
+                .collect()
+        });
+        NAMES.iter().find(|(n, _)| n == name).map(|(n, home)| (n.as_str(), *home))
     }
 
     /// Whether an intrinsic's promise (`prim_result_promise`) entails the
@@ -19444,6 +19833,24 @@ impl Checker {
                 } else {
                     pred_p.subst(&binder.text, &ITerm::Var("$it".to_string().into()))
                 };
+                // A refinement predicate must reference the refined binder
+                // (refinement types design, "compound predicates"). A
+                // predicate that never names it (`{ r: Nat | i < 5 }`,
+                // `type Bad = { n: Nat | 3 < 5 }`) says nothing about the
+                // refined value, so every consumer that substitutes the
+                // value for the binder would read a fact nobody stated:
+                // `pred_binder`'s first-free-name fallback let a *parameter*
+                // (`i`) stand in as the refined value, and a callee's own
+                // check then proved the substituted constant (`0 < 5`).
+                if binder.text != "_" && !pred_it.mentions("$it") {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "a refinement predicate must mention the refined binder `{}`: `{pred_it}` states nothing about the refined value",
+                            binder.text
+                        ),
+                    ));
+                }
                 let carrier = self.uni.zonk(&admissible_base);
                 if !matches!(carrier, Ty::Param(_) | Ty::Meta(_)) {
                     self.check_pred_admissible(&pred_it, "$it", &carrier, *span)?;
@@ -20454,11 +20861,11 @@ impl Checker {
                 ast::Type::Var(n, _) => usize::from(n.text == target),
                 ast::Type::App(f, a, _) => {
                     if let ast::Type::App(rf, _, _) = f.as_ref() {
-                        if matches!(rf.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                        if is_refined_former_head(rf) {
                             return walk(a, target);
                         }
                     }
-                    if matches!(f.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                    if is_refined_former_head(f) {
                         return 0;
                     }
                     walk(f, target) + walk(a, target)
@@ -20677,7 +21084,7 @@ impl Checker {
             ast::Type::App(f, a, _) => {
                 // Handle legacy `refined P T` / `refined P` without capturing its implicit value binder.
                 if let ast::Type::App(rf, pred, _) = f.as_ref() {
-                    if matches!(rf.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                    if is_refined_former_head(rf) {
                         self.scan_auto_binders_in_ty(root_ty, a, top_dep, bound, in_idx, out);
                         let mut pred_binders = Vec::new();
                         self.scan_auto_binders_in_ty(root_ty, pred, top_dep, bound, true, &mut pred_binders);
@@ -20691,7 +21098,7 @@ impl Checker {
                         return;
                     }
                 }
-                if matches!(f.as_ref(), ast::Type::Con(p, _) if p.parts().as_slice() == ["refined"]) {
+                if is_refined_former_head(f) {
                     let mut pred_binders = Vec::new();
                     self.scan_auto_binders_in_ty(root_ty, a, top_dep, bound, true, &mut pred_binders);
                     for b in pred_binders {
@@ -22772,6 +23179,7 @@ impl Checker {
                 // obligations discharge now that their wants resolved
                 // to instances (the `Dec` evidence path).
                 self.discharge_prop_calls(&wants, &solutions)?;
+                self.record_method_dispatch(&wants, &solutions);
                 return Ok(Some(solutions));
             }
             if !progress {
@@ -23337,7 +23745,11 @@ impl Checker {
             let Some(base) = rv.base.clone() else {
                 continue;
             };
-            let binder = pred_binder(&rv.pred);
+            // The refined binder is the view's own binder, not the
+            // predicate's first free name: a predicate naming a parameter
+            // (`refined (i < 5) Nat`) must not substitute that parameter's
+            // value for the refined one.
+            let binder = rv.binder.clone();
             let mut map: HashMap<String, Ty> = HashMap::new();
             for (i, p) in sig.params.iter().enumerate() {
                 if let Some(a) = wanted.args.get(i) {

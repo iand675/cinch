@@ -222,6 +222,35 @@ main = 0
 "#,
         &["must mention the refined binder"],
     );
+    // A predicate that never names the refined binder states nothing about
+    // the refined value, so it is refused rather than read through
+    // `pred_binder`'s first-free-name fallback (which let a *parameter*
+    // stand in as the refined value and made a callee's own check prove the
+    // substituted constant).
+    expect_err(
+        "binder-free-constant",
+        r#"
+type Bad = { n: Nat | 3 < 5 }
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The same hole through a result refinement that names a parameter
+    // instead of its own binder: `f i = 0` was accepted because the checker
+    // read `i` as the refined value.
+    expect_err(
+        "binder-free-parameter",
+        r#"
+f: (i: Nat) -> { r: Nat | i < 5 }
+f i = 0
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
     // A `type` alias is not a refinement: refused naming the form.
     expect_err(
         "type-alias",
@@ -976,4 +1005,159 @@ fn signature_predicates_keep_checked_index_carrier_kinds() {
         assert_eq!(result.is_ok(), accepted, "{name}: {}\n{source}",
             result.as_ref().err().map(ToString::to_string).unwrap_or_else(|| "accepted".into()));
     }
+}
+
+#[test]
+fn the_refined_former_needs_a_free_refined_binder() {
+    // The `refined P T` former has no stated binder: its refined value is
+    // the predicate's free name absent from the enclosing scope. A predicate
+    // with no free name states nothing about the refined value.
+    expect_err(
+        "former-binder-free-constant",
+        r#"
+v: refined (3 < 5) Nat
+v = 3
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The same through a signature: `i` is already a parameter, so it cannot
+    // be the former's refined value either.
+    expect_err(
+        "former-binder-free-parameter",
+        r#"
+f: (i: Nat) -> refined (i < 5) Nat
+f i = 0
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // And through an alias whose own parameter is the only free name.
+    expect_err(
+        "former-alias-parameter",
+        r#"
+type Bad (i: Nat) = refined (i < 5) Nat
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The former still takes a free name absent from the enclosing scope, and
+    // a predicate that names both the refined value and a parameter is fine
+    // (`out` is the refined value, `n` the parameter).
+    expect_checks(
+        "former-free-binder",
+        r#"
+v: refined (0 <= z) Nat
+v = 3
+
+f: (n: Nat) -> refined (out == n) Nat
+f n = n
+
+main: Int
+main = 0
+"#,
+    );
+}
+
+#[test]
+fn a_nested_refined_former_in_an_alias_also_needs_a_free_binder() {
+    // The alias check must recurse through every type former, not just the
+    // right-hand side's own application spine: a former nested inside
+    // `Option`, a tuple or a function arrow has no stated binder either, so a
+    // predicate whose only free value name is an alias parameter would make
+    // that parameter the refined value.
+    for (name, declaration) in [
+        (
+            "nested-option-former",
+            "type Bad (i: Nat) (n: Nat) = Option (refined (i < n) Nat)",
+        ),
+        (
+            "nested-tuple-former",
+            "type Bad (i: Nat) (n: Nat) = (refined (i < n) Nat, Nat)",
+        ),
+        (
+            "nested-single-parameter",
+            "type Bad (i: Nat) = Option (refined (i < 5) Nat)",
+        ),
+        (
+            "nested-arrow-former",
+            "type Bad (i: Nat) (n: Nat) = Nat -> refined (i < n) Nat",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
+    // A former under a constraint is inspected too: the constraint's clauses
+    // and its body are both recursed.
+    for (name, declaration) in [
+        (
+            "constraint-former",
+            "type Bad (i: Nat) = (i > 0) => refined (i < 5) Nat",
+        ),
+        (
+            "constraint-nested-former",
+            "type Bad (i: Nat) = (i > 0) => Option (refined (i < 5) Nat)",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
+    // A binder the alias's own right-hand side scopes (a dependent arrow's
+    // parameter) is not free for the former either: `k` is bound by the
+    // arrow, `i` is an alias parameter, so the former has no free name.
+    for (name, declaration) in [
+        (
+            "rhs-bound-arrow-former",
+            "type Bad (i: Nat) = (k: Nat) -> refined (k < i) Nat",
+        ),
+        (
+            "rhs-bound-nested-former",
+            "type Bad (i: Nat) = (k: Nat) -> Option (refined (k < i) Nat)",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
+    // A nested former whose predicate keeps a free name for itself is fine:
+    // `out` is the refined value and `n` stays a parameter, whether the
+    // former sits under a constraint, a tuple or a dependent arrow.
+    expect_checks(
+        "nested-former-free-binder",
+        r#"
+type At (n: Nat) = Option (refined (out == n) Nat)
+type Pair (lo: Int) (hi: Int) a = (refined (lo <= x && x <= hi) a, Nat)
+type Guarded (n: Nat) = (n >= 0) => refined (out == n) Nat
+type Arrowed (n: Nat) = (k: Nat) -> refined (out == k) Nat
+type GuardedOpt (n: Nat) = (n >= 0) => Option (refined (out == n) Nat)
+
+v: At 3
+v = Some 3
+w: Pair 0 10 Nat
+w = (1, 2)
+g: (n: Nat) -> Guarded n
+g n = n
+a: (n: Nat) -> Arrowed n
+a n k = k
+o: (n: Nat) -> GuardedOpt n
+o n = Some n
+
+main: Int
+main = 0
+"#,
+    );
 }
