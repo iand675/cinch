@@ -1,6 +1,6 @@
 # Checking against compiled interfaces
 
-Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented. Slices 3 and 4 are in progress (sections 6.3 and 6.4).
+Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented. Sections 6.3 to 6.6 describe partial support for slices 3 to 5 and the opt-in installed base.
 
 This document specifies how the seed compiler (`seed/`) checks a program against a dependency's compiled interface package instead of re-reading, re-parsing and re-checking that dependency's `.cinch` source. The base library is the first dependency it applies to; every vendored package follows the same path. It replaces the checked-checker snapshot in `seed/src/base_cache.rs`, and it makes the seed read the same structured interface content that the self-hosted compiler (`compiler/`, Stage 3) already writes and reads.
 
@@ -379,6 +379,22 @@ The consumer builds its own numeric `total_body` graphs against the checked clos
 ### 6.4 Slice 4: proof admission
 
 The `sealed` table (schema 1) records the defining checker's acceptance of an identity-qualified statement, or its assumed status. Receipt hashes protect consistency, not authenticity. Law sampling remains a report, never a kernel proof. An axiom may be cited explicitly, but the citing proof inherits its assumption. A forward citation that would have registered a checked rule before its assumption became known is refused. A package with unfinished proofs cannot supply trusted proofs. The same registration step installs a checked simp lemma from source or from a validated interface.
+
+A packaged primitive must supply evidence for the obligation the consumer reconstructs. A matching receipt is insufficient. The importer replays LRAT with the local checker and refuses solver attestations and unsupported certificates. A named specification binds the receipt to its equations in the defining scope, not to source locations or resolution caches. A conditional instance method retains its guard: the importer reconstructs the supported natural-number clauses at the dictionary slot and compares the resulting contract.
+
+### 6.5 Reflection and executable rules
+
+The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.
+
+The importer can run dependency rules over packaged declarations and facts. Declaration order is part of the contract even when the wire tables are sorted. A snapshot path on the producer is not evidence available to the consumer. Until the package carries the frozen input, the importer refuses the snapshot.
+
+### 6.6 Selecting an installed base
+
+Set `CINCH_BASE` to the installation directory or its `base.o`. The directory also needs `build/package.cpk`. The seed checks the object digest, compiler, profile and module inventory, reads the manifest and fixities from the package, and orders replay by dependency edges. It still compares each required interface hash with the admitted dependency. It does not load a source prelude or a checker snapshot.
+
+The installation supplies the link object and specialization templates. Constructor descriptors remain available to lay out constants without emitting a second callable definition. Cache identity includes the package bytes. A damaged installation is an error even if the executable is up to date. To produce a new installation with `cinch base-artifact`, select a source package instead.
+
+The installation covers the facade closure, not the separate derivers or attribute plugins. Those still need `CINCH_STDLIB`. The source path remains the default; replacing its checkpoint also requires WIT, shared, per-module and proof-attached output support.
 
 ## 7. Risks
 
