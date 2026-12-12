@@ -715,16 +715,12 @@ fn lower_actual_pure_primitive_body(g: &mut SemGraph, primitive: &crate::core::P
     body_index: usize, arguments: &[CoreVal], reach: NodeId, uf: &mut UfRegistry) -> Result<NodeId, String> {
     let body = primitive.bodies.get(body_index).ok_or("actual retained pure body is absent")?;
     if body.family != "llvm" { return Err("actual pure runtime variant is not LLVM".into()); }
-    let body = PrimBody::from_plan(primitive, &body.fragment)
-        .ok_or("actual pure dispatch primitive requires its machine scalar ABI")?;
-    let lowered = lower_llvm_fragment(&body.fragment, &body.params, body.result).map_err(|error| error.to_string())?;
-    let args = arguments.iter().zip(&body.params).map(|(argument, parameter)|
-        coerce_bv(g, argument.as_scalar()?, parameter.ty)).collect::<Result<Vec<_>, _>>()?;
-    let map = g.import_graph(&lowered.graph, &args);
-    let (value, poison) = lowered.result.as_scalar().ok_or("actual pure primitive returned an aggregate")?;
-    let invalid = g.or(map[lowered.ub_cond.0 as usize], map[poison.0 as usize]);
+    let body = std::sync::Arc::new(PrimBody::from_plan(primitive, &body.fragment)
+        .ok_or("actual pure dispatch primitive requires its machine scalar ABI")?);
+    let arguments = arguments.iter().map(CoreVal::as_scalar).collect::<Result<Vec<_>, _>>()?;
+    let (result, invalid) = apply_prim_body(g, &body, &arguments, reach)?;
     uf.faults.push(g.and(reach, invalid));
-    Ok(slot_word(g, map[value.0 as usize], body.result_signed()))
+    Ok(result)
 }
 
 fn lower_actual_vector_primitive_body(g: &mut SemGraph, pod: PodContext<'_>,

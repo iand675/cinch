@@ -2071,6 +2071,30 @@ fn slot_word(g: &mut SemGraph, node: NodeId, signed: bool) -> NodeId {
     }
 }
 
+/// Apply an inline prim body to slot words as codegen's prim wrapper does:
+/// truncate each argument to its declared width, run the fragment, and widen
+/// its result back into a slot. Returns that slot word and the fragment's
+/// undefined-behaviour or poison condition. The application is recorded so a
+/// countermodel can be replayed through the compile-time evaluator.
+fn apply_prim_body(g: &mut SemGraph, body: &std::sync::Arc<PrimBody>, arguments: &[NodeId],
+    reach: NodeId) -> Result<(NodeId, NodeId), String> {
+    if body.params.len() != arguments.len() {
+        return Err(format!("primitive `{}` argument arity mismatch", body.unit));
+    }
+    let sub = lower_llvm_fragment(&body.fragment, &body.params, body.result)
+        .map_err(|error| format!("lowering callee `{}`: {error}", body.unit))?;
+    let coerced = arguments.iter().zip(&body.params)
+        .map(|(argument, parameter)| coerce_bv(g, *argument, parameter.ty))
+        .collect::<Result<Vec<_>, _>>()?;
+    let map = g.import_graph(&sub.graph, &coerced);
+    let (value, poison) = sub.result.as_scalar()
+        .ok_or_else(|| format!("non-scalar callee `{}`", body.unit))?;
+    let fault = g.or(map[sub.ub_cond.0 as usize], map[poison.0 as usize]);
+    let result = slot_word(g, map[value.0 as usize], body.result_signed());
+    g.record_primitive_witness(body.clone(), arguments.to_vec(), result, fault, reach);
+    Ok((result, fault))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn lower_core_expr_ext(
     g: &mut SemGraph,
@@ -2992,27 +3016,12 @@ fn lower_core_global_call_impl(
         let arg_nodes: Vec<NodeId> = arg_vals.iter().map(|v| v.as_scalar().unwrap()).collect();
         if can_inline_in_llvm {
             if let Some(body) = prim_bodies.get(gid_name) {
-                if body.params.len() != arg_nodes.len() {
-                    return Err(format!("primitive `{gid_name}` argument arity mismatch"));
-                }
-                let sub = lower_llvm_fragment(&body.fragment, &body.params, body.result)
-                    .map_err(|e| format!("lowering callee `{gid_name}`: {e}"))?;
-                let mut coerced_args = Vec::with_capacity(arg_nodes.len());
-                for (an, pp) in arg_nodes.iter().zip(body.params.iter()) {
-                    coerced_args.push(coerce_bv(g, *an, pp.ty)?);
-                }
-                let map = g.import_graph(&sub.graph, &coerced_args);
-                let (rv, poison) = sub
-                    .result
-                    .as_scalar()
-                    .ok_or_else(|| format!("non-scalar callee `{gid_name}`"))?;
-                let out = map[rv.0 as usize];
-                let fault = g.or(map[sub.ub_cond.0 as usize], map[poison.0 as usize]);
+                let (out, fault) = apply_prim_body(g, body, &arg_nodes, cond)?;
                 let reached = g.and(cond, fault);
                 if !matches!(g.op(reached), super::sem::SemOp::BoolConst(false)) {
                     uf.faults.push(reached);
                 }
-                return Ok(CoreVal::Scalar(slot_word(g, out, body.result_signed())));
+                return Ok(CoreVal::Scalar(out));
             }
             if gid_name.starts_with("<builtin>.") && !all_fns.contains_key(gid_name) {
                 if let Ok(named) = lower_named_scalar_global(g, gid_name, &arg_nodes, word_bits) {
@@ -7150,5 +7159,125 @@ fn checked_raw_aggregate_carrier(pod: PodContext<'_>, value: &CoreVal, expected:
             Ok(pod_resolved_type(pod, result)?.as_ref() == expected)
         }
         _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod primitive_slot_tests {
+    use super::*;
+    use crate::core::{PrimAbiTy, Value};
+    use crate::prim_verify::sem::eval_node;
+
+    /// Canonical slot words for one integer argument: edge values of its
+    /// declared width, sign-extended into the slot when it is signed.
+    fn slot_samples(abi: &PrimAbiTy) -> Vec<u64> {
+        let PrimAbiTy::Int { bits, signed } = *abi else { return Vec::new() };
+        let mask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let mut samples: Vec<u64> = [0, 1, 2, 7, 31, 0x80, mask >> 1, (mask >> 1) + 1, mask - 1, mask,
+            0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa]
+            .iter()
+            .map(|&raw| {
+                let value = raw & mask;
+                if signed && bits < 64 && (value >> (bits - 1)) & 1 == 1 { value | !mask } else { value }
+            })
+            .collect();
+        samples.sort_unstable();
+        samples.dedup();
+        samples
+    }
+
+    #[test]
+    fn every_inline_machine_primitive_model_matches_the_compile_time_evaluator() {
+        let program = crate::driver::check_sources("main: Int\nmain = 0\n", "<primitive-slot-audit>")
+            .expect("check the prelude");
+        let bodies = collect_program_prim_bodies(&program);
+        let mut audited = BTreeSet::new();
+        let mut compared = BTreeSet::new();
+        let mut mismatches = Vec::new();
+        for plan in program.prims.iter().filter(|plan| plan.pure && plan.unit.starts_with("prim/machine.")) {
+            let Some(body) = bodies.get(&plan.unit) else { continue };
+            if body.abi_args.iter().chain(std::iter::once(&body.abi_result))
+                .any(|abi| !matches!(abi, PrimAbiTy::Int { bits, .. } if *bits <= 64)) {
+                continue;
+            }
+            audited.insert(body.unit.clone());
+            let mut inputs: Vec<Vec<u64>> = vec![Vec::new()];
+            for abi in &body.abi_args {
+                inputs = inputs.into_iter().flat_map(|prefix| slot_samples(abi).into_iter().map(move |word| {
+                    let mut next = prefix.clone();
+                    next.push(word);
+                    next
+                })).collect();
+            }
+            for words in inputs {
+                let values: Vec<_> = words.iter().map(|&word| Value::Word(word as i64)).collect();
+                let expected = match crate::check::eval_llvm_prim_fragment(&body.unit, &body.abi_args,
+                    &body.abi_result, body.result_bool, &body.fragment, &values) {
+                    Ok(Value::Word(word)) => word as u64,
+                    Ok(Value::Bool(truth)) => u64::from(truth),
+                    _ => continue,
+                };
+                let mut graph = SemGraph::new();
+                let arguments: Vec<_> = words.iter().map(|&word| graph.bv_const(64, u128::from(word))).collect();
+                let reach = graph.bool_const(true);
+                let (result, fault) = apply_prim_body(&mut graph, body, &arguments, reach)
+                    .unwrap_or_else(|error| panic!("the kernel cannot apply `{}`: {error}", body.unit));
+                if eval_node(&graph, fault, &[]).as_bool() {
+                    continue;
+                }
+                compared.insert(body.unit.clone());
+                let (_, modeled) = eval_node(&graph, result, &[]).as_bv();
+                if modeled as u64 != expected {
+                    mismatches.push(format!("{} {words:x?}: kernel {modeled:#x}, evaluator {expected:#x}", body.unit));
+                }
+            }
+        }
+        assert!(mismatches.is_empty(), "kernel primitive slots disagree with the compile-time evaluator:\n{}",
+            mismatches.join("\n"));
+        let uncompared: Vec<_> = audited.difference(&compared).collect();
+        assert!(uncompared.is_empty(), "no sample reached these integer primitives: {uncompared:?}");
+        assert!(compared.contains("prim/machine.wrapping-u32-to-i32"), "the audit reaches the machine primitives");
+    }
+
+    #[test]
+    fn a_countermodel_the_compile_time_evaluator_contradicts_is_not_validated() {
+        let signed32 = PrimAbiTy::Int { bits: 32, signed: true };
+        let body = std::sync::Arc::new(PrimBody {
+            unit: "probe.wrapping-add-i32".into(),
+            params: (0..2).map(|index| SemParam { index, name: format!("p{index}"), ty: SemTy::Bv(32), signed: true }).collect(),
+            result: SemTy::Bv(32),
+            abi_args: vec![signed32.clone(), signed32.clone()],
+            abi_result: signed32,
+            result_bool: false,
+            fragment: "%r = add i32 %0, %1\nret i32 %r".into(),
+        });
+        // `add x 0 == x` over a sign-extended I32 slot, once with the sum's
+        // slot modeled by sign extension and once by zero extension.
+        let verify = |zero_extended: bool| {
+            let mut graph = SemGraph::new();
+            let x = graph.param(0, "x", SemTy::Bv(64));
+            let zero = graph.bv_const(64, 0);
+            let sum = graph.bv_trunc(x, 32);
+            let slot = if zero_extended { graph.bv_zext(sum, 64) } else { graph.bv_sext(sum, 64) };
+            let reach = graph.bool_const(true);
+            let fault = graph.bool_const(false);
+            graph.record_primitive_witness(body.clone(), vec![x, zero], slot, fault, reach);
+            let domain = source_scalar_domain(&mut graph, x, &Ty::Prim(Scalar::I32), 64).unwrap();
+            let equal = graph.bv_eq(slot, x);
+            let goal = graph.implies(domain, equal);
+            let obligation = Obligation::new("primitive-witness-replay", CORE_TV_SEMANTICS_ID,
+                ObligationKind::Refinement { description: "add x 0 == x".into() },
+                vec![SemParam { index: 0, name: "x".into(), ty: SemTy::Bv(64), signed: true }], graph, goal);
+            VerifierEngine::default_engine(Policy::jpl_strict()).verify(&obligation).status
+        };
+        assert!(matches!(verify(false), VerificationStatus::Verified { .. }), "the evaluator's own model proves the identity");
+        match verify(true) {
+            VerificationStatus::Disproved { counterexample, .. } => {
+                assert!(!counterexample.validated, "a zero-extended signed slot is no counterexample: {counterexample:?}");
+                assert!(counterexample.summary.contains("disagrees with the compile-time evaluator"),
+                    "the summary names the model defect: {counterexample:?}");
+            }
+            other => panic!("the misread slot must yield a refused countermodel: {other:?}"),
+        }
     }
 }

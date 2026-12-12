@@ -42029,7 +42029,7 @@ impl Checker {
                 body.family
             )));
         }
-        eval_llvm_prim_fragment(plan, &body.fragment, args)
+        eval_llvm_prim_fragment(&plan.unit, &plan.args, &plan.res, plan.res_bool, &body.fragment, args)
     }
 
     /// Primitive operation semantics for compile-time evaluation.
@@ -44967,9 +44967,14 @@ fn scalar_samples(s: &crate::types::Scalar) -> Vec<Value> {
 }
 
 /// Straight-line SSA LLVM micro-evaluator for pure scalar `prim` fragments
-/// during compile-time staging and law sampling.
-fn eval_llvm_prim_fragment(
-    plan: &crate::core::PrimPlan,
+/// during compile-time staging and law sampling. A proof kernel also replays
+/// its countermodel's primitive applications through it, independently of
+/// the kernel's own semantic graph.
+pub(crate) fn eval_llvm_prim_fragment(
+    unit: &str,
+    abi_args: &[crate::core::PrimAbiTy],
+    abi_result: &crate::core::PrimAbiTy,
+    result_bool: bool,
     fragment: &str,
     args: &[Value],
 ) -> Result<Value> {
@@ -44996,9 +45001,9 @@ fn eval_llvm_prim_fragment(
     let parse_int_ty = |s: &str| -> Option<u32> {
         s.strip_prefix('i').and_then(|d| d.parse::<u32>().ok()).filter(|&b| b >= 1 && b <= 128)
     };
-    let err = |msg: String| Error::plain(format!("compile-time evaluation of `{}`: {msg}", plan.unit));
+    let err = |msg: String| Error::plain(format!("compile-time evaluation of `{unit}`: {msg}"));
     let mut env: HashMap<String, Ssa> = HashMap::new();
-    for (i, (shape, val)) in plan.args.iter().zip(args.iter()).enumerate() {
+    for (i, (shape, val)) in abi_args.iter().zip(args.iter()).enumerate() {
         let ssa = match *shape {
             PrimAbiTy::Int { bits, .. } => {
                 let w = word_of(val, "a machine scalar")? as u64 as u128;
@@ -45080,7 +45085,7 @@ fn eval_llvm_prim_fragment(
                 return Err(err(format!("unsupported return `{line}`")));
             }
             let ret_val = get_ssa(&env, parts[0], parts[1])?;
-            return match (plan.res_bool, &plan.res, ret_val) {
+            return match (result_bool, abi_result, ret_val) {
                 (true, _, Ssa::Int(_, v)) => Ok(Value::Bool(v != 0)),
                 (false, PrimAbiTy::Int { bits, signed }, Ssa::Int(_, v)) => {
                     let word = if *signed {
