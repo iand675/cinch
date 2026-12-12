@@ -178,25 +178,20 @@ tuning-chunk-size tuning total = case tuning.strategy of
       else if raw >= 4 then 4
       else raw
 
-take-chunk: forall a. Nat -> List a -> List a -> (List a, List a)
-take-chunk remaining items acc =
-  if remaining == 0 then (reverse acc, items)
-  else case items of
-    [] -> (reverse acc, [])
-    first : rest -> take-chunk (saturating-sub remaining 1) rest (first : acc)
+-- Keep the current chunk in reverse order. Every step consumes one
+-- element, including at chunk boundaries and when width is zero.
+chunk-loop: forall a. Nat -> Nat -> List a -> List a -> List (List a) -> List (List a)
+chunk-loop width remaining items group acc = case items of
+  [] -> case group of
+    [] -> reverse acc
+    _ -> reverse (reverse group : acc)
+  first : rest ->
+    if remaining <= 1 then chunk-loop width width rest [] (reverse (first : group) : acc)
+    else chunk-loop width (remaining - 1) rest (first : group) acc
 
-chunk-loop: forall a. Nat -> List a -> List (List a) -> List (List a)
-chunk-loop width items acc = case items of
-  [] -> reverse acc
-  first : rest -> case take-chunk width items [] of
-    (group, more) -> chunk-loop width more (group : acc)
-
--- Partition `items` into contiguous chunks of size `width` (>= 1),
--- preserving exact input order.
+-- Partition into contiguous chunks in source order. Zero means one.
 chunk-list: forall a. Nat -> List a -> List (List a)
-chunk-list width items =
-  let step = if width == 0 then (1: Nat) else width in
-  chunk-loop step items []
+chunk-list width items = chunk-loop width width items [] []
 
 prepend-reversed: forall a. List a -> List a -> List a
 prepend-reversed items acc = case items of
