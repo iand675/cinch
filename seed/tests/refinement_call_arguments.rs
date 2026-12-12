@@ -320,6 +320,9 @@ rd b = P { v = if 0 < bytes-len b then bytes-get b 0 else 0 }
 lz: Bytes -> Later Nat
 lz b = delay (\() -> if 0 < bytes-len b then bytes-get b 0 else 0)
 
+lzp: Bytes -> Later P
+lzp b = delay (\() -> rd b)
+
 mk: Bytes -> S
 mk b = S { hd = if 0 < bytes-len b then bytes-get b 0 else 0 }
 
@@ -329,9 +332,15 @@ need x = x
 need-field: ((rd b).v <= 3) => (b: Bytes) -> Nat
 need-field b = 0
 
+need-record: (r.v <= 3) => (r: P) -> Nat
+need-record r = 0
+
 need-observed: (xs.hd <= 3) => (xs: S) -> Nat
 need-observed xs = 0
 "#;
+
+/// The write the reader tests cross.
+const BUFFER_WRITE: &str = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
 
 /// A field of a call's result and a forced thunk a call returns are read
 /// through the call, and each observation of a codata value runs a
@@ -343,28 +352,20 @@ need-observed xs = 0
 /// passes the buffer to `lz` again, so only the write is shown for it.
 #[test]
 fn a_projected_forced_or_observed_reader_does_not_survive_a_write() {
-    let source = |probe: &str, write: &str| format!("{READERS}
-probe: Bytes -> Nat
-{}
-
-main: Int
-main = 0
-", probe.replace("{write}", write));
-    let write = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
-    for (name, probe) in [
-        ("projected-reader", "probe b = case decide ((rd b).v <= 3) of
+    for (name, body) in [
+        ("projected-reader", "case decide ((rd b).v <= 3) of
   Yes w -> let u = {write} in need-field b
   No _ -> 0"),
-        ("observed-reader", "probe b = let xs = mk b in case decide (xs.hd <= 3) of
+        ("observed-reader", "let xs = mk b in case decide (xs.hd <= 3) of
   Yes w -> let u = {write} in need-observed xs
   No _ -> 0"),
     ] {
-        expect_checks(&format!("{name}-without-write"), &source(probe, "()"));
-        expect_refused(&format!("{name}-across-write"), &source(probe, write), &["stale evidence"]);
+        expect_checks(&format!("{name}-without-write"), &reader_probe(body, "()"));
+        expect_refused(&format!("{name}-across-write"), &reader_probe(body, BUFFER_WRITE), &["stale evidence"]);
     }
-    expect_refused("forced-reader-across-write", &source("probe b = case decide (force (lz b) <= 3) of
+    expect_refused("forced-reader-across-write", &reader_probe("case decide (force (lz b) <= 3) of
   Yes w -> let u = {write} in need (force (lz b))
-  No _ -> 0", write), &["stale evidence", "`$byte-content`"]);
+  No _ -> 0", BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
 }
 
 /// A buffer reader, and a function that needs a proof about it.
@@ -406,8 +407,7 @@ main: Int
 main = 0
 ");
         expect_checks(&format!("{name}-without-write"), &source("()"));
-        expect_refused(&format!("{name}-across-write"),
-            &source("(if 0 < bytes-len b then bytes-set b 0 200 else ())"), &["stale evidence", "`$byte-content`"]);
+        expect_refused(&format!("{name}-across-write"), &source(BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
     }
 }
 
@@ -435,9 +435,8 @@ use-thunk b t w = let u = {write} in {using}
 main: Int
 main = 0
 ");
-    let write = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
-    expect_refused("forced-parameter-passed", &source(write, "pass-on t w", ""), &["stale evidence", "`$byte-content`"]);
-    expect_refused("forced-parameter-needed", &source(write, "need (force t)", ""),
+    expect_refused("forced-parameter-passed", &source(BUFFER_WRITE, "pass-on t w", ""), &["stale evidence", "`$byte-content`"]);
+    expect_refused("forced-parameter-needed", &source(BUFFER_WRITE, "need (force t)", ""),
         &["`w` is evidence of `(force t) <= 3`, not of `(force t) <= 3`"]);
     expect_refused("forced-parameter-supplied", &source("()", "pass-on t w", "
 probe: Bytes -> Nat
@@ -445,4 +444,51 @@ probe b = case decide (rd0 b <= 3) of
   Yes w -> use-thunk b (delay (\\() -> rd0 b)) w
   No _ -> 0
 "), &["index mismatch", "not of `(force (delay"]);
+}
+
+/// `probe b = {body}` over the readers, with `{write}` in the body replaced.
+fn reader_probe(body: &str, write: &str) -> String {
+    format!("{READERS}
+probe: Bytes -> Nat
+probe b = {}
+
+main: Int
+main = 0
+", body.replace("{write}", write))
+}
+
+/// A decision about a codata observation held across a write does not
+/// yield evidence after it. The decision's type, `Dec (xs.hd <= 3)`, is
+/// judged with no local `xs` in scope, so the observation is recognised
+/// by its name among the codata types' observations, and the decision
+/// carries the epoch at which it was made.
+#[test]
+fn a_decision_about_an_observation_does_not_survive_a_write() {
+    let body = "let xs = mk b in
+  let d = decide (xs.hd <= 3) in
+  let u = {write} in
+  case d of
+    Yes w -> need-observed xs
+    No _ -> 0";
+    expect_checks("held-decision-without-write", &reader_probe(body, "()"));
+    expect_refused("held-decision-across-write", &reader_probe(body, BUFFER_WRITE),
+        &["stale evidence", "`$byte-content`"]);
+}
+
+/// A field of a forced thunk reads what forcing the thunk reads.
+#[test]
+fn a_field_of_a_forced_thunk_does_not_survive_a_write() {
+    expect_refused("forced-field-across-write", &reader_probe("case decide ((force (lzp b)).v <= 3) of
+  Yes w -> let u = {write} in need ((force (lzp b)).v)
+  No _ -> 0", BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+}
+
+/// A local data record's field is the value stored when the record was
+/// built, so evidence about it survives a write to the buffer it was read
+/// from: only calls, forced thunks and codata observations read.
+#[test]
+fn a_field_of_a_local_record_survives_a_write() {
+    expect_checks("record-field-across-write", &reader_probe("let r = rd b in case decide (r.v <= 3) of
+  Yes w -> let u = {write} in need-record r
+  No _ -> 0", BUFFER_WRITE));
 }

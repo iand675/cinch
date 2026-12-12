@@ -24078,6 +24078,44 @@ mod owned_effect_qualified_scope_tests {
 }
 
 #[cfg(test)]
+mod admitted_fact_citation_tests {
+    use super::*;
+
+    /// A result fact admitted because evidence items proved its callee's
+    /// precondition rests on those items. Here only `omega` closes the goal,
+    /// citing the fact: `pw m == m` and the goal's negation `pw m + m == 3`
+    /// put `m` at 3/2, which the rationals allow and the integers do not.
+    /// The proof must still read the items that proved `0 < m`, so that a
+    /// write between them and the proof makes it stale.
+    #[test]
+    fn an_omega_proof_through_an_admitted_fact_reads_the_items_behind_it() {
+        let mut checker = Checker::new();
+        let var = |name: &str| ITerm::Var(name.into());
+        let bin = |op, left, right| ITerm::Bin(op, Box::new(left), Box::new(right));
+        let cmp = |op, left, right| PTerm::Cmp(op, Box::new(left), Box::new(right));
+        // pw: (0 < x) => (x: Nat) -> { r: Nat | r == x }
+        let identity = cmp(IdxCmp::Eq, var("$it"), var("$a0"));
+        let mut scheme = Scheme::mono(Ty::fun(Ty::Nat, Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(identity)), Ty::Nat])));
+        scheme.obligs = vec![PropOblig::Pred(cmp(IdxCmp::Lt, ITerm::num(0), var("$a0")))];
+        checker.qualified.insert(("Main".into(), "pw".into()),
+            ValueInfo { module: "Main".into(), name: "pw".into(), scheme: Arc::new(scheme), kind: ValueKind::TopFn });
+        let mut evidence = Evidence::default();
+        evidence.items = vec![
+            ("before".into(), cmp(IdxCmp::Le, bin(IdxOp::Add, var("q"), ITerm::num(1)), bin(IdxOp::Add, var("m"), var("p"))),
+                LocalId(1), vec!["cell".into()]),
+            ("guard".into(), cmp(IdxCmp::Le, var("p"), var("q")), LocalId(2), Vec::new()),
+        ];
+        evidence.sorts = ["m", "p", "q"].into_iter().map(|name| (name.to_owned(), IntSort::Nat)).collect();
+        let call = ITerm::App(Box::new(ITerm::Fn("Main.pw".into())), vec![var("m")]);
+        let goal = cmp(IdxCmp::Ne, bin(IdxOp::Add, call, var("m")), ITerm::num(3));
+        assert_eq!(checker.linear_discharge(&evidence, &goal), None);
+        let mut used = checker.omega_discharge(&evidence, &goal, &goal).expect("omega closes the goal through the fact");
+        used.sort_unstable();
+        assert_eq!(used, vec![0, 1]);
+    }
+}
+
+#[cfg(test)]
 mod elaborated_join_tests {
     use super::*;
     use crate::core::JoinId;
