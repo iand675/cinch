@@ -9552,40 +9552,50 @@ impl Checker {
                     ctor_params.push(v);
                 }
             }
+            // A dependent field binder is a value index in the fields after
+            // it and in the result (`d` in `ShapeWitness (Cons d rest)`), as
+            // a signature's telescope binder is: register its carrier while
+            // converting them.
+            let carrier_start = self.index_carriers.borrow().len();
             let mut fields: Vec<(String, Ty, Mult, ast::Span)> = Vec::new();
-            let mut cur = rest;
-            let result = loop {
-                match cur {
-                    ast::Type::Fun { arg, res, mult, .. } => {
-                        let t = self.conv_nominal_type(arg, &vars, data_params)?;
-                        let m = match mult {
-                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
-                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
-                            })?,
-                            None => default_mult(&t),
-                        };
-                        let bname = format!("$f{}", fields.len());
-                        fields.push((bname, t, m, arg.span()));
-                        cur = res;
-                    }
-                    ast::Type::DepFun(name, ann, mult, res, _) => {
-                        let t = self.conv_nominal_type(ann, &vars, data_params)?;
-                        let m = match mult {
-                            Some(n) => Mult::parse(&n.text).ok_or_else(|| {
-                                Error::at(n.span, format!("unknown multiplicity {}", n.text))
-                            })?,
-                            None => default_mult(&t),
-                        };
-                        fields.push((name.text.clone(), t, m, ann.span()));
-                        if !vars.contains(&name.text) {
-                            vars.push(name.text.clone());
+            let converted: Result<Ty> = (|| {
+                let mut cur = rest;
+                let result = loop {
+                    match cur {
+                        ast::Type::Fun { arg, res, mult, .. } => {
+                            let t = self.conv_nominal_type(arg, &vars, data_params)?;
+                            let m = match mult {
+                                Some(n) => Mult::parse(&n.text).ok_or_else(|| {
+                                    Error::at(n.span, format!("unknown multiplicity {}", n.text))
+                                })?,
+                                None => default_mult(&t),
+                            };
+                            let bname = format!("$f{}", fields.len());
+                            fields.push((bname, t, m, arg.span()));
+                            cur = res;
                         }
-                        cur = res;
+                        ast::Type::DepFun(name, ann, mult, res, _) => {
+                            let t = self.conv_nominal_type(ann, &vars, data_params)?;
+                            let m = match mult {
+                                Some(n) => Mult::parse(&n.text).ok_or_else(|| {
+                                    Error::at(n.span, format!("unknown multiplicity {}", n.text))
+                                })?,
+                                None => default_mult(&t),
+                            };
+                            self.index_carriers.borrow_mut().push((name.text.clone(), t.clone()));
+                            fields.push((name.text.clone(), t, m, ann.span()));
+                            if !vars.contains(&name.text) {
+                                vars.push(name.text.clone());
+                            }
+                            cur = res;
+                        }
+                        other => break other,
                     }
-                    other => break other,
-                }
-            };
-            let res_ty = self.conv_nominal_type(result, &vars, data_params)?;
+                };
+                self.conv_nominal_type(result, &vars, data_params)
+            })();
+            self.index_carriers.borrow_mut().truncate(carrier_start);
+            let res_ty = converted?;
             let res_args = match &res_ty {
                 Ty::Adt(n, args) if n == identity || n.ends_with(&format!(".{type_name}")) => {
                     args.clone()

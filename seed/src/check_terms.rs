@@ -19749,17 +19749,18 @@ impl Checker {
         let mut meta_of: HashMap<String, Ty> = HashMap::new();
         let mut local_ty_metas: Vec<crate::types::MetaId> = Vec::new();
         let mut local_idx_metas: Vec<usize> = Vec::new();
-        let local_ty_params = self
-            .ctor_local_ty_params
-            .get(&(v.module.clone(), v.name.clone()))
-            .cloned();
-        if let Some(ltps) = local_ty_params {
-            for tp in ltps {
+        // A constructor's own type parameters are its scheme's parameters
+        // beyond its type's (`rest` in `SWDim: (d: Nat) -> ShapeWitness
+        // rest -> ShapeWitness (Dim d rest)`). Each is a metavariable of
+        // this match; one the scrutinee's type leaves undetermined becomes
+        // a fresh branch-local rigid parameter ([`Self::promote_local_metas`]).
+        if let ValueKind::Ctor { ty_params, .. } = &v.kind {
+            for tp in v.scheme.params.iter().filter(|p| !ty_params.contains(p)) {
                 let m = self.uni.fresh();
                 if let Ty::Meta(mid) = m {
                     local_ty_metas.push(mid);
                 }
-                meta_of.insert(tp, m);
+                meta_of.insert(tp.clone(), m);
             }
         }
         for p in &parts.local_idx {

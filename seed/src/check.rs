@@ -7137,8 +7137,6 @@ struct Checker {
     data_instance_patterns: HashMap<String, Vec<(Vec<String>, Vec<Ty>)>>,
     /// Constructors defined by `data instance` per defining module: `module -> Vec<(family_identity, ctor_name, tag)>`.
     data_instance_ctors: HashMap<String, Vec<(String, String, usize)>>,
-    /// Constructor-local type parameters for `data instance` constructors: `(ctor_module, ctor_name) -> Vec<String>`.
-    ctor_local_ty_params: HashMap<(String, String), Vec<String>>,
     /// Counter for fresh branch-local rigid type/index parameters introduced by GADT / data-family pattern refinement.
     gadt_skolem_counter: usize,
     provisional_declarations: bool,
@@ -8389,7 +8387,6 @@ impl Checker {
             data_family_ctor_modules: HashMap::new(),
             data_instance_patterns: HashMap::new(),
             data_instance_ctors: HashMap::new(),
-            ctor_local_ty_params: HashMap::new(),
             gadt_skolem_counter: 0,
             provisional_declarations: false,
             declaration_needs_headers: Cell::new(false),
