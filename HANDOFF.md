@@ -106,3 +106,14 @@ Contains: XML parser termination proofs (36 of 44 marks), `atomically-or-cancel`
 
 - A bare `quote-value` inside a list literal becomes `Code`.
 - A quotation whose kind is undecided, checked as `Code`, keeps no reified body.
+
+## Lane selfhost-iface: schema 12 canonical contract projection
+
+Two commits on this lane, both scoped to the reader, the writer's hash entry point, the loader, the reader program and `seed/tests/bootstrap_interface.rs`:
+
+- `bd4583b6` (parent `9ea5c853`): the identity rule dispatches on the document's own schema. Schema 10 keeps the byte-substitution rule; schema 12 projects structurally (drops root `provenance`, `exports.typed_templates`, `exports.prim_evidence`, `exports.family_layout.units`, the declaration table's body half, and reduces `call_summary` to `{summary_digest}`) and reprints canonically. `contract-document` is the shared document rule, `iface-hash-document` the identity a producer calls, `iface-implementation-hash` the seed's body half. The loader accepts both schemas and defers its projection to the reader. `iface-schema-version` stays 10 (what this writer emits); `iface-schema-contract` is 12 (newest rule implemented).
+- `672ab429`: the declaration partition matches the integration seed's `native_wire::split_implementation` through `69e20ae9`: `DFun` and `DWorld` are implementation only; a `DPrim` whose every `PrimBody` is verified (field 3 `false`) and justified (field 5 non-null) keeps a header with each fragment (field 2) nulled and the whole row in the body; any unverified or unjustified `DPrim` is header only; `DAttributed` projects with its inner row; a nested wrapper past `projection-fuel = 64` stays header only. `body-table` keeps the seed's four keys in canonical order.
+
+Measured: `tooling/check-compiler-layout.sh` clean; `cargo check --test bootstrap_interface` no errors; the partition and both projections typecheck and prove terminating under the lane's `cinch`, and behavioral probes exit 0 for every partition branch, the full `contract-document` shape and `body-table`.
+
+Remaining limitations: this writer still emits schema 10 documents (no `sealed`, `meta_*`, `open_variants` or full `call_summary`), because the pinned provider and the bootstrap tool's schema 10 `validate_contract` have not moved; that move is an integration item. `cargo test --test bootstrap_interface` was not run (needs the checked package and a reader build; no build slot). `module-build` is still blocked by the pre-existing provider failure `cinch: unknown object unit root algebra/bits.&`. The test reads the `Lib` contract from `build/Main.cpk` because the loose `.cinchif` writer is gone.
