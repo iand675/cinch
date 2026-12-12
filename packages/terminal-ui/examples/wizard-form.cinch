@@ -167,7 +167,6 @@ view-model m =
   in
   view-text (join-lines [badge, "", body, "", footer])
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

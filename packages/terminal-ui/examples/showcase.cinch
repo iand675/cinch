@@ -288,7 +288,6 @@ showcase-app = app-new
   (\ev -> Some (OnEvent ev))
   view-model
 
-#[diverges]
 main: [IO r] Int
 main =
   let _final = run-program showcase-app in

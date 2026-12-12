@@ -154,7 +154,6 @@ view-model m =
   in
   view-text (join-lines [header, "", t1, "", t2, "", t3, "", help])
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

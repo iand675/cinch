@@ -213,7 +213,6 @@ view m = case m.m-mode of
   ModeInline -> view-inline m
   ModeFramebuffer -> view-framebuffer m
 
-#[diverges]
 main: forall r. [IO r] Int
 main =
   let app = app-new init-state update on-event view in

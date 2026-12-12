@@ -176,7 +176,6 @@ draw-dashboard m area buf =
       buf-set-string r-foot.x r-foot.y " j/k or ↑/↓: select process  •  Space: pause/resume  •  q/Esc: quit" (style-new |> style-faint True) b6
     _ -> buf
 
-#[diverges]
 main: [IO r] Int
 main =
   let app = app-new

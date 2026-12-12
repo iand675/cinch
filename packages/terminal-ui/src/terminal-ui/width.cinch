@@ -218,9 +218,11 @@ grapheme-slice bs start end =
       else ""
     else ""
 
+#[decreases(len - i)]
 string-width-loop: Bytes -> Nat -> Nat -> Nat -> Nat
 string-width-loop bs i len acc =
-  case next-grapheme-span bs i len of
+  if i >= len then acc
+  else case next-grapheme-span bs i len of
     None -> acc
     Some (next-i, gw) ->
       if next-i <= i then acc
@@ -233,9 +235,11 @@ string-width s =
   let bs = string-to-bytes s in
   string-width-loop bs 0 (bytes-len bs) 0
 
+#[decreases(len - i)]
 grapheme-split-loop: Bytes -> Nat -> Nat -> List String -> List String
 grapheme-split-loop bs i len acc =
-  case next-grapheme-span bs i len of
+  if i >= len then reverse acc
+  else case next-grapheme-span bs i len of
     None -> reverse acc
     Some (next-i, _) ->
       if next-i <= i then reverse acc
@@ -247,9 +251,11 @@ grapheme-split s =
   let bs = string-to-bytes s in
   grapheme-split-loop bs 0 (bytes-len bs) Nil
 
+#[decreases(len - i)]
 grapheme-count-loop: Bytes -> Nat -> Nat -> Nat -> Nat
 grapheme-count-loop bs i len acc =
-  case next-grapheme-span bs i len of
+  if i >= len then acc
+  else case next-grapheme-span bs i len of
     None -> acc
     Some (next-i, _) ->
       if next-i <= i then acc

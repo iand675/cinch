@@ -66,9 +66,11 @@ copy-bytes src =
   let _c = bytes-copy-range dst src 0 0 n in
   dst
 
+#[decreases(total - i)]
 fill-rgb-loop: Bytes -> Nat -> Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> InRange 0 255 Nat -> Bytes
 fill-rgb-loop bs i total r g b =
-  if i + 2 >= total || i + 2 >= bytes-len bs then bs
+  if i + 2 >= total then bs
+  else if i + 2 >= bytes-len bs then bs
   else
     let _s0 = bytes-set bs i r in
     let _s1 = bytes-set bs (i + 1) g in
@@ -736,10 +738,12 @@ sixel-accum-row px masks used w x row-off bit-val =
     let _m = px-set-i64 masks mi (bit-or-i64 cur bit-val) in
     sixel-accum-row px masks used w (wrapping-add-i64 x 1) row-off bit-val
 
+#[decreases(6 - r)]
 sixel-accum-band: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Unit
 sixel-accum-band px masks used w h by r bit-val =
   let y = wrapping-add-i64 by r in
-  if ge-i64 r 6 || ge-i64 y h then ()
+  if ge-i64 r 6 then ()
+  else if ge-i64 y h then ()
   else
     let row-off = wrapping-mul-i64 (wrapping-mul-i64 y w) 3 in
     let _row = sixel-accum-row px masks used w 0 row-off bit-val in
