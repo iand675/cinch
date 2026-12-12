@@ -10980,6 +10980,10 @@ impl Checker {
         // `spec`/`proof` definitions (core specification sections 3
         // and 8).
         self.check_logical_cycles()?;
+        // An eager reference cycle among top-level values is also a
+        // runtime cycle; the value rule names it and its fix, so it speaks
+        // first.
+        self.check_top_value_cycles()?;
         self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
 
@@ -17559,6 +17563,21 @@ impl Checker {
                                         .is_ok()
                                     });
                                 if !fallback_ok {
+                                    // A value that refers to itself outside any
+                                    // lambda loops while it initializes: that is
+                                    // the eager reference cycle, named as such.
+                                    if term_params.is_empty() && n_pats == 0 {
+                                        let mut edges = Vec::new();
+                                        top_rec_walk(&body, 0, 0, &mut edges);
+                                        if edges.iter().any(|(_, target, guarded)| !guarded && target == id) {
+                                            return Err(Error::at(
+                                                eqs[0].span,
+                                                format!(
+                                                    "top-level value {name} is part of an eager reference cycle; wrap its reference in a lambda or use letrec"
+                                                ),
+                                            ));
+                                        }
+                                    }
                                     return Err(Error::at(
                                         eqs[0].span,
                                         format!(
@@ -17586,7 +17605,7 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
-                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name)?;
+                let calls = self.check_logical_termination(id, &value_params, &body, eqs[0].span, name)?;
                 self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls));
             }
             self.logical_refs.insert(
@@ -17692,8 +17711,29 @@ impl Checker {
         span: ast::Span,
         name: &str,
     ) -> Result<()> {
-        let _ = self.check_termination_collecting(id, params, body, span, name)?;
+        let _ = self.check_logical_termination(id, params, body, span, name)?;
         Ok(())
+    }
+
+    /// [`Self::check_termination_collecting`] for a definition that must
+    /// terminate because it is logical (`spec`/`proof`), saying so.
+    fn check_logical_termination(
+        &self,
+        id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        span: ast::Span,
+        name: &str,
+    ) -> Result<Vec<LogicalCallSite>> {
+        self.check_termination_collecting(id, params, body, span, name).map_err(|err| {
+            Error::at(
+                span,
+                format!(
+                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural or size-change decrease)",
+                    err.message
+                ),
+            )
+        })
     }
 
     fn check_termination_collecting(
@@ -18666,22 +18706,10 @@ impl Checker {
             &mut bad,
         );
         if !bad.is_empty() {
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural or size-change decrease)",
-                    bad[0]
-                ),
-            ));
+            return Err(Error::at(span, bad[0].to_string()));
         }
         if let Err(failure) = crate::sct::verify_single_fn(params.len(), &self_graphs) {
-            let detail = failure.describe(&[name]);
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
-                ),
-            ));
+            return Err(Error::at(span, failure.describe(&[name])));
         }
         Ok(peer_calls)
     }

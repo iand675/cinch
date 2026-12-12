@@ -1697,4 +1697,16 @@ main = x
 "#,
         "is part of an eager reference cycle; wrap its reference in a lambda or use letrec",
     );
+    // A runtime definition that is not proved terminating is refused as
+    // one: the diagnostic does not call it a `spec`/`proof` definition.
+    expect_src_err(
+        "runtime-spin",
+        r#"
+spin: Int -> Int
+spin n = spin n
+main: Int
+main = spin 0
+"#,
+        "`spin` is not proved terminating: supply structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]` (idempotent call cycle on `spin`",
+    );
 }
