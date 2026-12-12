@@ -1,0 +1,10 @@
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes =
+  let pair: ( [] Result Int Nat, Nat)
+      pair = ((Ok (bytes-len bytes): [] Result Int Nat), 0) in
+  withScope $ \s -> case pair of
+    (body, _) -> do
+      h <- spawn s body
+      joinAllOrCancel s h
+main: Int
+main = 0

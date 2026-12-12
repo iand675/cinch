@@ -1,0 +1,8 @@
+work: Nat -> [Async r, IO r, Cancel r] Result Int Nat
+work count = withScope $ \s -> do
+  h <- spawn s (measure count)
+  joinAllOrCancel s h
+measure: Nat -> Unit -> Result Int Nat
+measure n u = Ok n
+main: Int
+main = 0

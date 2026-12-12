@@ -1,0 +1,8 @@
+work: Bytes -> [Async r, IO r, Cancel r] Result Int Nat
+work bytes = withScope $ \s -> do
+  h <- fork-fn s (\() -> Ok 42)
+  joinAllOrCancel s h
+fork-fn: forall r s x a e. Concurrent e => Scope r s -> (Unit -> [..e] Result x a) -> [Async r, ..e] Task s x a
+fork-fn scope body = spawn scope body
+main: Int
+main = 0
