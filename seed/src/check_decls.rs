@@ -36988,6 +36988,22 @@ mod imported_contract_tests {
     }
 
     #[test]
+    fn primitive_replay_cannot_drop_or_substitute_an_assumption() {
+        let mut checked = package();
+        checked.assumptions.declared.push("text/util.twice-law".into());
+        checked.assumptions.primitives.push("prim:text/util.mask#12".into());
+        let mut published = checked.clone();
+        assert!(validate_imported_contract(&checked, &published).is_ok());
+        published.assumptions.declared.clear();
+        let error = validate_imported_contract(&checked, &published).unwrap_err().message;
+        assert!(error.contains("declared assumption") && error.contains("text/util.twice-law"), "{error}");
+        let mut published = checked.clone();
+        published.assumptions.primitives[0] = "prim:text/util.mask#21".into();
+        let error = validate_imported_contract(&checked, &published).unwrap_err().message;
+        assert!(error.contains("primitive assumption") && error.contains("prim:text/util.mask#12"), "{error}");
+    }
+
+    #[test]
     fn an_instance_header_that_disagrees_with_its_contract_is_refused_by_name() {
         assert!(validate_imported_contract(&package(), &package()).is_ok());
         let mut replayed = package();
