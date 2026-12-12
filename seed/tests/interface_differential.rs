@@ -476,9 +476,9 @@ fn foreign_export_is_defined_only_by_the_linked_package() {
     let (dir, object) = linked_with(r#"module main
 import text/util
 
-foreign import ccall "cinch_package_identity" from-package: I64 -> I64
-main: Int
-main = int-from-i64 (from-package (identity64 42))
+foreign import ccall "cinch_package_identity" from-package: forall r. I64 -> [IO r] I64
+main: [IO r] Int
+main = if from-package (identity64 42) == 42 then 42 else 1
 "#, r#"export identity64
 identity64: I64 -> I64
 identity64 x = x
