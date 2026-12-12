@@ -38483,6 +38483,19 @@ fn check_program_multi_full_prepared_core(
     }
     c.refuse_family_layout_uses()?;
     let mut templates = templates::Tables::collect(&c, &cached_base_native)?;
+    // The checker releases its equation index before interface emission.
+    // Keep just the world clauses until their module's table is published.
+    let mut world_clauses = HashMap::new();
+    for (module, groups) in &c.top_eqs_by_module {
+        if groups.world_groups.is_empty() || cached_base_native.contains_key(module) { continue; }
+        let mut clauses = Vec::new();
+        for &index in &groups.world_groups {
+            for (ordinal, &pos) in groups.groups[index].iter().enumerate() {
+                clauses.push((ordinal, Arc::clone(&c.top_eqs[pos].2)));
+            }
+        }
+        world_clauses.insert(module.clone(), clauses);
+    }
     for (module, (_, _, _, table)) in &mut cached_base_native {
         templates.insert(module.clone(), std::mem::take(table));
     }
@@ -38559,15 +38572,11 @@ fn check_program_multi_full_prepared_core(
         .filter(|_| !base_native_hit && entry_checkpoint.is_some())
         .map(|_| std::collections::BTreeMap::new());
     let mut publish = |c: &Checker, module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
-        if refs.is_none() {
-            if let Some(groups) = c.top_eqs_by_module.get(module).filter(|g| !g.world_groups.is_empty()) {
-                let equations = groups.world_groups.iter().flat_map(|&index| {
-                    groups.groups[index].iter().enumerate().map(|(ordinal, &pos)| (ordinal, c.top_eqs[pos].2.as_ref()))
-                });
-                let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
-                crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
-                    .map_err(Error::plain)?;
-            }
+        if let Some(clauses) = world_clauses.remove(module) {
+            let equations = clauses.iter().map(|(ordinal, eq)| (*ordinal, eq.as_ref()));
+            let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
+            crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
+                .map_err(Error::plain)?;
         }
         native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
         let refs: Vec<String> = match refs {
@@ -38625,7 +38634,8 @@ fn check_program_multi_full_prepared_core(
         if let (Some((off, len, unsupported, headers, provenance)), true) =
             (pre_encoded_native.remove(module), native_decls_spill.is_some())
         {
-            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings));
+            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings,
+                c.meta_open_variants.values().any(|variants| !variants.is_empty())));
         } else {
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
             let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
@@ -38635,10 +38645,8 @@ fn check_program_multi_full_prepared_core(
     }
     if let Some(mut spill) = native_decls_spill {
         use std::io::{Read, Seek, SeekFrom};
-        for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings) in spilled_jobs {
-            if c.top_eqs_by_module.get(module).is_some_and(|g| !g.world_groups.is_empty()) {
-                c.set_scope(module);
-            }
+        for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings, has_variants) in spilled_jobs {
+            if has_variants { c.set_scope(module); }
             spill.seek(SeekFrom::Start(off))
                 .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
             let mut raw = vec![0u8; len];
