@@ -2440,7 +2440,7 @@ impl Checker {
                 let mut call_args: Vec<(Option<ITerm>, Ty, ast::Span)> = Vec::new();
                 // The evidence uses each argument's check records, judged
                 // by the argument's type once the call has fixed it.
-                let mut evidence_windows: Vec<(usize, usize, Ty)> = Vec::new();
+                let mut evidence_windows: Vec<(usize, usize, Ty, usize, usize)> = Vec::new();
                 // Arguments that may hold a closure the callee can run after
                 // its own write, with the oldest evidence each captures.
                 let mut callback_carriers: Vec<(LocalId, ast::Span)> = Vec::new();
@@ -2456,6 +2456,7 @@ impl Checker {
                     let write_core = matches!(&core, ECore::Global(..)).then(|| core.clone());
                     let mut apply_erased = false;
                     let uses_start = self.ev_uses.borrow().len();
+                    let writes_start = self.ev_writes.len();
                     let (arg_core, arg_dom, cod, effects) = match ty {
                         Ty::Fun(dom, m, eff, cod) => {
                             self.check_performed_blocking(&eff, *span)?;
@@ -2566,7 +2567,7 @@ impl Checker {
                             ));
                         }
                     };
-                    evidence_windows.push((uses_start, self.ev_uses.borrow().len(), arg_dom.clone()));
+                    evidence_windows.push((uses_start, self.ev_uses.borrow().len(), arg_dom.clone(), writes_start, self.ev_writes.len()));
                     if forwarder && position == 1 {
                         let Some((_, scope_ty, _)) = call_args.first() else {
                             return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
@@ -2848,6 +2849,9 @@ impl Checker {
                     core = self.capture_checked_ordinary_call(core, callee_ty, &ty, source_call_domains, source_builtin.as_ref());
                 }
                 let call = wrap_lets(call_binds, core);
+                // Every argument's evidence is used again where the call
+                // runs, after the last argument's writes.
+                self.reuse_passed_evidence(&evidence_windows);
                 Ok((self.age_call_result(call, &ty, &evidence_windows), ty))
             }
             ast::Term::Lam(_, _, _) => {
@@ -8299,6 +8303,11 @@ impl Checker {
         let mut cores: Vec<ECore> = Vec::new();
         let mut kept: Vec<ECore> = Vec::new();
         let mut carries_live_evidence = false;
+        // A value is made before its fields are evaluated only in source
+        // order: the first field's evidence is the constructor's age, so a
+        // later field that writes (`PBox w (refSet m 0)`) leaves the value
+        // stale. The origin is captured before any field runs.
+        let first_field_epoch = self.ev_writes.len();
         for (i, a) in args.iter().enumerate() {
             let (mid, dom, mult, eff) = &fields[i];
             self.perform(eff)?;
@@ -8408,7 +8417,7 @@ impl Checker {
             // value is its container value, with no wrapper allocation.
             let core = kept.into_iter().next().expect("the container value");
             let core = wrap_lets(proof_bindings, core);
-            return Ok((if carries_live_evidence { self.capture_ev_carrier(core, span) } else { core }, result));
+            return Ok((if carries_live_evidence { self.capture_ev_carrier_at(core, span, first_field_epoch) } else { core }, result));
         }
         let core = if let Some(&lid) = self.value_records.get(&(v.module.clone(), v.name.clone())) {
             ECore::App(
@@ -8422,7 +8431,7 @@ impl Checker {
             app_spine(ECore::Ctor(fn_id(&v.module, &v.name), ptys), kept)
         };
         let core = wrap_lets(proof_bindings, core);
-        Ok((if carries_live_evidence { self.capture_ev_carrier(core, span) } else { core }, result))
+        Ok((if carries_live_evidence { self.capture_ev_carrier_at(core, span, first_field_epoch) } else { core }, result))
     }
 
     /// A named definition referenced from index position: a total

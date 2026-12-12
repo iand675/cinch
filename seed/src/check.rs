@@ -9789,9 +9789,17 @@ impl Checker {
     /// Keep a live observation's origin in the actual strict constructor
     /// expression, even though its proof field itself is erased.
     fn capture_ev_carrier(&mut self, core: ECore, span: ast::Span) -> ECore {
+        self.capture_ev_carrier_at(core, span, self.ev_writes.len())
+    }
+
+    /// [`Self::capture_ev_carrier`] with the origin dated at `epoch`: a
+    /// value whose evidence was made before its later parts ran (a
+    /// constructor whose first field's proof predates a later field's
+    /// write) keeps that earlier age.
+    fn capture_ev_carrier_at(&mut self, core: ECore, span: ast::Span, epoch: usize) -> ECore {
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
-        self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
+        self.ev_derivs.insert(origin, (epoch, span));
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
@@ -9801,14 +9809,14 @@ impl Checker {
     /// itself (`ev_carrier_local`), but an erased proof argument is absent
     /// from it, and a constructor checked at a type only the call's own
     /// unification fixes captured no origin.
-    fn passed_byte_evidence(&self, windows: &[(usize, usize, Ty)]) -> Option<(usize, ast::Span)> {
+    fn passed_byte_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)]) -> Option<(usize, ast::Span)> {
         let uses = self.ev_uses.borrow();
         windows.iter()
-            .filter(|(_, _, domain)| {
+            .filter(|(_, _, domain, _, _)| {
                 let domain = self.uni.zonk(domain);
                 matches!(domain, Ty::Prp(_)) || self.ty_may_hold_evidence(&domain)
             })
-            .flat_map(|(start, end, _)| {
+            .flat_map(|(start, end, _, _, _)| {
                 let end = (*end).min(uses.len());
                 uses[(*start).min(end)..end].iter()
             })
@@ -9822,18 +9830,72 @@ impl Checker {
     /// fresher than the oldest evidence passed in: `relay b w` returns the
     /// `w` it was handed, after every write the call made. Evidence the
     /// callee derived itself is only made older, never fresher.
-    fn age_call_result(&mut self, call: ECore, result: &Ty, windows: &[(usize, usize, Ty)]) -> ECore {
+    fn age_call_result(&mut self, call: ECore, result: &Ty, windows: &[(usize, usize, Ty, usize, usize)]) -> ECore {
         if !self.ty_may_hold_evidence(&self.uni.zonk(result)) {
             return call;
         }
-        let Some(passed) = self.passed_byte_evidence(windows) else { return call };
-        if self.ev_carrier_derivation(&call).is_some_and(|(epoch, _)| epoch <= passed.0) {
-            return call;
-        }
+        let derivation = match self.passed_byte_evidence(windows) {
+            Some(passed) => {
+                if self.ev_carrier_derivation(&call).is_some_and(|(epoch, _)| epoch <= passed.0) {
+                    return call;
+                }
+                passed
+            }
+            // A decision is evidence made where it is evaluated, and only
+            // the `decide` builtin used to say so. A call returning a `Dec`
+            // (`check-it b`, `relay b w`) makes it too: the result is as
+            // old as this point in the caller, so a later argument's write
+            // or a clause after a resumption invalidates it. The origin is
+            // attached after the call's own write record, so the call is
+            // not stale by its own execution.
+            None => {
+                if !self.result_evidence_observes_bytes(result) || self.ev_carrier_derivation(&call).is_some() {
+                    return call;
+                }
+                (self.ev_writes.len(), ast::Span::new(0, 0))
+            }
+        };
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
-        self.ev_derivs.insert(origin, passed);
+        self.ev_derivs.insert(origin, derivation);
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(call))
+    }
+
+    /// Whether a call's result is evidence made where the call runs: a
+    /// decision, or a refinement whose predicate observes buffer content
+    /// (`{ r: Nat | rd0 b <= r }`). Such a result is as old as the call
+    /// point, so a write after it (a later argument, a clause after a
+    /// resumption) invalidates it. A refined value's runtime form is its
+    /// container, so the observation is in the predicate, not the value.
+    fn result_evidence_observes_bytes(&self, result: &Ty) -> bool {
+        matches!(&self.uni.zonk(result), Ty::Adt(name, _) if name == "Dec")
+    }
+
+    /// Every argument's evidence is used again where the call runs: a later
+    /// argument that writes (`use-p b w (refSet m 0)`) invalidates the
+    /// earlier proof/decision argument before the callee reads it. Each
+    /// argument's recorded uses are replayed at the current epoch so the
+    /// staleness check sees that write.
+    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)]) {
+        let uses = self.ev_uses.borrow();
+        let at = self.ev_writes.len();
+        // An argument wrote iff its own check advanced the write epoch:
+        // its exact `[writes_start, writes_end)` range, so a provider
+        // `bind` between arguments does not count as an argument's write.
+        let wrote = |index: usize| windows[index].4 > windows[index].3;
+        let mut fresh: Vec<(LocalId, Vec<String>, usize, ast::Span)> = Vec::new();
+        for (index, (start, end, _, _, _)) in windows.iter().enumerate() {
+            // An earlier argument's evidence is used again at the call
+            // point only when a later argument actually wrote: the callee
+            // then reads the earlier argument after that write.
+            if !(index + 1..windows.len()).any(wrote) { continue; }
+            let end = (*end).min(uses.len());
+            for (local, footprint, _, span) in &uses[(*start).min(end)..end] {
+                fresh.push((*local, footprint.clone(), at, *span));
+            }
+        }
+        drop(uses);
+        self.ev_uses.borrow_mut().extend(fresh);
     }
 
     /// Register the binding carried by syntax, alongside the ordinary source
@@ -10928,10 +10990,8 @@ impl Checker {
         callee: &ECore,
     ) {
         // A lambda whose body writes nothing writes nothing, whatever its
-        // still open effect row would allow. So does a settled operator's
-        // selected method (`(<=)` on `Nat`), whose row a source signature
-        // leaves open.
-        if self.callee_runs_clean(callee) || self.method_runs_clean(callee) {
+        // still open effect row would allow.
+        if self.callee_runs_clean(callee) {
             return;
         }
         // The steps this call can perform, computed before any push.
@@ -10988,7 +11048,7 @@ impl Checker {
     /// Pure effects are not a frame theorem for aliased Bytes. Unclassified
     /// runtime calls advance only the byte-content epoch; ordinary immutable
     /// values and borrow-region evidence keep their existing rules.
-    fn call_needs_byte_epoch(&mut self, callee: &ECore) -> bool {
+    fn call_needs_byte_epoch(&self, callee: &ECore) -> bool {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0
             || self.current_logical.is_some() { return false; }
         match callee {
@@ -11000,11 +11060,6 @@ impl Checker {
                     | BytesOp::LoadU128 | BytesOp::LoadU128At | BytesOp::Data
                     | BytesOp::Compare)),
             ECore::Ctor(..) => false,
-            // A desugared operator is a projection of a settled dictionary
-            // (`(<=)` on `Nat` is `Ord_Nat`'s method). It advances no byte
-            // epoch when the selected method's own body touches no byte
-            // content: `2 <= 3` is not a write.
-            ECore::DictProj(..) => !self.method_runs_clean(callee),
             _ => true,
         }
     }
