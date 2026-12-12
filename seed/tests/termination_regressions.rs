@@ -1732,10 +1732,11 @@ fn a_signed_count_difference_is_not_a_nat() {
 
 #[test]
 fn a_result_refinement_that_never_names_its_binder_states_nothing() {
-    // `{ r: Nat | i < 5 }` says nothing about `r`. The callee's check reads
-    // it as a bound on its result (`0 < 5` holds of `f i = 0`), so `i < 5` was
-    // never checked; reading it at the call as a fact about the argument let
-    // `walk 0` climb forever under the measure `5 - i`.
+    // `{ r: Nat | i < 5 }` says nothing about `r`. The callee's check used to
+    // read it as a bound on its result (`0 < 5` holds of `f i = 0`), so
+    // `i < 5` was never checked, and reading it at the call as a fact about
+    // the argument let `walk 0` climb forever under the measure `5 - i`. The
+    // declaration is now refused outright, before any body is checked.
     let source = "f: (i: Nat) -> { r: Nat | i < 5 }\n\
          f i = 0\n\
          \n\
@@ -1748,8 +1749,8 @@ fn a_result_refinement_that_never_names_its_binder_states_nothing() {
     match crate::common::source_frontend::check_sources(source, "binder-free-refinement.cinch") {
         Ok(()) => panic!("binder-free-refinement: expected the module to be refused"),
         Err(e) => assert!(
-            e.contains("termination proof failed"),
-            "binder-free-refinement: error {e:?} does not name the termination failure"
+            e.contains("must mention the refined binder"),
+            "binder-free-refinement: error {e:?} does not name the declaration rule"
         ),
     }
 }
@@ -1757,9 +1758,10 @@ fn a_result_refinement_that_never_names_its_binder_states_nothing() {
 #[test]
 fn a_result_refinement_binder_may_not_be_a_parameter() {
     // The second parameter's refinement keeps the arrows dependent, so the
-    // result predicate `n < 5` names the parameter `n`, and the refined
-    // binder falls back to that same `n`. Substituting the argument for both
-    // stated `i < 5` at the call, a bound the callee never proved.
+    // result predicate `n < 5` names the parameter `n`, and `pred_binder`'s
+    // fallback made that same `n` the refined value. Substituting the
+    // argument for both stated `i < 5` at the call, a bound the callee never
+    // proved. The declaration is now refused outright.
     let source = "f: (n: Nat) -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }\n\
          f n m = 0\n\
          \n\
@@ -1772,8 +1774,8 @@ fn a_result_refinement_binder_may_not_be_a_parameter() {
     match crate::common::source_frontend::check_sources(source, "parameter-binder-refinement.cinch") {
         Ok(()) => panic!("parameter-binder-refinement: expected the module to be refused"),
         Err(e) => assert!(
-            e.contains("termination proof failed"),
-            "parameter-binder-refinement: error {e:?} does not name the termination failure"
+            e.contains("must mention the refined binder"),
+            "parameter-binder-refinement: error {e:?} does not name the declaration rule"
         ),
     }
 }
@@ -1914,6 +1916,49 @@ fn a_user_instance_s_minus_is_no_size_change() {
         Err(e) => assert!(
             e.contains("not proved terminating"),
             "user-sub-instance: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_with_supplied_wrapping_instance_reads_as_its_intrinsic() {
+    // The base's `WrappingSubI64: Sub I64` is defined as `(-) x y =
+    // wrapping-sub-i64 x y`, so a `with (sub = WrappingSubI64)` supply makes
+    // the operator mean that intrinsic: the call reads as `wrapping-sub-i64`,
+    // exact under the guard `1 <= n` the branch supplies, and the loop is a
+    // real countdown. This is the accepted half of the dictionary-selected
+    // reading; the refused half is a module's own instance
+    // (`a_user_instance_s_plus_is_not_arithmetic`).
+    let source = "#[decreases(n)]\n\
+         walk: I64 -> I64\n\
+         walk n = with (sub = WrappingSubI64) in if gt-i64 n 0 then walk (n - 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("with-supplied-wrapping: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_with_supplied_wrapping_instance_still_needs_its_side_condition() {
+    // The same supply, but the step runs under a guard that does not bound
+    // it: `lt-i64 n 100` gives no `1 <= n`, so the wrapping subtraction's
+    // exactness side is unproved and the increment has no reading. A
+    // dictionary-supplied instance grants the intrinsic's meaning, never a
+    // reading free of the intrinsic's side conditions.
+    let source = "#[decreases(n)]\n\
+         walk: I64 -> I64\n\
+         walk n = with (sub = WrappingSubI64) in if lt-i64 n 100 then walk (n + 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "with-supplied-wrapping-refused.cinch") {
+        Ok(()) => panic!("with-supplied-wrapping-refused: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not a decidable arithmetic expression"),
+            "with-supplied-wrapping-refused: error {e:?} does not name the unreadable step"
         ),
     }
 }
