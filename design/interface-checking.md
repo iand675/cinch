@@ -1,6 +1,6 @@
 # Checking against compiled interfaces
 
-Status: approved by the integration owner (decisions in section 8). Slice 0 is implemented; slices 1 to 8 are not.
+Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented; slices 3 to 8 are not.
 
 This document specifies how the seed compiler (`seed/`) checks a program against a dependency's compiled interface package instead of re-reading, re-parsing and re-checking that dependency's `.cinch` source. The base library is the first dependency it applies to; every vendored package follows the same path. It replaces the checked-checker snapshot in `seed/src/base_cache.rs`, and it makes the seed read the same structured interface content that the self-hosted compiler (`compiler/`, Stage 3) already writes and reads.
 
