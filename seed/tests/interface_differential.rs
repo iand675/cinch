@@ -813,6 +813,20 @@ fn machine_body_commits_the_transition_kernel_and_not_source_positions() {
     let original = contract(MACHINE_UTIL);
     assert_ne!(original, contract(&MACHINE_UTIL.replace("max_states = 4", "max_states = 8")));
     assert_ne!(original, contract(&MACHINE_UTIL.replace("valid-state _ = True", "valid-state b = if b then True else True")));
+    let liveness = format!("{MACHINE_UTIL}\n\
+ready: Bool -> Bool
+ready _ = True
+done: Bool -> Bool
+done _ = True
+#[liveness(Gate, to = done, assume = ready)]
+waiting: Bool -> Bool
+waiting _ = True
+");
+    let live = contract(&liveness);
+    for name in ["ready", "done"] {
+        let changed = liveness.replace(&format!("{name} _ = True"), &format!("{name} b = if b then True else True"));
+        assert_ne!(live, contract(&changed), "the claim depends on {name}");
+    }
     assert_ne!(original, contract(&MACHINE_UTIL.replace("next-state _ = True", "next-state _ = False")));
     assert_eq!(original, contract(&format!("\n{MACHINE_UTIL}")));
 }

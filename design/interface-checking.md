@@ -397,6 +397,8 @@ A primitive can cite a signature law as a declared assumption. Its identity incl
 
 A primitive can instead cite a checked proof of its equation over its own arguments. A citation needs the proof's identity and sealed statement. An axiom, a reflexive equation or a proof with extra premises does not suffice. This proof covers the selected target body only. Use independent verification for multiple target implementations and runtime dispatch.
 
+Machine claims belong to the module declaring the predicate or refinement view. The claim identifies the machines by module and name. A consumer explores the linked transitions and compares its completed claims with the package's receipts. Capped searches supply no seal. A liveness target, assumption or refinement measure contributes its checked helper dependencies just like the main predicate.
+
 ### 6.5 Reflection and executable rules
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.

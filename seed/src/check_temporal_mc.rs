@@ -1414,7 +1414,7 @@ impl Checker {
                 .find(|m| &m.name == qname || &format!("{}.{}", m.module, m.name) == qname)
             {
                 self.current_module = m.module.clone();
-                let preds = self.eval_machine_predicate(m, pred_term, "trace")?;
+                let preds = self.eval_machine_predicate(m, pred_term, "trace", None)?;
                 if let Some(idx) = preds.iter().position(|&ok| ok) {
                     self.machine_trace_result = Some((idx, m.trace_to(idx).join("\n")));
                 }
@@ -1527,7 +1527,7 @@ impl Checker {
         attr: &PendingTemporalAttr,
         term: &ast::Term,
     ) -> Result<Vec<bool>> {
-        self.eval_machine_predicate(machine, term, &attr.function)
+        self.eval_machine_predicate(machine, term, &attr.function, Some(&attr.module))
     }
 
     /// Record a passed contract on the machine and in the manifest rows /
@@ -2224,7 +2224,7 @@ impl Checker {
         let report = self.check_refines_decl(
             &attr.module,
             &conc_key.1,
-            &abs_key.1,
+            &abs_key,
             &view_term,
             measure.as_ref(),
             attr.span,
@@ -2261,7 +2261,7 @@ impl Checker {
         &mut self,
         module: &str,
         concrete: &str,
-        abs_name: &str,
+        abstract_key: &(String, String),
         view_term: &ast::Term,
         measure: Option<&ast::Term>,
         span: ast::Span,
@@ -2276,20 +2276,10 @@ impl Checker {
                     format!("`#[refines]`: unknown concrete machine `{concrete}` in module `{module}`"),
                 )
             })?;
-        let abs = explored
-            .get(&(module.to_string(), abs_name.to_string()))
-            .or_else(|| {
-                explored
-                    .iter()
-                    .find(|((_, n), _)| n == abs_name)
-                    .map(|(_, m)| m)
-            })
-            .ok_or_else(|| {
-                Error::at(
-                    span,
-                    format!("`#[refines]`: unknown abstract machine `{abs_name}` in module `{module}`"),
-                )
-            })?;
+        // `resolve_machine_target` has already disambiguated this name.
+        // Verify the same graph the contract identifies.
+        let abs = &explored[abstract_key];
+        let abs_name = abstract_key.1.as_str();
 
         // `view :: ConcreteState -> AbstractState`.
         let view_ty = Ty::fun_eff(conc.state_ty.clone(), EffRow::pure(), abs.state_ty.clone());
@@ -2311,7 +2301,9 @@ impl Checker {
         // Optional stuttering measure `measure :: ConcreteState -> Nat`.
         let measure_val = if let Some(m_tm) = measure {
             let mut menv = Env::default();
+            let refs = self.pending_refs.len();
             let (m_ecore, m_ty) = self.infer(&mut menv, m_tm)?;
+            self.machine_refs.get_mut(module).unwrap().extend(self.pending_refs.drain(refs..));
             let m_ty = self.uni.zonk(&m_ty);
             let ok_ty = matches!(
                 &m_ty,
@@ -3540,7 +3532,9 @@ impl Checker {
         machine: &ExploredMachine,
         term: &ast::Term,
         contract_name: &str,
+        owner: Option<&str>,
     ) -> Result<Vec<bool>> {
+        let refs = self.pending_refs.len();
         let pred_ty = Ty::fun_eff(machine.state_ty.clone(), EffRow::pure(), Ty::Bool);
         let mut env = Env::default();
         let pred_ecore = self.check(&mut env, term, &pred_ty).map_err(|e| {
@@ -3552,6 +3546,11 @@ impl Checker {
                 ),
             )
         })?;
+        if let Some(module) = owner {
+            // Includes `to` and `assume` expressions; use checked global
+            // references, not the names of local lambda parameters.
+            self.machine_refs.get_mut(module).unwrap().extend(self.pending_refs.drain(refs..));
+        }
         let scx = self.fold_scx.clone().unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let pred_prefix = format!("{}.contract.{contract_name}", machine.module);
