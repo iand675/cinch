@@ -138,11 +138,11 @@ impl Encoder<'_> {
     /// The header row of one declaration, or `None` for a declaration with
     /// no header (an equation: its signature is the header).
     #[crate::grows_stack]
-    pub(super) fn header_row(&self, decl: &Decl, clause_count: Option<&mut u64>) -> R<Option<J>> {
+    pub(super) fn header_row(&self, decl: &Decl, clause_count: Option<&mut u64>, meta_ordinal: &mut u64) -> R<Option<J>> {
         Ok(Some(match decl {
             Decl::Attributed { attrs, inner } => {
                 let attrs = self.attributes(attrs)?;
-                match self.header_row(inner, clause_count)? {
+                match self.header_row(inner, clause_count, meta_ordinal)? {
                     Some(row) => node("DAttributed", [attrs, row]),
                     None => return Ok(None),
                 }
@@ -160,7 +160,11 @@ impl Encoder<'_> {
                 self.meta_body.set(true);
                 let result = self.meta_decl(decl);
                 self.meta_body.set(false);
-                result?
+                // Meta clauses and activations are ordered. Provenance
+                // alone is not hashed, so retain their relative order.
+                let row = node("DMeta", [J::Num(*meta_ordinal), result?]);
+                *meta_ordinal += 1;
+                row
             }
             Decl::Foreign(f) => {
                 self.at(f.span);
@@ -434,7 +438,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             let ("Eq", [_, name, ..]) = parts(equation)? else { return Err(err("invalid transparent equation")) };
             if text(name)? != member { return Err(err("transparent equation has the wrong head")); }
         }
-        ("DMeta", [row]) => super::meta::declaration_syntax(row, define)?,
+        ("DMeta", [J::Num(_), row]) => super::meta::declaration_syntax(row, define)?,
         ("DForeign", [import, abi, symbol, def, ty]) => {
             define(if boolean(import)? { "value-definition" } else { "foreign-export" }, def)?;
             text(abi)?;
@@ -747,7 +751,7 @@ impl Decoder<'_> {
                 let eq = std::sync::Arc::new(self.equation(equation)?);
                 Decl::Equation { eq, modifier }
             }
-            ("DMeta", [row]) => Decl::Meta(self.meta_decl(home, row)?),
+            ("DMeta", [J::Num(_), row]) => Decl::Meta(self.meta_decl(home, row)?),
             ("DForeign", [import, abi, symbol, def, ty]) => {
                 let span = self.span()?;
                 let name = self.definition(home, def)?;

@@ -546,11 +546,12 @@ impl Encoder<'_> {
         }
         let declaration_name = |member: &str| self.definition(member);
         let mut clause_counts = BTreeMap::<&str, u64>::new();
+        let mut meta_ordinal = 0;
         for decl in declarations {
             let clause = declaration_member(decl).filter(|name| transparent.contains(name))
                 .map(|name| clause_counts.entry(name).or_default());
             self.header.set(true);
-            let header = self.header_row(decl, clause);
+            let header = self.header_row(decl, clause, &mut meta_ordinal);
             self.header.set(false);
             match header {
                 Ok(Some(row)) => emit(row, self.spans.take(), index)?,
@@ -947,6 +948,16 @@ pub(crate) fn referenced_globals(table: &J) -> R<BTreeSet<&str>> {
                 match items.first() {
                     Some(J::Str(tag)) if matches!(tag.as_str(),
                         "ELitStr" | "ELitSym" | "ELitChar" | "PLitStr" | "PLitSym" | "PLitChar" | "TStr" | "DModule") => return,
+                    // ABI labels, foreign symbols and test titles are
+                    // arbitrary strings, even when they look like globals.
+                    Some(J::Str(tag)) if tag == "DForeign" && items.len() == 6 => {
+                        visit(&items[5], home, references);
+                        return;
+                    }
+                    Some(J::Str(tag)) if tag == "Test" && items.len() == 3 => {
+                        visit(&items[2], home, references);
+                        return;
+                    }
                     Some(J::Str(tag)) if tag == "DAttributed" => {
                         if let Some(row) = items.get(2) { visit(row, home, references); }
                         return;
@@ -1113,6 +1124,7 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
     let mut imports = Vec::with_capacity(header.imports);
     let mut decls = Vec::new();
     let mut clause_counts = BTreeMap::<&str, u64>::new();
+    let mut meta_ordinal = 0;
     for (index, row, spans) in rows {
         let (tag, _) = parts(row)?;
         if tag == "DModule" { return Err(err("duplicate module row")); }
@@ -1121,10 +1133,12 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
         if index <= header.imports {
             imports.push(decoder.import(row)?);
         } else {
-            let inner = match parts(row)? {
-                ("DAttributed", [_, inner]) => inner,
-                _ => row,
-            };
+            let mut inner = row;
+            while let ("DAttributed", [_, child]) = parts(inner)? { inner = child; }
+            if let ("DMeta", [J::Num(ordinal), _]) = parts(inner)? {
+                if *ordinal != meta_ordinal { return Err(err("meta declaration order disagrees with provenance")); }
+                meta_ordinal += 1;
+            }
             if let ("DTransparent", [def, J::Num(ordinal), ..]) = parts(inner)? {
                 let next = clause_counts.entry(text(def)?).or_default();
                 if *ordinal != *next { return Err(err("transparent clause order disagrees with provenance")); }
@@ -1669,11 +1683,32 @@ mod tests {
             }
         }
         assert!(rebuilt.iter().any(|header| header.module.name.text == "data/non-zero"), "data/non-zero headers are all supported");
+        assert!(rebuilt.iter().any(|header| header.module.name.text == "prim/machine"),
+            "signed division and remainder must keep their negated preconditions");
         let misplaced = rebuilt.iter()
             .filter(|header| header.module.name.text != "main" && !(header.file.starts_with("cinch/stdlib/") && header.file.ends_with(".cinch")))
             .map(|header| format!("{} at {}", header.module.name.text, header.file))
             .collect::<Vec<_>>();
         assert!(misplaced.is_empty(), "base modules name their package path: {misplaced:?}");
+    }
+
+    #[test]
+    fn native_wire_meta_order_cannot_be_changed_by_provenance() {
+        let reflect = iface("data/reflect");
+        let native = table("data/reflect");
+        let mut provenance = reflect.provenance.clone().unwrap();
+        let J::Obj(fields) = &mut provenance else { unreachable!() };
+        let J::Arr(positions) = fields.get_mut("rows").unwrap() else { unreachable!() };
+        let declarations = rows(&native, "declarations");
+        let mut meta = declarations.iter().zip(positions.iter_mut())
+            .filter(|(row, _)| matches!(parts(row), Ok(("DMeta", _))))
+            .map(|(_, pos)| {
+                let J::Arr(pos) = pos else { unreachable!() };
+                &mut pos[0]
+            });
+        std::mem::swap(meta.next().unwrap(), meta.next().unwrap());
+        assert!(matches!(decode_module(&native, &provenance, None),
+            Err(e) if e.contains("meta declaration order")), "positions may not reorder meta declarations");
     }
 
     #[test]

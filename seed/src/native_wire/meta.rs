@@ -75,7 +75,7 @@ impl Encoder<'_> {
             // never by opening the dependency's path on the consumer.
             M::Snapshot { .. } => return Err(err("snapshot requires frozen data")),
         };
-        Ok(node("DMeta", [row]))
+        Ok(row)
     }
 }
 

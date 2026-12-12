@@ -5066,7 +5066,7 @@ fn former_of(name: &str) -> Option<crate::types::Former> {
 pub(crate) fn intrinsic_type_spelling(name: &str) -> bool {
     former_of(name).is_some() || matches!(name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Type" | "Prop" | "Region" | "Row"
-        | "True" | "False" | "CVoid" | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "RawPtr" | "Borrowed"
+        | "True" | "False" | "Not" | "CVoid" | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "RawPtr" | "Borrowed"
         | "Retained" | "Owned" | "Out" | "MaybeNull" | "Sing" | "Same" | "Task" | "Scope" | "Runtime")
 }
 
