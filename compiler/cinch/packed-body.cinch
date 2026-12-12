@@ -210,21 +210,53 @@ packed-argument-node (PackedArguments table at end) =
           None -> NoPackedArguments)
 
 -- Legacy interfaces spell these same nodes as canonically ordered JSON.
+--
+-- A checked table is postorder (`check-flat-term` refuses `id >= parent`),
+-- so every child id is strictly below its parent's and the walk visits
+-- fewer nodes than the table holds. The node count is therefore the walk's
+-- bound: a table that fails to descend (a cycle validation should have
+-- refused) spends it and answers `JNull`, the same refusal an invalid node
+-- already gets. A valid table never reaches that branch, so no valid input
+-- is truncated and no arbitrary fuel is chosen.
+packed-node-budget: CheckedBodyTable -> Nat
+packed-node-budget table = case table of
+  CheckedBodyTable identity size strings nodes operands signatures callees indexed -> array-length nodes
+
+packed-args-budget: PackedArguments -> Nat
+packed-args-budget (PackedArguments table at end) = packed-node-budget table
+
 packed-term-json: PackedTerm -> Json
-packed-term-json term = case packed-node term of
-  PackedLocal slot -> JObj "node" (JStr "local") (JObj "slot" (JNum (nat-to-int slot)) JObjEnd)
-  PackedNumber sort decimal -> JObj "decimal" (JStr decimal) (JObj "node" (JStr "number") (JObj "sort" (JStr sort) JObjEnd))
-  PackedBool value -> JObj "node" (JStr "bool") (JObj "value" (JBool value) JObjEnd)
-  PackedPrimitive operation args -> JObj "arguments" (packed-args-json args)
-    (JObj "node" (JStr "primitive") (JObj "operation" (JStr operation) JObjEnd))
-  PackedCall callee args -> JObj "arguments" (packed-args-json args)
-    (JObj "node" (JStr "call") (JObj "target" (JStr callee) JObjEnd))
-  PackedLet value body -> JObj "body" (packed-term-json body) (JObj "node" (JStr "let") (JObj "value" (packed-term-json value) JObjEnd))
-  PackedIf condition yes no -> JObj "condition" (packed-term-json condition) (JObj "no" (packed-term-json no)
-    (JObj "node" (JStr "if") (JObj "yes" (packed-term-json yes) JObjEnd)))
-  InvalidPackedTerm -> JNull
+packed-term-json term = packed-term-json-within term (packed-term-budget term)
+
+packed-term-budget: PackedTerm -> Nat
+packed-term-budget (PackedTerm table id) = packed-node-budget table
 
 packed-args-json: PackedArguments -> Json
-packed-args-json args = case packed-argument-node args of
-  NoPackedArguments -> JArrEnd
-  NextPackedArgument first rest -> JArr (packed-term-json first) (packed-args-json rest)
+packed-args-json args = packed-args-json-within args (packed-args-budget args)
+
+#[decreases(budget)]
+packed-term-json-within: PackedTerm -> Nat -> Json
+packed-term-json-within term budget =
+  if budget == 0 then JNull else
+  (case packed-node term of
+    PackedLocal slot -> JObj "node" (JStr "local") (JObj "slot" (JNum (nat-to-int slot)) JObjEnd)
+    PackedNumber sort decimal -> JObj "decimal" (JStr decimal) (JObj "node" (JStr "number") (JObj "sort" (JStr sort) JObjEnd))
+    PackedBool value -> JObj "node" (JStr "bool") (JObj "value" (JBool value) JObjEnd)
+    PackedPrimitive operation args -> JObj "arguments" (packed-args-json-within args (budget - 1))
+      (JObj "node" (JStr "primitive") (JObj "operation" (JStr operation) JObjEnd))
+    PackedCall callee args -> JObj "arguments" (packed-args-json-within args (budget - 1))
+      (JObj "node" (JStr "call") (JObj "target" (JStr callee) JObjEnd))
+    PackedLet value body -> JObj "body" (packed-term-json-within body (budget - 1))
+      (JObj "node" (JStr "let") (JObj "value" (packed-term-json-within value (budget - 1)) JObjEnd))
+    PackedIf condition yes no -> JObj "condition" (packed-term-json-within condition (budget - 1))
+      (JObj "no" (packed-term-json-within no (budget - 1))
+        (JObj "node" (JStr "if") (JObj "yes" (packed-term-json-within yes (budget - 1)) JObjEnd)))
+    InvalidPackedTerm -> JNull)
+
+#[decreases(budget)]
+packed-args-json-within: PackedArguments -> Nat -> Json
+packed-args-json-within args budget =
+  if budget == 0 then JNull else
+  (case packed-argument-node args of
+    NoPackedArguments -> JArrEnd
+    NextPackedArgument first rest -> JArr (packed-term-json-within first (budget - 1)) (packed-args-json-within rest (budget - 1)))
