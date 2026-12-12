@@ -7,7 +7,7 @@
 //! 14.1). Each case generates declarations from a rule and runs or checks
 //! the program that uses them.
 
-use cinch::driver::check_sources_full_report;
+mod common;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::LazyLock;
@@ -34,22 +34,15 @@ fn scratch_dir(tag: &str) -> PathBuf {
 /// Build `files` (the entry is `Main.cinch`) and run the program: its exit
 /// code, or the build's output when it does not build.
 fn build_and_run(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
-    let base = BASE.as_path();
+    let _ = BASE.as_path();
     let dir = scratch_dir(tag);
     for (name, src) in files {
         std::fs::write(dir.join(name), src).unwrap();
     }
     let exe = dir.join("app");
-    let build = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"))
-        .current_dir(&dir)
-        .env("CINCH_BASE", base)
-        .env("CINCH_STDLIB", base)
-        .args(["build", "Main.cinch", "-o", exe.to_str().unwrap()])
-        .output()
-        .unwrap();
-    if !build.status.success() {
+    if let Err(error) = common::build_executable(&dir, "Main.cinch", &exe) {
         let _ = std::fs::remove_dir_all(&dir);
-        return Err(format!("{}{}", String::from_utf8_lossy(&build.stdout), String::from_utf8_lossy(&build.stderr)));
+        return Err(error);
     }
     let code = std::process::Command::new(&exe).output().expect("run").status.code().expect("exit code");
     let _ = std::fs::remove_dir_all(&dir);
@@ -59,7 +52,7 @@ fn build_and_run(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
 #[track_caller]
 fn refuses(src: &str, needle: &str) {
     let _ = BASE.as_path();
-    let err = check_sources_full_report(src, "Main.cinch").err().expect("must refuse").to_string();
+    let err = common::source_frontend::check_sources(src, "Main.cinch").expect_err("must refuse");
     assert!(err.contains(needle), "{err}");
 }
 
@@ -417,7 +410,7 @@ fn a_quoted_instance_is_named_by_a_splice() {
     let dir = scratch_dir("inst_name");
     std::fs::write(dir.join("Main.cinch"), src).unwrap();
     let out = dir.join("main.core");
-    let emit = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"))
+    let emit = std::process::Command::new(common::compiler_executable())
         .current_dir(&dir)
         .env("CINCH_BASE", base)
         .env("CINCH_STDLIB", base)
@@ -585,10 +578,15 @@ main: Int
 main = got
 ";
 
-/// A `quote-value` in a meta definition, bound by a `let` and decided typed
-/// by its uses, is checked as `Code Int` and keeps the reified body its
-/// template describes: splicing it into a definition and running the
-/// program observes 42, not a code value with no program.
+/// The runtime evaluator executes the hole's program, not the syntax
+/// template a declaration splice would recheck.
+#[test]
+fn eval_executes_the_deferred_hole_body() {
+    let source = "main: Int\nmain = eval [| $(let q = quote-value { 2 } in q) + 40 |]\n";
+    assert_eq!(build_and_run("eval_deferred_hole", &[("Main.cinch", source)]), Ok(42));
+}
+
+/// A `let`-bound quotation in a meta definition takes its type from use.
 #[test]
 fn a_deferred_typed_quotation_keeps_its_reified_body() {
     assert_eq!(build_and_run("deferred_typed", &[("Main.cinch", DEFERRED_TYPED_SRC)]), Ok(42));

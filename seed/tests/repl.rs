@@ -15,14 +15,7 @@ fn out(r: ReplOutcome) -> String {
     }
 }
 
-/// The compiler the session's runtime-backed probes run through: the one
-/// the harness selected (`CINCH_TEST_COMPILER`), or this build's own binary
-/// when no selection was made.
-fn selected_compiler() -> std::path::PathBuf {
-    std::env::var_os("CINCH_TEST_COMPILER")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_cinch")))
-}
+mod common;
 
 #[test]
 fn definition_and_expression_evaluation_persist_across_inputs() {
@@ -142,9 +135,10 @@ fn multi_line_input_continues_until_the_block_closes() {
     let d = out(repl.eval("  2) * 3"));
     assert!(d.contains("defined w"), "{d}");
     assert!(out(repl.eval("w")).contains("9"));
-    // A `where` block continues until the layout closes.
+    // A data declaration stays open until the blank line.
     assert_eq!(repl.eval("data Color"), ReplOutcome::Incomplete);
-    let d = out(repl.eval("  Red :: Color"));
+    assert_eq!(repl.eval("  | Red"), ReplOutcome::Incomplete);
+    let d = out(repl.eval(""));
     assert!(d.contains("defined Red"), "{d}");
 }
 
@@ -193,8 +187,8 @@ fn plain_loop_handles_a_pipe() {
     run_with_root(std::env::temp_dir(), &mut input, &mut output, false).unwrap();
     let text = String::from_utf8(output).unwrap();
     assert!(text.contains("noted x"), "{text}");
-    assert!(text.contains("defined x :: Int"), "{text}");
-    assert!(text.contains("5 :: Int"), "{text}");
+    assert!(text.contains("defined x: Int"), "{text}");
+    assert!(text.contains("5: Int"), "{text}");
     assert!(text.contains("Int"), "{text}");
 }
 
@@ -211,12 +205,12 @@ fn history_records_the_accepted_inputs() {
 fn runtime_backed_io_uses_the_native_compiler() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
     let output = out(repl.eval(
         "let written = ioWrite (string-to-bytes \"runtime\\n\") in 42",
     ));
     assert!(output.contains("runtime"), "{output}");
-    assert!(output.contains("42 :: Int"), "{output}");
+    assert!(output.contains("42: Int"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -225,10 +219,10 @@ fn warm_expressions_reuse_the_checked_session() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-warm-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_root(&dir);
-    assert!(out(repl.eval("1 + 2")).contains("3 :: Int"));
+    assert!(out(repl.eval("1 + 2")).contains("3: Int"));
     let start = std::time::Instant::now();
     for _ in 0..20 {
-        assert!(out(repl.eval("1 + 2")).contains("3 :: Int"));
+        assert!(out(repl.eval("1 + 2")).contains("3: Int"));
     }
     let elapsed = start.elapsed();
     assert!(
@@ -256,7 +250,7 @@ fn loaded_project_expressions_reuse_the_checked_closure() {
     assert!(out(repl.eval(":load Main.cinch")).contains("loaded"));
     let start = std::time::Instant::now();
     for _ in 0..20 {
-        assert!(out(repl.eval("quad 21")).contains("84 :: Int"));
+        assert!(out(repl.eval("quad 21")).contains("84: Int"));
     }
     let elapsed = start.elapsed();
     assert!(
@@ -276,10 +270,10 @@ fn a_failed_load_keeps_the_previous_session() {
         "import Missing\nvalue: Int\nvalue = 1\n",
     )
     .expect("Main.cinch");
-    let mut repl = Repl::with_compiler(&base, env!("CARGO_BIN_EXE_cinch"));
+    let mut repl = Repl::with_compiler(&base, common::compiler_executable());
     let failed = out(repl.eval(&format!(":load {}", project.join("Main.cinch").display())));
     assert!(failed.contains("kept the previous checked session"), "{failed}");
-    assert!(out(repl.eval("1 + 2")).contains("3 :: Int"));
+    assert!(out(repl.eval("1 + 2")).contains("3: Int"));
     std::fs::remove_dir_all(&base).ok();
 }
 
@@ -287,12 +281,12 @@ fn a_failed_load_keeps_the_previous_session() {
 fn runtime_backed_probe_sees_a_session_definition() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-session-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
     repl.eval("shout: forall r. String -> [IO r] Unit");
     repl.eval("shout s = ioWrite (string-to-bytes s)");
     let output = out(repl.eval("shout \"session runtime\\n\""));
     assert!(output.contains("session runtime"), "{output}");
-    assert!(output.contains("() :: Unit"), "{output}");
+    assert!(output.contains("(): Unit"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -305,11 +299,11 @@ fn runtime_backed_probe_sees_a_loaded_module() {
         "shout: forall r. String -> [IO r] Unit\nshout s = ioWrite (string-to-bytes s)\n",
     )
     .expect("Echo.cinch");
-    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
     assert!(out(repl.eval(":load Echo.cinch")).contains("loaded"));
     let output = out(repl.eval("shout \"loaded runtime\\n\""));
     assert!(output.contains("loaded runtime"), "{output}");
-    assert!(output.contains("() :: Unit"), "{output}");
+    assert!(output.contains("(): Unit"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -317,13 +311,13 @@ fn runtime_backed_probe_sees_a_loaded_module() {
 fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-cwd-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
     out(repl.eval("import effect/fs"));
     out(repl.eval("import data/path"));
     let output = out(repl.eval(
         "fs-write (path-from-string \"probe-out.txt\") (string-to-bytes \"ok\")",
     ));
-    assert_eq!(output.trim(), "<value> :: Data.Core.Result Effect.Fs.FsError Unit");
+    assert_eq!(output.trim(), "<value>: data/core.Result effect/fs.FsError Unit");
     assert_eq!(
         std::fs::read_to_string(dir.join("probe-out.txt")).expect("probe file"),
         "ok"
@@ -339,12 +333,9 @@ fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
 fn a_probe_quotation_keeps_the_body_its_uses_select() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-quote-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
-    // `eval` of a quotation runs the reified program in the runtime probe,
-    // so the session needs a compiler, chosen the way every other probe
-    // test chooses one.
-    let mut repl = Repl::with_compiler(&dir, selected_compiler());
+    let mut repl = Repl::with_compiler(&dir, common::compiler_executable());
     let evaluated = out(repl.eval("let q = quote-value { 2 } in eval q"));
-    assert!(evaluated.contains('2'), "{evaluated}");
+    assert_eq!(evaluated.trim(), "2: Int");
     let refused = out(repl.eval("let q = quote-value { True } in eval q + 1"));
     assert!(refused.contains("no instance for Add Bool"), "{refused}");
     std::fs::remove_dir_all(&dir).ok();
