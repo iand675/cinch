@@ -509,3 +509,88 @@ fn a_let_bound_quotation_takes_its_kind_from_its_uses() {
         Ok(code) => panic!("a Bool added to an Int built and exited {code}"),
     }
 }
+
+const LIST_ELEM_QUOTE_SRC: &str = "\
+import meta/compiler (decl)
+import data/list
+
+meta args-for: List ExprAst
+meta args-for = [quote-value { 1 }, quote-value { 2 }]
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    pair: Int
+    pair = tuple-add $(#args args-for)))
+
+tuple-add: Int -> Int -> Int
+tuple-add a b = a + b
+
+main: Int
+main = pair
+";
+
+/// A bare `quote-value` inside a list literal takes its kind from the
+/// list's expected element type: at `List ExprAst` each element is untyped
+/// syntax, spliced into a template as `$(#args ...)` supplies arguments.
+#[test]
+fn a_bare_quote_in_a_list_takes_the_element_type_from_context() {
+    assert_eq!(build_and_run("list_elem_quote", &[("Main.cinch", LIST_ELEM_QUOTE_SRC)]), Ok(3));
+}
+
+const LIST_ELEM_QUOTE_NEG_SRC: &str = "\
+import meta/compiler (decl)
+import data/list
+
+meta args-for: List ExprAst
+meta args-for = [quote-value { 1 }, quote-value { True }]
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    pair: Int
+    pair = tuple-add $(#args args-for)))
+
+tuple-add: Int -> Int -> Int
+tuple-add a b = a + b
+
+main: Int
+main = pair
+";
+
+/// The element type the context gives a list literal's quotations is
+/// enforced where they land: a `True` argument at an `Int` position is a
+/// type error, not a silently untyped piece of syntax.
+#[test]
+fn a_list_element_quote_is_checked_where_it_lands() {
+    match build_and_run("list_elem_quote_neg", &[("Main.cinch", LIST_ELEM_QUOTE_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool argument at an Int position built and exited {code}"),
+    }
+}
+
+const UNDECIDED_EVAL_SRC: &str = "\
+main: Int
+main = eval (let q = quote-value { 2 } in q) + 40
+";
+
+/// A quotation whose kind its uses leave undecided is checked as `Code`
+/// and keeps its reified body: evaluating it yields the value its template
+/// describes rather than a code block with no program.
+#[test]
+fn an_undecided_quotation_keeps_its_reified_body() {
+    assert_eq!(build_and_run("undecided_eval", &[("Main.cinch", UNDECIDED_EVAL_SRC)]), Ok(42));
+}
+
+const UNDECIDED_EVAL_NEG_SRC: &str = "\
+main: Int
+main = eval (let q = quote-value { True } in q) + 40
+";
+
+/// The reified body is the checked template, so a quotation whose body is
+/// not an `Int` is still refused where it is evaluated as one.
+#[test]
+fn an_undecided_quotation_body_is_checked_as_its_code_type() {
+    match build_and_run("undecided_eval_neg", &[("Main.cinch", UNDECIDED_EVAL_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool quotation added to an Int built and exited {code}"),
+    }
+}

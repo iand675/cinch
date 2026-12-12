@@ -18792,8 +18792,8 @@ impl Checker {
         let source_calls = self.source_primitive_calls.take();
         let source_recursive_closures = self.source_recursive_closures.take();
         let retain_erased_proof = erased && self.source_captures.contains_key(&id);
-        self.check_pending_splices()?;
         let mut recs_pre = std::mem::take(&mut self.pending_rec);
+        self.check_pending_splices(&mut body, &mut recs_pre)?;
         let fallback_span = self.uni.family_eq_span().unwrap_or_else(|| ast::Span::new(0, 0));
         let mut sol_opt = None;
         for _iter in 0..8 {

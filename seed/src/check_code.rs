@@ -324,6 +324,8 @@ impl Checker {
             )),
             holes: vec![core],
             body: Box::new(ECore::QuoteHole(0)),
+            // A code expectation's payload is its hole, already decided.
+            deferred: None,
         }
     }
 
