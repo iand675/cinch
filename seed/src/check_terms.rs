@@ -23827,6 +23827,14 @@ impl Checker {
                 // opaque to the termination readers.
                 if let ECore::InstDict(id, ..) = &core {
                     self.supplied_dicts.insert(local, id.clone());
+                    // Supplying a named instance binds its dictionary, and
+                    // the methods that dictionary provides are code the
+                    // supplying definition reaches: a `with` supply of an
+                    // instance whose method calls back through the supplied
+                    // dictionary is a cycle through this definition. Record
+                    // each of the instance's methods as a descent-less call
+                    // site, which fails closed when it closes a cycle.
+                    self.note_supplied_instance_methods(id);
                 }
                 if let Some(binding) = name.local_binding() {
                     env.syntax_dictionaries.insert(binding.clone(), local);
@@ -26192,6 +26200,15 @@ fn rewrite_local_units(e: &mut ECore, units: &HashMap<LocalId, GlobalId>) {
             }
         }
     }
+    // A member referenced as a value (`apply go n`, `let f = go`) names the
+    // same unit; rewriting it lets the walk record that reference as a
+    // descent-less call instead of leaving a bare local it cannot follow.
+    if let ECore::Var(l) = e {
+        if let Some(unit) = units.get(l) {
+            *e = ECore::Global(unit.clone(), Vec::new());
+            return;
+        }
+    }
     match e {
         ECore::LitFold { body, .. }
         | ECore::WithRepr { body, .. }
@@ -26253,6 +26270,36 @@ fn rewrite_local_units(e: &mut ECore, units: &HashMap<LocalId, GlobalId>) {
         }
         _ => {}
     }
+}
+
+/// How many leading words a `letrec` member's self-calls carry before its own
+/// arguments: the free variables its body closes over, which `finish_fn` puts
+/// in front of the member's parameters (`capture_prefix: env.len()`).
+fn capture_prefix_of(core: &ECore) -> usize {
+    let ECore::Lam { params, body } = core else { return 0 };
+    let mut free = Vec::new();
+    free_locals(body, &mut params.clone(), &mut free);
+    free.len()
+}
+
+/// A local `letrec` member's parameter list and body. A member that is a
+/// function is a lambda; a value member has no parameters.
+fn member_body(core: &ECore) -> (Vec<LocalId>, &ECore) {
+    match core {
+        ECore::Lam { params, body } => (params.clone(), body.as_ref()),
+        other => (Vec::new(), other),
+    }
+}
+
+/// The group's members as `(unit, parameters, capture prefix)`.
+fn member_shapes(members: &[(GlobalId, ECore)]) -> Vec<(GlobalId, Vec<LocalId>, usize)> {
+    members
+        .iter()
+        .map(|(mid, core)| {
+            let (params, _) = member_body(core);
+            (mid.clone(), params, capture_prefix_of(core))
+        })
+        .collect()
 }
 
 /// The top-level counterpart of [`rec_walk`] (the D302 check): every

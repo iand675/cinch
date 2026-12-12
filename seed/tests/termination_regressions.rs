@@ -2274,7 +2274,7 @@ fn a_local_letrec_self_loop_inside_a_spec_is_refused() {
          \n\
          main: Int\n\
          main = 0\n",
-        "a local `letrec` group must descend",
+        "not proved terminating",
     );
 }
 
@@ -2372,5 +2372,134 @@ fn a_method_call_that_descends_is_still_admitted() {
          \n\
          main: Int\n\
          main = 0\n",
+    );
+}
+
+// ------------------- dispatch edges keyed and resolved at solve time (F1)
+
+#[test]
+fn a_method_call_whose_instance_is_only_known_at_solve_time_is_a_cycle() {
+    // `Run ?lit` carries a free metavariable while the body is walked, so the
+    // walk resolves no instance and records no site. The literal's type is
+    // fixed only when wants solve, which is after the walk: the solve-time
+    // edge must therefore join the graph under the same key every other row
+    // uses, or the cycle is cut and the program is accepted.
+    rejects(
+        "dispatch-solve-time-key",
+        "signature Run a\n\
+         \x20 run: a -> Nat -> Int\n\
+         instance Run_Int: Run Int\n\
+         \x20 run x n = helper n\n\
+         helper: Nat -> Int\n\
+         helper n = run 0 n\n\
+         main: Int\n\
+         main = helper 3\n",
+        "not proved terminating",
+    );
+}
+
+// ------------------------------ a method used as a value (F2)
+
+#[test]
+fn a_method_value_passed_as_an_argument_is_a_cycle() {
+    // `run` is passed to `apply` rather than called here, so the walk sees a
+    // bare `DictProj`. It still reaches the instance's unit: whatever holds
+    // the method can apply it, and the cycle through `helper` must be refused.
+    rejects(
+        "dispatch-method-value",
+        "signature Run a\n\
+         \x20 run: a -> Nat -> Int\n\
+         data T\n\
+         \x20 | T0: T\n\
+         instance Run_T: Run T\n\
+         \x20 run t n = helper t n\n\
+         apply: (T -> Nat -> Int) -> T -> Nat -> Int\n\
+         apply f t n = f t n\n\
+         helper: T -> Nat -> Int\n\
+         helper t n = apply run t n\n\
+         main: Int\n\
+         main = helper T0 3\n",
+        "not proved terminating",
+    );
+}
+
+// --------------------------------- letrec sibling calls (F3)
+
+#[test]
+fn a_local_letrec_sibling_cycle_is_refused() {
+    // `ping` calls `pong` and `pong` calls `ping`: neither is the enclosing
+    // definition, so only the group's own nodes carry the cycle.
+    rejects(
+        "letrec-sibling-cycle",
+        "main: Int\n\
+         main =\n\
+         \x20 letrec\n\
+         \x20   ping: Nat -> Int\n\
+         \x20   pong: Nat -> Int\n\
+         \x20   ping = \\k -> pong k\n\
+         \x20   pong = \\k -> ping k\n\
+         \x20 in ping 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_local_letrec_member_passed_as_a_value_is_a_cycle() {
+    // The member is referenced as a value (`apply go n`), not called at this
+    // site, so the reference must still record an edge.
+    rejects(
+        "letrec-member-value",
+        "apply: (Nat -> Int) -> Nat -> Int\n\
+         apply f x = f x\n\
+         va: Nat -> Int\n\
+         va = \\n -> letrec go: Nat -> Int; go = \\k -> va k in apply go n\n\
+         main: Int\n\
+         main = va 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_local_letrec_member_that_captures_is_still_admitted() {
+    // The member reads an enclosing parameter, so its self-call carries that
+    // captured word before its own argument. The capture prefix is stripped,
+    // and the structural descent is read: the loop is total.
+    accepts(
+        "letrec-capture-admitted",
+        "data Peano\n\
+         \x20 | Pz\n\
+         \x20 | Ps Peano\n\
+         \n\
+         va: Int -> Peano -> Int\n\
+         va n p =\n\
+         \x20 letrec go: Peano -> Int; go = \\q -> case q of Pz -> n; Ps r -> go r in\n\
+         \x20 go p\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+// --------------------- a propagated dictionary's back edge (F5)
+
+#[test]
+#[ignore = "open: the supply edge from a callee that dispatches on a caller-supplied dictionary back to the instance needs a caller-side graph mutation the termination collector does not have (it takes &self); the design is recorded with the lane"]
+fn a_method_call_through_a_propagated_dictionary_is_a_cycle() {
+    // `poly` takes the `Run` dictionary from its caller, and the instance's
+    // own `run` calls `poly`. The supply site is where the definition reaches
+    // the instance's method, so the back edge is a cycle.
+    rejects(
+        "dispatch-propagated-dictionary",
+        "signature Run a\n\
+         \x20 run: a -> Nat -> Int\n\
+         data T\n\
+         \x20 | T0: T\n\
+         instance Run_T: Run T\n\
+         \x20 run t n = poly t n\n\
+         poly: Run a => a -> Nat -> Int\n\
+         poly x n = run x n\n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
     );
 }

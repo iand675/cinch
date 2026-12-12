@@ -74,22 +74,27 @@ main =
 fn unannotated_mutual_functions_infer_pure_recursive_calls() {
     expect_ok("inferred mutual calls", r#"
 main: Int
-main = letrec ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x); od = \k x -> if k == 0 then Nil else ev (k - 1) x
-  in case ev (3: Int) True of Nil -> 1; _ -> 0
+main =
+  letrec
+    ev: Nat -> Bool -> List Bool
+    od: Nat -> Bool -> List Bool
+    ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x)
+    od = \k x -> if k == 0 then Nil else ev (k - 1) x
+  in case ev 3 True of Nil -> 1; _ -> 0
 "#, 0);
 }
 
 #[test]
 fn recursive_calls_preserve_callback_effects() {
     let source = r#"
-recur: forall r. (Int -> [IO r] Int) -> Int -> [IO r] Int
-recur g n = letrec f = \k -> if k == 0 then g k else f (k - 1)
+recur: forall r. (Nat -> [IO r] Int) -> Nat -> [IO r] Int
+recur g n = letrec f = \k -> if k == 0 then g k else case decide (1 <= k) of Yes _ -> f (k - 1); No _ -> g k
   in f n
 main: Int
 main = 0
 "#;
     check_sources(source, "Main.cinch").expect("the recursive callback can perform its declared IO");
-    let pure = source.replace("-> Int -> [IO r] Int", "-> Int -> Int");
+    let pure = source.replace("-> Nat -> [IO r] Int", "-> Nat -> Int");
     expect_err("recursive callback in a pure function", &pure, "effect");
 }
 

@@ -7234,11 +7234,6 @@ struct Checker {
     /// Per module, each method occurrence's source span and the instance
     /// dictionary its want resolved to (`record_method_dispatch`).
     method_dispatch: HashMap<String, Vec<(ast::Span, Option<GlobalId>)>>,
-    /// Call-graph edges a method call adds: the caller reaches the selected
-    /// instance's method unit. Kept apart from `runtime_refs` because a
-    /// speculative attempt rolls that row back, and a dispatch edge is a fact
-    /// about the checked body, not about the attempt.
-    dispatch_edges: HashMap<(String, String), Vec<(String, String)>>,
     /// The named instance a `with` supply binds to each local (`with (sub
     /// = WrappingSubI64) in ...`), by its dictionary's unit.
     supplied_dicts: HashMap<LocalId, GlobalId>,
@@ -8504,7 +8499,6 @@ impl Checker {
             want_counter: 0,
             wants: Vec::new(),
             method_dispatch: HashMap::new(),
-            dispatch_edges: HashMap::new(),
             supplied_dicts: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
@@ -18511,7 +18505,13 @@ impl Checker {
                     if let Some(method_name) = method_name {
                         let caller = (caller_module.to_string(), caller_name.to_string());
                         if !self.logical.contains(&caller) {
-                            edges.push((caller, (info.module.clone(), format!("{}.{method_name}", info.name))));
+                            // Instance method units are keyed by their
+                            // defining unit, split at the last dot, exactly as
+                            // `runtime_call_sites` and the walk key them.
+                            let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                            if let Some((owner, member)) = unit.rsplit_once('.') {
+                                edges.push((caller, (owner.to_string(), member.to_string())));
+                            }
                         }
                     }
                 }
@@ -18523,10 +18523,17 @@ impl Checker {
             .or_default()
             .extend(sites);
         for (caller, callee) in edges {
-            let row = self.dispatch_edges.entry(caller).or_default();
-            if !row.contains(&callee) {
-                row.push(callee);
+            let Some((arity, sites)) = self.runtime_call_sites.get_mut(&caller) else { continue };
+            // The walk records the call with its arguments whenever it could
+            // resolve the dictionary, which is where the descent lives. Only a
+            // call the walk could not resolve (a free metavariable at walk
+            // time) lands here, and it descends nowhere: an empty argument
+            // list makes the cycle check fail closed rather than pass.
+            if sites.iter().any(|site| site.callee == callee) {
+                continue;
             }
+            let _ = arity;
+            sites.push(LogicalCallSite { callee, args: Vec::new() });
             self.runtime_refs_dirty = true;
         }
     }
