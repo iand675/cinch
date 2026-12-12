@@ -36533,9 +36533,33 @@ struct BaseCheckpoint {
     prelude: Vec<ast::Module>,
 }
 
-/// Version of the [`BaseCheckpoint`] layout, in the cache key alongside the
-/// compiler's identity.
-pub(crate) const BASE_CHECKPOINT_FORMAT: u32 = 1;
+/// One base module's finished native declaration table, its row provenance
+/// and the globals it references. Every program check that continues from
+/// one checkpoint publishes the same table for each base module, so the
+/// base cache entry keeps them beside the checkpoint.
+type BaseNativeTable = (crate::interface::JsonValue, crate::native_wire::RowProvenance, Vec<String>);
+
+/// A base cache entry's payload: the encoded checkpoint's length, the
+/// checkpoint, then the base's native tables when a check has finished
+/// them (empty until then).
+fn frame_base_entry(checkpoint: &[u8], tables: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + checkpoint.len() + tables.len());
+    out.extend_from_slice(&(checkpoint.len() as u64).to_le_bytes());
+    out.extend_from_slice(checkpoint);
+    out.extend_from_slice(tables);
+    out
+}
+
+/// The checkpoint and native-table parts of an entry's payload.
+fn split_base_entry(payload: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (len, rest) = payload.split_at_checked(8)?;
+    let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
+    rest.split_at_checked(len)
+}
+
+/// Version of the [`BaseCheckpoint`] layout and the entry framing, in the
+/// cache key alongside the compiler's identity.
+pub(crate) const BASE_CHECKPOINT_FORMAT: u32 = 2;
 
 /// The inputs, besides the base sources and the compiler, that change how
 /// the base is checked in a program check. Each is a value the checker
@@ -36836,12 +36860,26 @@ fn check_program_multi_full_prepared_core(
             },
         };
     let mut restored: Option<BaseCheckpoint> = None;
+    // The base's native tables the entry holds; when it holds none yet, the
+    // checkpoint bytes, so the check that finishes the tables stores them
+    // beside it.
+    let mut restored_native: Option<std::collections::BTreeMap<String, BaseNativeTable>> = None;
+    let mut entry_checkpoint: Option<Vec<u8>> = None;
     if let Some((store, key)) = &base_plan {
         if let Some(bytes) = store.load(key) {
-            match BaseCheckpoint::decode(&bytes) {
-                Ok(mut checkpoint) => {
+            let decoded = split_base_entry(&bytes)
+                .ok_or_else(|| "unframed".to_string())
+                .and_then(|(checkpoint, tables)| {
+                    BaseCheckpoint::decode(checkpoint).map(|c| (c, checkpoint, tables)).map_err(|e| format!("{e}"))
+                });
+            match decoded {
+                Ok((mut checkpoint, checkpoint_bytes, tables)) => {
                     prelude_buf = ModuleSlice::Owned(std::mem::take(&mut checkpoint.prelude));
                     store.note(&format!("hit {key}"));
+                    restored_native = (!tables.is_empty()).then(|| crate::snap::decode(tables).ok()).flatten();
+                    if restored_native.is_none() {
+                        entry_checkpoint = Some(checkpoint_bytes.to_vec());
+                    }
                     restored = Some(checkpoint);
                 }
                 Err(e) => store.note(&format!(
@@ -37390,7 +37428,10 @@ fn check_program_multi_full_prepared_core(
                     store.note("not storing the base: checking it recorded macro expansions");
                 } else {
                     match encode_base_checkpoint(&c, &completed, prelude) {
-                        Ok(bytes) => store.save(key, &bytes),
+                        Ok(bytes) => {
+                            store.save(key, &frame_base_entry(&bytes, &[]));
+                            entry_checkpoint = Some(bytes);
+                        }
                         Err(reason) => store.note(&format!("not storing the base: {reason}")),
                     }
                 }
@@ -37511,6 +37552,19 @@ fn check_program_multi_full_prepared_core(
             Some(reason) => store.note(&format!("checking the base inline: {reason}")),
         }
     } }
+    // A base checked on its own publishes the same native declaration table
+    // for each of its modules in every program check that continues from one
+    // entry, so the entry keeps the tables beside the checkpoint: a check
+    // that finds them neither encodes the base's declarations nor finishes
+    // their tables, and the first check that finishes them stores them.
+    let base_native_entry: Option<(std::rc::Rc<crate::base_cache::Store>, String, HashSet<String>)> =
+        match (&base_plan, split.is_some()) {
+            (Some((store, key)), true) => Some((store.clone(), key.clone(), base_names.iter().cloned().collect())),
+            _ => None,
+        };
+    let mut cached_base_native: std::collections::BTreeMap<String, BaseNativeTable> =
+        restored_native.take().filter(|_| base_native_entry.is_some()).unwrap_or_default();
+    let base_native_hit = !cached_base_native.is_empty();
     let (mut c, family_names, mut completed_body_headers) = match split {
         Some((c, completed)) => {
             trace_checker_phase(phase_trace, "prepare", "headers.end", None);
@@ -37676,6 +37730,11 @@ fn check_program_multi_full_prepared_core(
                 for source in prelude_mut.iter_mut().chain(modules_mut.iter_mut()) {
                     let module = source.name.text.clone();
                     if c.imported_modules.contains(&module) {
+                        continue;
+                    }
+                    if cached_base_native.contains_key(&module) {
+                        source.decls.retain(|d| matches!(d, ast::Decl::Import(_)));
+                        source.decls.shrink_to_fit();
                         continue;
                     }
                     c.set_scope(&module);
@@ -37891,10 +37950,46 @@ fn check_program_multi_full_prepared_core(
     let mut native_provenance = HashMap::new();
     let mut native_refs = HashMap::new();
     let mut spilled_jobs = Vec::new();
+    // The base's tables this check finishes, for its cache entry, when the
+    // entry holds none yet.
+    let mut fresh_base_native: Option<std::collections::BTreeMap<String, BaseNativeTable>> = base_native_entry
+        .as_ref()
+        .filter(|_| !base_native_hit && entry_checkpoint.is_some())
+        .map(|_| std::collections::BTreeMap::new());
+    let mut publish = |module: &str, file: String, table: crate::interface::JsonValue, provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
+        native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
+        let refs: Vec<String> = match refs {
+            Some(refs) => refs,
+            None => crate::native_wire::referenced_globals(&table)
+                .map_err(Error::plain)?
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        };
+        if let (Some(fresh), Some((_, _, base))) = (fresh_base_native.as_mut(), base_native_entry.as_ref()) {
+            if base.contains(module) {
+                fresh.insert(module.to_string(), (table.clone(), provenance, refs.clone()));
+            }
+        }
+        native_refs.insert(module.to_string(), refs);
+        let stored = if compact_native {
+            let mut canonical = String::new();
+            table.write_canonical(&mut canonical);
+            crate::interface::JsonValue::CanonicalBodyRow(Arc::from(canonical))
+        } else {
+            table
+        };
+        native_tables.insert(module.to_string(), stored);
+        Ok(())
+    };
     for source in prelude.iter().chain(modules) {
         let module = source.name.text.as_str();
         // An imported module publishes its package's interface unchanged.
         if c.imported_modules.contains(module) {
+            continue;
+        }
+        if let Some((table, provenance, refs)) = cached_base_native.remove(module) {
+            publish(module, provenance_file(&c, scx, module), table, provenance, Some(refs))?;
             continue;
         }
         c.set_scope(module);
@@ -37922,22 +38017,7 @@ fn check_program_multi_full_prepared_core(
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
             let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
                 .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
-            let file = provenance_file(&c, scx, module);
-            native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
-            let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
-                .map_err(Error::plain)?
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            native_refs.insert(module.to_string(), refs);
-            let stored = if compact_native {
-                let mut canonical = String::new();
-                table.write_canonical(&mut canonical);
-                crate::interface::JsonValue::CanonicalBodyRow(Arc::from(canonical))
-            } else {
-                table
-            };
-            native_tables.insert(module.to_string(), stored);
+            publish(module, provenance_file(&c, scx, module), table, provenance, None)?;
         }
     }
     if let Some(mut spill) = native_decls_spill {
@@ -37958,22 +38038,18 @@ fn check_program_multi_full_prepared_core(
             };
             let (table, provenance) = crate::native_wire::finish_encode(module, source_hash, declarations, provenance, unsupported, headers, &bindings)
                 .map_err(|message| Error::at(span, format!("native interface table for {module}: {message}")))?;
-            let file = provenance_file(&c, scx, module);
-            native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
-            let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
-                .map_err(Error::plain)?
-                .into_iter()
-                .map(str::to_string)
-                .collect();
-            native_refs.insert(module.to_string(), refs);
-            let stored = if compact_native {
-                let mut canonical = String::new();
-                table.write_canonical(&mut canonical);
-                crate::interface::JsonValue::CanonicalBodyRow(Arc::from(canonical))
-            } else {
-                table
-            };
-            native_tables.insert(module.to_string(), stored);
+            publish(module, provenance_file(&c, scx, module), table, provenance, None)?;
+        }
+    }
+    drop(publish);
+    if let (Some(fresh), Some((store, key, base)), Some(checkpoint)) =
+        (fresh_base_native, base_native_entry.as_ref(), entry_checkpoint.take())
+    {
+        if fresh.len() == base.len() {
+            match crate::snap::encode(&fresh) {
+                Ok(tables) => store.save(key, &frame_base_entry(&checkpoint, &tables)),
+                Err(reason) => store.note(&format!("not storing the base's native tables: {reason}")),
+            }
         }
     }
     drop(pre_encoded_native);

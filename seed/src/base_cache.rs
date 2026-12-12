@@ -7,7 +7,10 @@
 //! the resulting checker state between invocations: an entry is the
 //! encoded state (`crate::snap`) under a key that names everything the
 //! state depends on, so a later check with the same key starts from the
-//! entry instead of the base sources.
+//! entry instead of the base sources. The first check to finish the base
+//! modules' native declaration tables rewrites the entry with them beside
+//! the state, so later checks neither encode the base's declarations nor
+//! finish their tables.
 //!
 //! The key is a SHA-256 over:
 //!
