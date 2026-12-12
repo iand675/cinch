@@ -18142,17 +18142,19 @@ impl Checker {
         }
     }
 
-    /// The result refinement a named function's declaration states, with
+    /// The result refinement an unqualified callee's declaration states,
+    /// resolved in the current module's scope as the body resolves it, with
     /// its parameter names substituted by the given argument terms and its
     /// refined binder by the bound name. `None` when the callee has no
     /// result refinement, the call does not supply every parameter, or the
     /// refinement names something other than the parameters (an implicit
     /// `forall` value, a global) that the caller cannot state.
     ///
-    /// The refinement is already checked at the callee, so reading it as a
-    /// fact about the call's result is sound (a caller's measure may rely
-    /// on a callee's postcondition, exactly as it may rely on an
-    /// argument's precondition).
+    /// The refinement is checked at the callee (or is a foreign import's
+    /// contract, which every call already relies on), so reading it as a
+    /// fact about the call's result is sound: a caller's measure may rely on
+    /// a callee's postcondition, exactly as it may rely on an argument's
+    /// precondition.
     ///
     /// A refinement that names a parameter (`(i: Nat) -> { r: Nat | i <= r }`)
     /// states it positionally (`$a0 <= $it`; an arrow that stays dependent
@@ -18161,18 +18163,12 @@ impl Checker {
     /// parameter's name is not rewritten again.
     pub(crate) fn call_result_refinement(
         &self,
+        module: &str,
         callee: &str,
         args: &[ITerm],
         binder: &str,
     ) -> Option<PTerm> {
-        let (module, name) = match callee.rsplit_once('.') {
-            Some((m, n)) => (m, n),
-            None => (self.current_module.as_str(), callee),
-        };
-        let value = self
-            .qualified
-            .get(&(module.to_string(), name.to_string()))
-            .or_else(|| self.values.get(name).and_then(|vs| vs.iter().find(|v| v.module == module)))?;
+        let value = self.resolve_call_head(module, callee)?;
         let mut params: Vec<String> = Vec::new();
         let mut result = &value.scheme.ty;
         loop {
@@ -18211,13 +18207,26 @@ impl Checker {
         Some(pred)
     }
 
+    /// The value an unqualified call head in `module` names. In the module
+    /// being checked that is whatever its scope resolves the name to; a
+    /// mutual cycle can be verified after checking has moved on to another
+    /// module, whose scope says nothing about this one's, so there only the
+    /// module's own definition of the name is read.
+    fn resolve_call_head(&self, module: &str, name: &str) -> Option<ValueInfo> {
+        if module == self.current_module {
+            self.lookup_value(None, name).ok()
+        } else {
+            self.qualified.get(&(module.to_string(), name.to_string())).cloned()
+        }
+    }
+
     /// The declared result type of an unqualified call with `nargs`
     /// arguments, resolved in the current module's scope as the body
     /// resolves it, with a result refinement erased to its container. `None`
     /// when the name does not resolve or the call is partial or
     /// over-applied.
-    pub(crate) fn call_result_type(&self, name: &str, nargs: usize) -> Option<Ty> {
-        let value = self.lookup_value(None, name).ok()?;
+    pub(crate) fn call_result_type(&self, module: &str, name: &str, nargs: usize) -> Option<Ty> {
+        let value = self.resolve_call_head(module, name)?;
         let mut result = &value.scheme.ty;
         for _ in 0..nargs {
             match result {

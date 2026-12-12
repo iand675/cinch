@@ -1491,3 +1491,23 @@ fn a_let_bound_call_has_its_declared_result_sort() {
         Err(e) => panic!("call-result-sort: expected the module to check, got: {e}"),
     }
 }
+
+#[test]
+fn an_i64_byte_count_bounds_a_wrapping_index() {
+    // `bytes-len-i64 b` is the byte count as an `I64`. Read as the length,
+    // with the range its carrier gives it, it bounds the measure and keeps
+    // the wrapping step `i + 1` below the maximum word.
+    let source = "import data/bytes\n\
+         import data/machine\n\
+         \n\
+         #[decreases(bytes-len b - i)]\n\
+         walk: Bytes -> I64 -> I64\n\
+         walk b i = if 0 <= i && i < bytes-len-i64 b then walk b (wrapping-add-i64 i 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "i64-byte-count.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("i64-byte-count: expected the module to check, got: {e}"),
+    }
+}

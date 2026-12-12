@@ -13271,12 +13271,15 @@ impl Checker {
                         }
                         // The baked length measures are the numeric terms a
                         // loop over a container states its bound with
-                        // (`#[decreases(bytes-len b - i)]`).
+                        // (`#[decreases(bytes-len b - i)]`). `bytes-len-i64 b`
+                        // is the same count as an `I64` (its contract is `r ==
+                        // bytes-len b`); the range that carrier gives it is a
+                        // fact `cond_facts` states beside the guard reading it.
                         if p.quals.is_empty()
                             && args.len() == 1
                             && matches!(
                                 p.name.text.as_str(),
-                                "bytes-len" | "length" | "string-length" | "bytes-length"
+                                "bytes-len" | "length" | "string-length" | "bytes-length" | "bytes-len-i64"
                             )
                         {
                             return Some(ITerm::App(
@@ -13953,8 +13956,12 @@ impl Checker {
         }
 
         /// The facts a condition establishes in the branch where it evaluated
-        /// to `holds`.
-        ///
+        /// to `holds`, and the ranges of the `bytes-len-i64` counts it reads.
+        fn cond_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
+            polarity_facts(t, holds, locals, out);
+            i64_length_ranges(t, locals, out);
+        }
+
         /// A true `A && B` and a false `A || B` state each side on its own,
         /// so a side the arithmetic cannot read (`is-space (at s i)`) leaves
         /// the other side's fact standing: `i < bytes-len s` still holds
@@ -13963,22 +13970,66 @@ impl Checker {
         /// are readable and dropped otherwise: dropping one side would turn
         /// "`A` or something" into "`A`". `not` flips the polarity.
         #[crate::grows_stack]
-        fn cond_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
+        fn polarity_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
             match bool_shape(t, locals) {
                 Some(BoolShape::And(a, b)) if holds => {
-                    cond_facts(a, true, locals, out);
-                    cond_facts(b, true, locals, out);
+                    polarity_facts(a, true, locals, out);
+                    polarity_facts(b, true, locals, out);
                 }
                 Some(BoolShape::Or(a, b)) if !holds => {
-                    cond_facts(a, false, locals, out);
-                    cond_facts(b, false, locals, out);
+                    polarity_facts(a, false, locals, out);
+                    polarity_facts(b, false, locals, out);
                 }
-                Some(BoolShape::Not(x)) => cond_facts(x, !holds, locals, out),
+                Some(BoolShape::Not(x)) => polarity_facts(x, !holds, locals, out),
                 _ => {
                     if let Some(p) = cond_prop(t, locals) {
                         push_pterm_hyps(&if holds { p } else { PTerm::Not(Box::new(p)) }, out);
                     }
                 }
+            }
+        }
+
+        /// `bytes-len-i64 x` reads as the byte count of `x`, and its `I64`
+        /// carrier bounds that count, in whichever branch: a condition that
+        /// mentions it states `bytes-len x <= 2^63 - 1`, which a wrapping
+        /// step bounded by the count needs (`i < bytes-len-i64 b` gives
+        /// `i + 1 <= 2^63 - 1`).
+        #[crate::grows_stack]
+        fn i64_length_ranges(t: &ast::Term, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
+            match t {
+                ast::Term::App(f, args, _) => {
+                    if let ast::Term::Var(p) = f.as_ref() {
+                        if p.quals.is_empty()
+                            && p.name.text == "bytes-len-i64"
+                            && args.len() == 1
+                            && !locals.contains("bytes-len-i64")
+                        {
+                            if let Some(x) = term_to_iterm(&args[0], locals) {
+                                out.push(PTerm::Cmp(
+                                    IdxCmp::Le,
+                                    Box::new(ITerm::App(Box::new(ITerm::Fn("<builtin>.length".into())), vec![x])),
+                                    Box::new(ITerm::num(i64::MAX as i128)),
+                                ));
+                            }
+                        }
+                    }
+                    i64_length_ranges(f, locals, out);
+                    for a in args {
+                        i64_length_ranges(a, locals, out);
+                    }
+                }
+                ast::Term::If { cond, then, els, .. } => {
+                    i64_length_ranges(cond, locals, out);
+                    i64_length_ranges(then, locals, out);
+                    i64_length_ranges(els, locals, out);
+                }
+                ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) => {
+                    for x in terms {
+                        i64_length_ranges(x, locals, out);
+                    }
+                }
+                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => i64_length_ranges(inner, locals, out),
+                _ => {}
             }
         }
 
@@ -14373,7 +14424,7 @@ impl Checker {
             /// previous meaning. The arguments speak of that meaning: `let i =
             /// space s i` passes the outer `i`, and reading it as the new one
             /// would state `i <= i`, or `i < i` for a strict refinement.
-            fn push_call_refinement(checker: &Checker, rhs: &ast::Term, bound: &str, outer: &ITerm, env: &mut DecEnv) {
+            fn push_call_refinement(checker: &Checker, module: &str, rhs: &ast::Term, bound: &str, outer: &ITerm, env: &mut DecEnv) {
                 let call = match rhs {
                     ast::Term::Ann(inner, _, _) => inner.as_ref(),
                     other => other,
@@ -14388,17 +14439,50 @@ impl Checker {
                     let Some(t) = term_to_iterm(a, &env.bound_names) else { return };
                     its.push(t.subst(bound, outer));
                 }
-                if let Some(pred) = checker.call_result_refinement(&p.name.text, &its, bound) {
-                    env.hyps.push(pred);
+                if let Some(pred) = checker.call_result_refinement(module, &p.name.text, &its, bound) {
+                    env.hyps.push(baked_lengths(&pred));
+                }
+            }
+            /// A declaration states a byte string's length as the checked
+            /// `bytes-len` index (`bytes-len-i64: (b: Bytes) -> { r: I64 | r ==
+            /// bytes-len b }`), and this reader reads `bytes-len b` as its
+            /// baked length measure. Both are the byte count, so a callee's
+            /// fact is restated in the reader's vocabulary.
+            #[crate::grows_stack]
+            fn baked_lengths(p: &PTerm) -> PTerm {
+                #[crate::grows_stack]
+                fn term(t: &ITerm) -> ITerm {
+                    match t {
+                        ITerm::App(f, args) => {
+                            let head = match f.as_ref() {
+                                ITerm::Fn(k) if k == crate::types::BYTE_LENGTH_INDEX => {
+                                    ITerm::Fn("<builtin>.length".into())
+                                }
+                                other => term(other),
+                            };
+                            ITerm::App(Box::new(head), args.iter().map(term).collect())
+                        }
+                        ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(term(a)), Box::new(term(b))),
+                        other => other.clone(),
+                    }
+                }
+                match p {
+                    PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(term(a)), Box::new(term(b))),
+                    PTerm::Eq(a, b) => PTerm::Eq(Box::new(term(a)), Box::new(term(b))),
+                    PTerm::And(a, b) => PTerm::And(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                    PTerm::Or(a, b) => PTerm::Or(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                    PTerm::Not(a) => PTerm::Not(Box::new(baked_lengths(a))),
+                    other => other.clone(),
                 }
             }
             /// The sort and machine range a call's declared result type gives
-            /// the value a `let` binds when the call is not arithmetic the
-            /// reader can state: `let n = rune-size b i` binds a `Nat`, so
-            /// `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
-            /// `I64`, so `n <= 2^63 - 1`. A head this equation binds is a local
+            /// the value a `let` binds: `let n = rune-size b i` binds a `Nat`,
+            /// so `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
+            /// `I64`, so `n <= 2^63 - 1` even where the call also reads as
+            /// arithmetic (`bytes-len s`). A sort the arithmetic reading
+            /// already recorded stands. A head this equation binds is a local
             /// function whose result type this reader does not know.
-            fn push_call_result_sort(checker: &Checker, rhs: &ast::Term, bound: &str, env: &mut DecEnv) {
+            fn push_call_result_sort(checker: &Checker, module: &str, rhs: &ast::Term, bound: &str, env: &mut DecEnv) {
                 let call = match rhs {
                     ast::Term::Ann(inner, _, _) => inner.as_ref(),
                     other => other,
@@ -14408,7 +14492,7 @@ impl Checker {
                 if !p.quals.is_empty() || env.bound_names.contains(p.name.text.as_str()) {
                     return;
                 }
-                let Some(result) = checker.call_result_type(&p.name.text, args.len()) else { return };
+                let Some(result) = checker.call_result_type(module, &p.name.text, args.len()) else { return };
                 let sort = match &result {
                     Ty::Nat | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128) => {
                         crate::types::IntSort::Nat
@@ -14418,7 +14502,9 @@ impl Checker {
                     }
                     _ => return,
                 };
-                env.sorts.vars.push((bound.to_string(), sort));
+                if !env.sorts.vars.iter().any(|(v, _)| v == bound) {
+                    env.sorts.vars.push((bound.to_string(), sort));
+                }
                 push_machine_scalar_range(bound, &result, &mut env.hyps);
             }
             // Every lazy binding of this group is in scope for every sibling
@@ -14482,10 +14568,10 @@ impl Checker {
                             // `Nat`), and a measure over the alias reads it.
                             // It is recorded after the rebinding, which moves
                             // every fact about the name to the outer binding.
-                            match &rhs_it {
-                                Some(it) => env.record_sort_from(&vn.text, it),
-                                None => push_call_result_sort(checker, rhs, &vn.text, env),
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&vn.text, it);
                             }
+                            push_call_result_sort(checker, module, rhs, &vn.text, env);
                             if rhs_vp.as_deref() == Some(vn.text.as_str()) {
                                 rhs_vp = Some(fresh);
                             }
@@ -14524,7 +14610,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((vn.text.clone(), renamed));
                             }
-                            push_call_refinement(checker, rhs, &vn.text, &fresh_it, env);
+                            push_call_refinement(checker, module, rhs, &vn.text, &fresh_it, env);
                             if let Some(parent) = rhs_vp {
                                 let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
                                 env.subterms.insert(vn.text.clone(), anc);
@@ -14570,10 +14656,10 @@ impl Checker {
                                 *it = it.subst(&name.text, &fresh_it);
                             }
                             // Recorded after the rebinding, as for `Bind`.
-                            match &rhs_it {
-                                Some(it) => env.record_sort_from(&name.text, it),
-                                None => push_call_result_sort(checker, rhs, &name.text, env),
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&name.text, it);
                             }
+                            push_call_result_sort(checker, module, rhs, &name.text, env);
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((name.text.clone(), it.clone()));
                                 // Same rule as the `Bind` shape: an alias whose
@@ -14596,7 +14682,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((name.text.clone(), renamed));
                             }
-                            push_call_refinement(checker, rhs, &name.text, &fresh_it, env);
+                            push_call_refinement(checker, module, rhs, &name.text, &fresh_it, env);
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
                         }
