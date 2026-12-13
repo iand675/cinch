@@ -193,7 +193,7 @@ load-checked-body-interface-set-from-documents: List (String, String, Json) -> R
 load-checked-body-interface-set-from-documents inputs = load-body-interfaces-with-known [] inputs
 load-body-interfaces-with-known: List LoadedInterface -> List (String, String, Json) -> Result String InterfaceSet
 load-body-interfaces-with-known known inputs =
-  load-body-interfaces-(read-known-document (interface-table (reverse known) hash-map-empty)) inputs
+  load-body-interfaces-using (read-known-document (interface-table (reverse known) hash-map-empty)) inputs
 load-body-interfaces-using: (String -> String -> Json -> Result String LoadedInterface) -> List (String, String, Json) -> Result String InterfaceSet
 load-body-interfaces-using load inputs = case read-interface-inputs load inputs of
   Err error -> Err error
@@ -205,7 +205,7 @@ load-body-interfaces-with-admission: ValidatedInterfaces -> List (String, String
 load-body-interfaces-with-admission checked inputs = case checked of
   ValidatedInterfaces members indexed closures ordered ->
     if ordered && admitted-body-documents members inputs then Ok (checked-interface-set members)
-    else load-body-interfaces-(read-known-document indexed) inputs
+    else load-body-interfaces-using (read-known-document indexed) inputs
 
 -- A resident compiler keeps the checked body index and the fallback
 -- module table together. The direct result is for a resolver that kept
@@ -243,7 +243,7 @@ body-closed-interfaces members =
     [] -> members
     pending ->
       let users = interface-users members hash-map-empty in
-      retain-body-closed-interfaces members (unclosed-interfaces pending users hash-map-empty)
+      retain-body-closed-interfaces members (unclosed-interfaces (interface-edge-count members + list-nat-len pending + 1) pending users hash-map-empty)
 
 incomplete-interfaces: List LoadedInterface -> InterfaceIndex -> List String -> List String
 incomplete-interfaces members index pending = case members of
@@ -263,12 +263,25 @@ interface-user-edges importer refs users = case refs of
 interface-users-of: String -> HashMap String (List String) -> List String
 interface-users-of name users = case hash-map-lookup name users of Some importers -> importers; None -> []
 
-unclosed-interfaces: List String -> HashMap String (List String) -> HashMap String () -> HashMap String ()
-unclosed-interfaces pending users removed = case pending of
-  [] -> removed
-  name : rest -> case hash-map-lookup name removed of
-    Some checked -> unclosed-interfaces rest users removed
-    None -> unclosed-interfaces (interface-users-of name users <> rest) users (hash-map-insert name () removed)
+list-nat-len: forall a. List a -> Nat
+list-nat-len items = case items of
+  [] -> 0
+  x : rest -> 1 + list-nat-len rest
+
+interface-edge-count: List LoadedInterface -> Nat
+interface-edge-count members = case members of
+  [] -> 0
+  member : rest -> list-nat-len (member.imports) + interface-edge-count rest
+
+#[decreases(fuel)]
+unclosed-interfaces: Nat -> List String -> HashMap String (List String) -> HashMap String () -> HashMap String ()
+unclosed-interfaces fuel pending users removed =
+  if fuel == 0 then removed
+  else case pending of
+    [] -> removed
+    name : rest -> case hash-map-lookup name removed of
+      Some checked -> unclosed-interfaces (fuel - 1) rest users removed
+      None -> unclosed-interfaces (fuel - 1) (interface-users-of name users <> rest) users (hash-map-insert name () removed)
 
 retain-body-closed-interfaces: List LoadedInterface -> HashMap String () -> List LoadedInterface
 retain-body-closed-interfaces members removed = case members of
@@ -644,20 +657,24 @@ same-nominal-contract a b =
     && same-contract (field "refinement" a) (field "refinement" b)
 -- Reusing a parsed row requires its exact tree, including field order.
 -- A less common numeric form can always go through the normal loader.
-compare-documents: Bool -> Json -> Json -> Bool
-compare-documents canonical a b = case (a, b) of
+#[decreases(depth)]
+compare-documents-d: Nat -> Bool -> Json -> Json -> Bool
+compare-documents-d depth canonical a b = if depth == 0 then False else case (a, b) of
   (JNull, JNull) -> True
   (JBool x, JBool y) -> x == y
   (JNum x, JNum y) -> x == y
   (JStr x, JStr y) -> x == y
   (JArrEnd, JArrEnd) -> True
   (JObjEnd, JObjEnd) -> True
-  (JArr x xs, JArr y ys) -> compare-documents canonical x y && compare-documents canonical xs ys
-  (JObj k x xs, JObj l y ys) | (k == l) -> compare-documents canonical x y && compare-documents canonical xs ys
-  (JTerm x, JTerm y) -> json-eq a b || (canonical && compare-documents True (term-document x) (term-document y))
-  (JTerm x, other) -> compare-documents canonical (term-document x) b
-  (other, JTerm y) -> compare-documents canonical a (term-document y)
+  (JArr x xs, JArr y ys) -> compare-documents-d (depth - 1) canonical x y && compare-documents-d (depth - 1) canonical xs ys
+  (JObj k x xs, JObj l y ys) | (k == l) -> compare-documents-d (depth - 1) canonical x y && compare-documents-d (depth - 1) canonical xs ys
+  (JTerm x, JTerm y) -> json-eq a b || (canonical && compare-documents-d (depth - 1) True (term-document x) (term-document y))
+  (JTerm x, other) -> compare-documents-d (depth - 1) canonical (term-document x) b
+  (other, JTerm y) -> compare-documents-d (depth - 1) canonical a (term-document y)
   other -> canonical && bytes-compare (canonical-bytes a) (canonical-bytes b) == 0
+
+compare-documents: Bool -> Json -> Json -> Bool
+compare-documents canonical a b = compare-documents-d 65536 canonical a b
 
 -- | Match an optional private-field proof to the actual public owner, roles and exposed constructors.
 ownership-header-valid: Json -> Bool
@@ -1183,7 +1200,7 @@ merge-ready-interfaces first second = case (first, second) of
 order-interfaces: List LoadedInterface -> InterfaceIndex -> Result String (List LoadedInterface)
 order-interfaces loaded ix =
   let (counts, ready) = count-imports loaded 0 hash-map-empty NoReadyInterface in
-  order-ready-interfaces loaded ix (interface-users loaded hash-map-empty) counts ready []
+  order-ready-interfaces (list-nat-len loaded + 2) loaded ix (interface-users loaded hash-map-empty) counts ready []
 
 count-imports: List LoadedInterface -> Nat -> HashMap String (Nat, Nat) -> ReadyInterfaces -> (HashMap String (Nat, Nat), ReadyInterfaces)
 count-imports loaded position counts ready = case loaded of
@@ -1194,15 +1211,16 @@ count-imports loaded position counts ready = case loaded of
     let queued = if count == 0 then merge-ready-interfaces ready (ReadyInterface position member NoReadyInterface NoReadyInterface) else ready in
     count-imports rest (position + 1) pending queued
 
-order-ready-interfaces: List LoadedInterface -> InterfaceIndex -> HashMap String (List String) -> HashMap String (Nat, Nat) -> ReadyInterfaces -> List LoadedInterface -> Result String (List LoadedInterface)
-order-ready-interfaces loaded ix users counts ready ordered = case ready of
+#[decreases(fuel)]
+order-ready-interfaces: Nat -> List LoadedInterface -> InterfaceIndex -> HashMap String (List String) -> HashMap String (Nat, Nat) -> ReadyInterfaces -> List LoadedInterface -> Result String (List LoadedInterface)
+order-ready-interfaces fuel loaded ix users counts ready ordered = if fuel == 0 then Err "interface ordering step budget exceeded" else case ready of
   NoReadyInterface -> case blocked-interface loaded counts of
     None -> Ok (reverse ordered)
     Some name -> Err (string-concat "cyclic interface dependencies involving " name)
   ReadyInterface position member left right ->
     let importers = interface-users-of (member.name) users in
     let (remaining, queued) = release-interface-users importers ix counts (merge-ready-interfaces left right) in
-    order-ready-interfaces loaded ix users remaining queued (member : ordered)
+    order-ready-interfaces (fuel - 1) loaded ix users remaining queued (member : ordered)
 
 release-interface-users: List String -> InterfaceIndex -> HashMap String (Nat, Nat) -> ReadyInterfaces -> (HashMap String (Nat, Nat), ReadyInterfaces)
 release-interface-users users ix counts ready = case users of
@@ -1876,14 +1894,16 @@ native-reference-allowed home name reachable exporters = case raw-interface-glob
       None -> False)
 native-references-valid-json: String -> ModuleClosure -> HashMap String (List String) -> Json -> HashMap String () -> Option (HashMap String ())
 native-references-valid-json home reachable exporters syntax seen = case syntax of
-  JArr (JStr tag) (JArr (JStr name) rest) ->
-    if native-ref-tag tag then
-      (case hash-map-lookup name seen of
-        Some _ -> native-references-valid-json home reachable exporters rest seen
-        None -> if native-reference-allowed home name reachable exporters then
-          native-references-valid-json home reachable exporters rest (hash-map-insert name () seen)
-          else None)
-    else native-references-valid-json home reachable exporters (JArr (JStr name) rest) seen
+  JArr (JStr tag) tail ->
+    if native-ref-tag tag then (case tail of
+      JArr (JStr name) rest ->
+        (case hash-map-lookup name seen of
+          Some _ -> native-references-valid-json home reachable exporters rest seen
+          None -> if native-reference-allowed home name reachable exporters then
+            native-references-valid-json home reachable exporters rest (hash-map-insert name () seen)
+            else None)
+      other -> native-references-valid-json home reachable exporters tail seen)
+    else native-references-valid-json home reachable exporters tail seen
   JArr first rest -> case native-references-valid-json home reachable exporters first seen of
     None -> None
     Some seen1 -> native-references-valid-json home reachable exporters rest seen1

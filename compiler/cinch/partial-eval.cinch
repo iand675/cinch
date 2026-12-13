@@ -96,6 +96,7 @@ lss-count-indirect-ops defs-info ops = case ops of
   CHandlerOperation _ _ _ _ cl rest -> lss-count-indirect-term defs-info cl + lss-count-indirect-ops defs-info rest
   other -> 0
 
+#[diverges]
 lss-count-indirect-term: HashMap String LssDefInfo -> CoreTerm -> Nat
 lss-count-indirect-term defs-info term = case term of
   CApply _ _ _ _ ->
@@ -218,6 +219,7 @@ lss-max-spec-depth spec-depths defs acc = case defs of
     let b = case hash-map-lookup (d.name) spec-depths of Some n -> n; None -> 0 in
     lss-max-spec-depth spec-depths rest (if b > acc then b else acc)
 
+#[diverges]
 lss-poly-rounds: Option RuntimeObject -> HashMap String Nat -> HashMap String Bool -> HashMap String (List (Nat, String)) -> HashMap String Bool -> HashMap String LssSingleCtor -> HashMap String Bool -> HashMap String Bool -> HashMap String LssUnitSummary -> LssState -> Nat -> Nat -> HashMap String Nat -> HashMap String LssDefInfo -> LssCtx -> LssState -> Nat -> List CoreDefinition -> Nat -> Bool -> (List CoreDefinition, HashMap String LssDefInfo, LssCtx, LssState, Nat, Bool, Nat)
 lss-poly-rounds provider ctors non-words inst-methods nullary-ctors single-ctors opaque-set inst-method-set ext-lss empty-st round max-rounds budgets defs-info ctx-base settled start-nid defs total-cnt did-any =
   if round >= max-rounds then (defs, defs-info, ctx-base, settled, start-nid, did-any, total-cnt)

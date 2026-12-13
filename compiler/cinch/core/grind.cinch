@@ -47,6 +47,7 @@ core-source-proof-evidences sources evidences pending = case evidences of
   first : rest -> (case core-source-proof-evidence sources first pending of
     Some more -> core-source-proof-evidences sources rest more
     None -> None)
+#[diverges]
 core-source-proof-term: TotalCoreSources -> CoreTerm -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
 core-source-proof-term sources term pending =
   let referenced = case term of
@@ -61,6 +62,7 @@ core-source-proof-term sources term pending =
   case referenced of
     Some more -> core-source-proof-terms sources (term-children term) more
     None -> None
+#[diverges]
 core-source-proof-terms: TotalCoreSources -> List CoreTerm -> List (CoreDefinition, Bool) -> Option (List (CoreDefinition, Bool))
 core-source-proof-terms sources terms pending = case terms of
   [] -> Some pending

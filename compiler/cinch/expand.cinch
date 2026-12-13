@@ -23,6 +23,57 @@ import algebra/semigroup
 import data/char (is-ascii-upper, is-ascii-lower, is-ascii-digit)
 import data/list (list-length, foldr)
 
+max-nat: Nat -> Nat -> Nat
+max-nat a b = if a > b then a else b
+
+macro-token-budget: List MacroToken -> Nat
+macro-token-budget tokens = list-length tokens * 8 + 32
+
+expr-hygiene-depth: Expr -> Nat
+expr-hygiene-depth e = case e of
+  ECon s name args -> 1 + expr-hygiene-depth args
+  EFamilyCon s fallback candidate args -> 1 + expr-hygiene-depth args
+  ERecord s name fields -> 1 + expr-hygiene-depth fields
+  ERecordField s label value rest -> 1 + max-nat (expr-hygiene-depth value) (expr-hygiene-depth rest)
+  EProject s value name -> 1 + expr-hygiene-depth value
+  ETuple s xs -> 1 + expr-hygiene-depth xs
+  EList s xs -> 1 + expr-hygiene-depth xs
+  ERange s xs -> 1 + expr-hygiene-depth xs
+  EMap s xs -> 1 + expr-hygiene-depth xs
+  ESupplied s f a -> 1 + max-nat (expr-hygiene-depth f) (expr-hygiene-depth a)
+  EApp s f a -> 1 + max-nat (expr-hygiene-depth f) (expr-hygiene-depth a)
+  EBin s op l r -> 1 + max-nat (expr-hygiene-depth l) (expr-hygiene-depth r)
+  ENeg s x -> 1 + expr-hygiene-depth x
+  ELam s ps body -> 1 + expr-hygiene-depth body
+  ELet s bs body -> 2 + max-nat (expr-hygiene-depth bs) (expr-hygiene-depth body)
+  ELetScope s body -> 1 + expr-hygiene-depth body
+  ELocalGroup s bs body -> 2 + max-nat (expr-hygiene-depth bs) (expr-hygiene-depth body)
+  ELetRec s bs body -> 3 + max-nat (expr-hygiene-depth bs) (expr-hygiene-depth body)
+  ELocalStrict s p value rest -> 1 + max-nat (expr-hygiene-depth value) (expr-hygiene-depth rest)
+  ELocalSignature s name ty rest -> 1 + expr-hygiene-depth rest
+  ELocalMemo s name value rest -> 1 + max-nat (expr-hygiene-depth value) (expr-hygiene-depth rest)
+  EIf s c t f -> 1 + max-nat (expr-hygiene-depth c) (max-nat (expr-hygiene-depth t) (expr-hygiene-depth f))
+  ECase s scrut alts -> 2 + max-nat (expr-hygiene-depth scrut) (expr-hygiene-depth alts)
+  EGuarded s guard body -> 1 + max-nat (expr-hygiene-depth guard) (expr-hygiene-depth body)
+  EForget s atoms x -> 1 + expr-hygiene-depth x
+  EAnn s x ty -> 1 + expr-hygiene-depth x
+  EForall s vs body -> 1 + expr-hygiene-depth body
+  EUsing s bounds body -> 1 + expr-hygiene-depth body
+  EBind s name rhs -> 1 + expr-hygiene-depth rhs
+  EDoLet s simple group -> 1 + expr-hygiene-depth group
+  EDo s stmts -> 1 + expr-hygiene-depth stmts
+  EHandle s body h -> 1 + max-nat (expr-hygiene-depth body) (expr-hygiene-depth h)
+  EHandler s label clauses -> 1 + expr-hygiene-depth clauses
+  EHandlerClause s name pats continuation body rest -> 1 + max-nat (expr-hygiene-depth body) (expr-hygiene-depth rest)
+  EWith s bs body -> 2 + max-nat (expr-hygiene-depth bs) (expr-hygiene-depth body)
+  EWithRepr s ty inst body -> 1 + expr-hygiene-depth body
+  EArg s x rest -> 1 + max-nat (expr-hygiene-depth x) (expr-hygiene-depth rest)
+  EBinding s name rhs rest -> 1 + max-nat (expr-hygiene-depth rhs) (expr-hygiene-depth rest)
+  EAlt s p body rest -> 1 + max-nat (expr-hygiene-depth body) (expr-hygiene-depth rest)
+  EQuote s body -> 1 + expr-hygiene-depth body
+  EMacroCall s path tokens -> macro-token-budget tokens
+  other -> 1
+
 export term-has-macro-call, decl-has-macro-call, clauses-have-macro-call
 export hygienic-term, closed-code-template
 export fill-splices, fill-splices-with, macro-name-argument, name-macro, value-macro, take-group
@@ -226,28 +277,28 @@ renamed-parameter names param = TypeParam (param.span) (param.name)
   (case param.kind of None -> None; Some kind -> Some (rename-type-references names kind)) (param.is-implicit)
 
 rename-type-references: List (String, String) -> TypeExpr -> TypeExpr
-rename-type-references names ty = let recur = rename-type-references names in case ty of
+rename-type-references names ty = case ty of
   TName at name -> TName at (renamed-reference names name)
   TIndex at name -> TIndex at (renamed-reference names name)
-  TNegate at value -> TNegate at (recur value)
+  TNegate at value -> TNegate at (rename-type-references names value)
   TIndexLambda at name body -> TIndexLambda at name (rename-type-references ((name, name) : names) body)
-  TInfix at op first second -> TInfix at (renamed-reference names op) (recur first) (recur second)
-  TRefined at predicate carrier -> TRefined at (recur predicate) (recur carrier)
-  TApp at head args -> TApp at (recur head) (recur args)
-  TFun at domain result -> TFun at (recur domain) (recur result)
-  TFunEff at domain row result -> TFunEff at (recur domain) (recur row) (recur result)
-  TUsageArrow at usage arrow -> TUsageArrow at usage (recur arrow)
-  TRow at labels tail -> TRow at (recur labels) tail
-  TTuple at fields -> TTuple at (recur fields)
-  TList at element -> TList at (recur element)
-  TSigma at name domain body -> TSigma at name (recur domain) (rename-type-references ((name, name) : names) body)
-  TForall at binders body -> TForall at (recur binders) (rename-type-references (shadow-parameters (forall-params-of binders) names) body)
-  TQuantifier at name automatic kind rest -> TQuantifier at name automatic (recur kind) (rename-type-references ((name, name) : names) rest)
-  TUsing at bounds body -> TUsing at (recur bounds) (recur body)
-  TArg at first rest -> TArg at (recur first) (recur rest)
-  TBound at label bound rest -> TBound at label (recur bound) (recur rest)
-  TEvidenceField at label value -> TEvidenceField at label (recur value)
-  TUnpackField at unpacked value -> TUnpackField at unpacked (recur value)
+  TInfix at op first second -> TInfix at (renamed-reference names op) (rename-type-references names first) (rename-type-references names second)
+  TRefined at predicate carrier -> TRefined at (rename-type-references names predicate) (rename-type-references names carrier)
+  TApp at head args -> TApp at (rename-type-references names head) (rename-type-references names args)
+  TFun at domain result -> TFun at (rename-type-references names domain) (rename-type-references names result)
+  TFunEff at domain row result -> TFunEff at (rename-type-references names domain) (rename-type-references names row) (rename-type-references names result)
+  TUsageArrow at usage arrow -> TUsageArrow at usage (rename-type-references names arrow)
+  TRow at labels tail -> TRow at (rename-type-references names labels) tail
+  TTuple at fields -> TTuple at (rename-type-references names fields)
+  TList at element -> TList at (rename-type-references names element)
+  TSigma at name domain body -> TSigma at name (rename-type-references names domain) (rename-type-references ((name, name) : names) body)
+  TForall at binders body -> TForall at (rename-type-references names binders) (rename-type-references (shadow-parameters (forall-params-of binders) names) body)
+  TQuantifier at name automatic kind rest -> TQuantifier at name automatic (rename-type-references names kind) (rename-type-references ((name, name) : names) rest)
+  TUsing at bounds body -> TUsing at (rename-type-references names bounds) (rename-type-references names body)
+  TArg at first rest -> TArg at (rename-type-references names first) (rename-type-references names rest)
+  TBound at label bound rest -> TBound at label (rename-type-references names bound) (rename-type-references names rest)
+  TEvidenceField at label value -> TEvidenceField at label (rename-type-references names value)
+  TUnpackField at unpacked value -> TUnpackField at unpacked (rename-type-references names value)
   other -> ty
 
 rename-quoted-member: (String -> Option (List String)) -> List (String, Fix) -> List (String, String) -> Decl -> Decl
@@ -358,24 +409,30 @@ hygienic-term-with roles fix e serial = hygiene roles fix e [] serial
 -- walk. Project only actual AST name positions back to the original tokens:
 -- Name operands, quoted symbols, strings and record labels keep their spans
 -- and spellings rather than undergoing textual substitution.
-hygiene-macro-call: (String -> Option (List String)) -> List (String, Fix) -> Span -> String -> List MacroToken -> List (String, String) -> Nat -> (Expr, Nat)
-hygiene-macro-call roles fix site path tokens names serial = case roles path of
-  None -> (EMacroCall site path tokens, serial)
-  Some sorts -> let groups = macro-argument-groups (thaw-macro-tokens tokens) (list-length sorts) in
-    case hygiene-arguments roles fix sorts groups names serial of
-      (changes, after) -> (EMacroCall site path (map (hygiene-source-token changes) tokens), after)
+#[decreases(fuel)]
+hygiene-macro-call-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Span -> String -> List MacroToken -> List (String, String) -> Nat -> (Expr, Nat)
+hygiene-macro-call-f fuel roles fix site path tokens names serial =
+  if fuel == 0 then (EMacroCall site path tokens, serial)
+  else case roles path of
+    None -> (EMacroCall site path tokens, serial)
+    Some sorts -> let groups = macro-argument-groups (thaw-macro-tokens tokens) (list-length sorts) in
+      case hygiene-arguments-f (fuel - 1) roles fix sorts groups names serial of
+        (changes, after) -> (EMacroCall site path (map (hygiene-source-token changes) tokens), after)
 
-hygiene-arguments: (String -> Option (List String)) -> List (String, Fix) -> List String -> List (List LToken) -> List (String, String) -> Nat -> (List (U64, String), Nat)
-hygiene-arguments roles fix sorts groups names serial = case (sorts, groups) of
-  ("Syntax" : rest, tokens : more) -> (case parse-group-term tokens fix of
-    Ok expression -> case hygiene roles fix expression names serial of
-      (renamed, after) -> case hygiene-spellings renamed [] of
-        Ok (term, changes) -> case hygiene-arguments roles fix rest more names after of
-          (tail, done) -> (changes <> tail, done)
-        Err errors -> hygiene-arguments roles fix rest more names after
-    Err errors -> hygiene-arguments roles fix rest more names serial)
-  (sort : rest, tokens : more) -> hygiene-arguments roles fix rest more names serial
-  other -> ([], serial)
+#[decreases(fuel)]
+hygiene-arguments-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> List String -> List (List LToken) -> List (String, String) -> Nat -> (List (U64, String), Nat)
+hygiene-arguments-f fuel roles fix sorts groups names serial =
+  if fuel == 0 then ([], serial)
+  else case (sorts, groups) of
+    ("Syntax" : rest, tokens : more) -> (case parse-group-term tokens fix of
+      Ok expression -> case hygiene-f (fuel - 1) roles fix expression names serial of
+        (renamed, after) -> case hygiene-spellings renamed [] of
+          Ok (term, changes) -> case hygiene-arguments-f (fuel - 1) roles fix rest more names after of
+            (tail, done) -> (changes <> tail, done)
+          Err errors -> hygiene-arguments-f (fuel - 1) roles fix rest more names after
+      Err errors -> hygiene-arguments-f (fuel - 1) roles fix rest more names serial)
+    (sort : rest, tokens : more) -> hygiene-arguments-f (fuel - 1) roles fix rest more names serial
+    other -> ([], serial)
 
 hygiene-source-token: List (U64, String) -> MacroToken -> MacroToken
 hygiene-source-token changes (MacroToken site virtual token) =
@@ -405,8 +462,8 @@ pattern-spellings pattern changes = case pattern of
   PArg at first rest -> pattern-spellings rest (pattern-spellings first changes)
   other -> changes
 
-hygiene-spellings: Expr -> List (U64, String) -> Result (List Diagnostic) (Expr, List (U64, String))
-hygiene-spellings term changes =
+hygiene-spellings-walk: Expr -> List (U64, String) -> List (U64, String)
+hygiene-spellings-walk term changes =
   let found = case term of
         EVar at name -> (span-start at, name) : changes
         ECon at name args -> (span-start at, name) : changes
@@ -419,10 +476,54 @@ hygiene-spellings term changes =
         EAlt at pattern body rest -> pattern-spellings pattern changes
         other -> changes in
   case term of
-    EArgumentScope at body -> Ok (term, changes)
-    ESplice at body -> Ok (term, changes)
-    ESyntaxCaptureUnder at key name body -> Ok (term, changes)
-    other -> walk-children hygiene-spellings term found
+    EArgumentScope at body -> changes
+    ESplice at body -> changes
+    ESyntaxCaptureUnder at key name body -> changes
+    ESplice s operand -> hygiene-spellings-walk operand found
+    EFamilyCon s fallback candidate args -> hygiene-spellings-walk args found
+    ECon s name args -> hygiene-spellings-walk args found
+    ERecord s name fields -> hygiene-spellings-walk fields found
+    EProject s value name -> hygiene-spellings-walk value found
+    ETuple s xs -> hygiene-spellings-walk xs found
+    EList s xs -> hygiene-spellings-walk xs found
+    ERange s xs -> hygiene-spellings-walk xs found
+    EMap s xs -> hygiene-spellings-walk xs found
+    ENeg s x -> hygiene-spellings-walk x found
+    ELam s ps body -> hygiene-spellings-walk body found
+    ELetScope s body -> hygiene-spellings-walk body found
+    ELocalSignature s name ty rest -> hygiene-spellings-walk rest found
+    EForget s atoms x -> hygiene-spellings-walk x found
+    EAnn s x ty -> hygiene-spellings-walk x found
+    EForall s vs body -> hygiene-spellings-walk body found
+    EUsing s bounds body -> hygiene-spellings-walk body found
+    EBind s name rhs -> hygiene-spellings-walk rhs found
+    EDoLet s simple group -> hygiene-spellings-walk group found
+    EDo s stmts -> hygiene-spellings-walk stmts found
+    EHandler s label clauses -> hygiene-spellings-walk clauses found
+    EQuote s body -> hygiene-spellings-walk body found
+    EWithRepr s ty inst body -> hygiene-spellings-walk body found
+    ESupplied s f a -> hygiene-spellings-walk a (hygiene-spellings-walk f found)
+    EApp s f a -> hygiene-spellings-walk a (hygiene-spellings-walk f found)
+    EBin s op l r -> hygiene-spellings-walk r (hygiene-spellings-walk l found)
+    ERecordField s label value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
+    ELocalStrict s p value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
+    ELocalMemo s name value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
+    EGuarded s guard body -> hygiene-spellings-walk body (hygiene-spellings-walk guard found)
+    EHandle s body h -> hygiene-spellings-walk h (hygiene-spellings-walk body found)
+    EHandlerClause s name pats continuation body rest -> hygiene-spellings-walk rest (hygiene-spellings-walk body found)
+    EWith s bs body -> hygiene-spellings-walk body (hygiene-spellings-walk bs found)
+    EArg s x rest -> hygiene-spellings-walk rest (hygiene-spellings-walk x found)
+    EBinding s name rhs rest -> hygiene-spellings-walk rest (hygiene-spellings-walk rhs found)
+    EAlt s p body rest -> hygiene-spellings-walk rest (hygiene-spellings-walk body found)
+    ECase s scrut alts -> hygiene-spellings-walk alts (hygiene-spellings-walk scrut found)
+    ELocalGroup s bs body -> hygiene-spellings-walk body (hygiene-spellings-walk bs found)
+    ELetRec s bs body -> hygiene-spellings-walk body (hygiene-spellings-walk bs found)
+    ELet s bs body -> hygiene-spellings-walk body (hygiene-spellings-walk bs found)
+    EIf s c t f -> hygiene-spellings-walk f (hygiene-spellings-walk t (hygiene-spellings-walk c found))
+    other -> found
+
+hygiene-spellings: Expr -> List (U64, String) -> Result (List Diagnostic) (Expr, List (U64, String))
+hygiene-spellings term changes = Ok (term, hygiene-spellings-walk term changes)
 
 name-macro: String -> List Decl -> Option (List (String, String), Expr)
 name-macro = value-macro "Name"
@@ -525,19 +626,29 @@ template-name available inputs expr = case expr of
       other -> None)
   other -> None
 
+data ReifyMode
+  | ReifyCustom: (Span -> Expr -> Result (List Diagnostic) (Option Expr)) -> ReifyMode
+  | ReifyScoped: String -> (String -> Bool) -> (String -> Bool) -> List String -> List String -> List (String, SyntaxHandle) -> List String -> ReifyMode
+
 scoped-template: String -> (String -> Bool) -> (String -> Bool) -> List String -> List String -> List (String, SyntaxHandle) -> List String -> Expr -> Option Expr
 scoped-template home available stage-value names inputs handles introduced rhs =
-  case rhs of
-    ELetScope at body -> scoped-template home available stage-value names inputs handles introduced body
+  scoped-template-f (expr-hygiene-depth rhs * 2 + 32) home available stage-value names inputs handles introduced rhs
+
+#[decreases(fuel)]
+scoped-template-f: Nat -> String -> (String -> Bool) -> (String -> Bool) -> List String -> List String -> List (String, SyntaxHandle) -> List String -> Expr -> Option Expr
+scoped-template-f fuel home available stage-value names inputs handles introduced rhs =
+  if fuel == 0 then None
+  else case rhs of
+    ELetScope at body -> scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced body
     ELet at (EBinding site local value (EBindingsEnd end)) body ->
       (case syntax-handle available names handles value of
-        Some binding-value -> scoped-template home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, binding-value) : handles) introduced body
-        None -> (case scoped-template home available stage-value names inputs handles introduced value of
-          Some fragment -> scoped-template home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, SyntaxCode fragment) : handles) introduced body
+        Some binding-value -> scoped-template-f (fuel - 1) home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, binding-value) : handles) introduced body
+        None -> (case scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced value of
+          Some fragment -> scoped-template-f (fuel - 1) home available stage-value (without-spelling local names) (without-spelling local inputs) ((local, SyntaxCode fragment) : handles) introduced body
           None -> None))
     EQuote at (ESplice site (EVar occurrence name)) | (case find-handle name handles of Some binding-value -> True; None -> False) ->
       Some (EUnmodeled site "SyntaxBinding cannot be spliced as Code")
-    EQuote at body -> (case fill-splices-with (quotation-hole (scoped-template home available stage-value names inputs handles introduced) handles) body [] [] of
+    EQuote at body -> (case fill-splices-with-mode (fuel - 1) (ReifyScoped home available stage-value names inputs handles introduced) body [] [] of
       Ok filled -> Some filled
       Err errors -> None)
     EVar at name -> (case find-syntax-local name handles of
@@ -559,29 +670,21 @@ scoped-template home available stage-value names inputs handles introduced rhs =
       other -> None)
     EApp at (EApp inner (EVar sp op) binding-value) body | (op == "Syntax.lambda") && available op -> (case syntax-handle available names handles binding-value of
       Some (SyntaxHandle key name) -> if syntax-input key introduced then Some (EUnmodeled at "a syntax binding was introduced twice in the same lexical scope") else
-        (case scoped-template home available stage-value names inputs handles (key : introduced) body of
+        (case scoped-template-f (fuel - 1) home available stage-value names inputs handles (key : introduced) body of
           Some result -> Some (ELam at [PVar at key] result)
           None -> None)
       other -> None)
     EApp at (EApp inner (EApp head (EVar sp op) binding-value) value) body | (op == "Syntax.letIn") && available op -> (case syntax-handle available names handles binding-value of
       Some (SyntaxHandle key name) -> if syntax-input key introduced then Some (EUnmodeled at "a syntax binding was introduced twice in the same lexical scope") else
-        (case (scoped-template home available stage-value names inputs handles introduced value, scoped-template home available stage-value names inputs handles (key : introduced) body) of
+        (case (scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced value, scoped-template-f (fuel - 1) home available stage-value names inputs handles (key : introduced) body) of
           (Some bound, Some result) -> Some (ELet at (EBinding at key bound (EBindingsEnd at)) result)
           other -> None)
       other -> None)
     EApp at (EApp inner (EVar sp op) function) argument | (op == "Syntax.apply") && available op ->
-      (case (scoped-template home available stage-value names inputs handles introduced function, scoped-template home available stage-value names inputs handles introduced argument) of
+      (case (scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced function, scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced argument) of
         (Some head, Some value) -> Some (EApp at head value)
         other -> None)
     other -> None
-
-quotation-hole: (Expr -> Option Expr) -> List (String, SyntaxHandle) -> Span -> Expr -> Result (List Diagnostic) (Option Expr)
-quotation-hole code handles site term = case term of
-  EVar at name | (case find-handle name handles of Some binding -> True; None -> False) ->
-    Ok (Some (EUnmodeled site "SyntaxBinding cannot be spliced as Code"))
-  other -> (case code term of
-    Some value -> Ok (Some value)
-    None -> Ok (Some (ESplice site term)))
 
 -- ------------------------------------------------------------- hygiene
 
@@ -647,132 +750,145 @@ handle-identity key renames = case lookup-rename key renames of Some internal ->
 -- The rename walk. A splice body is skipped: it is the caller's syntax,
 -- not the template's, and it is filled after this walk.
 hygiene: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
-hygiene roles fix e renames serial = case e of
-  ESyntaxReference s key name -> (ESyntaxReference s (handle-identity key renames) name, serial)
-  ESyntaxCaptureUnder s key name operand -> (ESyntaxCaptureUnder s (handle-identity key renames) name operand, serial)
-  EVar s name -> case lookup-rename name renames of
-    Some internal -> (EVar s internal, serial)
-    None -> (e, serial)
-  ECon s name args -> case hygiene roles fix args renames serial of
-    (renamed, after) -> (ECon s (renamed-declaration renames name) renamed, after)
-  EFamilyCon s fallback candidate args -> case hygiene roles fix args renames serial of
-    (renamed, after) -> (EFamilyCon s (renamed-declaration renames fallback) (renamed-declaration renames candidate) renamed, after)
-  ERecord s name fields -> case hygiene roles fix fields renames serial of
-    (renamed, after) -> (ERecord s (renamed-declaration renames name) renamed, after)
-  ERecordField s label value rest -> case hygiene roles fix value renames serial of
-    (renamed-value, more) -> case hygiene roles fix rest renames more of
-      (renamed-rest, after) -> (ERecordField s label renamed-value renamed-rest, after)
-  EProject s value name -> case hygiene roles fix value renames serial of
-    (renamed, after) -> (EProject s renamed name, after)
-  ETuple s xs -> case hygiene roles fix xs renames serial of
-    (renamed, after) -> (ETuple s renamed, after)
-  EList s xs -> case hygiene roles fix xs renames serial of
-    (renamed, after) -> (EList s renamed, after)
-  ERange s xs -> case hygiene roles fix xs renames serial of
-    (renamed, after) -> (ERange s renamed, after)
-  EMap s xs -> case hygiene roles fix xs renames serial of
-    (renamed, after) -> (EMap s renamed, after)
-  ESupplied s f a -> case hygiene roles fix f renames serial of
-    (renamed-f, more) -> case hygiene roles fix a renames more of
-      (renamed-a, after) -> (ESupplied s renamed-f renamed-a, after)
-  EApp s f a -> case hygiene roles fix f renames serial of
-    (renamed-f, more) -> case hygiene roles fix a renames more of
-      (renamed-a, after) -> (EApp s renamed-f renamed-a, after)
-  EBin s op l r -> case hygiene roles fix l renames serial of
-    (renamed-l, more) -> case hygiene roles fix r renames more of
-      (renamed-r, after) -> (EBin s (renamed-reference renames op) renamed-l renamed-r, after)
-  ENeg s x -> case hygiene roles fix x renames serial of
-    (renamed, after) -> (ENeg s renamed, after)
-  ELam s ps body -> case hygienic-patterns ps renames serial of
-    (renamed-ps, inner, after-ps) -> case hygiene roles fix body inner after-ps of
-      (renamed-body, after) -> (ELam s renamed-ps renamed-body, after)
-  ELet s bs body -> case hygiene-bindings roles fix bs renames serial of
-    (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
-      (renamed-body, after) -> (ELet s renamed-bs renamed-body, after)
-  ELetScope s body -> case hygiene roles fix body renames serial of
-    (renamed, after) -> (ELetScope s renamed, after)
-  ELocalGroup s bs body -> case hygiene-bindings roles fix bs renames serial of
-    (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
-      (renamed-body, after) -> (ELocalGroup s renamed-bs renamed-body, after)
-  ELetRec s bs body -> case recursive-bindings roles fix bs renames serial of
-    (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
-      (renamed-body, after) -> (ELetRec s renamed-bs renamed-body, after)
-  ELocalStrict s p value rest -> case hygienic-pattern p renames serial of
-    (renamed-p, inner, after-p) -> case hygiene roles fix value renames after-p of
-      (renamed-value, more) -> case hygiene roles fix rest inner more of
-        (renamed-rest, after) -> (ELocalStrict s renamed-p renamed-value renamed-rest, after)
-  ELocalSignature s name ty rest -> case hygiene roles fix rest renames serial of
-    (renamed, after) -> (ELocalSignature s name (rename-type-references renames ty) renamed, after)
-  ELocalMemo s name value rest -> case hygiene roles fix value renames serial of
-    (renamed-value, more) -> case hygiene roles fix rest renames more of
-      (renamed-rest, after) -> (ELocalMemo s name renamed-value renamed-rest, after)
-  EIf s c t f -> case hygiene roles fix c renames serial of
-    (renamed-c, a) -> case hygiene roles fix t renames a of
-      (renamed-t, b) -> case hygiene roles fix f renames b of
-        (renamed-f, after) -> (EIf s renamed-c renamed-t renamed-f, after)
-  ECase s scrut alts -> case hygiene roles fix scrut renames serial of
-    (renamed-scrut, more) -> case hygiene-alts roles fix alts renames more of
-      (renamed-alts, after) -> (ECase s renamed-scrut renamed-alts, after)
-  EGuarded s guard body -> case hygiene roles fix guard renames serial of
-    (renamed-guard, more) -> case hygiene roles fix body renames more of
-      (renamed-body, after) -> (EGuarded s renamed-guard renamed-body, after)
-  EForget s atoms x -> case hygiene roles fix x renames serial of
-    (renamed, after) -> (EForget s (rename-type-references renames atoms) renamed, after)
-  EAnn s x ty -> case hygiene roles fix x renames serial of
-    (renamed, after) -> (EAnn s renamed (rename-type-references renames ty), after)
-  EForall s vs body -> case hygiene roles fix body renames serial of
-    (renamed, after) -> (EForall s vs renamed, after)
-  EUsing s bounds body -> case hygiene roles fix body renames serial of
-    (renamed, after) -> (EUsing s (rename-type-references renames bounds) renamed, after)
-  EBind s name rhs -> case hygiene roles fix rhs renames serial of
-    (renamed, after) -> (EBind s name renamed, after)
-  EDoLet s simple group -> case hygiene roles fix group renames serial of
-    (renamed, after) -> (EDoLet s simple renamed, after)
-  EDo s stmts -> case hygiene roles fix stmts renames serial of
-    (renamed, after) -> (EDo s renamed, after)
-  EHandle s body h -> case hygiene roles fix body renames serial of
-    (renamed-body, more) -> case hygiene roles fix h renames more of
-      (renamed-h, after) -> (EHandle s renamed-body renamed-h, after)
-  EHandler s label clauses -> case hygiene roles fix clauses renames serial of
-    (renamed, after) -> (EHandler s label renamed, after)
-  EHandlerClause s name pats continuation body rest -> case hygiene roles fix body renames serial of
-    (renamed-body, more) -> case hygiene roles fix rest renames more of
-      (renamed-rest, after) -> (EHandlerClause s name pats continuation renamed-body renamed-rest, after)
-  EWith s bs body -> case hygiene-bindings roles fix bs renames serial of
-    (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
-      (renamed-body, after) -> (EWith s renamed-bs renamed-body, after)
-  EWithRepr s ty inst body -> case hygiene roles fix body renames serial of
-    (renamed-body, after) -> (EWithRepr s ty inst renamed-body, after)
-  EArg s x rest -> case hygiene roles fix x renames serial of
-    (renamed-x, more) -> case hygiene roles fix rest renames more of
-      (renamed-rest, after) -> (EArg s renamed-x renamed-rest, after)
-  EBinding s name rhs rest -> case hygiene roles fix rhs renames serial of
-    (renamed-rhs, more) -> case hygiene roles fix rest renames more of
-      (renamed-rest, after) -> (EBinding s name renamed-rhs renamed-rest, after)
-  EAlt s p body rest -> case hygienic-pattern p renames serial of
-    (renamed-p, inner, after-p) -> case hygiene roles fix body inner after-p of
-      (renamed-body, more) -> case hygiene roles fix rest renames more of
-        (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
-  EQuote s body -> case hygiene roles fix body renames serial of
-    (renamed, after) -> (EQuote s renamed, after)
-  EMacroCall s path tokens -> hygiene-macro-call roles fix s path tokens renames serial
-  other -> (e, serial)
+hygiene roles fix e renames serial =
+  hygiene-f (expr-hygiene-depth e + 32) roles fix e renames serial
 
-hygiene-bindings: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-hygiene-bindings roles fix bs renames serial = case bs of
-  EBinding s name rhs rest -> let internal = internal-name name serial in
-    case hygiene roles fix rhs renames (serial + 1) of
-      (renamed-rhs, more) -> case hygiene-bindings roles fix rest ((name, internal) : renames) more of
-        (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
-  EBindingsEnd s -> (bs, renames, serial)
-  other -> (bs, renames, serial)
+#[decreases(fuel)]
+hygiene-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
+hygiene-f fuel roles fix e renames serial =
+  if fuel == 0 then (e, serial)
+  else case e of
+    ESyntaxReference s key name -> (ESyntaxReference s (handle-identity key renames) name, serial)
+    ESyntaxCaptureUnder s key name operand -> (ESyntaxCaptureUnder s (handle-identity key renames) name operand, serial)
+    EVar s name -> case lookup-rename name renames of
+      Some internal -> (EVar s internal, serial)
+      None -> (e, serial)
+    ECon s name args -> case hygiene-f (fuel - 1) roles fix args renames serial of
+      (renamed, after) -> (ECon s (renamed-declaration renames name) renamed, after)
+    EFamilyCon s fallback candidate args -> case hygiene-f (fuel - 1) roles fix args renames serial of
+      (renamed, after) -> (EFamilyCon s (renamed-declaration renames fallback) (renamed-declaration renames candidate) renamed, after)
+    ERecord s name fields -> case hygiene-f (fuel - 1) roles fix fields renames serial of
+      (renamed, after) -> (ERecord s (renamed-declaration renames name) renamed, after)
+    ERecordField s label value rest -> case hygiene-f (fuel - 1) roles fix value renames serial of
+      (renamed-value, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (ERecordField s label renamed-value renamed-rest, after)
+    EProject s value name -> case hygiene-f (fuel - 1) roles fix value renames serial of
+      (renamed, after) -> (EProject s renamed name, after)
+    ETuple s xs -> case hygiene-f (fuel - 1) roles fix xs renames serial of
+      (renamed, after) -> (ETuple s renamed, after)
+    EList s xs -> case hygiene-f (fuel - 1) roles fix xs renames serial of
+      (renamed, after) -> (EList s renamed, after)
+    ERange s xs -> case hygiene-f (fuel - 1) roles fix xs renames serial of
+      (renamed, after) -> (ERange s renamed, after)
+    EMap s xs -> case hygiene-f (fuel - 1) roles fix xs renames serial of
+      (renamed, after) -> (EMap s renamed, after)
+    ESupplied s f a -> case hygiene-f (fuel - 1) roles fix f renames serial of
+      (renamed-f, more) -> case hygiene-f (fuel - 1) roles fix a renames more of
+        (renamed-a, after) -> (ESupplied s renamed-f renamed-a, after)
+    EApp s f a -> case hygiene-f (fuel - 1) roles fix f renames serial of
+      (renamed-f, more) -> case hygiene-f (fuel - 1) roles fix a renames more of
+        (renamed-a, after) -> (EApp s renamed-f renamed-a, after)
+    EBin s op l r -> case hygiene-f (fuel - 1) roles fix l renames serial of
+      (renamed-l, more) -> case hygiene-f (fuel - 1) roles fix r renames more of
+        (renamed-r, after) -> (EBin s (renamed-reference renames op) renamed-l renamed-r, after)
+    ENeg s x -> case hygiene-f (fuel - 1) roles fix x renames serial of
+      (renamed, after) -> (ENeg s renamed, after)
+    ELam s ps body -> case hygienic-patterns ps renames serial of
+      (renamed-ps, inner, after-ps) -> case hygiene-f (fuel - 1) roles fix body inner after-ps of
+        (renamed-body, after) -> (ELam s renamed-ps renamed-body, after)
+    ELet s bs body -> case hygiene-bindings-f (fuel - 1) roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene-f (fuel - 1) roles fix body inner after-bs of
+        (renamed-body, after) -> (ELet s renamed-bs renamed-body, after)
+    ELetScope s body -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed, after) -> (ELetScope s renamed, after)
+    ELocalGroup s bs body -> case hygiene-bindings-f (fuel - 1) roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene-f (fuel - 1) roles fix body inner after-bs of
+        (renamed-body, after) -> (ELocalGroup s renamed-bs renamed-body, after)
+    ELetRec s bs body -> case recursive-bindings-f (fuel - 1) roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene-f (fuel - 1) roles fix body inner after-bs of
+        (renamed-body, after) -> (ELetRec s renamed-bs renamed-body, after)
+    ELocalStrict s p value rest -> case hygienic-pattern p renames serial of
+      (renamed-p, inner, after-p) -> case hygiene-f (fuel - 1) roles fix value renames after-p of
+        (renamed-value, more) -> case hygiene-f (fuel - 1) roles fix rest inner more of
+          (renamed-rest, after) -> (ELocalStrict s renamed-p renamed-value renamed-rest, after)
+    ELocalSignature s name ty rest -> case hygiene-f (fuel - 1) roles fix rest renames serial of
+      (renamed, after) -> (ELocalSignature s name (rename-type-references renames ty) renamed, after)
+    ELocalMemo s name value rest -> case hygiene-f (fuel - 1) roles fix value renames serial of
+      (renamed-value, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (ELocalMemo s name renamed-value renamed-rest, after)
+    EIf s c t f -> case hygiene-f (fuel - 1) roles fix c renames serial of
+      (renamed-c, a) -> case hygiene-f (fuel - 1) roles fix t renames a of
+        (renamed-t, b) -> case hygiene-f (fuel - 1) roles fix f renames b of
+          (renamed-f, after) -> (EIf s renamed-c renamed-t renamed-f, after)
+    ECase s scrut alts -> case hygiene-f (fuel - 1) roles fix scrut renames serial of
+      (renamed-scrut, more) -> case hygiene-alts-f (fuel - 1) roles fix alts renames more of
+        (renamed-alts, after) -> (ECase s renamed-scrut renamed-alts, after)
+    EGuarded s guard body -> case hygiene-f (fuel - 1) roles fix guard renames serial of
+      (renamed-guard, more) -> case hygiene-f (fuel - 1) roles fix body renames more of
+        (renamed-body, after) -> (EGuarded s renamed-guard renamed-body, after)
+    EForget s atoms x -> case hygiene-f (fuel - 1) roles fix x renames serial of
+      (renamed, after) -> (EForget s (rename-type-references renames atoms) renamed, after)
+    EAnn s x ty -> case hygiene-f (fuel - 1) roles fix x renames serial of
+      (renamed, after) -> (EAnn s renamed (rename-type-references renames ty), after)
+    EForall s vs body -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed, after) -> (EForall s vs renamed, after)
+    EUsing s bounds body -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed, after) -> (EUsing s (rename-type-references renames bounds) renamed, after)
+    EBind s name rhs -> case hygiene-f (fuel - 1) roles fix rhs renames serial of
+      (renamed, after) -> (EBind s name renamed, after)
+    EDoLet s simple group -> case hygiene-f (fuel - 1) roles fix group renames serial of
+      (renamed, after) -> (EDoLet s simple renamed, after)
+    EDo s stmts -> case hygiene-f (fuel - 1) roles fix stmts renames serial of
+      (renamed, after) -> (EDo s renamed, after)
+    EHandle s body h -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed-body, more) -> case hygiene-f (fuel - 1) roles fix h renames more of
+        (renamed-h, after) -> (EHandle s renamed-body renamed-h, after)
+    EHandler s label clauses -> case hygiene-f (fuel - 1) roles fix clauses renames serial of
+      (renamed, after) -> (EHandler s label renamed, after)
+    EHandlerClause s name pats continuation body rest -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed-body, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (EHandlerClause s name pats continuation renamed-body renamed-rest, after)
+    EWith s bs body -> case hygiene-bindings-f (fuel - 1) roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene-f (fuel - 1) roles fix body inner after-bs of
+        (renamed-body, after) -> (EWith s renamed-bs renamed-body, after)
+    EWithRepr s ty inst body -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed-body, after) -> (EWithRepr s ty inst renamed-body, after)
+    EArg s x rest -> case hygiene-f (fuel - 1) roles fix x renames serial of
+      (renamed-x, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (EArg s renamed-x renamed-rest, after)
+    EBinding s name rhs rest -> case hygiene-f (fuel - 1) roles fix rhs renames serial of
+      (renamed-rhs, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (EBinding s name renamed-rhs renamed-rest, after)
+    EAlt s p body rest -> case hygienic-pattern p renames serial of
+      (renamed-p, inner, after-p) -> case hygiene-f (fuel - 1) roles fix body inner after-p of
+        (renamed-body, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+          (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
+    EQuote s body -> case hygiene-f (fuel - 1) roles fix body renames serial of
+      (renamed, after) -> (EQuote s renamed, after)
+    EMacroCall s path tokens -> hygiene-macro-call-f (fuel - 1) roles fix s path tokens renames serial
+    other -> (e, serial)
+
+#[decreases(fuel)]
+hygiene-bindings-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+hygiene-bindings-f fuel roles fix bs renames serial =
+  if fuel == 0 then (bs, renames, serial)
+  else case bs of
+    EBinding s name rhs rest -> let internal = internal-name name serial in
+      case hygiene-f (fuel - 1) roles fix rhs renames (serial + 1) of
+        (renamed-rhs, more) -> case hygiene-bindings-f (fuel - 1) roles fix rest ((name, internal) : renames) more of
+          (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
+    EBindingsEnd s -> (bs, renames, serial)
+    other -> (bs, renames, serial)
 
 -- A recursive group prebinds every name, so a member sees its siblings
 -- under their internal spellings and the bodies are walked once the
 -- whole group's renames are known.
-recursive-bindings: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-recursive-bindings roles fix bs renames serial = case prebind bs renames serial of
-  (group-renames, after-prebind) -> walk-recursive roles fix bs group-renames after-prebind
+#[decreases(fuel)]
+recursive-bindings-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+recursive-bindings-f fuel roles fix bs renames serial =
+  if fuel == 0 then (bs, renames, serial)
+  else case prebind bs renames serial of
+    (group-renames, after-prebind) -> walk-recursive-f (fuel - 1) roles fix bs group-renames after-prebind
 
 prebind: Expr -> List (String, String) -> Nat -> (List (String, String), Nat)
 prebind bs renames serial = case bs of
@@ -780,24 +896,30 @@ prebind bs renames serial = case bs of
   EBindingsEnd s -> (renames, serial)
   other -> (renames, serial)
 
-walk-recursive: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-walk-recursive roles fix bs group-renames serial = case bs of
-  EBinding s name rhs rest -> case lookup-rename name group-renames of
-    Some internal -> case hygiene roles fix rhs group-renames serial of
-      (renamed-rhs, more) -> case walk-recursive roles fix rest group-renames more of
-        (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
-    None -> (bs, group-renames, serial)
-  EBindingsEnd s -> (bs, group-renames, serial)
-  other -> (bs, group-renames, serial)
+#[decreases(fuel)]
+walk-recursive-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+walk-recursive-f fuel roles fix bs group-renames serial =
+  if fuel == 0 then (bs, group-renames, serial)
+  else case bs of
+    EBinding s name rhs rest -> case lookup-rename name group-renames of
+      Some internal -> case hygiene-f (fuel - 1) roles fix rhs group-renames serial of
+        (renamed-rhs, more) -> case walk-recursive-f (fuel - 1) roles fix rest group-renames more of
+          (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
+      None -> (bs, group-renames, serial)
+    EBindingsEnd s -> (bs, group-renames, serial)
+    other -> (bs, group-renames, serial)
 
-hygiene-alts: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
-hygiene-alts roles fix alts renames serial = case alts of
-  EAlt s p body rest -> case hygienic-pattern p renames serial of
-    (renamed-p, inner, after-p) -> case hygiene roles fix body inner after-p of
-      (renamed-body, more) -> case hygiene-alts roles fix rest renames more of
-        (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
-  EAltsEnd s -> (alts, serial)
-  other -> (alts, serial)
+#[decreases(fuel)]
+hygiene-alts-f: Nat -> (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
+hygiene-alts-f fuel roles fix alts renames serial =
+  if fuel == 0 then (alts, serial)
+  else case alts of
+    EAlt s p body rest -> case hygienic-pattern p renames serial of
+      (renamed-p, inner, after-p) -> case hygiene-f (fuel - 1) roles fix body inner after-p of
+        (renamed-body, more) -> case hygiene-alts-f (fuel - 1) roles fix rest renames more of
+          (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
+    EAltsEnd s -> (alts, serial)
+    other -> (alts, serial)
 
 -- One argument group as an ordinary expression in the caller's scope and
 -- fixities. The tree is macro input until here; this is where it becomes
@@ -885,117 +1007,137 @@ declaration-spelling site expression groups fix = case expression of
   other -> expand-error site "a name splice must name one declaration"
 
 fill-splices-with: (Span -> Expr -> Result (List Diagnostic) (Option Expr)) -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
-fill-splices-with reify e groups fix = case e of
-  ESyntaxNamed site home name source -> (case (fill-name site name groups, source) of
-    (Err errors, other) -> Err errors
-    (Ok definition, None) -> Ok (EDefinitionName site home definition)
-    (Ok constructor, Some param) -> (case take-group param groups of
-      Some tokens -> (case parse-tree-value-fields tokens fix of
-        POk fields [] -> Ok (ERecord site constructor (caller-fields fields))
-        other -> expand-error site "Syntax.recordValue requires a record field group")
-      None -> expand-error site "missing Syntax argument for record fields"))
-  ESyntaxReference s key param -> (case binding-spelling s param groups of
-    Ok name -> Ok (ESyntaxReference s key name)
-    Err errors -> Err errors)
-  ESyntaxCaptureUnder s key param (EVar site operand) -> (case binding-spelling s param groups of
-    Err errors -> Err errors
-    Ok name -> case take-group operand groups of
-      None -> expand-error site "Syntax.captureUnder requires a syntax argument"
-      Some tokens -> case parse-group-term tokens fix of
-        Ok term -> Ok (ESyntaxCaptureUnder s key name term)
-        Err errors -> Err errors)
-  ESplice s expression -> (case reify s expression of
-    Err errors -> Err errors
-    Ok (Some value) -> Ok value
-    Ok None -> fill-syntax-splice s expression groups fix)
-  ECon s name args -> fill-node reify (ECon s name) args groups fix
-  ERecord s name fields -> fill-node reify (ERecord s name) fields groups fix
-  EProject s value name -> case fill-splices-with reify value groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EProject s filled name)
-  ETuple s xs -> fill-node reify (ETuple s) xs groups fix
-  EList s xs -> fill-node reify (EList s) xs groups fix
-  ERange s xs -> fill-node reify (ERange s) xs groups fix
-  EMap s xs -> fill-node reify (EMap s) xs groups fix
-  ENeg s x -> case fill-splices-with reify x groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (ENeg s filled)
-  ELam s ps body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (ELam s ps filled)
-  ELetScope s body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (ELetScope s filled)
-  ELocalSignature s name ty rest -> case fill-splices-with reify rest groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (ELocalSignature s name ty filled)
-  EForget s atoms x -> case fill-splices-with reify x groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EForget s atoms filled)
-  EAnn s x ty -> case fill-splices-with reify x groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EAnn s filled ty)
-  EForall s vs body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EForall s vs filled)
-  EUsing s bounds body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EUsing s bounds filled)
-  EBind s name rhs -> case fill-splices-with reify rhs groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EBind s name filled)
-  EDoLet s simple group -> case fill-splices-with reify group groups fix of
-    Err problem -> Err problem
-    Ok filled -> Ok (EDoLet s simple filled)
-  EDo s stmts -> case fill-splices-with reify stmts groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EDo s filled)
-  EHandler s label clauses -> case fill-splices-with reify clauses groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EHandler s label filled)
-  EQuote s body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EQuote s filled)
-  ESupplied s f a -> fill-two reify (\x y -> ESupplied s x y) f a groups fix
-  EApp s f a -> fill-two reify (\x y -> EApp s x y) f a groups fix
-  EBin s op l r -> fill-two reify (\x y -> EBin s op x y) l r groups fix
-  ERecordField s label value rest -> fill-two reify (\x y -> ERecordField s label x y) value rest groups fix
-  ELocalStrict s p value rest -> fill-two reify (\x y -> ELocalStrict s p x y) value rest groups fix
-  ELocalMemo s name value rest -> fill-two reify (\x y -> ELocalMemo s name x y) value rest groups fix
-  EGuarded s guard body -> fill-two reify (\x y -> EGuarded s x y) guard body groups fix
-  EHandle s body h -> fill-two reify (\x y -> EHandle s x y) body h groups fix
-  EHandlerClause s name pats continuation body rest -> fill-two reify (\x y -> EHandlerClause s name pats continuation x y) body rest groups fix
-  EWith s bs body -> fill-two reify (\x y -> EWith s x y) bs body groups fix
-  EWithRepr s ty inst body -> case fill-splices-with reify body groups fix of
-    Err errors -> Err errors
-    Ok filled -> Ok (EWithRepr s ty inst filled)
-  EArg s x rest -> fill-two reify (\x y -> EArg s x y) x rest groups fix
-  EBinding s name rhs rest -> fill-two reify (\x y -> EBinding s name x y) rhs rest groups fix
-  EAlt s p body rest -> fill-two reify (\x y -> EAlt s p x y) body rest groups fix
-  EIf s c t f -> case fill-splices-with reify c groups fix of
-    Err errors -> Err errors
-    Ok filled-c -> case fill-splices-with reify t groups fix of
+fill-splices-with reify e groups fix =
+  fill-splices-with-mode (expr-hygiene-depth e * 2 + 32) (ReifyCustom reify) e groups fix
+
+#[decreases(fuel)]
+fill-splices-with-mode: Nat -> ReifyMode -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
+fill-splices-with-mode fuel mode e groups fix =
+  if fuel == 0 then Ok e
+  else case e of
+    ESyntaxNamed site home name source -> (case (fill-name site name groups, source) of
+      (Err errors, other) -> Err errors
+      (Ok definition, None) -> Ok (EDefinitionName site home definition)
+      (Ok constructor, Some param) -> (case take-group param groups of
+        Some tokens -> (case parse-tree-value-fields tokens fix of
+          POk fields [] -> Ok (ERecord site constructor (caller-fields fields))
+          other -> expand-error site "Syntax.recordValue requires a record field group")
+        None -> expand-error site "missing Syntax argument for record fields"))
+    ESyntaxReference s key param -> (case binding-spelling s param groups of
+      Ok name -> Ok (ESyntaxReference s key name)
+      Err errors -> Err errors)
+    ESyntaxCaptureUnder s key param (EVar site operand) -> (case binding-spelling s param groups of
       Err errors -> Err errors
-      Ok filled-t -> case fill-splices-with reify f groups fix of
+      Ok name -> case take-group operand groups of
+        None -> expand-error site "Syntax.captureUnder requires a syntax argument"
+        Some tokens -> case parse-group-term tokens fix of
+          Ok term -> Ok (ESyntaxCaptureUnder s key name term)
+          Err errors -> Err errors)
+    ESplice s expression -> (case mode of
+      ReifyCustom reify -> (case reify s expression of
         Err errors -> Err errors
-        Ok filled-f -> Ok (EIf s filled-c filled-t filled-f)
-  ECase s scrut alts -> fill-two reify (\x y -> ECase s x y) scrut alts groups fix
-  ELocalGroup s bs body -> fill-two reify (\x y -> ELocalGroup s x y) bs body groups fix
-  ELetRec s bs body -> fill-two reify (\x y -> ELetRec s x y) bs body groups fix
-  ELet s bs body -> fill-two reify (\x y -> ELet s x y) bs body groups fix
-  other -> Ok e
+        Ok (Some value) -> Ok value
+        Ok None -> fill-syntax-splice s expression groups fix)
+      ReifyScoped home available stage-value names inputs handles introduced -> (case expression of
+        EVar at name | (case find-handle name handles of Some binding -> True; None -> False) ->
+          Ok (EUnmodeled s "SyntaxBinding cannot be spliced as Code")
+        other -> (case scoped-template-f (fuel - 1) home available stage-value names inputs handles introduced expression of
+          Some value -> Ok value
+          None -> Ok (ESplice s expression))))
+    ECon s name args -> fill-node (fuel - 1) mode (ECon s name) args groups fix
+    ERecord s name fields -> fill-node (fuel - 1) mode (ERecord s name) fields groups fix
+    EProject s value name -> case fill-splices-with-mode (fuel - 1) mode value groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EProject s filled name)
+    ETuple s xs -> fill-node (fuel - 1) mode (ETuple s) xs groups fix
+    EList s xs -> fill-node (fuel - 1) mode (EList s) xs groups fix
+    ERange s xs -> fill-node (fuel - 1) mode (ERange s) xs groups fix
+    EMap s xs -> fill-node (fuel - 1) mode (EMap s) xs groups fix
+    ENeg s x -> case fill-splices-with-mode (fuel - 1) mode x groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (ENeg s filled)
+    ELam s ps body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (ELam s ps filled)
+    ELetScope s body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (ELetScope s filled)
+    ELocalSignature s name ty rest -> case fill-splices-with-mode (fuel - 1) mode rest groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (ELocalSignature s name ty filled)
+    EForget s atoms x -> case fill-splices-with-mode (fuel - 1) mode x groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EForget s atoms filled)
+    EAnn s x ty -> case fill-splices-with-mode (fuel - 1) mode x groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EAnn s filled ty)
+    EForall s vs body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EForall s vs filled)
+    EUsing s bounds body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EUsing s bounds filled)
+    EBind s name rhs -> case fill-splices-with-mode (fuel - 1) mode rhs groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EBind s name filled)
+    EDoLet s simple group -> case fill-splices-with-mode (fuel - 1) mode group groups fix of
+      Err problem -> Err problem
+      Ok filled -> Ok (EDoLet s simple filled)
+    EDo s stmts -> case fill-splices-with-mode (fuel - 1) mode stmts groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EDo s filled)
+    EHandler s label clauses -> case fill-splices-with-mode (fuel - 1) mode clauses groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EHandler s label filled)
+    EQuote s body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EQuote s filled)
+    ESupplied s f a -> fill-two (fuel - 1) mode (\x y -> ESupplied s x y) f a groups fix
+    EApp s f a -> fill-two (fuel - 1) mode (\x y -> EApp s x y) f a groups fix
+    EBin s op l r -> fill-two (fuel - 1) mode (\x y -> EBin s op x y) l r groups fix
+    ERecordField s label value rest -> fill-two (fuel - 1) mode (\x y -> ERecordField s label x y) value rest groups fix
+    ELocalStrict s p value rest -> fill-two (fuel - 1) mode (\x y -> ELocalStrict s p x y) value rest groups fix
+    ELocalMemo s name value rest -> fill-two (fuel - 1) mode (\x y -> ELocalMemo s name x y) value rest groups fix
+    EGuarded s guard body -> fill-two (fuel - 1) mode (\x y -> EGuarded s x y) guard body groups fix
+    EHandle s body h -> fill-two (fuel - 1) mode (\x y -> EHandle s x y) body h groups fix
+    EHandlerClause s name pats continuation body rest -> fill-two (fuel - 1) mode (\x y -> EHandlerClause s name pats continuation x y) body rest groups fix
+    EWith s bs body -> fill-two (fuel - 1) mode (\x y -> EWith s x y) bs body groups fix
+    EWithRepr s ty inst body -> case fill-splices-with-mode (fuel - 1) mode body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EWithRepr s ty inst filled)
+    EArg s x rest -> fill-two (fuel - 1) mode (\x y -> EArg s x y) x rest groups fix
+    EBinding s name rhs rest -> fill-two (fuel - 1) mode (\x y -> EBinding s name x y) rhs rest groups fix
+    EAlt s p body rest -> fill-two (fuel - 1) mode (\x y -> EAlt s p x y) body rest groups fix
+    EIf s c t f -> case fill-splices-with-mode (fuel - 1) mode c groups fix of
+      Err errors -> Err errors
+      Ok filled-c -> case fill-splices-with-mode (fuel - 1) mode t groups fix of
+        Err errors -> Err errors
+        Ok filled-t -> case fill-splices-with-mode (fuel - 1) mode f groups fix of
+          Err errors -> Err errors
+          Ok filled-f -> Ok (EIf s filled-c filled-t filled-f)
+    ECase s scrut alts -> fill-two (fuel - 1) mode (\x y -> ECase s x y) scrut alts groups fix
+    ELocalGroup s bs body -> fill-two (fuel - 1) mode (\x y -> ELocalGroup s x y) bs body groups fix
+    ELetRec s bs body -> fill-two (fuel - 1) mode (\x y -> ELetRec s x y) bs body groups fix
+    ELet s bs body -> fill-two (fuel - 1) mode (\x y -> ELet s x y) bs body groups fix
+    other -> Ok e
 
-fill-node: (Span -> Expr -> Result (List Diagnostic) (Option Expr)) -> (Expr -> Expr) -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
-fill-node reify build spine groups fix = case fill-splices-with reify spine groups fix of
-  Err errors -> Err errors
-  Ok filled -> Ok (build filled)
-
-fill-two: (Span -> Expr -> Result (List Diagnostic) (Option Expr)) -> (Expr -> Expr -> Expr) -> Expr -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
-fill-two reify build first second groups fix = case fill-splices-with reify first groups fix of
-  Err errors -> Err errors
-  Ok filled-first -> case fill-splices-with reify second groups fix of
+#[decreases(fuel)]
+fill-node: Nat -> ReifyMode -> (Expr -> Expr) -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
+fill-node fuel mode build spine groups fix =
+  if fuel == 0 then Ok (build spine)
+  else case fill-splices-with-mode (fuel - 1) mode spine groups fix of
     Err errors -> Err errors
-    Ok filled-second -> Ok (build filled-first filled-second)
+    Ok filled -> Ok (build filled)
+
+#[decreases(fuel)]
+fill-two: Nat -> ReifyMode -> (Expr -> Expr -> Expr) -> Expr -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
+fill-two fuel mode build first second groups fix =
+  if fuel == 0 then Ok (build first second)
+  else case fill-splices-with-mode (fuel - 1) mode first groups fix of
+    Err errors -> Err errors
+    Ok filled-first -> case fill-splices-with-mode (fuel - 1) mode second groups fix of
+      Err errors -> Err errors
+      Ok filled-second -> Ok (build filled-first filled-second)
 
 fill-syntax-splice: Span -> Expr -> List (String, List LToken) -> List (String, Fix) -> Result (List Diagnostic) Expr
 fill-syntax-splice s expression groups fix = case expression of

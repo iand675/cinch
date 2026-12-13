@@ -638,6 +638,7 @@ native-retention owned declarations = case declarations of
   declaration : rest -> case native-retention owned rest of
     (retained, retired) -> if keep-external owned declaration && not (root-metadata declaration)
       then (declaration : retained, retired) else (retained, declaration : retired)
+#[diverges]
 demand-native: (Decl -> List String) -> List Decl -> List Decl -> NativePool -> HashMap String (List Decl) -> HashMap String (List Decl) -> List String -> HashMap String Bool -> List Decl -> List String -> Result (List Diagnostic) (List Decl, List String)
 demand-native references original retained pool source portable pending seen added dependencies = case pending of
   [] -> Ok (added, dependencies)
@@ -705,6 +706,7 @@ native-core-demands: List String -> List CoreDefinition -> List CoreInstance -> 
 native-core-demands roots definitions instances =
   let fields = native-concat-map (\dictionary -> map (\field -> field.field-definition) (dictionary.fields)) instances in
   core-demand-loop roots (definitions <> fields) instances hash-map-empty []
+#[diverges]
 core-demand-loop: List String -> List CoreDefinition -> List CoreInstance -> HashMap String Bool -> List String -> List String
 core-demand-loop pending definitions instances seen dictionaries = case pending of
   [] -> dictionaries
@@ -719,6 +721,11 @@ checked-definition: String -> List CoreDefinition -> Option CoreDefinition
 checked-definition name definitions = case definitions of [] -> None; definition : rest -> if definition.name == name then Some definition else checked-definition name rest
 clause-demands: List CoreClause -> List String
 clause-demands clauses = case clauses of [] -> []; CoreClause sp patterns body : rest -> term-demands body <> clause-demands rest
+#[diverges]
+terms-demands: List CoreTerm -> List String
+terms-demands terms = case terms of [] -> []; first : rest -> term-demands first <> terms-demands rest
+
+#[diverges]
 term-demands: CoreTerm -> List String
 term-demands term = (case term of
   CUse sp ty name role actuals -> if role == "intrinsic" || role == "constructor" then [] else [name]
@@ -726,7 +733,7 @@ term-demands term = (case term of
   CMethod sp ty name owner slot actuals evidence -> native-concat-map evidence-demands evidence
   CQualElim sp ty body evidence -> native-concat-map evidence-demands evidence
   CScope sp ty region evidence callback -> evidence-demands evidence
-  other -> []) <> native-concat-map term-demands (core-term-children term)
+  other -> []) <> terms-demands (core-term-children term)
 evidence-demands: CoreEvidence -> List String
 evidence-demands evidence = case evidence of
   CEInstance sp ty name actuals arguments -> name : evidence-demands arguments

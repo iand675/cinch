@@ -260,6 +260,7 @@ recursive-worker definitions member group bounds rigids saved w = case member of
             else
               let done = tail-result definitions (bindings <> knowns <> siblings <> prefix) roots (LocalTail group prefix width) ready failed rebuilt in
               line (line (line-label done failed) "  unreachable") "}")
+#[diverges]
 dispatch-demand: List CoreDefinition -> Demand -> Writer -> Writer
 dispatch-demand definitions demand claimed = case demand of
   SourceDemand actual source -> dispatch-demand-with-source definitions actual (runtime-source-worker source (runtime-source-reset claimed))
@@ -267,6 +268,7 @@ dispatch-demand definitions demand claimed = case demand of
     case runtime-source-demand actual reset of
       SourceDemand bare source -> dispatch-demand-with-source definitions bare (runtime-source-worker source reset)
       bare -> dispatch-demand-with-source definitions bare reset
+#[diverges]
 dispatch-demand-with-source: List CoreDefinition -> Demand -> Writer -> Writer
 dispatch-demand-with-source definitions demand claimed = case demand of
   SourceDemand actual source -> dispatch-demand definitions demand claimed
@@ -307,6 +309,7 @@ dispatch-demand-with-source definitions demand claimed = case demand of
   MemcpyDemand -> global claimed "declare void @llvm.memcpy.p0.p0.i64(ptr noalias writeonly, ptr noalias readonly, i64, i1 immarg)"
   MemsetDemand -> global claimed "declare void @llvm.memset.p0.i64(ptr writeonly, i8, i64, i1 immarg)"
 
+#[diverges]
 workers: List CoreDefinition -> Writer -> Writer
 workers definitions w = case w of
   Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue pending keys dictionaries scope serial unit-mode) inlining) blk -> case pending of

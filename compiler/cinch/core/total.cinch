@@ -183,8 +183,9 @@ valid-recursive-values members = case members of
 valid-recursive-functions: CoreTerm -> Bool
 valid-recursive-functions members = case members of
   CRecursiveBindingsEnd -> True
-  CRecursiveBinding id name (CLambda sp ty pattern body) rest ->
-    valid-term (CLambda sp ty pattern body) && valid-recursive-functions rest
+  CRecursiveBinding id name value rest -> (case value of
+    CLambda sp ty pattern body -> valid-term value && valid-recursive-functions rest
+    other -> False)
   other -> False
 valid-patterns: List CorePattern -> Bool
 valid-patterns ps = case ps of [] -> True; p : rest -> valid-pattern p && valid-patterns rest
@@ -244,6 +245,7 @@ patterns-scope-with: List Nat -> List Nat -> List CorePattern -> List Nat -> Opt
 patterns-scope-with universals values patterns scope = case patterns of
   [] -> Some scope
   pattern : rest -> case pattern-scope-with universals values pattern scope of Some bound -> patterns-scope-with universals values rest bound; None -> None
+#[diverges]
 scoped-term-with: List Nat -> List Nat -> List Nat -> CoreTerm -> Bool
 scoped-term-with universals values scope term =
   let rigid = values <> scope in
@@ -471,6 +473,7 @@ machine-facts ids gamma = case ids of
       Some (low, high) -> (PCompare AtLeast (proof-variable id) (AInteger low)) : (PCompare AtMost (proof-variable id) (AInteger high)) : (machine-facts rest gamma)
       None -> machine-facts rest gamma
     None -> machine-facts rest gamma
+#[diverges]
 byte-buffer-type: UType -> Bool
 byte-buffer-type ty = case refinement-view ty of
   UCon name KType -> name == "Bytes"
@@ -588,6 +591,7 @@ proof-spine-list spine = case spine of
     None -> None
   other -> None
 
+#[diverges]
 replace-utype: UType -> UType -> UType -> UType
 replace-utype src dst ty = if contract-equal ty src then dst else case ty of
   UIndex carrier (IAdd first second) -> make-index-math "+"
@@ -642,6 +646,7 @@ replace-index-term src dst term = if index-equal term src then dst else case ter
   other -> term
 
 -- Bridge from Core UType / ProofScope / PromotedFn into cinch/simp.
+#[diverges]
 contains-required: UType -> Bool
 contains-required ty = case refinement-view ty of URefine id name carrier predicate -> True; URequire predicates body -> True; UPi id name domain row result -> contains-required result; UFun domain result -> contains-required result; UFunEff domain row result -> contains-required result; UUsageArrow usage arrow -> contains-required arrow; UProofFun predicate row result -> contains-required result; other -> False
 valid-required-call: CoreTerm -> Bool
@@ -660,6 +665,7 @@ pattern-index pattern = case pattern of
   CPAs s ty id name inner -> Some (without-index-levels (UIndex ty (IRigid id name 0)))
   CPInt s ty text -> case decimal-value text of Some n -> Some (without-index-levels (UIndex ty (IInteger n))); None -> None
   other -> None
+#[diverges]
 pattern-result-in: List TypeFamilyRuleSet -> List PromotedFn -> UType -> CorePattern -> Option UType
 pattern-result-in fams proms fun pattern = case reduce-types fams proms (without-index-levels fun) of
   UUsageArrow UsageZero arrow -> case pattern of
@@ -704,6 +710,7 @@ total-call-spine gamma term arguments = case term of
     Some binding -> if binding-matches name role (mono ty) binding then Some (binding, arguments) else None
     None -> None)
   other -> None
+#[diverges]
 nominal-index-key: ProofScope -> UType -> UType -> Option Arithmetic
 nominal-index-key gamma expected value = case value of
   UIndex carrier (IRigid id name level) -> case proof-local id gamma of
@@ -718,13 +725,16 @@ float-flatten-list ps = case ps of
   [] -> []
   p : rest -> float-flatten-conj p <> float-flatten-list rest
 
+float-flatten-goal: Proposition -> List Proposition
+float-flatten-goal p = case p of
+  PBoth a b -> float-flatten-goal a <> float-flatten-goal b
+  PEither a b -> float-flatten-goal a <> float-flatten-goal b
+  other -> [p]
+
 float-flatten-goals: List Proposition -> List Proposition
 float-flatten-goals ps = case ps of
   [] -> []
-  p : rest -> (case p of
-    PBoth a b -> float-flatten-goals [a, b]
-    PEither a b -> float-flatten-goals [a, b]
-    other -> [p]) <> float-flatten-goals rest
+  p : rest -> float-flatten-goal p <> float-flatten-goals rest
 
 float-dedup-into: List Proposition -> List Proposition -> List Proposition
 float-dedup-into acc xs = case xs of
@@ -1039,6 +1049,7 @@ grind-neg-cmp op = case op of
   Equal -> Unequal
   Unequal -> Equal
 
+#[diverges]
 grind-norm-prop: Proposition -> Proposition
 grind-norm-prop p = case p of
   PNegate inner -> case inner of
@@ -1053,6 +1064,7 @@ grind-norm-prop p = case p of
   PEither a b -> PEither (grind-norm-prop a) (grind-norm-prop b)
   other -> p
 
+#[diverges]
 grind-flatten-fact: Int -> Proposition -> List GrindFact -> List GrindFact
 grind-flatten-fact hyp prop acc =
   let norm = grind-norm-prop prop in
@@ -1099,6 +1111,7 @@ proof-lemma-parameter: Nat -> List Quant -> Option Quant
 proof-lemma-parameter id parameters = case parameters of
   [] -> None
   first : rest -> if id == first.id then Some first else proof-lemma-parameter id rest
+#[diverges]
 proof-lemma-bind: List Quant -> Nat -> UType -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-bind parameters id value substitution = case proof-lemma-parameter id parameters of
   None -> None
@@ -1109,6 +1122,7 @@ proof-lemma-bind parameters id value substitution = case proof-lemma-parameter i
         None -> None
       None -> None
     None -> proof-lemma-bind-exact parameter value substitution
+#[diverges]
 proof-lemma-match: List Quant -> UType -> UType -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-match parameters pattern concrete substitution = case pattern of
   UBound id name kind -> case proof-lemma-parameter id parameters of
@@ -1165,6 +1179,7 @@ proof-lemma-match parameters pattern concrete substitution = case pattern of
   UPropPositive value -> case concrete of UPropPositive other -> proof-lemma-match parameters value other substitution; other -> None
   UPropNonNegative value -> case concrete of UPropNonNegative other -> proof-lemma-match parameters value other substitution; other -> None
   other -> if contract-equal pattern concrete then Some substitution else None
+#[diverges]
 proof-lemma-match-two: List Quant -> UType -> UType -> UType -> UType -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-match-two parameters first second a b substitution = case proof-lemma-match parameters first a substitution of
   Some bound -> proof-lemma-match parameters second b bound
@@ -1228,6 +1243,7 @@ proof-integer-projection gamma predicate = case proof-integer-projection-shape p
     if type-index-scope [] locals predicate && core-indices-scoped-exact gamma [first, second]
       && checked-body-type-authorized (gamma.bodies) predicate then Some (carrier, first, second) else None
   None -> None
+#[diverges]
 replace-integer-projection: ProofScope -> UType -> UType -> UType -> UType -> UType
 replace-integer-projection gamma carrier source replacement candidate =
   if contract-equal candidate source then
@@ -1240,6 +1256,7 @@ replace-integer-projection gamma carrier source replacement candidate =
           && checked-body-type-authorized (gamma.bodies) candidate then replacement else candidate
       other -> candidate
   else map-type-immediate (replace-integer-projection gamma carrier source replacement) candidate
+#[diverges]
 proof-lemma-match-index: List Quant -> UType -> IndexTerm -> IndexTerm -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-match-index parameters carrier pattern concrete substitution = case pattern of
   IBound id name -> case proof-lemma-parameter id parameters of
@@ -1249,11 +1266,13 @@ proof-lemma-match-index parameters carrier pattern concrete substitution = case 
   ISubtract a b -> case concrete of ISubtract x y -> proof-lemma-match-index-two parameters carrier a b x y substitution; other -> None
   IMultiply a b -> case concrete of IMultiply x y -> proof-lemma-match-index-two parameters carrier a b x y substitution; other -> None
   other -> if index-equal pattern concrete then Some substitution else None
+#[diverges]
 proof-lemma-match-index-two: List Quant -> UType -> IndexTerm -> IndexTerm -> IndexTerm -> IndexTerm -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-match-index-two parameters carrier a b x y substitution = case proof-lemma-match-index parameters carrier a x substitution of
   Some bound -> proof-lemma-match-index parameters carrier b y bound
   None -> None
 
+#[diverges]
 core-guard-query-safe: ProofScope -> UType -> Bool
 core-guard-query-safe gamma ty = case ty of
   UIndexStructural function actuals arguments -> case structural-binding (structural-identity function) (gamma.bodies) of
@@ -1265,6 +1284,7 @@ core-guard-query-safe gamma ty = case ty of
       None -> False) else core-guard-queries-safe gamma [function, argument]
     other -> core-guard-queries-safe gamma [function, argument]
   other -> core-guard-queries-safe gamma (proof-lemma-subterms ty)
+#[diverges]
 core-guard-queries-safe: ProofScope -> List UType -> Bool
 core-guard-queries-safe gamma types = case types of [] -> True; first : rest -> core-guard-query-safe gamma first && core-guard-queries-safe gamma rest
 proof-lemma-bind-exact: Quant -> UType -> List (Nat, UType) -> Option (List (Nat, UType))
@@ -1273,12 +1293,15 @@ proof-lemma-bind-exact parameter value substitution =
     case structural-core-opening (parameter.id) substitution of
       Some previous -> if body-types-equal previous value then Some substitution else None
       None -> Some ((parameter.id, value) : substitution)
+#[diverges]
 core-index-scoped-exact: ProofScope -> UType -> Bool
 core-index-scoped-exact gamma ty = case ty of
   UIndex carrier (IRigid id name level) -> (case proof-local id gamma of Some declared -> body-types-equal carrier declared; None -> False)
   other -> core-indices-scoped-exact gamma (proof-lemma-subterms ty)
+#[diverges]
 core-indices-scoped-exact: ProofScope -> List UType -> Bool
 core-indices-scoped-exact gamma types = case types of [] -> True; first : rest -> core-index-scoped-exact gamma first && core-indices-scoped-exact gamma rest
+#[diverges]
 core-source-infer-types: List Quant -> UType -> List UType -> List (Nat, UType) -> Option (List (Nat, UType))
 core-source-infer-types parameters function arguments substitution = case (function, arguments) of
   (URequire predicates body, inputs) -> core-source-infer-types parameters body inputs substitution
@@ -1287,6 +1310,7 @@ core-source-infer-types parameters function arguments substitution = case (funct
   (UPi id name domain (URow UEnd) result, argument : rest) -> core-source-infer-input parameters domain (substitute-bound [(id, argument)] result) argument rest substitution
   (result, []) -> if kind-equal (type-kind result) KType then Some substitution else None
   other -> None
+#[diverges]
 core-source-infer-input: List Quant -> UType -> UType -> UType -> List UType -> List (Nat, UType) -> Option (List (Nat, UType))
 core-source-infer-input parameters domain result argument rest substitution = case typed-index-carrier argument of
   Some actual -> let expected = case refinement-view domain of URefine id name carrier predicate -> carrier; other -> domain in
@@ -1297,6 +1321,7 @@ core-source-infer-input parameters domain result argument rest substitution = ca
   None -> None
 proof-callee-matches: String -> String -> Bool
 proof-callee-matches promoted actual = is-promoted-fn-name promoted && (case export-global actual of Ok native -> strip-promoted-fn-name promoted == native; Err error -> False)
+#[diverges]
 proof-lemma-match-list: List Quant -> List UType -> List UType -> List (Nat, UType) -> Option (List (Nat, UType))
 proof-lemma-match-list parameters patterns values substitution = case (patterns, values) of
   ([], []) -> Some substitution
@@ -1311,6 +1336,7 @@ simp-index-key-term index = case index of
   ISubtract first second -> ISubtract (simp-index-key-term first) (simp-index-key-term second)
   IMultiply first second -> IMultiply (simp-index-key-term first) (simp-index-key-term second)
   other -> other
+#[diverges]
 simp-key-type: UType -> UType
 simp-key-type ty = case map-type-immediate simp-key-type ty of
   UBound id name kind -> UBound id "" kind
@@ -1321,11 +1347,13 @@ simp-key-type ty = case map-type-immediate simp-key-type ty of
   other -> other
 simp-type-key: UType -> String
 simp-type-key ty = canonical-json (carrier-tree (simp-key-type ty))
+#[diverges]
 simp-carrier-sort: UType -> String
 simp-carrier-sort ty = case refinement-view ty of
   URefine id name carrier predicate -> simp-carrier-sort carrier
   UCon name KType -> name
   other -> "#carrier:" <> simp-type-key ty
+#[diverges]
 float-identity-key: ProofScope -> UType -> Option Arithmetic
 float-identity-key gamma value = case value of
   UIndexForget input -> float-identity-key gamma input
@@ -1392,7 +1420,7 @@ core-bytes-same gamma facts first second = case (first, second) of
   (CBLRead a, CBLRead b) -> if core-bytes-read-key a == core-bytes-read-key b then Some True else None
   (CBLWord a, CBLWord b) -> case prove-equality 200000 a b of Some certificate -> if check-equality 200000 a b certificate then Some True else None; None -> None
   (CBLWord a, CBLNumber (AInteger b)) -> case prove-equality 200000 a (BvConstant 8 b) of Some certificate -> if check-equality 200000 a (BvConstant 8 b) certificate then Some True else None; None -> None
-  (CBLNumber (AInteger a), CBLWord b) -> core-bytes-same gamma facts second first
+  (CBLNumber (AInteger a), CBLWord b) -> case prove-equality 200000 b (BvConstant 8 a) of Some certificate -> if check-equality 200000 b (BvConstant 8 a) certificate then Some True else None; None -> None
   other -> Some False
 core-bytes-less: List Proposition -> CoreBytesLeaf -> CoreBytesLeaf -> Option Bool
 core-bytes-less facts first second = case (first, second) of
@@ -1467,6 +1495,7 @@ core-byte-evaluation-scope gamma = case gamma of ProofScope types values proofs 
 -- introduced. Reify a still-live premise at that point, in the same world.
 -- Any intervening possible write already removed direct observer premises;
 -- saved scalar results retain their old immutable value in the frame.
+#[diverges]
 core-index-has-byte-input: UType -> Bool
 core-index-has-byte-input value = case value of
   UIndexByteLength input -> core-index-byte-observer input
@@ -1474,8 +1503,10 @@ core-index-has-byte-input value = case value of
   other -> case typed-index-carrier value of
     Some carrier -> byte-buffer-type carrier || core-indices-have-byte-input (proof-lemma-subterms value)
     None -> core-indices-have-byte-input (proof-lemma-subterms value)
+#[diverges]
 core-indices-have-byte-input: List UType -> Bool
 core-indices-have-byte-input values = case values of [] -> False; first : rest -> core-index-has-byte-input first || core-indices-have-byte-input rest
+#[diverges]
 core-index-byte-observer: UType -> Bool
 core-index-byte-observer value = case value of
   UIndexByteLength input -> False

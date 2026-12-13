@@ -71,8 +71,8 @@ mul-mono a b = case (a, b) of
   ((k1, e1) : r1, (k2, e2) : r2) ->
     case str-ord k1 k2 of
       EQ -> (k1, e1 + e2) : mul-mono r1 r2
-      LT -> (k1, e1) : mul-mono r1 ((k2, e2) : r2)
-      GT -> (k2, e2) : mul-mono ((k1, e1) : r1) r2
+      LT -> (k1, e1) : mul-mono r1 b
+      GT -> (k2, e2) : mul-mono a r2
 
 mono-degree: List (String, Nat) -> Nat
 mono-degree m = case m of
@@ -293,25 +293,31 @@ hyp-sign-of needle hs = case hs of
     other -> hyp-sign-of needle rest
 
 expr-sign: List UType -> UType -> List String -> Option Bool
-expr-sign hyps t nat-keys = case eval-const-utype t of
-  Some n -> if n > 0 then Some True else if n == 0 then Some False else None
-  None -> case hyp-sign-of (type-text t) hyps of
-    Some s -> Some s
-    None -> case t of
-      UIndex (UCon "Nat" _) _ -> Some False
-      UIndex c (IMultiply a b) -> expr-sign hyps (UIndexMath "*" (UIndex c a) (UIndex c b)) nat-keys
-      UIndex c (IAdd a b) -> expr-sign hyps (UIndexMath "+" (UIndex c a) (UIndex c b)) nat-keys
-      UIndexMath "*" a b ->
-        if type-text a == type-text b then Some False
-        else case (expr-sign hyps a nat-keys, expr-sign hyps b nat-keys) of
-          (Some sa, Some sb) -> Some (sa && sb)
-          other -> None
-      UIndexMath "+" a b ->
-        case (expr-sign hyps a nat-keys, expr-sign hyps b nat-keys) of
-          (Some sa, Some sb) -> Some (sa || sb)
-          other -> None
-      other ->
-        if str-in-list (type-text t) nat-keys then Some False else None
+expr-sign hyps t nat-keys = expr-sign-b 4096 hyps t nat-keys
+
+#[decreases(fuel)]
+expr-sign-b: Nat -> List UType -> UType -> List String -> Option Bool
+expr-sign-b fuel hyps t nat-keys =
+  if fuel == 0 then None
+  else case eval-const-utype t of
+    Some n -> if n > 0 then Some True else if n == 0 then Some False else None
+    None -> case hyp-sign-of (type-text t) hyps of
+      Some s -> Some s
+      None -> case t of
+        UIndex (UCon "Nat" _) _ -> Some False
+        UIndex c (IMultiply a b) -> expr-sign-b (fuel - 1) hyps (UIndexMath "*" (UIndex c a) (UIndex c b)) nat-keys
+        UIndex c (IAdd a b) -> expr-sign-b (fuel - 1) hyps (UIndexMath "+" (UIndex c a) (UIndex c b)) nat-keys
+        UIndexMath "*" a b ->
+          if type-text a == type-text b then Some False
+          else case (expr-sign-b (fuel - 1) hyps a nat-keys, expr-sign-b (fuel - 1) hyps b nat-keys) of
+            (Some sa, Some sb) -> Some (sa && sb)
+            other -> None
+        UIndexMath "+" a b ->
+          case (expr-sign-b (fuel - 1) hyps a nat-keys, expr-sign-b (fuel - 1) hyps b nat-keys) of
+            (Some sa, Some sb) -> Some (sa || sb)
+            other -> None
+        other ->
+          if str-in-list (type-text t) nat-keys then Some False else None
 
 positivity-proves: List UType -> UType -> List String -> Bool
 positivity-proves hyps goal nat-keys = case goal of

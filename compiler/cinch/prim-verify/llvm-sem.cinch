@@ -269,6 +269,7 @@ spec-op-width word-bits fn fallback =
   else if string-ends-with "-usize" fn || string-ends-with "-isize" fn then SBv word-bits
   else fallback
 
+#[diverges]
 lower-spec-args-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> List String -> List Expr -> List (String, Nat, SemType) -> SemGraph -> Result String (List (String, Nat, SemType), SemGraph)
 lower-spec-args-defs word-bits defs fuel binds pnames args acc g = case (pnames, args) of
   (Nil, Nil) -> Ok (acc, g)
@@ -283,6 +284,7 @@ lower-spec-args-defs word-bits defs fuel binds pnames args acc g = case (pnames,
 lower-spec-expr: List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 lower-spec-expr binds expected e g = lower-spec-expr-defs 64 Nil 0 binds expected e g
 
+#[diverges]
 lower-spec-expr-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 lower-spec-expr-defs word-bits defs fuel binds expected e g = case e of
   EAnn sp inner ty -> lower-spec-expr-defs word-bits defs fuel binds expected inner g
@@ -344,6 +346,7 @@ lower-spec-expr-defs word-bits defs fuel binds expected e g = case e of
       other -> Err "unsupported higher-order application in prim spec"
   other -> Err "unsupported expression form in prim spec"
 
+#[diverges]
 lower-spec-let-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 lower-spec-let-defs word-bits defs fuel binds expected bs body g = case bs of
   EBindingsEnd sp -> lower-spec-expr-defs word-bits defs fuel binds expected body g
@@ -353,6 +356,7 @@ lower-spec-let-defs word-bits defs fuel binds expected bs body g = case bs of
       Ok (v, ty, g1) -> lower-spec-let-defs word-bits defs fuel (Cons (name, v, ty) binds) expected rest body g1
   other -> lower-spec-expr-defs word-bits defs fuel binds expected body g
 
+#[diverges]
 lower-spec-binop-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> Expr -> Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 lower-spec-binop-defs word-bits defs fuel binds expected op a b g =
   if same op "&&" || same op "||" then
@@ -391,6 +395,7 @@ infer-op-signed fn =
   string-ends-with "-i8" fn || string-ends-with "-i16" fn || string-ends-with "-i32" fn
     || string-ends-with "-i64" fn || string-ends-with "-i128" fn || string-ends-with "-isize" fn
 
+#[diverges]
 unfold-spec-fn-call: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g =
   if fuel == 0 then Err (string-concat "unsupported function in prim spec: " fn)
@@ -406,6 +411,7 @@ unfold-spec-fn-call word-bits defs fuel binds expected raw-fn fn args g =
             lower-spec-expr-defs word-bits defs (saturating-sub fuel 1) callee-binds expected body g1
       None -> Err (string-concat "unsupported function in prim spec: " fn)
 
+#[diverges]
 lower-spec-call-defs: Nat -> List SpecDef -> Nat -> List (String, Nat, SemType) -> SemType -> String -> String -> List Expr -> SemGraph -> Result String (Nat, SemType, SemGraph)
 lower-spec-call-defs word-bits defs fuel binds expected raw-fn fn args g = case args of
   Cons a Nil ->
@@ -542,6 +548,7 @@ init-spec-var-nodes pnames vars g = case (pnames, vars) of
   other -> (Nil, g)
 
 -- Lower simple refinement predicates (e.g. `b /= 0`, `a <= b`) into assumptions.
+#[diverges]
 lower-refinement-pred: List (String, Nat, SemType, Bool) -> UType -> SemGraph -> Option (Nat, SemGraph)
 lower-refinement-pred env pred g = case refinement-view pred of
   UPropAnd a b ->
@@ -637,6 +644,7 @@ lookup-fp-var nm env = case env of
   Cons (k, nid, SFp w, sg) rest -> if same nm k then Some (nid, w) else lookup-fp-var nm rest
   Cons other rest -> lookup-fp-var nm rest
 
+#[diverges]
 lower-fp-ref-var: List (String, Nat, SemType, Bool) -> UType -> Option (Nat, Nat)
 lower-fp-ref-var env u = case refinement-view u of
   UBound id nm kind -> lookup-fp-var nm env
@@ -647,6 +655,7 @@ lower-fp-ref-var env u = case refinement-view u of
   UIndexPromote inner -> lower-fp-ref-var env inner
   other -> None
 
+#[diverges]
 extract-int-const-utype: UType -> Option Int
 extract-int-const-utype u = case refinement-view u of
   UIndex carrier (IInteger n) -> Some n
@@ -709,6 +718,7 @@ lookup-ref-var nm env = case env of
   Cons (k, nid, SBv w, sg) rest -> if same nm k then Some (nid, w, sg) else lookup-ref-var nm rest
   Cons other rest -> lookup-ref-var nm rest
 
+#[diverges]
 lower-index-utype: List (String, Nat, SemType, Bool) -> UType -> SemGraph -> Option (Nat, Nat, Bool, SemGraph)
 lower-index-utype env u g = case refinement-view u of
   UBound id nm kind ->
@@ -805,6 +815,7 @@ smt-crc32c-expr dbits sa sb =
         else string-concat-all ["((_ zero_extend ", nat-to-string (saturating-sub reg-w dbits), ") ", sb, ")"] in
   string-concat-all ["(let ((c0 (bvxor ", acc-e, " ", data-e, "))) ", smt-crc32c-steps 0 dbits reg-w, ")"]
 
+#[diverges]
 smt-expr: Nat -> SemGraph -> String
 smt-expr id g = case graph-node id g of
   None -> "false"
@@ -951,6 +962,7 @@ bb-parity-toggle literal parity pending queue =
       None -> (flipped, nm-insert key True pending,
         bb-parity-merge (ParityNode 1 key ParityEmpty ParityEmpty) queue)
 
+#[diverges]
 bb-parity-loop: NatMap (Nat, Nat) -> Bool -> NatMap Bool -> BlastParityQueue -> Option Bool
 bb-parity-loop definitions parity pending queue = case queue of
   ParityEmpty -> Some (not parity)
@@ -1104,6 +1116,7 @@ bb-ite c t e st =
 bb-const-bits-pair: Nat -> U64 -> U64 -> List Int
 bb-const-bits-pair w lo hi = bb-const-bits-pair-loop w 0 lo hi
 
+#[diverges]
 bb-const-bits-pair-loop: Nat -> Nat -> U64 -> U64 -> List Int
 bb-const-bits-pair-loop w i lo hi =
   if i >= w then Nil
@@ -1117,6 +1130,7 @@ bb-const-bits-pair-loop w i lo hi =
 bb-const-bits: Nat -> U64 -> List Int
 bb-const-bits w v = bb-const-bits-pair w v 0
 
+#[decreases(w)]
 bb-fresh-bits: Nat -> BlastState -> (List Int, BlastState)
 bb-fresh-bits w st =
   if w == 0 then (Nil, st)

@@ -341,16 +341,22 @@ tuple-rows: forall a. (a -> Option (List a)) -> Nat -> List (List (StructuralPat
 tuple-rows tuple-fields column rows = case rows of
   [] -> []
   first : rest -> let more = tuple-rows tuple-fields column rest in case tuple-row tuple-fields column first of Some row -> row : more; None -> more
+#[decreases(fuel)]
+complete-rows-f: forall a. Nat -> (a -> Option a) -> (a -> Option (List a)) -> List (List (StructuralPattern a)) -> Bool
+complete-rows-f fuel list-element tuple-fields rows =
+  if fuel == 0 then False
+  else if covers-all rows then True else case choose-column rows of
+    Some column -> case column-pattern column rows of
+      Some (STuplePattern ty fields) -> complete-rows-f (fuel - 1) list-element tuple-fields (tuple-rows tuple-fields column rows)
+      Some (SNilPattern element) -> complete-rows-f (fuel - 1) list-element tuple-fields (specialize-rows list-element column False rows)
+        && complete-rows-f (fuel - 1) list-element tuple-fields (specialize-rows list-element column True rows)
+      Some (SConsPattern element head tail) -> complete-rows-f (fuel - 1) list-element tuple-fields (specialize-rows list-element column False rows)
+        && complete-rows-f (fuel - 1) list-element tuple-fields (specialize-rows list-element column True rows)
+      other -> False
+    None -> False
+
 complete-rows: forall a. (a -> Option a) -> (a -> Option (List a)) -> List (List (StructuralPattern a)) -> Bool
-complete-rows list-element tuple-fields rows = if covers-all rows then True else case choose-column rows of
-  Some column -> case column-pattern column rows of
-    Some (STuplePattern ty fields) -> complete-rows list-element tuple-fields (tuple-rows tuple-fields column rows)
-    Some (SNilPattern element) -> complete-rows list-element tuple-fields (specialize-rows list-element column False rows)
-      && complete-rows list-element tuple-fields (specialize-rows list-element column True rows)
-    Some (SConsPattern element head tail) -> complete-rows list-element tuple-fields (specialize-rows list-element column False rows)
-      && complete-rows list-element tuple-fields (specialize-rows list-element column True rows)
-    other -> False
-  None -> False
+complete-rows list-element tuple-fields rows = complete-rows-f 100000 list-element tuple-fields rows
 clause-rows: forall a. List (StructuralClause a) -> List (List (StructuralPattern a))
 clause-rows clauses = case clauses of [] -> []; SClause patterns body : rest -> patterns : clause-rows rest
 checked-clauses: forall a. (a -> a -> Bool) -> (a -> a) -> (a -> Option a) -> (a -> Option (List a)) -> (a -> Int -> Bool) -> (String -> a -> Bool) -> (List (Nat, a) -> a -> a) -> String -> List Nat -> List a -> a -> List (StructuralFunction a) -> List (StructuralClause a) -> Bool
@@ -456,13 +462,18 @@ specialize-types specialize substitution types = case types of [] -> []; first :
 
 -- Mapping retains the checked term graph and binder identities. A target
 -- kernel still rechecks the mapped carriers with its own type operations.
+map-patterns: forall a b. (a -> b) -> List (StructuralPattern a) -> List (StructuralPattern b)
+map-patterns f ps = case ps of
+  [] -> []
+  p : rest -> map-pattern f p : map-patterns f rest
+
 map-pattern: forall a b. (a -> b) -> StructuralPattern a -> StructuralPattern b
 map-pattern f pattern = case pattern of
   SBind id ty -> SBind id (f ty)
   SWild ty -> SWild (f ty)
   SNilPattern element -> SNilPattern (f element)
   SConsPattern element head tail -> SConsPattern (f element) (map-pattern f head) (map-pattern f tail)
-  STuplePattern ty fields -> STuplePattern (f ty) (map (map-pattern f) fields)
+  STuplePattern ty fields -> STuplePattern (f ty) (map-patterns f fields)
 map-expression: forall a b. (a -> b) -> StructuralExpr a -> StructuralExpr b
 map-expression f expression = case expression of
   SLocal id -> SLocal id
@@ -475,14 +486,22 @@ map-expression f expression = case expression of
   SListCase value nil head tail cons -> SListCase (map-expression f value) (map-expression f nil) head tail (map-expression f cons)
   STuple ty fields -> STuple (f ty) (map-arguments f fields)
   SProject slot value -> SProject slot (map-expression f value)
-  SCase value clauses -> SCase (map-expression f value) (map (map-clause f) clauses)
+  SCase value clauses -> SCase (map-expression f value) (map-clauses f clauses)
 map-arguments: forall a b. (a -> b) -> StructuralArguments a -> StructuralArguments b
 map-arguments f arguments = case arguments of
   SArgumentsEnd -> SArgumentsEnd
   SArgument first rest -> SArgument (map-expression f first) (map-arguments f rest)
+map-clauses: forall a b. (a -> b) -> List (StructuralClause a) -> List (StructuralClause b)
+map-clauses f clauses = case clauses of
+  [] -> []
+  c : rest -> map-clause f c : map-clauses f rest
 map-clause: forall a b. (a -> b) -> StructuralClause a -> StructuralClause b
-map-clause f (SClause patterns body) = SClause (map (map-pattern f) patterns) (map-expression f body)
+map-clause f (SClause patterns body) = SClause (map-patterns f patterns) (map-expression f body)
+map-functions: forall a b. (a -> b) -> StructuralFunctions a -> StructuralFunctions b
+map-functions f fns = case fns of
+  SFunctionsEnd -> SFunctionsEnd
+  SFunctionDependency first rest -> SFunctionDependency (map-structural-function f first) (map-functions f rest)
 map-structural-function: forall a b. (a -> b) -> StructuralFunction a -> StructuralFunction b
-map-structural-function f function = CheckedStructuralFunction (structural-identity function)
-  (structural-type-parameters function) (map f (structural-parameters function)) (f (structural-result function))
-  (map (map-clause f) (structural-clauses function)) (function-dependencies (map (map-structural-function f) (structural-dependencies function)))
+map-structural-function f function = case function of
+  CheckedStructuralFunction name ids parameters result clauses dependencies ->
+    CheckedStructuralFunction name ids (map f parameters) (f result) (map-clauses f clauses) (map-functions f dependencies)

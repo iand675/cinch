@@ -369,6 +369,7 @@ tv-memory-copy: Nat -> Nat -> Nat -> Nat -> TvMemory -> TvMemory
 tv-memory-copy reach destination source count mem = case mem of
   TvMemory reads effects next -> TvMemory reads (Cons (TvCopyWrite reach destination source count effects) effects) next
 
+#[diverges]
 tv-memory-store: Nat -> Nat -> Nat -> Nat -> Nat -> TvMemory -> SemGraph -> (TvMemory, SemGraph)
 tv-memory-store reach addr value i count mem g =
   if i >= count then (mem, g)
@@ -388,6 +389,7 @@ tv-stack-read-byte base off stack g = case stack of
         let (poison, g2) = g-bool True g1 in Ok (MkSemVal zero poison (SBv 8), g2)
     other -> Err "out-of-bounds stack byte access in Core TV"
 
+#[diverges]
 tv-stack-load-more: String -> Nat -> Nat -> Nat -> SemVal -> TvStack -> SemGraph -> Result String (SemVal, SemGraph)
 tv-stack-load-more base off i count acc stack g =
   if i >= count then Ok (acc, g)
@@ -403,6 +405,7 @@ tv-stack-load base off count stack g = case tv-stack-read-byte base off stack g 
   Err reason -> Err reason
   Ok (byte, g1) -> tv-stack-load-more base off 1 count byte stack g1
 
+#[diverges]
 tv-stack-store: Nat -> String -> Nat -> SemVal -> Nat -> Nat -> TvStack -> SemGraph -> Result String (TvStack, SemGraph)
 tv-stack-store reach base off value i count stack g =
   if i >= count then Ok (stack, g)
@@ -432,6 +435,7 @@ tv-code-seen node nodes = case nodes of Nil -> False; Cons actual rest -> node =
 -- Follow actual value dependencies in the one semantic DAG. Conditions and
 -- address comparisons are not value provenance. Byte loads/copies already
 -- contain the exact reached write snapshots; no pointer heap is introduced.
+#[diverges]
 tv-code-flow: Nat -> List Nat -> List Nat -> List TvMemoryEffect -> SemGraph -> List (Nat, TvLlvmCodeTarget) -> Result String (List (Nat, TvLlvmCodeTarget))
 tv-code-flow fuel pending seen effects graph found = case pending of
   Nil -> Ok found
@@ -901,6 +905,7 @@ tv-source-runtime-llvm-call reach instruction state = case state of
                         Ok (tv-llvm-bind destination (MkSemVal node clean (SBv 64)) (TvLlvm (MkLlvmEnv binds next-ub graph6 returned) stack journaled))
     other -> Err "Source runtime call requires its same selected artifact/profile and actual emitted IR"
 
+#[diverges]
 tv-llvm-fill: Nat -> String -> String -> Nat -> Nat -> TvLlvm -> Result String TvLlvm
 tv-llvm-fill reach ptr value i count state =
   if i >= count then Ok state
@@ -924,6 +929,7 @@ tv-llvm-offset-pointer name ptr off state = case state of
         let (at, g1) = tv-memory-address (sv-val addr) off g in
         Ok (tv-llvm-bind name (MkSemVal at (sv-poison addr) (SBv 64)) (TvLlvm (MkLlvmEnv binds ub g1 ret) stack1 mem1))
 
+#[diverges]
 tv-llvm-copy: Nat -> String -> String -> Nat -> Nat -> TvLlvm -> Result String TvLlvm
 tv-llvm-copy reach dst src i count state =
   if i >= count then Ok state

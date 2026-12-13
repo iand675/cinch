@@ -356,6 +356,7 @@ arm-has-reuse-alloc arity term =
         list-length (call-args term []) == arity
       other -> False
 
+#[diverges]
 type-head-name: UType -> Option String
 type-head-name ty = case base-type ty of
   UCon name kind -> Some name
@@ -555,6 +556,7 @@ filter-rec-pids members pids = case members of
 -- Any direct reference in a return, store, capture, `let x = p`,
 -- `CCase` scrutinee call (`#csr`/`#cpr` folding), qualified/method call, or
 -- opaque external/imported call marks that parameter unsafe for frames.
+#[diverges]
 frame-borrow-term: List (Nat, Nat) -> HashMap String (List Bool) -> Bool -> CoreTerm -> List Nat -> List Nat
 frame-borrow-term pids fborrows in-case-scrut term unsafe = case term of
   CLocal sp ty id name actuals -> (case lookup-pair id pids of
@@ -608,6 +610,7 @@ frame-borrow-term pids fborrows in-case-scrut term unsafe = case term of
     frame-borrow-list (filter-rec-pids members pids) fborrows (runtime-term-children term) unsafe
   other -> frame-borrow-list pids fborrows (runtime-term-children term) unsafe
 
+#[diverges]
 frame-borrow-alts: List (Nat, Nat) -> HashMap String (List Bool) -> CoreTerm -> List Nat -> List Nat
 frame-borrow-alts pids fborrows alts unsafe = case alts of
   CAlternative sp pat body rest ->
@@ -615,6 +618,7 @@ frame-borrow-alts pids fborrows alts unsafe = case alts of
     frame-borrow-alts pids fborrows rest u1
   other -> unsafe
 
+#[diverges]
 frame-borrow-app: List (Nat, Nat) -> HashMap String (List Bool) -> Bool -> CoreTerm -> List Nat -> List Nat
 frame-borrow-app pids fborrows in-case-scrut term unsafe =
   let h = call-head term in
@@ -631,6 +635,7 @@ frame-borrow-app pids fborrows in-case-scrut term unsafe =
       let u1 = frame-borrow-term pids fborrows False h unsafe in
       frame-borrow-list pids fborrows args u1
 
+#[diverges]
 frame-borrow-readonly-args: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Nat -> List Nat
 frame-borrow-readonly-args pids fborrows args unsafe = case args of
   [] -> unsafe
@@ -640,6 +645,7 @@ frame-borrow-readonly-args pids fborrows args unsafe = case args of
           None -> frame-borrow-term pids fborrows False a unsafe) in
     frame-borrow-readonly-args pids fborrows rest u1
 
+#[diverges]
 frame-borrow-call-args: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Bool -> Nat -> List Nat -> List Nat
 frame-borrow-call-args pids fborrows args bm idx unsafe = case args of
   [] -> unsafe
@@ -650,6 +656,7 @@ frame-borrow-call-args pids fborrows args bm idx unsafe = case args of
           other -> frame-borrow-term pids fborrows False a unsafe) in
     frame-borrow-call-args pids fborrows rest bm (idx + 1) u1
 
+#[diverges]
 frame-borrow-list: List (Nat, Nat) -> HashMap String (List Bool) -> List CoreTerm -> List Nat -> List Nat
 frame-borrow-list pids fborrows terms unsafe = case terms of
   [] -> unsafe
@@ -751,6 +758,7 @@ compute-frame-borrows definitions borrows owned-only =
 -- `singles` tracks local ids proven to have at most one runtime use in the
 -- current scope, so handing them to a proven-consumed owned callee cannot
 -- release a frame payload before a sibling read.
+#[diverges]
 escape-term: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> List Nat -> List Nat
 escape-term pids singles borrows consumed imported in-tail in-case-scrut term escaped = case term of
   CLocal sp ty id name actuals -> (case lookup-pair id pids of
@@ -801,6 +809,7 @@ escape-term pids singles borrows consumed imported in-tail in-case-scrut term es
     escape-list (filter-rec-pids members pids) singles borrows consumed imported False (runtime-term-children term) escaped
   other -> escape-list pids singles borrows consumed imported False (runtime-term-children term) escaped
 
+#[diverges]
 escape-alts: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Option Nat -> Bool -> CoreTerm -> List Nat -> List Nat
 escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s alts escaped = case alts of
   CAlternative sp pat body rest ->
@@ -816,6 +825,7 @@ escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s alts 
     escape-alts pids singles borrows consumed imported in-tail scrut-p scrut-s rest e1
   other -> escaped
 
+#[diverges]
 escape-app: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> List Nat -> List Nat
 escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped =
   let h = call-head term in
@@ -850,6 +860,7 @@ escape-app pids singles borrows consumed imported in-tail in-case-scrut term esc
           let e1 = escape-term pids singles borrows consumed imported False False h escaped in
           escape-list pids singles borrows consumed imported False args e1
 
+#[diverges]
 escape-readonly-args: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> List Nat -> List Nat
 escape-readonly-args pids singles borrows consumed imported args escaped = case args of
   [] -> escaped
@@ -869,10 +880,12 @@ nth-bool xs idx = case xs of
   [] -> False
   b : rest -> if idx == 0 then b else nth-bool rest (idx - 1)
 
+#[diverges]
 escape-call-args: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Option (List Bool) -> Option (List Bool) -> List Nat -> List Nat
 escape-call-args pids singles borrows consumed imported args bmask cmask escaped =
   escape-call-args-at pids singles borrows consumed imported args bmask cmask 0 escaped
 
+#[diverges]
 escape-call-args-at: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Option (List Bool) -> Option (List Bool) -> Nat -> List Nat -> List Nat
 escape-call-args-at pids singles borrows consumed imported args bmask cmask idx escaped = case args of
   [] -> escaped
@@ -886,6 +899,7 @@ escape-call-args-at pids singles borrows consumed imported args bmask cmask idx 
           None -> escape-term pids singles borrows consumed imported False False a escaped) in
     escape-call-args-at pids singles borrows consumed imported rest bmask cmask (idx + 1) e1
 
+#[diverges]
 escape-list: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List CoreTerm -> List Nat -> List Nat
 escape-list pids singles borrows consumed imported in-tail terms escaped = case terms of
   [] -> escaped
@@ -1000,6 +1014,7 @@ alts-no-alias-pattern alts = case alts of
     other -> alts-no-alias-pattern rest)
   other -> True
 
+#[diverges]
 frame-use-term: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> Nat
 frame-use-term needle borrows consumed imported in-tail in-case-scrut term = case term of
   CLocal sp ty id name actuals -> if id == needle then 0 else 1
@@ -1052,18 +1067,21 @@ frame-use-term needle borrows consumed imported in-tail in-case-scrut term = cas
   other ->
     if term-uses-id needle term then 0 else 1
 
+#[diverges]
 frame-use-args-chain: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> CoreTerm -> Nat
 frame-use-args-chain needle borrows consumed imported chain = case chain of
   CArgument sp first rest ->
     combine-frame-mode (frame-use-term needle borrows consumed imported False False first) (frame-use-args-chain needle borrows consumed imported rest)
   other -> 1
 
+#[diverges]
 frame-use-list: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
 frame-use-list needle borrows consumed imported terms = case terms of
   [] -> 1
   t : rest ->
     combine-frame-mode (frame-use-term needle borrows consumed imported False False t) (frame-use-list needle borrows consumed imported rest)
 
+#[diverges]
 frame-use-alts: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> CoreTerm -> Nat
 frame-use-alts needle borrows consumed imported in-tail alts = case alts of
   CAlternative sp pat body rest ->
@@ -1071,6 +1089,7 @@ frame-use-alts needle borrows consumed imported in-tail alts = case alts of
     combine-frame-mode m1 (frame-use-alts needle borrows consumed imported in-tail rest)
   other -> 1
 
+#[diverges]
 frame-use-app: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> Bool -> CoreTerm -> Nat
 frame-use-app needle borrows consumed imported in-tail in-case-scrut term =
   let h = call-head term in
@@ -1107,6 +1126,7 @@ frame-use-app needle borrows consumed imported in-tail in-case-scrut term =
           -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
           combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
 
+#[diverges]
 frame-use-readonly-args: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
 frame-use-readonly-args needle borrows consumed imported args = case args of
   [] -> 1
@@ -1116,6 +1136,7 @@ frame-use-readonly-args needle borrows consumed imported args = case args of
           other -> frame-use-term needle borrows consumed imported False False a) in
     combine-frame-mode m1 (frame-use-readonly-args needle borrows consumed imported rest)
 
+#[diverges]
 frame-use-call-args: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Option (List Bool) -> Option (List Bool) -> Nat -> Nat
 frame-use-call-args needle borrows consumed imported args bmask cmask idx = case args of
   [] -> 1
@@ -1177,6 +1198,7 @@ frame-let-mode id body borrows consumed imported in-tail =
 -- 4. Bounded region-scoped arenas (`compute-arena-phases`)
 -- =========================================================================
 
+#[diverges]
 base-type: UType -> UType
 base-type ty = case refinement-view ty of
   URefine id name carrier predicate -> base-type carrier
@@ -1224,6 +1246,7 @@ is-empty-effect-row row = case row of
   URow UEnd -> True
   other -> False
 
+#[diverges]
 is-pure-leaf-fn-type: UType -> Bool
 is-pure-leaf-fn-type ty = case base-type ty of
   UFun a b -> is-non-arena-leaf-type a && is-pure-leaf-fn-type b
@@ -1232,6 +1255,7 @@ is-pure-leaf-fn-type ty = case base-type ty of
   UUsageArrow u inner -> is-pure-leaf-fn-type inner
   other -> is-non-arena-leaf-type other
 
+#[diverges]
 is-leaf-instance-head: UType -> Bool
 is-leaf-instance-head ty = case base-type ty of
   UCon name kind -> True
@@ -1251,6 +1275,7 @@ is-pure-closed-method ty ev = case ev of
 
 -- Does `term` contain only statically non-escaping operations (given `safe`
 -- set of already-proven non-escaping definitions)?
+#[diverges]
 term-non-escaping: HashMap String Bool -> CoreTerm -> Bool
 term-non-escaping safe term = case term of
   CLocal sp ty id name actuals -> True
@@ -1297,6 +1322,7 @@ term-non-escaping safe term = case term of
   CDecision sp ty pred c -> term-non-escaping safe c
   other -> False
 
+#[diverges]
 app-non-escaping: HashMap String Bool -> CoreTerm -> Bool
 app-non-escaping safe term =
   let h = call-head term in
@@ -1313,21 +1339,25 @@ app-non-escaping safe term =
       is-pure-closed-method ty ev
     other -> False) && terms-non-escaping safe args
 
+#[diverges]
 terms-non-escaping: HashMap String Bool -> List CoreTerm -> Bool
 terms-non-escaping safe terms = case terms of
   [] -> True
   t : rest -> term-non-escaping safe t && terms-non-escaping safe rest
 
+#[diverges]
 alts-non-escaping: HashMap String Bool -> CoreTerm -> Bool
 alts-non-escaping safe alts = case alts of
   CAlternative sp pat body rest -> term-non-escaping safe body && alts-non-escaping safe rest
   other -> True
 
+#[diverges]
 args-chain-non-escaping: HashMap String Bool -> CoreTerm -> Bool
 args-chain-non-escaping safe chain = case chain of
   CArgument sp first rest -> term-non-escaping safe first && args-chain-non-escaping safe rest
   other -> True
 
+#[diverges]
 rec-bindings-non-escaping: HashMap String Bool -> CoreTerm -> Bool
 rec-bindings-non-escaping safe members = case members of
   CRecursiveBinding id name val rest -> term-non-escaping safe val && rec-bindings-non-escaping safe rest
@@ -1363,12 +1393,14 @@ non-escaping-fixpoint fuel defs safe =
     (next, False) -> next
 
 -- Does `term` call any allocating recursive helper (in `alloc-loops`)?
+#[diverges]
 term-calls-alloc-loop: HashMap String Bool -> CoreTerm -> Bool
 term-calls-alloc-loop alloc-loops term = case term of
   CUse sp ty name role actuals | not (same-str role "foreign") && not (same-str role "constructor") ->
     (case hash-map-lookup name alloc-loops of Some True -> True; other -> False)
   other -> terms-call-alloc-loop alloc-loops (runtime-term-children term)
 
+#[diverges]
 terms-call-alloc-loop: HashMap String Bool -> List CoreTerm -> Bool
 terms-call-alloc-loop alloc-loops terms = case terms of
   [] -> False
@@ -1379,6 +1411,7 @@ clauses-call-alloc-loop alloc-loops clauses = case clauses of
   [] -> False
   (CoreClause sp pats body) : rest -> term-calls-alloc-loop alloc-loops body || clauses-call-alloc-loop alloc-loops rest
 
+#[diverges]
 term-allocates-ctor: CoreTerm -> Bool
 term-allocates-ctor term = case term of
   CTuple sp ty fields -> True
@@ -1387,6 +1420,7 @@ term-allocates-ctor term = case term of
     other -> term-allocates-ctor f || term-allocates-ctor x)
   other -> terms-allocate-ctor (runtime-term-children term)
 
+#[diverges]
 terms-allocate-ctor: List CoreTerm -> Bool
 terms-allocate-ctor terms = case terms of
   [] -> False
@@ -1433,11 +1467,13 @@ has-function-param pats = case pats of
           other -> False) in
     is-fn || has-function-param rest
 
+#[diverges]
 term-calls-self: String -> CoreTerm -> Bool
 term-calls-self self term = case term of
   CUse sp ty name role actuals -> same-str name self
   other -> terms-call-self self (runtime-term-children term)
 
+#[diverges]
 terms-call-self: String -> List CoreTerm -> Bool
 terms-call-self self terms = case terms of
   [] -> False
@@ -1512,6 +1548,7 @@ is-concurrency-name name =
   || string-starts-with "i.Effect$2eSTM$2e" name || string-starts-with "Effect.STM." name
   || string-starts-with "i.Effect$2ePar$2e" name || string-starts-with "Effect.Par." name
 
+#[diverges]
 term-uses-concurrency: CoreTerm -> Bool
 term-uses-concurrency term = case term of
   CSpawn sp ty tok body -> True
@@ -1522,6 +1559,7 @@ term-uses-concurrency term = case term of
   CLambda sp ty pat body -> term-uses-concurrency body
   other -> terms-use-concurrency (runtime-term-children term)
 
+#[diverges]
 terms-use-concurrency: List CoreTerm -> Bool
 terms-use-concurrency terms = case terms of
   [] -> False

@@ -518,6 +518,7 @@ entry-selector-expressions: List MutationEntry -> List Expr
 entry-selector-expressions entries = case entries of [] -> []; entry : rest -> map (\name -> EVar (mut-entry-span entry) name) (mutation-selectors (mut-entry-mutators entry)) <> entry-selector-expressions rest
 mutation-names-json: List String -> Json
 mutation-names-json names = case names of [] -> JArrEnd; name : rest -> JArr (JStr name) (mutation-names-json rest)
+#[diverges]
 fresh-mutation-root: List Decl -> Nat -> String
 fresh-mutation-root declarations index = let name = "#mutation-selectors." <> nat-to-string index in
   if mutation-root-declared name declarations then fresh-mutation-root declarations (index + 1) else name
@@ -695,6 +696,7 @@ find-fn-sig mname fname ms = case ms of
   [] -> None
   m : rest -> if m.name == mname then find-fn-sig-decls fname (module-decls m) else find-fn-sig mname fname rest
 
+#[diverges]
 make-param-names: Nat -> Nat -> List String
 make-param-names idx total =
   if idx >= total then []

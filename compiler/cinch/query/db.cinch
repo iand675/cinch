@@ -61,9 +61,9 @@ query-db-new lru-cap =
     (atomic-new False)
     (atomic-new False)
     (atomic-new (1: U64))
-    (cmap-new ())
+    cmap-new
     (lru-new lru-cap)
-    (cmap-new ())
+    cmap-new
 
 -- | Read the current global revision.
 query-db-revision: forall a. QueryDb a -> [MVar] U64
@@ -266,7 +266,7 @@ recompute-singleflight: forall a.
   -> [MVar] QueryOutcome a
 recompute-singleflight dirty next-id metas payloads inflight k cur-rev prev compute =
   let my-id = atomic-fetch-add next-id (1: U64) Relaxed in
-  let my-cell = mvar-new-empty () in
+  let my-cell = mvar-new-empty in
   let chosen = cmap-modify inflight k (\existing -> case existing of
         Some other -> Some other
         None -> Some (MkInflight my-id my-cell)) in
@@ -284,7 +284,7 @@ recompute-singleflight dirty next-id metas payloads inflight k cur-rev prev comp
 
 recompute-and-backdate: forall a. Atomic Bool -> ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> String -> U64 -> Option MemoMeta -> ( [MVar] (a, String, List String, Durability)) -> [MVar] QueryOutcome a
 recompute-and-backdate dirty metas payloads k cur-rev prev compute =
-  let (val, new-hash, deps, dur) = compute () in
+  let (val, new-hash, deps, dur) = compute in
   let _ = mark-dirty dirty in
   case prev of
     Some old ->
@@ -345,7 +345,7 @@ restore-snap-entries metas payloads entries = case entries of
 
 query-db-restore: forall a. Nat -> QueryDbSnapshot a -> [MVar] QueryDb a
 query-db-restore lru-cap snap =
-  let metas = cmap-new () in
+  let metas = cmap-new in
   let payloads = lru-new lru-cap in
   let _ = restore-snap-entries metas payloads (snap.snap-entries) in
   MkQueryDb
@@ -358,4 +358,4 @@ query-db-restore lru-cap snap =
     (atomic-new (1: U64))
     metas
     payloads
-    (cmap-new ())
+    cmap-new

@@ -203,6 +203,7 @@ data BindingRows = {
 own-bindings: String -> List Decl -> List Binding -> List Binding
 own-bindings home ds initial = case collect-own-bindings home ds (BindingRows initial (binding-index initial)) of
   BindingRows rows index -> rows
+#[diverges]
 collect-own-bindings: String -> List Decl -> BindingRows -> BindingRows
 collect-own-bindings home ds acc = case ds of
   [] -> case acc of BindingRows reversed index -> BindingRows (reverse reversed) index
@@ -340,6 +341,7 @@ index-import-edges available ordinal declarations count edges = case declaration
     let dependents = (case hash-map-lookup home edges of Some rows -> rows; None -> []) in
     index-import-edges available ordinal rest (count + 1) (hash-map-insert home (ordinal : dependents) edges)
   other : rest -> index-import-edges available ordinal rest count edges
+#[diverges]
 order-ready-modules: Array Module -> HashMap Nat Nat -> HashMap String (List Nat) -> ReadyModules -> List Module -> (List Module, List Module)
 order-ready-modules modules waiting edges queue ordered = case queue of
   ReadyEnd -> (reverse ordered, waiting-modules modules waiting 0)
@@ -359,6 +361,7 @@ release-importers modules dependents waiting queue = case dependents of
       None -> release-importers modules rest waiting queue)
     Some count | count > 1 -> release-importers modules rest (hash-map-insert ordinal (count - 1) waiting) queue
     other -> release-importers modules rest waiting queue
+#[diverges]
 waiting-modules: Array Module -> HashMap Nat Nat -> Nat -> List Module
 waiting-modules modules waiting ordinal = case array-get modules ordinal of
   None -> []

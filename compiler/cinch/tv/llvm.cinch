@@ -213,6 +213,7 @@ tv-source-loop-shape definition =
     [address, remaining, key] -> scalar "I64" address && scalar "U32" remaining && scalar "U32" key
     [address, remaining, wide, key] -> scalar "I64" address && scalar "U32" remaining && scalar "U128" wide && scalar "U32" key
     other -> False)
+#[diverges]
 tv-source-loop-arguments: List TvValue -> SemGraph -> Result String (Nat, Nat, Nat, SemGraph)
 tv-source-loop-arguments values graph = case values of
   [address, remaining, wide, key] -> tv-source-loop-arguments [address, remaining, key] graph
@@ -244,11 +245,13 @@ tv-source-event-document event = case core-event-definition event of
      dense-definition-document (CoreDefinition span name (core-event-scheme event) Nil Nil Nil Nil),
      primitive-implementation-document (core-event-implementation event),
      tv-assert-natural (list-length (core-event-arguments event))]
+#[diverges]
 tv-source-reference-names: CoreTerm -> Result String (List String)
 tv-source-reference-names term = case term of
   CUse _ _ name role _ -> if same role "constructor" || same role "foreign" || same role "intrinsic" then Ok Nil else Ok [name]
   CMethod _ _ _ _ _ _ _ -> Ok Nil
   other -> tv-source-reference-children (runtime-term-children term)
+#[diverges]
 tv-source-reference-children: List CoreTerm -> Result String (List String)
 tv-source-reference-children terms = case terms of
   Nil -> Ok Nil
@@ -265,6 +268,7 @@ tv-source-clause: Nat -> TvSourceCursor -> TvSourceCursor
 tv-source-clause clause cursor = case cursor of
   TvSourceCursor context (Some (definition, old, path)) calls induction -> TvSourceCursor context (Some (definition, clause, Nil)) calls induction
   other -> cursor
+#[diverges]
 tv-source-runtime-sort: UType -> Option String
 tv-source-runtime-sort ty = case refinement-view ty of
   URefine _ _ carrier _ -> tv-source-runtime-sort carrier
@@ -276,6 +280,7 @@ tv-source-runtime-arguments actual expected = case (actual, expected) of
   (Nil, Nil) -> True
   (Cons ty rest, Cons name more) -> (case tv-source-runtime-sort ty of Some found -> same found name && tv-source-runtime-arguments rest more; None -> False)
   other -> False
+#[diverges]
 tv-source-runtime-pure: UType -> Bool
 tv-source-runtime-pure ty = case refinement-view ty of
   URequire _ body -> tv-source-runtime-pure body
@@ -427,6 +432,7 @@ tv-lower-scalar-call word-bits base args g =
                 (case tv-coerce-bv c SBool (SBv 64) g3 of Err e -> Err e; Ok (rv, g4) -> Ok (rv, SBv 64, g4))
     other -> Err (string-concat "callee is not a modeled pure scalar op in Core TV: " base)
 
+#[diverges]
 tv-lower-core-args: Nat -> List (Nat, Nat, SemType) -> List CoreTerm -> SemGraph -> Result String (List (Nat, SemType), SemGraph)
 tv-lower-core-args word-bits env args g = case args of
   Nil -> Ok (Nil, g)
@@ -473,6 +479,7 @@ tv-lower-core-binop word-bits arg-ty op pa pb g =
                 (case tv-coerce-bv c SBool (SBv 64) g3 of Err e -> Err e; Ok (rv, g4) -> Ok (rv, SBv 64, g4))
               else Err (string-concat "unsupported core primitive op in scalar TV: " op)
 
+#[diverges]
 tv-lower-core-term: Nat -> List (Nat, Nat, SemType) -> CoreTerm -> SemGraph -> Result String (Nat, SemType, SemGraph)
 tv-lower-core-term word-bits env tm g = case tm of
   CProved sp ty pf inner -> tv-lower-core-term word-bits env inner g
@@ -612,6 +619,7 @@ tv-data name datas = case datas of
   Nil -> None
   Cons d rest -> if same name (core-data-name d) then Some d else tv-data name rest
 
+#[diverges]
 tv-type-data: UType -> List CoreData -> Option CoreData
 tv-type-data ty datas = case refinement-view ty of
   URefine _ _ base _ -> tv-type-data base datas
@@ -909,6 +917,7 @@ tv-value-count: List TvValue -> Nat
 tv-value-count values = case values of Nil -> 0; Cons _ rest -> 1 + tv-value-count rest
 tv-pattern-count: List CorePattern -> Nat
 tv-pattern-count patterns = case patterns of Nil -> 0; Cons _ rest -> 1 + tv-pattern-count rest
+#[diverges]
 tv-arrow-count: UType -> Nat
 tv-arrow-count ty = case refinement-view ty of
   URequire _ body -> tv-arrow-count body
@@ -964,6 +973,7 @@ tv-stack-allocate: String -> TvSlotLayout -> TvStack -> TvStack
 tv-stack-allocate name layout stack = case stack of
   TvStack layouts ptrs cells -> TvStack (Cons (name, layout) layouts) (Cons (name, name, 0) ptrs) cells
 
+#[diverges]
 tv-code-enter: Nat -> Nat -> String -> List String -> List String -> String -> TvLlvmCodeTarget -> TvLlvm -> Result String (Option SemVal, TvLlvm)
 tv-code-enter word-bits reach result types operands destination (TvLlvmCodeTarget symbol coordinate returned parameters body) state = case state of
   TvLlvm (MkLlvmEnv binds ub graph previous) stack memory -> case memory of
@@ -1000,6 +1010,7 @@ tv-code-enter word-bits reach result types operands destination (TvLlvmCodeTarge
                             case tv-source-path-check reach exited after-memory graph2 of
                               Err _ -> Err "Source actual defined callee neither returned nor established its reached defined exit"
                               Ok graph3 -> Ok (None, tv-llvm-graph graph3 resumed)
+#[diverges]
 tv-code-execute: Nat -> Nat -> Nat -> String -> List String -> List String -> String -> List (Nat, TvLlvmCodeTarget) -> Option SemVal -> TvLlvm -> Result String TvLlvm
 tv-code-execute word-bits reach pointer result types operands destination targets previous state = case targets of
   Nil -> case previous of None -> Ok state; Some value -> Ok (tv-llvm-bind destination value state)
@@ -1016,6 +1027,7 @@ tv-code-execute word-bits reach pointer result types operands destination target
             case merged of
               Err reason -> Err reason
               Ok (combined, graph4) -> tv-code-execute word-bits reach pointer result types operands destination rest (Some combined) (tv-llvm-graph graph4 after)
+#[diverges]
 tv-source-actual-call: Nat -> Nat -> String -> TvLlvm -> Result String TvLlvm
 tv-source-actual-call word-bits reach line state = case source-llvm-call-syntax line of
   Err reason -> Err reason
@@ -1077,6 +1089,7 @@ tv-llvm-special-call word-bits reach dst raw-name args state =
       None -> Err "Core TV unsupported DMA call store width"
     other -> Err (string-concat "Core TV unsupported LLVM call (never assumed pure): " raw-name)
 
+#[diverges]
 tv-llvm-step: Nat -> Nat -> String -> TvLlvm -> Result String TvLlvm
 tv-llvm-step word-bits reach line state =
   if string-starts-with "store {" line then tv-llvm-pair-store reach line state
@@ -1118,6 +1131,7 @@ tv-llvm-finish-call line dst name state =
         None -> Err "Core TV DMA load call produced no result"
       other -> Err "Core TV unsupported DMA load return ABI"
 
+#[diverges]
 tv-llvm-regular-or-call: Nat -> Nat -> String -> TvLlvm -> Result String TvLlvm
 tv-llvm-regular-or-call word-bits reach line state = case state of
   TvLlvm (MkLlvmEnv binds ub g ret) stack mem ->
@@ -1253,6 +1267,7 @@ tv-llvm-switch label idx blocks line reach reaches edges exits state = case ir-w
     other -> Err "Core TV switch selector is not a bitvector"
   other -> Err "Core TV malformed switch"
 
+#[diverges]
 tv-llvm-block-lines: Nat -> String -> Nat -> List (String, List String) -> List String -> Nat -> List (String, Nat) -> List (String, List (String, Nat)) -> List (String, List (String, SemVal)) -> TvLlvm -> Result String (TvLlvm, List (String, Nat), List (String, List (String, Nat)))
 tv-llvm-block-lines word-bits label idx blocks lines reach reaches edges exits state = case state of
   TvLlvm env@(MkLlvmEnv _ _ graph _) stack memory ->
@@ -1260,6 +1275,7 @@ tv-llvm-block-lines word-bits label idx blocks lines reach reaches edges exits s
     case graph-node active graph1 of
       Some (NBoolConst False) -> Ok (tv-llvm-graph graph1 state, reaches, edges)
       other -> tv-llvm-block-lines-active word-bits label idx blocks lines active reaches edges exits (tv-llvm-graph graph1 state)
+#[diverges]
 tv-llvm-block-lines-active: Nat -> String -> Nat -> List (String, List String) -> List String -> Nat -> List (String, Nat) -> List (String, List (String, Nat)) -> List (String, List (String, SemVal)) -> TvLlvm -> Result String (TvLlvm, List (String, Nat), List (String, List (String, Nat)))
 tv-llvm-block-lines-active word-bits label idx blocks lines reach reaches edges exits state = case lines of
   Nil -> Err "Core TV LLVM block has no terminator"
@@ -1290,6 +1306,7 @@ tv-llvm-block-lines-active word-bits label idx blocks lines reach reaches edges 
       Err reason -> Err reason
       Ok next -> tv-llvm-block-lines word-bits label idx blocks rest reach reaches edges exits next
 
+#[diverges]
 tv-llvm-blocks: Nat -> List (String, List String) -> List (String, List String) -> Nat -> List (String, Nat) -> List (String, List (String, Nat)) -> List (String, List (String, SemVal)) -> TvLlvm -> Result String TvLlvm
 tv-llvm-blocks word-bits blocks pending idx reaches edges exits state = case pending of
   Nil -> Ok state

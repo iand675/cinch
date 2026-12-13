@@ -157,16 +157,16 @@ fair-assumption-rows-loop strong all cur seen = case cur of
       rows <> fair-assumption-rows-loop strong all rest seen2
 
 short-action-name: String -> String
-short-action-name text = short-action-name-from text 0 0
+short-action-name text = short-action-name-from text (string-length text) 0 0
 
-short-action-name-from: String -> Nat -> Nat -> String
-short-action-name-from text idx start =
-  let len = string-length text in
+#[decreases(len - idx)]
+short-action-name-from: String -> Nat -> Nat -> Nat -> String
+short-action-name-from text len idx start =
   if idx >= len then string-slice text start len
   else
     let rem = string-slice text idx len in
-    if string-starts-with "." rem then short-action-name-from text (idx + 1) (idx + 1)
-    else short-action-name-from text (idx + 1) start
+    if string-starts-with "." rem then short-action-name-from text len (idx + 1) (idx + 1)
+    else short-action-name-from text len (idx + 1) start
 
 -- The formula as the report and manifest rows spell it:
 -- `<operator> (<rendered formula>)`.
@@ -189,12 +189,13 @@ contract-renders-formula e = case e of
   -- An operator application the resolver rewrote (`a < b` becomes the
   -- prelude method applied twice) reads back as the infix the contract
   -- was written with. A row is source notation, not a global spelling.
-  EApp s (EApp at (EVar os op) left) right ->
-    if operator-spelling op then
-      cat [contract-renders-formula left, " ", source-spelling op, " ", contract-renders-formula right]
-    else cat [contract-renders-formula (EApp at (EVar os op) left), " ", contract-renders-argument right]
-  EApp s (EVar at op) arg -> cat [source-spelling op, " ", contract-renders-argument arg]
-  EApp s f a -> cat [contract-renders-formula f, " ", contract-renders-argument a]
+  EApp s inner right -> case inner of
+    EApp at (EVar os op) left ->
+      if operator-spelling op then
+        cat [contract-renders-formula left, " ", source-spelling op, " ", contract-renders-formula right]
+      else cat [contract-renders-formula inner, " ", contract-renders-argument right]
+    EVar at op -> cat [source-spelling op, " ", contract-renders-argument right]
+    other -> cat [contract-renders-formula inner, " ", contract-renders-argument right]
   EBin s op left right -> cat [contract-renders-formula left, " ", op, " ", contract-renders-formula right]
   EAnn s inner ty -> contract-renders-formula inner
   EProject s value label -> cat [contract-renders-formula value, ".", label]

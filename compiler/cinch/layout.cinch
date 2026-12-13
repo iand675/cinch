@@ -127,6 +127,7 @@ unwrap-refined-carrier: UType -> UType
 unwrap-refined-carrier ty = case ty of
   URefine id name base pred -> unwrap-refined-carrier base
   other -> ty
+#[diverges]
 head-name: UType -> Option String
 head-name ty = case unwrap-refined-carrier ty of
   UCon name kind -> Some name
@@ -154,6 +155,7 @@ parse-nat-str text = let s = string-strip text in
 is-pow2: Nat -> Bool
 is-pow2 n = n == 1 || n == 2 || n == 4 || n == 8 || n == 16 || n == 32 || n == 64 || n == 128 || n == 256 || n == 512 || n == 1024 || n == 2048 || n == 4096
 
+#[diverges]
 mod-nat: Nat -> Nat -> Nat
 mod-nat n a = if a <= 1 then 0 else if a <= n then mod-nat (n - a) a else n
 
@@ -168,6 +170,7 @@ max-nat a b = if a >= b then a else b
 min-nat: Nat -> Nat -> Nat
 min-nat a b = if a <= b then a else b
 
+#[diverges]
 fixed-array-parts: UType -> Option (Nat, UType)
 fixed-array-parts ty = case refinement-view ty of
   URefine id name base pred -> fixed-array-parts base
@@ -217,6 +220,7 @@ pod-scalar-layout ptr-bytes name =
   else if member name ["Usize", "Isize"] then Some (ptr-bytes, ptr-bytes)
   else None
 
+#[diverges]
 pod-field-layout: Nat -> List Request -> List CoreData -> List String -> UType -> Result String (Nat, Nat)
 pod-field-layout ptr-bytes layouts datas seen raw-ty =
   let ty = case refinement-view raw-ty of URefine id name base pred -> base; other -> raw-ty in
@@ -255,6 +259,7 @@ value-layout-of name datas = case data-for name datas of
     other -> None)
   None -> None
 
+#[diverges]
 value-fields-loop: Nat -> List Request -> List CoreData -> List String -> Option Nat -> List String -> List UType -> Nat -> Nat -> Nat -> List ValueField -> Result String (Nat, Nat, List ValueField)
 value-fields-loop ptr-bytes layouts datas seen packed-opt labels field-tys ordinal offset natural acc = case field-tys of
   [] -> Ok (offset, natural, reverse acc)
@@ -269,6 +274,7 @@ value-fields-loop ptr-bytes layouts datas seen packed-opt labels field-tys ordin
         let vf = ValueField fname aligned fsize fnat ft in
         value-fields-loop ptr-bytes layouts datas seen packed-opt rest-labels rest (ordinal + 1) (aligned + fsize) next-nat (vf : acc)
 
+#[diverges]
 compute-value-data: Nat -> List Request -> List CoreData -> List String -> String -> List String -> CoreData -> Result String DataLayout
 compute-value-data ptr-bytes layouts datas seen repr labels d =
   let owner = core-data-name d in
@@ -302,6 +308,7 @@ scalar-layout ptr-bytes name = if name == "Unit" then Some (0, 0, 1)
   else if name == "Bytes" then Some (1, 8, 8)
   else None
 
+#[diverges]
 physical-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> CoreData -> Result String (Nat, Nat, Nat)
 physical-layout word-bits layouts autos datas shapes seen d =
   let ptr-bytes = if word-bits == 32 then 4 else 8 in
@@ -336,6 +343,7 @@ transparent-layout ptr-bytes d shapes = case represented-field d shapes of
         else Err "repr(transparent) field needs a known boundary layout")
     None -> Err "repr(transparent) field needs a fixed layout")
 
+#[diverges]
 is-power-of-two: Nat -> Bool
 is-power-of-two n =
   if n == 0 then False
@@ -412,6 +420,7 @@ data-layout-size-align layout = case layout of
   CStructData _ sz al _ -> Some (sz, al)
   other -> None
 
+#[diverges]
 field-size-align: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> UType -> Result String (Nat, Nat)
 field-size-align word-bits layouts autos datas shapes seen ty =
   let ptr-bytes = if word-bits == 32 then 4 else 8 in
@@ -439,6 +448,7 @@ c-struct-field-names labels ordinal count =
     label : rest -> label : (c-struct-field-names rest (ordinal + 1) (count - 1))
     [] -> ("$f" <> nat-to-string ordinal) : (c-struct-field-names [] (ordinal + 1) (count - 1))
 
+#[diverges]
 c-struct-fields-loop: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> Option Nat -> List String -> List UType -> Nat -> Nat -> List (String, Nat, Nat, Nat) -> Result String (Nat, Nat, List (String, Nat, Nat, Nat))
 c-struct-fields-loop word-bits layouts autos datas shapes seen packed-opt names types offset natural acc = case (names, types) of
   ([], []) -> Ok (offset, natural, reverse acc)
@@ -454,6 +464,7 @@ c-struct-fields-loop word-bits layouts autos datas shapes seen packed-opt names 
         c-struct-fields-loop word-bits layouts autos datas shapes seen packed-opt nrest trest (aligned-off + fsize) next-nat ((fname, aligned-off, fsize, nat) : acc)
   other -> Err "C struct field label count disagrees with constructor fields"
 
+#[diverges]
 c-struct-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> CoreData -> List String -> String -> Result String DataLayout
 c-struct-layout word-bits layouts autos datas shapes seen d labels repr =
   let owner = core-data-name d in
@@ -482,6 +493,7 @@ c-struct-layout word-bits layouts autos datas shapes seen d labels repr =
                   Ok (CStructData spelled total-size type-align fields)))
         other -> Err "a multi-constructor `data` has no field layout to compute: `repr(C)`, `align` and `packed` apply to one constructor's source-order fields"
 
+#[diverges]
 compute-data-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> CoreData -> String -> List String -> Option Json -> Result String DataLayout
 compute-data-layout word-bits layouts autos datas shapes seen d repr labels published =
   let ptr-bytes = if word-bits == 32 then 4 else 8 in
@@ -687,6 +699,7 @@ scalar-niche-domain word-bits name =
   else if name == "Bytes" || name == "String" then Some (NicheNonNullObj [])
   else None
 
+#[diverges]
 extract-niche-domain: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> UType -> Result String NicheDomain
 extract-niche-domain word-bits layouts autos datas shapes seen ty =
   case borrow-type-parts ty of
@@ -760,6 +773,7 @@ unwrap-single-payloads pays = case pays of
   (cname, [pty]) : rest -> (cname, pty) : (unwrap-single-payloads rest)
   other : rest -> unwrap-single-payloads rest
 
+#[diverges]
 extract-field-domains: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> List UType -> Result String (List NicheDomain)
 extract-field-domains word-bits layouts autos datas shapes seen ftys = case ftys of
   [] -> Ok []
@@ -769,6 +783,7 @@ extract-field-domains word-bits layouts autos datas shapes seen ftys = case ftys
       Err msg -> Err msg
       Ok more -> Ok (dom : more))
 
+#[diverges]
 extract-all-multi-domains: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> List (String, List UType) -> Result String (List (String, List NicheDomain))
 extract-all-multi-domains word-bits layouts autos datas shapes seen pays = case pays of
   [] -> Ok []
@@ -841,12 +856,14 @@ alloc-range-sentinels need min-b max-b lo hi excl acc =
       else if hi < max-b then alloc-range-sentinels (need - 1) min-b max-b lo (hi + 1) [] (acc <> [hi + 1])
       else Err "repr(niche) cannot find enough unused niche values for nullary constructors"
 
+#[diverges]
 alloc-even-sentinels: Nat -> Int -> List Int -> List Int -> (List Int, List Int)
 alloc-even-sentinels need cand used acc =
   if need == 0 then (acc, used)
   else if int-member cand used then alloc-even-sentinels need (cand + 2) used acc
   else alloc-even-sentinels (need - 1) (cand + 2) (cand : used) (acc <> [cand])
 
+#[diverges]
 alloc-obj-sentinels: Nat -> Int -> List Int -> List Int -> (List Int, List Int)
 alloc-obj-sentinels need next-odd used acc =
   if need == 0 then (acc, used)
@@ -907,6 +924,7 @@ take-gap-values need cur limit acc =
   if need == 0 || cur >= limit then (need, acc)
   else take-gap-values (need - 1) (cur + 1) limit (acc <> [cur])
 
+#[diverges]
 alloc-from-gaps: Nat -> List (Int, Int) -> List Int -> (Nat, List Int)
 alloc-from-gaps need ivs acc = case ivs of
   (l1, h1) : (l2, h2) : rest ->
@@ -926,6 +944,7 @@ make-multi-payloads unsigned arms = case arms of
 pow2-int: Nat -> Int
 pow2-int n = if n == 0 then 1 else 2 * pow2-int (n - 1)
 
+#[diverges]
 bits-for-span-go: Int -> Nat -> Int -> Nat
 bits-for-span-go span k bound =
   if bound > span || k >= 60 then k
@@ -967,6 +986,7 @@ niche-small-raw dom = case dom of
         else None
   other -> None
 
+#[diverges]
 alloc-tagged-sentinels: Nat -> Bool -> Int -> List Int -> Bool -> List Int -> Result String (List Int, Bool, List Int)
 alloc-tagged-sentinels need used-null next-odd used-odd odd-full acc =
   if need == 0 then Ok (acc, used-null, used-odd)
@@ -975,12 +995,14 @@ alloc-tagged-sentinels need used-null next-odd used-odd odd-full acc =
   else if int-member next-odd used-odd then alloc-tagged-sentinels need used-null (next-odd + 2) used-odd odd-full acc
   else alloc-tagged-sentinels (need - 1) used-null (next-odd + 2) (next-odd : used-odd) odd-full (acc <> [next-odd])
 
+#[diverges]
 alloc-nan-sentinels: Nat -> Int -> List Int -> List Int -> (List Int, List Int)
 alloc-nan-sentinels need cand used acc =
   if need == 0 then (acc, used)
   else if int-member cand used then alloc-nan-sentinels need (cand + 1) used acc
   else alloc-nan-sentinels (need - 1) (cand + 1) (cand : used) (acc <> [cand])
 
+#[diverges]
 extract-all-domains: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> List (String, UType) -> Result String (List (String, UType, NicheDomain))
 extract-all-domains word-bits layouts autos datas shapes seen pays = case pays of
   [] -> Ok []
@@ -1082,6 +1104,7 @@ make-raw-nulls idx names = case names of
   [] -> []
   cn : rest -> (NicheNullary cn idx) : (make-raw-nulls (idx + 1) rest)
 
+#[diverges]
 niche-multi-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> List String -> List (String, List UType) -> Result String (Nat, List NicheCtor, NicheDomain)
 niche-multi-layout word-bits layouts autos datas shapes seen nulls all-pays =
   case extract-all-multi-domains word-bits layouts autos datas shapes seen all-pays of
@@ -1125,6 +1148,7 @@ niche-multi-layout word-bits layouts autos datas shapes seen nulls all-pays =
                 Ok (0, null-ctors <> packed-ctors, NicheUnsigned 0 hi []))
           else Err "repr(niche) multi-field constructors must bit-pack into a single 64-bit word")
 
+#[diverges]
 niche-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> List String -> CoreData -> Result String (Nat, List NicheCtor, NicheDomain)
 niche-layout word-bits layouts autos datas shapes seen d =
   let owner = core-data-name d in
@@ -1381,6 +1405,7 @@ is-core-option-or-result name =
     || name == "m.Data$2eCore.Option" || name == "m.Data$2eCore.Result"
     || name == "m.Data.Core.Option" || name == "m.Data.Core.Result"
 
+#[diverges]
 classify-poly-ctors: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> String -> List CoreConstructor -> Option (List String, List String, List Nat, Bool)
 classify-poly-ctors word-bits layouts autos datas shapes owner ctors = case ctors of
   [] -> Some ([], [], [], False)
@@ -1401,6 +1426,7 @@ classify-poly-ctors word-bits layouts autos datas shapes owner ctors = case ctor
             other -> None))
         other -> None
 
+#[diverges]
 poly-niche-layout: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> CoreData -> Option (List Nat, List NicheCtor)
 poly-niche-layout word-bits layouts autos datas shapes d =
   let owner = core-data-name d in

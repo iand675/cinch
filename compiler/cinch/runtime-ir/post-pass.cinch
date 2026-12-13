@@ -64,10 +64,12 @@ clauses-use-view-proxies: List CoreClause -> Bool
 clauses-use-view-proxies clauses = case clauses of
   [] -> False
   (CoreClause _ _ body) : rest -> term-uses-view-proxies body || clauses-use-view-proxies rest
+#[diverges]
 term-uses-view-proxies: CoreTerm -> Bool
 term-uses-view-proxies term = case term of
   CPrimitive _ _ op args -> string-starts-with "view-proxy-" op || term-uses-view-proxies args
   other -> terms-use-view-proxies (runtime-term-children term)
+#[diverges]
 terms-use-view-proxies: List CoreTerm -> Bool
 terms-use-view-proxies terms = case terms of
   [] -> False
@@ -158,6 +160,7 @@ propagate-foreign-isa: List CoreDefinition -> ForeignBindings -> ForeignBindings
 propagate-foreign-isa definitions fb = case fb of
   ForeignBindings names symbols pointers isa-seed ->
     ForeignBindings names symbols pointers (propagate-isa-rounds 4 definitions isa-seed)
+#[diverges]
 propagate-isa-rounds: Nat -> List CoreDefinition -> HashMap String Nat -> HashMap String Nat
 propagate-isa-rounds rounds definitions masks =
   if rounds == 0 then masks
@@ -174,6 +177,7 @@ propagate-isa-pass definitions prev acc changed = case definitions of
       let combined = isa-mask-union old m in
       if combined == old then propagate-isa-pass rest prev acc changed
       else propagate-isa-pass rest prev (hash-map-insert (d.name) combined acc) True
+#[diverges]
 term-isa-mask-flat: HashMap String Nat -> CoreTerm -> Nat
 term-isa-mask-flat masks term =
   let here = case term of
@@ -183,6 +187,7 @@ term-isa-mask-flat masks term =
           (case hash-map-lookup name masks of Some m -> m; None -> 0)
         other -> 0 in
   isa-mask-union here (terms-isa-mask-flat masks (runtime-term-children term) 0)
+#[diverges]
 terms-isa-mask-flat: HashMap String Nat -> List CoreTerm -> Nat -> Nat
 terms-isa-mask-flat masks terms acc = case terms of
   [] -> acc
@@ -241,6 +246,7 @@ emit-bubble locals w =
   let emitted = emit-bubble-walk locals w in
   let (next, dead) = fresh emitted "evdead" in
   line-label next dead
+#[diverges]
 operation-closure: Span -> UType -> CoreTerm
 operation-closure sp ty = case arrow-shape ty of
   UFun domain result -> operation-lambda sp ty domain result
@@ -248,6 +254,7 @@ operation-closure sp ty = case arrow-shape ty of
   UPi id name domain row result -> operation-lambda sp ty domain result
   UProofFun predicate row result -> CLambda sp ty (CPProof sp predicate 0 "#operation-proof") (operation-closure sp result)
   other -> CPrimitive sp ty "#unhandled-operation" (CArgumentsEnd sp)
+#[diverges]
 operation-lambda: Span -> UType -> UType -> UType -> CoreTerm
 operation-lambda sp ty domain result = CLambda sp ty
   (if erased-value-arrow ty then CPErasedValue sp domain 0 "#operation-argument" else CPWild sp domain)
@@ -333,6 +340,7 @@ foreign-export-bridges exports w = case exports of
 
 isa-mask-union: Nat -> Nat -> Nat
 isa-mask-union a b = isa-union-bits a b 1 0
+#[diverges]
 isa-union-bits: Nat -> Nat -> Nat -> Nat -> Nat
 isa-union-bits a b bit acc =
   if a == 0 && b == 0 then acc
@@ -345,8 +353,10 @@ field-definitions: List CoreDictionaryField -> List CoreDefinition
 field-definitions fields = case fields of [] -> []; first : rest -> (first.field-definition) : (field-definitions rest)
 match-fields: CorePattern -> String -> Nat -> String -> Writer -> (Writer, List Local)
 match-fields fields pointer index failed w = match-fields-for None fields pointer index failed w
+#[diverges]
 term-nodes: CoreTerm -> Nat
 term-nodes term = 1 + term-nodes-any (runtime-term-children term)
+#[diverges]
 term-nodes-any: List CoreTerm -> Nat
 term-nodes-any terms = case terms of [] -> 0; first : rest -> term-nodes first + term-nodes-any rest
 definition-nodes: CoreDefinition -> Nat
@@ -380,6 +390,7 @@ inline-spend definitions entries budget names = case entries of
   [] -> inline-settle definitions (inline-remove-referenced definitions names names []) names
   (name, body) : rest -> let cost = term-nodes body in
     if budget < cost then inline-spend definitions rest budget names else inline-spend definitions rest (budget - cost) (name : names)
+#[diverges]
 inline-settle: List CoreDefinition -> List String -> List String -> List String
 inline-settle definitions names previous = if list-length names == list-length previous then names else
   inline-settle definitions (inline-remove-referenced definitions names names []) names
@@ -387,11 +398,13 @@ inline-remove-referenced: List CoreDefinition -> List String -> List String -> L
 inline-remove-referenced definitions names admitted kept = case names of
   [] -> kept
   name : rest -> if inline-unit-references admitted definitions name then inline-remove-referenced definitions rest admitted kept else inline-remove-referenced definitions rest admitted (name : kept)
+#[diverges]
 term-refers: List String -> CoreTerm -> Bool
 term-refers names term = case term of
   CUse sp ty name role actuals -> name-listed name names || term-refers-any names (runtime-term-children term)
   CQualifiedUse sp ty name role actuals evidence -> name-listed name names || term-refers-any names (runtime-term-children term)
   other -> term-refers-any names (runtime-term-children term)
+#[diverges]
 term-refers-any: List String -> List CoreTerm -> Bool
 term-refers-any names terms = case terms of
   [] -> False
@@ -586,6 +599,7 @@ attach-fn-leaf-attrs fn-lines = case fn-lines of
     else fn-lines
   [] -> []
 
+#[diverges]
 process-unit-lines: List String -> Bool -> StringBuilder %1 -> StringBuilder
 process-unit-lines ls do-hoist sb = case ls of
   [] -> sb
@@ -657,6 +671,7 @@ replace-placeholder needle replacement text =
   if not (string-contains needle text) then text
   else join-replaced replacement (string-split-on needle text)
 
+#[diverges]
 renumber-meta-loop: Nat -> Nat -> Nat -> String -> String
 renumber-meta-loop index count base text =
   if index >= count then text
@@ -787,6 +802,7 @@ merge-frontier-ordered frontier cache fresh-map state next-backwards = case fron
           let next-state = FrontierState merged-globals merged-code merged-errors merged-layouts next-seen (dict || udict) (serial + umeta) merged-info merged-collected next-dirty (if from-miss then emitted-n + 1 else emitted-n) (if from-miss then reused-n else reused-n + 1) in
           merge-frontier-ordered rest cache fresh-map next-state more-next
 
+#[diverges]
 workers-frontier-loop: CompileTuning -> List CoreDefinition -> InlinePlan -> HashMap String EmittedUnit -> HashMap String Nat -> List Demand -> FrontierState -> FrontierState
 workers-frontier-loop tuning definitions plan cache dirty-names frontier state = case frontier of
   [] -> state
@@ -830,15 +846,18 @@ par-used: List CoreDefinition -> Bool
 par-used definitions = case definitions of
   [] -> False
   d : rest -> definition-par-used d || par-used rest
+#[diverges]
 definition-par-used: CoreDefinition -> Bool
 definition-par-used d = case d.clauses of
   [] -> False
   (CoreClause sp patterns body) : rest -> term-par-used body || definition-par-used (CoreDefinition sp (d.name) (d.scheme) (d.openings) (d.givens) [] rest)
+#[diverges]
 term-par-used: CoreTerm -> Bool
 term-par-used term = case term of
   CPrimitive sp ty op args -> par-operation op || children-par-used (term-children term)
   CLambda sp ty p body -> term-par-used body
   other -> children-par-used (runtime-term-children term)
+#[diverges]
 children-par-used: List CoreTerm -> Bool
 children-par-used terms = case terms of [] -> False; first : rest -> term-par-used first || children-par-used rest
 par-operation: String -> Bool
@@ -1341,6 +1360,7 @@ settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-
   case usable of
     (seed-units, seeded-info) ->
       settle-method-versions-cached tuning plan definitions roots seeded-info seed-units dirty-names
+#[diverges]
 settle-method-versions-cached: CompileTuning -> InlinePlan -> List CoreDefinition -> List (String, List Nat) -> ProgramInfo -> HashMap String EmittedUnit -> HashMap String Nat -> (Writer, UnitIrCache, Nat, Nat)
 settle-method-versions-cached tuning plan definitions roots info seed-units dirty-names =
   case workers-frontier-tuned tuning definitions seed-units dirty-names (demand-roots roots (empty-writer-with-plan info plan)) of

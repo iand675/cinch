@@ -24,6 +24,7 @@ data RuntimeTelescope = {
   result: UType,
 
 }
+#[diverges]
 runtime-carrier: UType -> UType
 runtime-carrier ty = case refinement-view ty of
   URefine _ _ carrier _ -> runtime-carrier carrier
@@ -40,6 +41,7 @@ largest-runtime-id ids found = case ids of
   [] -> found
   first : rest -> largest-runtime-id rest (if first > found then first else found)
 
+#[diverges]
 runtime-telescope: UType -> List (Nat, UType) -> List (Nat, UType) -> Nat -> Option RuntimeTelescope
 runtime-telescope ty parameters openings fresh = case refinement-view ty of
   URequire _ body -> runtime-telescope body parameters openings fresh

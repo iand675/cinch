@@ -225,6 +225,7 @@ pe-all-capture-vals xs = case xs of
   [] -> True
   first : rest -> pe-is-capture-val first && pe-all-capture-vals rest
 
+#[diverges]
 pe-is-bindable-shape: PeTables -> CoreTerm -> Bool
 pe-is-bindable-shape tables term = case term of
   CLocal _ _ _ _ [] -> True
@@ -247,6 +248,7 @@ pe-is-bindable-shape tables term = case term of
     other -> False
   other -> False
 
+#[diverges]
 pe-all-bindable: PeTables -> List CoreTerm -> Bool
 pe-all-bindable tables xs = case xs of
   [] -> True
@@ -277,6 +279,7 @@ pe-bind-capture-args base-id args free free-tys free-ids = case args of
         None -> None
     else None
 
+#[diverges]
 pe-shape-go: PeTables -> HashMap Nat CoreTerm -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> CoreTerm -> Option (String, CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
 pe-shape-go tables env base-id depth from-local free free-tys free-ids has-func has-computed term =
   if depth > pe-max-shape-depth || list-length free > pe-max-shape-free then None
@@ -333,6 +336,7 @@ pe-shape-go tables env base-id depth from-local free free-tys free-ids has-func 
           other -> None)
       other -> None
 
+#[diverges]
 pe-shape-fields: PeTables -> HashMap Nat CoreTerm -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> List CoreTerm -> Option (String, List CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
 pe-shape-fields tables env base-id depth from-local free free-tys free-ids has-func has-computed args = case args of
   [] -> Some ("", [], free, free-tys, free-ids, has-func, has-computed)
@@ -359,6 +363,7 @@ pe-shape-fields tables env base-id depth from-local free free-tys free-ids has-f
             Some (sep, t : ts, f2, ft2, fi2, hf2, hc2)
 
 -- Check if parameter `pid` is actually used in a way that shape `kind` helps.
+#[diverges]
 pe-interesting-param: CoreTerm -> Nat -> String -> Nat -> Nat -> Bool
 pe-interesting-param term pid callee pos kind = case term of
   CIf _ _ cond yes no ->
@@ -413,6 +418,7 @@ pe-arg-at idx xs = case xs of
   [] -> None
   first : rest -> if idx == 0 then Some first else pe-arg-at (idx - 1) rest
 
+#[diverges]
 pe-interesting-app: CoreTerm -> Nat -> String -> Nat -> Nat -> Bool
 pe-interesting-app term pid callee pos kind = case pe-spine term [] of
   (head-term, args) ->
@@ -433,6 +439,7 @@ pe-interesting-app term pid callee pos kind = case pe-spine term [] of
           else False in
     direct-hit || pe-interesting-param head-term pid callee pos kind || pe-interesting-list args pid callee pos kind
 
+#[diverges]
 pe-interesting-list: List CoreTerm -> Nat -> String -> Nat -> Nat -> Bool
 pe-interesting-list xs pid callee pos kind = case xs of
   [] -> False
@@ -476,6 +483,7 @@ pe-free-locals tys ids = case (tys, ids) of
 
 -- Rewrite the arrow telescope of a specialized clone:
 -- replace domain `pos` with `Unit` and append `free-tys` after `arity` params.
+#[diverges]
 pe-rewrite-arrow: Nat -> Nat -> Nat -> List UType -> UType -> Option UType
 pe-rewrite-arrow idx pos arity free-tys ty =
   if idx == arity then Some (pe-prepend-arrows free-tys ty)
@@ -507,6 +515,7 @@ pe-spec-eligible d =
             list-length pats > 0 && pe-all-var-or-wild pats && pe-term-nodes body <= pe-max-spec-nodes
           other -> False)
 
+#[diverges]
 pe-redirect-self: String -> Nat -> Nat -> Nat -> String -> UType -> List CoreTerm -> CoreTerm -> CoreTerm
 pe-redirect-self callee arity pos pid clone-name clone-ty free-vars term = case term of
   CApply _ _ _ _ -> pe-redirect-self-app callee arity pos pid clone-name clone-ty free-vars term
@@ -552,6 +561,7 @@ pe-redirect-self callee arity pos pid clone-name clone-ty free-vars term = case 
   CDischarge sp ty ev fl b -> CDischarge sp ty ev fl (pe-redirect-self callee arity pos pid clone-name clone-ty free-vars b)
   other -> term
 
+#[diverges]
 pe-redirect-self-app: String -> Nat -> Nat -> Nat -> String -> UType -> List CoreTerm -> CoreTerm -> CoreTerm
 pe-redirect-self-app callee arity pos pid clone-name clone-ty free-vars term =
   case pe-spine term [] of
@@ -575,6 +585,7 @@ pe-redirect-self-app callee arity pos pid clone-name clone-ty free-vars term =
           (pe-redirect-self callee arity pos pid clone-name clone-ty free-vars x)
       other2 -> term
 
+#[diverges]
 pe-redirect-self-list: String -> Nat -> Nat -> Nat -> String -> UType -> List CoreTerm -> List CoreTerm -> List CoreTerm
 pe-redirect-self-list callee arity pos pid clone-name clone-ty free-vars xs = case xs of
   [] -> []
@@ -769,6 +780,7 @@ pe-freshen-term nid ren term = case term of
 
 -- Check if local `target-id` is passed as an argument to an eligible callee
 -- in `term`, justifying splitting a bounded `CIf` with `Func` shapes.
+#[diverges]
 pe-used-for-func-spec: HashMap String CoreDefinition -> Nat -> CoreTerm -> Bool
 pe-used-for-func-spec eligible target-id term = case term of
   CApply _ _ _ _ -> pe-used-for-func-spec-app eligible target-id term
@@ -797,6 +809,7 @@ pe-used-for-func-spec eligible target-id term = case term of
   CDischarge _ _ _ _ b -> pe-used-for-func-spec eligible target-id b
   other -> False
 
+#[diverges]
 pe-used-for-func-spec-app: HashMap String CoreDefinition -> Nat -> CoreTerm -> Bool
 pe-used-for-func-spec-app eligible target-id term = case pe-spine term [] of
   (head, args) ->
@@ -809,6 +822,7 @@ pe-used-for-func-spec-app eligible target-id term = case pe-spine term [] of
                 other -> False) in
     direct || pe-used-for-func-spec eligible target-id head || pe-used-for-func-spec-list eligible target-id args
 
+#[diverges]
 pe-used-for-func-spec-list: HashMap String CoreDefinition -> Nat -> List CoreTerm -> Bool
 pe-used-for-func-spec-list eligible target-id xs = case xs of
   [] -> False
@@ -880,6 +894,7 @@ pe-find-splittable-if-arg tables env def args idx = case args of
       Some found -> Some found
       None -> pe-find-splittable-if-arg tables env def rest (idx + 1)
 
+#[diverges]
 pe-spec-term: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
 pe-spec-term tables eligible caller env st term = case term of
   CLet sp ty id name sc rhs body ->
@@ -953,6 +968,7 @@ pe-spec-term tables eligible caller env st term = case term of
   CDischarge sp ty ev fl b -> case pe-spec-term tables eligible caller env st b of (st1, b1) -> (st1, CDischarge sp ty ev fl b1)
   other -> (st, term)
 
+#[diverges]
 pe-spec-app: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
 pe-spec-app tables eligible caller env st term =
   case pe-spine term [] of
@@ -1018,6 +1034,7 @@ pe-spec-app tables eligible caller env st term =
             (st2, x1) -> (st2, CApplyEff sp ty row f1 x1)
       other2 -> (st, term)
 
+#[diverges]
 pe-spec-list: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> List CoreTerm -> (PeSpecState, List CoreTerm)
 pe-spec-list tables eligible caller env st xs = case xs of
   [] -> (st, [])
@@ -1026,6 +1043,7 @@ pe-spec-list tables eligible caller env st xs = case xs of
       (st1, a1) -> case pe-spec-list tables eligible caller env st1 rest of
         (st2, more) -> (st2, a1 : more)
 
+#[diverges]
 pe-spec-args: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
 pe-spec-args tables eligible caller env st args = case args of
   CArgument sp first rest ->
@@ -1034,6 +1052,7 @@ pe-spec-args tables eligible caller env st args = case args of
         (st2, r1) -> (st2, CArgument sp a1 r1)
   other -> (st, args)
 
+#[diverges]
 pe-spec-alts: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
 pe-spec-alts tables eligible caller env st alts = case alts of
   CAlternative sp pat body rest ->
@@ -1042,6 +1061,7 @@ pe-spec-alts tables eligible caller env st alts = case alts of
         (st2, r1) -> (st2, CAlternative sp pat b1 r1)
   other -> (st, alts)
 
+#[diverges]
 pe-spec-recs: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
 pe-spec-recs tables eligible caller env st ms = case ms of
   CRecursiveBinding id name val rest ->
@@ -1050,6 +1070,7 @@ pe-spec-recs tables eligible caller env st ms = case ms of
         (st2, r1) -> (st2, CRecursiveBinding id name v1 r1)
   other -> (st, ms)
 
+#[diverges]
 pe-spec-clauses: PeTables -> HashMap String CoreDefinition -> String -> PeSpecState -> List CoreClause -> (PeSpecState, List CoreClause)
 pe-spec-clauses tables eligible caller st clauses = case clauses of
   [] -> (st, [])
@@ -1122,6 +1143,7 @@ pe-index-non-word-datas datas acc = case datas of
     let next = if pe-is-non-word-layout (core-data-layout d) then hash-map-insert (core-data-name d) True acc else acc in
     pe-index-non-word-datas rest next
 
+#[diverges]
 pe-type-head-name: UType -> Option String
 pe-type-head-name ty = case pe-base ty of
   UCon name _ -> Some name

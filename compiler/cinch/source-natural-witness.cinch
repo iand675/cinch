@@ -38,7 +38,7 @@ empty-witness-memo: WitnessMemo
 empty-witness-memo = WitnessMemoData hash-map-empty
 
 power-two: Nat -> Nat
-power-two n = if n == 0 then 1 else 2 * power-two (saturating-sub n 1)
+power-two n = if n == 0 then 1 else 2 * power-two (n - 1)
 residue: Nat -> Nat -> Nat
 residue width n = case checked-rem n (power-two width) of Some r -> r; None -> 0
 quotient: Nat -> Nat -> Nat
@@ -60,75 +60,92 @@ remember id value (WitnessMemoData memo) = WitnessMemoData (hash-map-insert id (
 -- The input callback MUST return None for an unavailable assignment unless
 -- its owner explicitly elects a concrete default for that exact input.
 evaluate-concrete: (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> Nat -> WitnessMemo -> Result String (ConcreteValue, WitnessMemo)
-evaluate-concrete lookup inputs id (WitnessMemoData memo) = case hash-map-lookup id memo of
-  Some (Some value) -> Ok (value, WitnessMemoData memo)
-  Some None -> Err "cyclic actual semantic graph"
-  None -> case lookup id of
-    None -> Err "missing actual semantic node"
-    Some node -> case evaluate-node lookup inputs node (WitnessMemoData (hash-map-insert id None memo)) of
+evaluate-concrete lookup inputs id memo = evaluate-concrete-f 1000000 lookup inputs id memo
+
+#[decreases(fuel)]
+evaluate-concrete-f: Nat -> (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> Nat -> WitnessMemo -> Result String (ConcreteValue, WitnessMemo)
+evaluate-concrete-f fuel lookup inputs id (WitnessMemoData memo) =
+  if fuel == 0 then Err "semantic graph evaluation depth exceeded"
+  else case hash-map-lookup id memo of
+    Some (Some value) -> Ok (value, WitnessMemoData memo)
+    Some None -> Err "cyclic actual semantic graph"
+    None -> case lookup id of
+      None -> Err "missing actual semantic node"
+      Some node -> case evaluate-node-f (fuel - 1) lookup inputs node (WitnessMemoData (hash-map-insert id None memo)) of
+        Err e -> Err e
+        Ok (value, next) -> Ok (value, remember id value next)
+
+#[decreases(fuel)]
+evaluate-pair-f: Nat -> (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> Nat -> Nat -> WitnessMemo -> Result String (ConcreteValue, ConcreteValue, WitnessMemo)
+evaluate-pair-f fuel lookup inputs a b memo =
+  if fuel == 0 then Err "semantic graph evaluation depth exceeded"
+  else case evaluate-concrete-f (fuel - 1) lookup inputs a memo of
+    Err e -> Err e
+    Ok (av, next) -> case evaluate-concrete-f (fuel - 1) lookup inputs b next of
       Err e -> Err e
-      Ok (value, next) -> Ok (value, remember id value next)
+      Ok (bv, done) -> Ok (av, bv, done)
+
 evaluate-pair: (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> Nat -> Nat -> WitnessMemo -> Result String (ConcreteValue, ConcreteValue, WitnessMemo)
-evaluate-pair lookup inputs a b memo = case evaluate-concrete lookup inputs a memo of
-  Err e -> Err e
-  Ok (av, next) -> case evaluate-concrete lookup inputs b next of
-    Err e -> Err e
-    Ok (bv, done) -> Ok (av, bv, done)
-evaluate-node: (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> ConcreteNode -> WitnessMemo -> Result String (ConcreteValue, WitnessMemo)
-evaluate-node lookup inputs node memo = case node of
-  ConcreteBool b -> Ok (boolean-word b, memo)
-  ConcreteLiteral width n -> if valid-word width n then Ok (ConcreteWord width n, memo) else Err "invalid exact BV literal"
-  ConcreteInput index width -> case inputs index width of
-    Some n -> if valid-word width n then Ok (ConcreteWord width n, memo) else Err "SAT input outside actual width"
-    None -> Err "missing concrete SAT input assignment"
-  ConcreteUnknown -> Err "unknown or FP actual semantic node"
-  ConcreteNot a -> case evaluate-concrete lookup inputs a memo of
-    Ok (ConcreteWord 1 n, next) -> Ok (boolean-word (n == 0), next)
-    Err e -> Err e
-    other -> Err "Boolean not width mismatch"
-  ConcreteBoolBinary op a b -> case evaluate-pair lookup inputs a b memo of
-    Err e -> Err e
-    Ok (ConcreteWord 1 x, ConcreteWord 1 y, next) ->
-      if op == "and" then Ok (boolean-word (x == 1 && y == 1), next)
-      else if op == "or" then Ok (boolean-word (x == 1 || y == 1), next)
-      else if op == "xor" then Ok (boolean-word (x /= y), next)
-      else if op == "implies" then Ok (boolean-word (x == 0 || y == 1), next)
-      else if op == "eq" then Ok (boolean-word (x == y), next)
-      else Err "unsupported Boolean operation"
-    other -> Err "Boolean binary width mismatch"
-  ConcreteBvUnary op width a -> case evaluate-concrete lookup inputs a memo of
-    Err e -> Err e
-    Ok (ConcreteWord actual x, next) -> if actual /= width then Err "BV unary width mismatch" else
-      case unary op width x of Err e -> Err e; Ok n -> Ok (ConcreteWord width n, next)
-  ConcreteBvBinary op width a b -> case evaluate-pair lookup inputs a b memo of
-    Err e -> Err e
-    Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> if aw /= width || bw /= width then Err "BV binary width mismatch" else
-      case binary op width x y of Err e -> Err e; Ok n -> Ok (ConcreteWord width n, next)
-  ConcreteCompare op width a b -> case evaluate-pair lookup inputs a b memo of
-    Err e -> Err e
-    Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> if aw /= width || bw /= width then Err "BV comparison width mismatch" else
-      case compare-word op width x y of Err e -> Err e; Ok b -> Ok (boolean-word b, next)
-  -- Cast parameters are operation, SOURCE width, DESTINATION width, operand.
-  ConcreteCast op source destination a -> case evaluate-concrete lookup inputs a memo of
-    Err e -> Err e
-    Ok (ConcreteWord width x, next) -> if source /= width || destination == 0 then Err "BV cast width mismatch" else
-      if op == "zext" && destination >= source then Ok (ConcreteWord destination x, next)
-      else if op == "sext" && destination >= source then Ok (ConcreteWord destination (signed-word destination (signed-value source x)), next)
-      else if op == "trunc" && destination <= source then Ok (ConcreteWord destination (residue destination x), next)
-      else Err "unsupported or ill-directed BV cast"
-  -- Extract parameters are inclusive HIGH bit, LOW bit, operand.
-  ConcreteExtract high low a -> case evaluate-concrete lookup inputs a memo of
-    Err e -> Err e
-    Ok (ConcreteWord width x, next) -> if low > high || high >= width then Err "BV extract bounds mismatch" else
-      let result-width = 1 + saturating-sub high low in
-      Ok (ConcreteWord result-width (residue result-width (quotient x (power-two low))), next)
-  ConcreteConcat a b -> case evaluate-pair lookup inputs a b memo of
-    Err e -> Err e
-    Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> Ok (ConcreteWord (aw + bw) (x * power-two bw + y), next)
-  ConcreteIte condition yes no -> case evaluate-concrete lookup inputs condition memo of
-    Err e -> Err e
-    Ok (ConcreteWord 1 c, next) -> evaluate-concrete lookup inputs (if c == 1 then yes else no) next
-    other -> Err "ITE condition width mismatch"
+evaluate-pair lookup inputs a b memo = evaluate-pair-f 1000000 lookup inputs a b memo
+
+#[decreases(fuel)]
+evaluate-node-f: Nat -> (Nat -> Option ConcreteNode) -> (Nat -> Nat -> Option Nat) -> ConcreteNode -> WitnessMemo -> Result String (ConcreteValue, WitnessMemo)
+evaluate-node-f fuel lookup inputs node memo =
+  if fuel == 0 then Err "semantic graph evaluation depth exceeded"
+  else case node of
+    ConcreteBool b -> Ok (boolean-word b, memo)
+    ConcreteLiteral width n -> if valid-word width n then Ok (ConcreteWord width n, memo) else Err "invalid exact BV literal"
+    ConcreteInput index width -> case inputs index width of
+      Some n -> if valid-word width n then Ok (ConcreteWord width n, memo) else Err "SAT input outside actual width"
+      None -> Err "missing concrete SAT input assignment"
+    ConcreteUnknown -> Err "unknown or FP actual semantic node"
+    ConcreteNot a -> case evaluate-concrete-f (fuel - 1) lookup inputs a memo of
+      Ok (ConcreteWord 1 n, next) -> Ok (boolean-word (n == 0), next)
+      Err e -> Err e
+      other -> Err "Boolean not width mismatch"
+    ConcreteBoolBinary op a b -> case evaluate-pair-f (fuel - 1) lookup inputs a b memo of
+      Err e -> Err e
+      Ok (ConcreteWord 1 x, ConcreteWord 1 y, next) ->
+        if op == "and" then Ok (boolean-word (x == 1 && y == 1), next)
+        else if op == "or" then Ok (boolean-word (x == 1 || y == 1), next)
+        else if op == "xor" then Ok (boolean-word (x /= y), next)
+        else if op == "implies" then Ok (boolean-word (x == 0 || y == 1), next)
+        else if op == "eq" then Ok (boolean-word (x == y), next)
+        else Err "unsupported Boolean operation"
+      other -> Err "Boolean binary width mismatch"
+    ConcreteBvUnary op width a -> case evaluate-concrete-f (fuel - 1) lookup inputs a memo of
+      Err e -> Err e
+      Ok (ConcreteWord actual x, next) -> if actual /= width then Err "BV unary width mismatch" else
+        case unary op width x of Err e -> Err e; Ok n -> Ok (ConcreteWord width n, next)
+    ConcreteBvBinary op width a b -> case evaluate-pair-f (fuel - 1) lookup inputs a b memo of
+      Err e -> Err e
+      Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> if aw /= width || bw /= width then Err "BV binary width mismatch" else
+        case binary op width x y of Err e -> Err e; Ok n -> Ok (ConcreteWord width n, next)
+    ConcreteCompare op width a b -> case evaluate-pair-f (fuel - 1) lookup inputs a b memo of
+      Err e -> Err e
+      Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> if aw /= width || bw /= width then Err "BV comparison width mismatch" else
+        case compare-word op width x y of Err e -> Err e; Ok b -> Ok (boolean-word b, next)
+    -- Cast parameters are operation, SOURCE width, DESTINATION width, operand.
+    ConcreteCast op source destination a -> case evaluate-concrete-f (fuel - 1) lookup inputs a memo of
+      Err e -> Err e
+      Ok (ConcreteWord width x, next) -> if source /= width || destination == 0 then Err "BV cast width mismatch" else
+        if op == "zext" && destination >= source then Ok (ConcreteWord destination x, next)
+        else if op == "sext" && destination >= source then Ok (ConcreteWord destination (signed-word destination (signed-value source x)), next)
+        else if op == "trunc" && destination <= source then Ok (ConcreteWord destination (residue destination x), next)
+        else Err "unsupported or ill-directed BV cast"
+    -- Extract parameters are inclusive HIGH bit, LOW bit, operand.
+    ConcreteExtract high low a -> case evaluate-concrete-f (fuel - 1) lookup inputs a memo of
+      Err e -> Err e
+      Ok (ConcreteWord width x, next) -> if low > high || high >= width then Err "BV extract bounds mismatch" else
+        let result-width = 1 + saturating-sub high low in
+        Ok (ConcreteWord result-width (residue result-width (quotient x (power-two low))), next)
+    ConcreteConcat a b -> case evaluate-pair-f (fuel - 1) lookup inputs a b memo of
+      Err e -> Err e
+      Ok (ConcreteWord aw x, ConcreteWord bw y, next) -> Ok (ConcreteWord (aw + bw) (x * power-two bw + y), next)
+    ConcreteIte condition yes no -> case evaluate-concrete-f (fuel - 1) lookup inputs condition memo of
+      Err e -> Err e
+      Ok (ConcreteWord 1 c, next) -> evaluate-concrete-f (fuel - 1) lookup inputs (if c == 1 then yes else no) next
+      other -> Err "ITE condition width mismatch"
 
 bitwise: String -> Nat -> Nat -> Nat -> Nat
 bitwise op width x y = if width == 0 then 0 else
@@ -136,15 +153,18 @@ bitwise op width x y = if width == 0 then 0 else
   let bit = (if op == "and" then (if xb == 1 && yb == 1 then 1 else 0)
     else if op == "or" then (if xb == 1 || yb == 1 then 1 else 0)
     else if xb /= yb then 1 else 0) in
-  bit + 2 * bitwise op (saturating-sub width 1) (quotient x 2) (quotient y 2)
+  bit + 2 * bitwise op (width - 1) (quotient x 2) (quotient y 2)
 reverse-bits: Nat -> Nat -> Nat -> Nat
-reverse-bits width x acc = if width == 0 then acc else reverse-bits (saturating-sub width 1) (quotient x 2) (2 * acc + residue 1 x)
+reverse-bits width x acc = if width == 0 then acc else reverse-bits (width - 1) (quotient x 2) (2 * acc + residue 1 x)
+#[decreases(fuel)]
+popcount-f: Nat -> Nat -> Nat
+popcount-f fuel x = if fuel == 0 || x == 0 then 0 else residue 1 x + popcount-f (fuel - 1) (quotient x 2)
 popcount: Nat -> Nat
-popcount x = if x == 0 then 0 else residue 1 x + popcount (quotient x 2)
+popcount x = popcount-f (x + 1) x
 trailing-zeroes: Nat -> Nat -> Nat
-trailing-zeroes width x = if width == 0 then 0 else if residue 1 x == 1 then 0 else 1 + trailing-zeroes (saturating-sub width 1) (quotient x 2)
+trailing-zeroes width x = if width == 0 then 0 else if residue 1 x == 1 then 0 else 1 + trailing-zeroes (width - 1) (quotient x 2)
 swap-bytes: Nat -> Nat -> Nat -> Nat
-swap-bytes bytes x acc = if bytes == 0 then acc else swap-bytes (saturating-sub bytes 1) (quotient x 256) (256 * acc + residue 8 x)
+swap-bytes bytes x acc = if bytes == 0 then acc else swap-bytes (bytes - 1) (quotient x 256) (256 * acc + residue 8 x)
 unary: String -> Nat -> Nat -> Result String Nat
 unary op width x =
   if op == "not" then Ok (saturating-sub (saturating-sub (power-two width) 1) x)

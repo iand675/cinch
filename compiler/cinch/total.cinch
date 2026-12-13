@@ -82,67 +82,101 @@ row-body (TotalRow name position original parameters result body targets packed)
 term-value: Json -> Json
 term-value body = case body of JTerm term -> term-document term; other -> other
 
-arguments-fit: TotalRows -> BodyScope String -> Json -> List String -> Bool
-arguments-fit definitions scope arguments parameters = case (arguments, parameters) of
-  (JArr argument rest, expected : more) -> (case infer definitions scope argument of Some actual -> expected == actual; None -> False) && arguments-fit definitions scope rest more
-  (JArrEnd, []) -> True
-  other -> False
-call-type: TotalRows -> BodyScope String -> Json -> TotalRow -> Option String
-call-type definitions scope arguments (TotalRow name position original parameters result body targets packed) =
-  if arguments-fit definitions scope arguments parameters then Some result else None
-infer: TotalRows -> BodyScope String -> Json -> Option String
-infer definitions scope term = let node = text (field "node" term) in
-  if node == "local" then
-    (if fields ["node", "slot"] term then (case field "slot" term of JNum index -> if index >= 0 then body-slot (nat-from-int index) scope else None; other -> None) else None)
-  else if node == "number" then
-    (if fields ["node", "sort", "decimal"] term && decimal-number (text (field "sort" term)) (text (field "decimal" term)) then Some (text (field "sort" term)) else None)
-  else if node == "bool" then
-    (if fields ["node", "value"] term then (case field "value" term of JBool value -> Some "Bool"; other -> None) else None)
-  else if node == "primitive" then
-    (if fields ["node", "operation", "arguments"] term then (case operation-type (text (field "operation" term)) of
-      Some (parameters, result) -> if arguments-fit definitions scope (field "arguments" term) parameters then Some result else None
-      None -> None) else None)
-  else if node == "call" then
-    (if fields ["node", "target", "arguments"] term then (case find-row (text (field "target" term)) definitions of
-      Some declaration -> call-type definitions scope (field "arguments" term) declaration
-      None -> None) else None)
-  else if node == "let" then
-    (if fields ["node", "value", "body"] term then (case infer definitions scope (field "value" term) of
-      Some sort -> infer definitions (push-body-slot scope sort) (field "body" term)
-      None -> None) else None)
-  else if node == "if" then
-    (if fields ["node", "condition", "yes", "no"] term then (case (infer definitions scope (field "condition" term), infer definitions scope (field "yes" term), infer definitions scope (field "no" term)) of
-      (Some condition, Some yes, Some no) -> if condition == "Bool" && yes == no then Some yes else None
-      other -> None) else None)
-  else None
+total-json-size: Json -> Nat
+total-json-size doc = case doc of
+  JArr a rest -> 1 + total-json-size a + total-json-size rest
+  JObj k v rest -> 1 + total-json-size v + total-json-size rest
+  other -> 1
 
-calls-arguments: Json -> List String -> List String
-calls-arguments rows tail = case rows of
-  JArr first rest -> calls-into first (calls-arguments rest tail)
-  other -> tail
+#[decreases(fuel)]
+arguments-fit-f: Nat -> TotalRows -> BodyScope String -> Json -> List String -> Bool
+arguments-fit-f fuel definitions scope arguments parameters =
+  if fuel == 0 then False
+  else case (arguments, parameters) of
+    (JArr argument rest, expected : more) -> (case infer-f (fuel - 1) definitions scope argument of Some actual -> expected == actual; None -> False) && arguments-fit-f (fuel - 1) definitions scope rest more
+    (JArrEnd, []) -> True
+    other -> False
+
+#[decreases(fuel)]
+call-type-f: Nat -> TotalRows -> BodyScope String -> Json -> TotalRow -> Option String
+call-type-f fuel definitions scope arguments (TotalRow name position original parameters result body targets packed) =
+  if fuel == 0 then None
+  else if arguments-fit-f (fuel - 1) definitions scope arguments parameters then Some result else None
+
+#[decreases(fuel)]
+infer-f: Nat -> TotalRows -> BodyScope String -> Json -> Option String
+infer-f fuel definitions scope term =
+  if fuel == 0 then None
+  else let node = text (field "node" term) in
+    if node == "local" then
+      (if fields ["node", "slot"] term then (case field "slot" term of JNum index -> if index >= 0 then body-slot (nat-from-int index) scope else None; other -> None) else None)
+    else if node == "number" then
+      (if fields ["node", "sort", "decimal"] term && decimal-number (text (field "sort" term)) (text (field "decimal" term)) then Some (text (field "sort" term)) else None)
+    else if node == "bool" then
+      (if fields ["node", "value"] term then (case field "value" term of JBool value -> Some "Bool"; other -> None) else None)
+    else if node == "primitive" then
+      (if fields ["node", "operation", "arguments"] term then (case operation-type (text (field "operation" term)) of
+        Some (parameters, result) -> if arguments-fit-f (fuel - 1) definitions scope (field "arguments" term) parameters then Some result else None
+        None -> None) else None)
+    else if node == "call" then
+      (if fields ["node", "target", "arguments"] term then (case find-row (text (field "target" term)) definitions of
+        Some declaration -> call-type-f (fuel - 1) definitions scope (field "arguments" term) declaration
+        None -> None) else None)
+    else if node == "let" then
+      (if fields ["node", "value", "body"] term then (case infer-f (fuel - 1) definitions scope (field "value" term) of
+        Some sort -> infer-f (fuel - 1) definitions (push-body-slot scope sort) (field "body" term)
+        None -> None) else None)
+    else if node == "if" then
+      (if fields ["node", "condition", "yes", "no"] term then (case (infer-f (fuel - 1) definitions scope (field "condition" term), infer-f (fuel - 1) definitions scope (field "yes" term), infer-f (fuel - 1) definitions scope (field "no" term)) of
+        (Some condition, Some yes, Some no) -> if condition == "Bool" && yes == no then Some yes else None
+        other -> None) else None)
+    else None
+
+infer: TotalRows -> BodyScope String -> Json -> Option String
+infer definitions scope term = infer-f (total-json-size term + 4) definitions scope term
+
+#[decreases(fuel)]
+calls-arguments-f: Nat -> Json -> List String -> List String
+calls-arguments-f fuel rows tail =
+  if fuel == 0 then tail
+  else case rows of
+    JArr first rest -> calls-into-f (fuel - 1) first (calls-arguments-f (fuel - 1) rest tail)
+    other -> tail
+
+#[decreases(fuel)]
+calls-into-f: Nat -> Json -> List String -> List String
+calls-into-f fuel term tail =
+  if fuel == 0 then tail
+  else let node = text (field "node" term) in
+    case node of
+    "call" -> (text (field "target" term)) : (calls-arguments-f (fuel - 1) (field "arguments" term) tail)
+    "primitive" -> calls-arguments-f (fuel - 1) (field "arguments" term) tail
+    "let" -> calls-into-f (fuel - 1) (field "value" term) (calls-into-f (fuel - 1) (field "body" term) tail)
+    "if" -> calls-into-f (fuel - 1) (field "condition" term) (calls-into-f (fuel - 1) (field "yes" term) (calls-into-f (fuel - 1) (field "no" term) tail))
+    _ -> tail
+
 calls-into: Json -> List String -> List String
-calls-into term tail = let node = text (field "node" term) in
-  case node of
-  "call" -> (text (field "target" term)) : (calls-arguments (field "arguments" term) tail)
-  "primitive" -> calls-arguments (field "arguments" term) tail
-  "let" -> calls-into (field "value" term) (calls-into (field "body" term) tail)
-  "if" -> calls-into (field "condition" term) (calls-into (field "yes" term) (calls-into (field "no" term) tail))
-  _ -> tail
+calls-into term tail = calls-into-f (total-json-size term + 4) term tail
+
 -- Completed rows double as the index of the reachable subgraph.
-acyclic-calls: TotalRows -> HashMap String () -> VisitedRows -> List String -> Option VisitedRows
-acyclic-calls definitions path visited targets = case targets of
-  [] -> Some visited
-  name : rest -> case visited of
-    VisitedRows done size selected -> case hash-map-lookup name done of
-      Some prior -> acyclic-calls definitions path visited rest
-      None -> case (hash-map-lookup name path, find-row name definitions) of
-        (None, Some declaration) -> (case acyclic-calls definitions (hash-map-insert name () path) visited (declaration.targets) of
-          Some (VisitedRows checked count reached) ->
-            acyclic-calls definitions path (VisitedRows (hash-map-insert name declaration checked) (count + 1) (declaration : reached)) rest
-          None -> None)
-        other -> None
+#[decreases(fuel)]
+acyclic-calls-f: Nat -> TotalRows -> HashMap String () -> VisitedRows -> List String -> Option VisitedRows
+acyclic-calls-f fuel definitions path visited targets =
+  if fuel == 0 then None
+  else case targets of
+    [] -> Some visited
+    name : rest -> case visited of
+      VisitedRows done size selected -> case hash-map-lookup name done of
+        Some prior -> acyclic-calls-f (fuel - 1) definitions path visited rest
+        None -> case (hash-map-lookup name path, find-row name definitions) of
+          (None, Some declaration) -> (case acyclic-calls-f (fuel - 1) definitions (hash-map-insert name () path) visited (declaration.targets) of
+            Some (VisitedRows checked count reached) ->
+              acyclic-calls-f (fuel - 1) definitions path (VisitedRows (hash-map-insert name declaration checked) (count + 1) (declaration : reached)) rest
+            None -> None)
+          other -> None
+
 walk-calls: TotalRows -> List String -> Option VisitedRows
-walk-calls rows roots = acyclic-calls rows hash-map-empty (VisitedRows hash-map-empty 0 []) roots
+walk-calls rows roots = acyclic-calls-f 1000000 rows hash-map-empty (VisitedRows hash-map-empty 0 []) roots
 definition-name: Json -> Option String
 definition-name declaration = let name = text (field "identity" declaration) in
   if string-length name > 0 && fields ["identity", "parameters", "result", "body"] declaration then Some name else None
@@ -471,30 +505,38 @@ unknown-domains: List String -> BodyScope (Option LiteralBounds) -> BodyScope (O
 unknown-domains parameters scope = case parameters of
   [] -> scope
   parameter : rest -> unknown-domains rest (push-body-slot scope None)
-argument-domains: TotalGraph -> BodyScope (Option LiteralBounds) -> TotalArguments -> Nat -> BodyScope (Option LiteralBounds) -> (BodyScope (Option LiteralBounds), Nat)
-argument-domains graph scope arguments fuel values = if fuel == 0 then (values, 0) else case argument-node arguments of
-  NextArgument argument rest -> (case literal-results graph scope argument fuel of
-    (value, left) -> argument-domains graph scope rest left (push-body-slot values value))
-  other -> (values, fuel)
-literal-results: TotalGraph -> BodyScope (Option LiteralBounds) -> TotalTerm -> Nat -> (Option LiteralBounds, Nat)
-literal-results graph scope term fuel = if fuel == 0 then (None, 0) else
-  let remaining = fuel - 1 in case term-node term of
-    NumberTerm sort decimal -> (case decimal-value decimal of
-      Some value -> (Some (LiteralBounds value value 1), remaining)
-      None -> (None, remaining))
-    LocalTerm slot -> (case body-slot slot scope of Some domain -> (domain, remaining); None -> (None, remaining))
-    IfTerm condition yes no -> (case literal-results graph scope yes remaining of
-      (Some first, left) -> (case literal-results graph scope no left of
-        (Some second, final) -> (join-literal-bounds first second, final)
+#[decreases(budget)]
+argument-domains-f: Nat -> TotalGraph -> BodyScope (Option LiteralBounds) -> TotalArguments -> Nat -> BodyScope (Option LiteralBounds) -> (BodyScope (Option LiteralBounds), Nat)
+argument-domains-f budget graph scope arguments fuel values =
+  if budget == 0 || fuel == 0 then (values, 0) else case argument-node arguments of
+    NextArgument argument rest -> (case literal-results-f (budget - 1) graph scope argument fuel of
+      (value, left) -> argument-domains-f (budget - 1) graph scope rest left (push-body-slot values value))
+    other -> (values, fuel)
+
+#[decreases(budget)]
+literal-results-f: Nat -> TotalGraph -> BodyScope (Option LiteralBounds) -> TotalTerm -> Nat -> (Option LiteralBounds, Nat)
+literal-results-f budget graph scope term fuel =
+  if budget == 0 || fuel == 0 then (None, 0) else
+    let remaining = fuel - 1 in case term-node term of
+      NumberTerm sort decimal -> (case decimal-value decimal of
+        Some value -> (Some (LiteralBounds value value 1), remaining)
+        None -> (None, remaining))
+      LocalTerm slot -> (case body-slot slot scope of Some domain -> (domain, remaining); None -> (None, remaining))
+      IfTerm condition yes no -> (case literal-results-f (budget - 1) graph scope yes remaining of
+        (Some first, left) -> (case literal-results-f (budget - 1) graph scope no left of
+          (Some second, final) -> (join-literal-bounds first second, final)
+          other -> other)
         other -> other)
-      other -> other)
-    LetTerm value body -> (case literal-results graph scope value remaining of
-      (bound, left) -> literal-results graph (push-body-slot scope bound) body left)
-    CallTerm callee-name operands -> (case total-graph-term graph callee-name of
-      Some callee -> (case argument-domains graph scope operands remaining empty-body-scope of
-        (values, left) -> literal-results graph values callee left)
-      None -> (None, remaining))
-    other -> (None, remaining)
+      LetTerm value body -> (case literal-results-f (budget - 1) graph scope value remaining of
+        (bound, left) -> literal-results-f (budget - 1) graph (push-body-slot scope bound) body left)
+      CallTerm callee-name operands -> (case total-graph-term graph callee-name of
+        Some callee -> (case argument-domains-f (budget - 1) graph scope operands remaining empty-body-scope of
+          (values, left) -> literal-results-f (budget - 1) graph values callee left)
+        None -> (None, remaining))
+      other -> (None, remaining)
+
+literal-results: TotalGraph -> BodyScope (Option LiteralBounds) -> TotalTerm -> Nat -> (Option LiteralBounds, Nat)
+literal-results graph scope term fuel = literal-results-f (fuel * 8 + 64) graph scope term fuel
 total-bounds: TotalFunction -> Option (Int, Int)
 total-bounds function = if not (has (total-result function) ["Nat", "Int", "I64"]) then None else
   case (total-function-graph function, total-term function) of

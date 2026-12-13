@@ -158,6 +158,7 @@ synthesizes-polytype env st expr = case poly-head expr 0 of
       other -> False)
     None -> False)
   None -> False
+#[diverges]
 polytype-after: Store -> Nat -> UType -> Bool
 polytype-after st arguments ty = case normalize st ty of
   UForall qs inner -> arguments == 0
@@ -322,6 +323,7 @@ handler-opening-scope sp openings env input output answer row st = case rigid-id
   [] -> st
   ids -> if handler-type-escapes ids input st || handler-type-escapes ids output st || handler-type-escapes ids answer st
     || handler-type-escapes ids row st || handler-outer-escapes ids env st then add-error sp "operation-local type parameter escapes its handler clause" st else st
+#[diverges]
 align-handler-row: Span -> UType -> UType -> Store -> Store
 align-handler-row sp label row st = case normalize st row of
   URow labels -> align-handler-labels sp label labels st
@@ -368,6 +370,7 @@ is-capability-target: List String -> UType -> Bool
 is-capability-target caps ty = case with-region ty of
   Some r -> True
   None -> case root-name ty of Some name -> has name caps; None -> False
+#[diverges]
 recursive-uses: Nat -> CoreTerm -> List (Nat, Nat, Nat)
 recursive-uses depth term = case term of
   CLocal sp ty id name actuals -> (id, depth, 0) : (recursive-child-uses depth (term-children term))
@@ -376,10 +379,12 @@ recursive-uses depth term = case term of
   CLambda sp ty pattern body -> recursive-uses (depth + 1) body
   CPrimitive sp ty op args -> recursive-child-uses (if op == "thunk-delay" then depth + 1 else depth) (term-children term)
   other -> recursive-child-uses depth (term-children term)
+#[diverges]
 recursive-child-uses: Nat -> List CoreTerm -> List (Nat, Nat, Nat)
 recursive-child-uses depth terms = case terms of
   [] -> []
   first : rest -> recursive-uses depth first <> recursive-child-uses depth rest
+#[diverges]
 recursive-application-uses: Nat -> CoreTerm -> List CoreTerm -> List (Nat, Nat, Nat)
 recursive-application-uses depth term arguments = case term of
   CApply sp ty f x -> recursive-application-uses depth f (x : arguments)
@@ -401,6 +406,7 @@ uses-at depth uses = case uses of
 -- Initializing a member evaluates its unsuspended uses. A saturated call
 -- of a group function also evaluates that function's body; storing a
 -- closure does not read the boxes it captures.
+#[diverges]
 required-members: List RecursiveDefinition -> List (Nat, List (Nat, Nat, Nat)) -> List (Nat, Nat, Nat) -> List Nat -> List (Nat, Bool)
 required-members group graph pending entered = case pending of
   [] -> []

@@ -157,6 +157,7 @@ source-check-simple-run tuning classes families all contract-index clauses runti
         pe : pmore ->
           let fresh = store-clear-errors (completed.run-store) in
           source-run-store (add-diagnostics (store-errors (completed.run-store)) (add-diagnostics prior-errors fresh)) completed
+#[diverges]
 source-check-wave-entries: CompileTuning -> ElaborationImports -> (Option TargetProfile, Nat, Bool, String, List SpecDef, List (String, String), Bool) -> DataGraph -> ImportedClasses -> List (String, Kind) -> ConstructorFamilies -> List Decl -> HashMap String (List Decl) -> HashMap String (List (List Pat, Expr)) -> SourceDeclarationPlan -> List (List String) -> SourceBodyRun -> SourceBodyRun
 source-check-wave-entries tuning imports vcfg graph rows classes families all contract-index clauses plan groups run = case groups of
   [] -> run
@@ -417,6 +418,7 @@ source-attached-value-roots bindings = case bindings of
   [] -> []
   binding : rest -> if binding-role binding == "value" then binding-name binding : source-attached-value-roots rest
     else source-attached-value-roots rest
+#[diverges]
 source-complete-native: Bool -> Nat -> CompileTuning -> ElaborationImports -> SourceModuleRun -> SourceModuleRun
 source-complete-native retain remaining tuning imports current =
   let run = current.module-bodies in
@@ -737,6 +739,7 @@ constructor-carrier-data rows kinds datas st = case rows of
 -- completing, in an interface already passed, so the walk repeats until it
 -- registers nothing. A program whose tables name no new carrier pays the
 -- one walk it always did.
+#[diverges]
 complete-runtime-data: List Decl -> List (String, Kind) -> TypeContext -> List CoreData -> Store -> (List CoreData, Store)
 complete-runtime-data ds classes kinds datas st = case complete-runtime-data-once ds classes kinds datas st of
   (more, checked) -> if list-length more == list-length datas then (more, checked) else complete-runtime-data ds classes kinds more checked
@@ -1004,6 +1007,7 @@ spec-pat-names ps = case ps of
   (PVar sp nm) : rest -> nm : (spec-pat-names rest)
   other : rest -> "_" : (spec-pat-names rest)
 
+#[diverges]
 collect-spec-defs: List Decl -> List SpecDef
 collect-spec-defs ds = case ds of
   [] -> []
@@ -1104,6 +1108,7 @@ dependent-record-constructor sp fields result = case fields of
   (name, ty) : rest ->
     let at = type-expr-span ty in
     TFun at (TBound at name ty (TBoundsEnd at)) (dependent-record-constructor sp rest result)
+#[diverges]
 record-declarations: HashMap String RecordShape -> List Decl -> List Decl
 record-declarations all ds = case ds of
   [] -> []
@@ -1142,10 +1147,12 @@ record-field-pattern: Span -> String -> List (String, Pat) -> Pat
 record-field-pattern sp label fields = case fields of
   [] -> PUnmodeled sp "missing record pattern field"
   (name, value) : rest -> if name == label then value else record-field-pattern sp label rest
+#[diverges]
 record-ordered-patterns: HashMap String RecordShape -> Span -> List String -> List (String, Pat) -> List Pat
 record-ordered-patterns all sp declared fields = case declared of
   [] -> []
   name : rest -> (record-pattern all (record-field-pattern sp name fields)) : (record-ordered-patterns all sp rest fields)
+#[diverges]
 record-pattern: HashMap String RecordShape -> Pat -> Pat
 record-pattern all pattern = case pattern of
   PRecord sp name fields -> (case hash-map-lookup name all of
@@ -1165,10 +1172,12 @@ record-pattern all pattern = case pattern of
   PAnn sp inner ty -> PAnn sp (record-pattern all inner) ty
   PArg sp first rest -> PArg sp (record-pattern all first) (record-pattern all rest)
   other -> pattern
+#[diverges]
 record-value-expressions: HashMap String RecordShape -> Span -> List (String, Expr) -> Expr
 record-value-expressions all sp fields = case fields of
   [] -> EArgsEnd sp
   (name, value) : rest -> ERecordField (expr-span value) name (record-expression all value) (record-value-expressions all sp rest)
+#[diverges]
 record-expression: HashMap String RecordShape -> Expr -> Expr
 record-expression all expression = case expression of
   ESupplied sp head fields -> (case record-expression-fields fields of

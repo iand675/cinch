@@ -85,11 +85,13 @@ combine first second = case (first, second) of
   (Ok a, Ok b) -> Ok (a <> b)
   (Err error, other) -> Err error
   (other, Err error) -> Err error
+#[diverges]
 kind-references: Kind -> Result String (List String)
 kind-references kind = case kind of
   KFun a b -> combine (kind-references a) (kind-references b)
   KValue carrier -> type-references carrier
   other -> Ok []
+#[diverges]
 quant-references: List Quant -> Result String (List String)
 quant-references quants = case quants of [] -> Ok []; q : rest -> combine (kind-references (q.kind)) (quant-references rest)
 requirement-references: List Requirement -> Result String (List String)
@@ -120,12 +122,13 @@ effect-identity-map effects acc = case effects of
   eff : rest -> case core-effect-identity eff of
     Some identity -> effect-identity-map rest (hash-map-insert (eff.effect-name) (interface-global identity) acc)
     None -> effect-identity-map rest acc
+#[diverges]
 qualify-effect-utype: HashMap String String -> UType -> UType
 qualify-effect-utype names ty = case ty of
   UCon raw kind | effect-kind kind -> (case hash-map-lookup raw names of
-    Some encoded -> map-type-immediate (qualify-effect-utype names) (UCon encoded kind)
-    None -> map-type-immediate (qualify-effect-utype names) ty)
-  other -> map-type-immediate (qualify-effect-utype names) ty
+    Some encoded -> map-type-immediate (\t -> qualify-effect-utype names t) (UCon encoded kind)
+    None -> map-type-immediate (\t -> qualify-effect-utype names t) ty)
+  other -> map-type-immediate (\t -> qualify-effect-utype names t) ty
 qualify-effect-scheme: List CoreEffect -> Scheme -> Scheme
 qualify-effect-scheme effects sc = case effects of
   [] -> sc
@@ -137,6 +140,7 @@ effect-nominal identity eff = case export-parameters (eff.effect-params) of
     (JObj "kind" (JStr "effect") (JObj "parameters" (parameter-json parameters)
       (JObj "params" (parameter-names parameters) (JObj "constructors" JNull (JObj "refinement" JNull JObjEnd))))))
   Err error -> Err error
+#[diverges]
 type-references: UType -> Result String (List String)
 type-references ty = case ty of
   UCon raw kind ->
@@ -196,6 +200,7 @@ type-references ty = case ty of
   UEnd -> Ok []
   UPropLit value -> Ok []
   other -> Err "nominal export contains unsupported checked syntax"
+#[diverges]
 uquals-references: UQuals -> Result String (List String)
 uquals-references qs = case qs of
   UQEnd -> Ok []
@@ -269,6 +274,7 @@ source-nominal allow-nominals name declarations datas classes effects = case dat
   declaration : rest -> case export-global (core-data-name declaration) of
     Ok identity -> if identity == name then data-nominal-with allow-nominals declarations declaration else source-nominal allow-nominals name declarations rest classes effects
     Err error -> Err error
+#[diverges]
 nominal-rows-closed: List String -> List String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Json -> Result String Json
 nominal-rows-closed queue seen declarations datas classes effects interfaces acc = case queue of
   [] -> Ok acc
@@ -470,6 +476,7 @@ merge-nominals first second = case first of
   JArr row rest -> (case insert-nominal row second of Ok next -> merge-nominals rest next; Err error -> Err error)
   JArrEnd -> Ok second
   other -> Err "invalid defining nominal closure"
+#[diverges]
 referenced-refinements: List Decl -> HashMap String Decl -> List String -> List String -> Result String Json
 referenced-refinements declarations refinements names seen = case names of
   [] -> Ok JArrEnd
@@ -486,6 +493,7 @@ referenced-refinements declarations refinements names seen = case names of
         other -> Err "invalid checked refinement provenance")
 -- Every query name a declaration answers for, paired with the references
 -- the walk below used to emit for it. The order is the walk's order.
+#[diverges]
 reference-entries: Decl -> List (String, List String)
 reference-entries declaration = case declaration of
   DClass sp actual params members -> reference-entries-of (decls-of members)
@@ -495,6 +503,7 @@ reference-entries declaration = case declaration of
   other -> case decl-name declaration of
     Some actual -> [(actual, declaration-references [declaration])]
     None -> []
+#[diverges]
 reference-entries-of: List Decl -> List (String, List String)
 reference-entries-of declarations = case declarations of
   [] -> []

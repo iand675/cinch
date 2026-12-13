@@ -79,6 +79,7 @@ replace-intrinsic: String -> CoreGlobal -> List CoreGlobal -> List CoreGlobal
 replace-intrinsic name declaration declarations = case declarations of
   [] -> [declaration]
   prior : rest -> if name == global-name prior then declaration : rest else prior : (replace-intrinsic name declaration rest)
+#[diverges]
 intrinsic-carrier: UType -> UType
 intrinsic-carrier ty = case refinement-view ty of
   URefine id name carrier predicate -> intrinsic-carrier carrier

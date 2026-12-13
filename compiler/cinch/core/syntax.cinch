@@ -125,7 +125,10 @@ effect-type-scope qs ty = case ty of
   UIndexMath op a b -> effect-type-scope qs a && effect-type-scope qs b
   URefine id name carrier predicate -> effect-binder qs id name carrier predicate
   URefineFormer name ids body -> valid-type ty && effect-type-scope (refinement-formals ids) body
-  UPi id name domain row result -> effect-binder qs id name domain (UArg row (UArg result UEnd))
+  UPi id name domain row result -> (case effect-quant id qs of Some q -> False; None -> True)
+    && effect-proper-value domain && effect-type-scope qs domain
+    && let inner = (Quant id name (value-kind domain) False) : qs in
+       effect-type-scope inner row && effect-type-scope inner result
   UApp a b -> effect-type-scope qs a && effect-type-scope qs b
   UFun a b -> effect-proper-value a && effect-proper-value b && effect-type-scope qs a && effect-type-scope qs b
   UFunEff a row b -> effect-proper-value a && effect-proper-value b && effect-type-scope qs a && effect-type-scope qs row && effect-type-scope qs b
@@ -136,10 +139,13 @@ effect-type-scope qs ty = case ty of
   UTuple fields -> effect-type-scope qs fields
   USigma id name domain body -> effect-binder qs id name domain body
   UForall inner body -> effect-type-scope (qs <> quants-list inner) body
-  UQual rs body -> effect-requirements qs (uquals-list rs) && effect-type-scope qs body
+  UQual rs body -> effect-uquals-scope qs rs && effect-type-scope qs body
   UVia inner _ -> effect-type-scope qs inner
   UArg a rest -> effect-type-scope qs a && effect-type-scope qs rest
-  UCompare relation a b -> if relation == "Bisim" then effect-bisim-operand qs a && effect-bisim-operand qs b else effect-type-scope qs a && effect-type-scope qs b
+  UCompare relation a b -> if relation == "Bisim" then
+    (case a of UIndex carrier value -> effect-type-scope qs carrier && effect-bisim-index-scope qs value; other -> effect-type-scope qs a)
+    && (case b of UIndex carrier value -> effect-type-scope qs carrier && effect-bisim-index-scope qs value; other -> effect-type-scope qs b)
+    else effect-type-scope qs a && effect-type-scope qs b
   UPropAnd a b -> effect-type-scope qs a && effect-type-scope qs b
   UPropOr a b -> effect-type-scope qs a && effect-type-scope qs b
   UPropImplies a b -> effect-type-scope qs a && effect-type-scope qs b
@@ -162,6 +168,8 @@ effect-type-scope qs ty = case ty of
   UEnd -> True
 effect-requirements: List Quant -> List Requirement -> Bool
 effect-requirements qs rs = case rs of [] -> True; r : rest -> effect-type-scope qs (r.ty) && effect-requirements qs rest
+effect-uquals-scope: List Quant -> UQuals -> Bool
+effect-uquals-scope qs rs = case rs of UQEnd -> True; UQCons _ ty rest -> effect-type-scope qs ty && effect-uquals-scope qs rest
 effect-parameter-prefix: List Quant -> List Quant -> Bool
 effect-parameter-prefix owner actual = case owner of
   [] -> True
@@ -172,6 +180,7 @@ effect-parameter-prefix owner actual = case owner of
     [] -> False
 operation-function: UType -> Bool
 operation-function ty = case arrow-shape ty of UFun a b -> True; UFunEff a row b -> True; UProofFun p row b -> True; UPi id name a row b -> True; other -> False
+#[diverges]
 operation-effects: UType -> UType -> Bool
 operation-effects label ty = case arrow-shape ty of
   UFun a b -> operation-effects label b
@@ -461,6 +470,7 @@ recursive-function-ids members = case members of
   CRecursiveBindingsEnd -> []
   CRecursiveBinding id name value rest -> id : (recursive-function-ids rest)
   other -> []
+#[diverges]
 recursive-member-use: Nat -> CoreTerm -> Bool
 recursive-member-use id term = case term of
   CLocal sp ty key name actuals -> id == key || recursive-index-use id actuals
@@ -472,6 +482,7 @@ recursive-index-use: Nat -> List UType -> Bool
 recursive-index-use id types = case types of
   [] -> False
   first : rest -> local-id id (type-all-ids first) || recursive-index-use id rest
+#[diverges]
 recursive-child-use: Nat -> List CoreTerm -> Bool
 recursive-child-use id terms = case terms of
   [] -> False
@@ -824,9 +835,14 @@ handler-clause-strip k res term = case term of
   CDischarge sp ty ev flag body -> CDischarge sp res ev flag (handler-clause-strip k res body)
   CGuard sp ty condition body -> CGuard sp res condition (handler-clause-strip k res body)
   other -> other
+unwrap-usage-arrow: UType -> UType
+unwrap-usage-arrow ty = case ty of
+  UUsageArrow usage arrow -> unwrap-usage-arrow arrow
+  other -> ty
+
 handler-closure-classify: CoreTerm -> Nat
 handler-closure-classify closure = case closure of
-  CLambda sp ty pattern body -> case ty of
+  CLambda sp ty pattern body -> case unwrap-usage-arrow ty of
     UFunEff (UFun res out) row out2 -> case pattern of
       CPWild at domain -> 2
       CPVar at domain id name ->
@@ -844,29 +860,29 @@ handler-closure-classify closure = case closure of
     UFun a b -> handler-closure-classify body
     UPi id name a row b -> handler-closure-classify body
     UProofFun pred row b -> handler-closure-classify body
-    UUsageArrow usage arrow -> handler-closure-classify (CLambda sp arrow pattern body)
     other -> 0
   other -> 0
 handler-closure-strip-tail: CoreTerm -> CoreTerm
 handler-closure-strip-tail closure = case closure of
-  CLambda sp ty pattern body -> case ty of
-    UFunEff (UFun res out) row out2 -> case pattern of
-      CPVar at domain id name ->
-        if resume-uses resume-max id body > 0 && handler-clause-tail id body then
-          CLambda sp (UFunEff (UFun res out) row res) pattern (handler-clause-strip id res body)
-        else closure
+  CLambda sp raw-ty pattern body ->
+    let ty = unwrap-usage-arrow raw-ty in
+    case ty of
+      UFunEff (UFun res out) row out2 -> case pattern of
+        CPVar at domain id name ->
+          if resume-uses resume-max id body > 0 && handler-clause-tail id body then
+            CLambda sp (UFunEff (UFun res out) row res) pattern (handler-clause-strip id res body)
+          else closure
+        other -> closure
+      UFun (UFun res out) out2 | (case body of CLambda _ _ _ _ -> False; other -> True) -> case pattern of
+        CPVar at domain id name ->
+          if resume-uses resume-max id body > 0 && handler-clause-tail id body then
+            CLambda sp (UFun (UFun res out) res) pattern (handler-clause-strip id res body)
+          else closure
+        other -> closure
+      UFun a b -> let inner = handler-closure-strip-tail body in CLambda sp (UFun a (core-type inner)) pattern inner
+      UPi id name a row b -> let inner = handler-closure-strip-tail body in CLambda sp (UPi id name a row (core-type inner)) pattern inner
+      UProofFun pred row b -> let inner = handler-closure-strip-tail body in CLambda sp (UProofFun pred row (core-type inner)) pattern inner
       other -> closure
-    UFun (UFun res out) out2 | (case body of CLambda _ _ _ _ -> False; other -> True) -> case pattern of
-      CPVar at domain id name ->
-        if resume-uses resume-max id body > 0 && handler-clause-tail id body then
-          CLambda sp (UFun (UFun res out) res) pattern (handler-clause-strip id res body)
-        else closure
-      other -> closure
-    UFun a b -> let inner = handler-closure-strip-tail body in CLambda sp (UFun a (core-type inner)) pattern inner
-    UPi id name a row b -> let inner = handler-closure-strip-tail body in CLambda sp (UPi id name a row (core-type inner)) pattern inner
-    UProofFun pred row b -> let inner = handler-closure-strip-tail body in CLambda sp (UProofFun pred row (core-type inner)) pattern inner
-    UUsageArrow usage arrow -> handler-closure-strip-tail (CLambda sp arrow pattern body)
-    other -> closure
   other -> closure
 handler-ops-evidence: CoreTerm -> Bool
 handler-ops-evidence ops = case ops of
@@ -904,7 +920,7 @@ handler-capture-mask term = case term of
   other -> 0
 handler-closure-escapes: CoreTerm -> Bool
 handler-closure-escapes closure = case closure of
-  CLambda sp ty pattern body -> case ty of
+  CLambda sp ty pattern body -> case unwrap-usage-arrow ty of
     UFunEff (UFun res out) row out2 -> case pattern of
       CPVar at domain id name -> resume-escapes id body
       other -> False
@@ -914,7 +930,6 @@ handler-closure-escapes closure = case closure of
     UFun a b -> handler-closure-escapes body
     UPi id name a row b -> handler-closure-escapes body
     UProofFun pred row b -> handler-closure-escapes body
-    UUsageArrow usage arrow -> handler-closure-escapes (CLambda sp arrow pattern body)
     other -> False
   other -> False
 handler-ops-escape: CoreTerm -> Bool
@@ -1222,6 +1237,7 @@ type-metas st ty = collect-type-metas st (normalize st ty) []
 -- Walk the normalized type directly and prepend to the remaining
 -- metas in occurrence order. An unopened refinement former still
 -- carries its unnormalized body.
+#[diverges]
 collect-type-metas: Store -> UType -> List (Nat, Kind) -> List (Nat, Kind)
 collect-type-metas st ty tail = case ty of
   UPropLit value -> tail
@@ -1313,7 +1329,10 @@ closed-type ty = case ty of
   URefine id name carrier predicate -> valid-type ty && closed-type carrier && closed-type predicate
   URefineFormer name ids body -> valid-type ty && closed-type body
   UPropLit value -> valid-type ty && (True)
-  UCompare relation left right -> valid-type ty && (if relation == "Bisim" then closed-bisim-operand left && closed-bisim-operand right else closed-type left && closed-type right)
+  UCompare relation left right -> valid-type ty && (if relation == "Bisim" then
+    (case left of UIndex carrier value -> valid-type left && closed-type carrier && (case index-free-metas value of [] -> True; other -> False); other -> closed-type left)
+    && (case right of UIndex carrier value -> valid-type right && closed-type carrier && (case index-free-metas value of [] -> True; other -> False); other -> closed-type right)
+    else closed-type left && closed-type right)
   UPropAnd left right -> valid-type ty && (closed-type left && closed-type right)
   UPropOr left right -> valid-type ty && (closed-type left && closed-type right)
   UPropImplies left right -> valid-type ty && (closed-type left && closed-type right)
@@ -1349,10 +1368,12 @@ closed-type ty = case ty of
   UTuple fields -> closed-type fields
   USigma id name domain body -> closed-type domain && closed-type body
   UForall qs body -> valid-type ty && closed-type body
-  UQual qs body -> valid-type ty && requirements-closed (uquals-list qs) && closed-type body
+  UQual qs body -> valid-type ty && uquals-closed qs && closed-type body
   UVia inner _ -> closed-type inner
   UArg x rest -> closed-type x && closed-type rest
   other -> True
+uquals-closed: UQuals -> Bool
+uquals-closed qs = case qs of UQEnd -> True; UQCons _ t rest -> closed-type t && uquals-closed rest
 closed-kind: Kind -> Bool
 closed-kind kind = case kind of KValue carrier -> closed-type carrier; KFun a b -> closed-kind a && closed-kind b; other -> True
 closed-quants: List Quant -> Bool
@@ -1407,7 +1428,9 @@ type-index-scope: List Nat -> List Nat -> UType -> Bool
 type-index-scope bound rigid ty = case ty of
   UPropLit value -> True
   UCompare relation left right ->
-    if relation == "Bisim" then type-bisim-scope bound rigid left && type-bisim-scope bound rigid right
+    if relation == "Bisim" then
+      (case left of UIndex carrier value -> type-index-scope bound rigid carrier && bisim-index-scoped bound rigid value; other -> type-index-scope bound rigid left)
+      && (case right of UIndex carrier value -> type-index-scope bound rigid carrier && bisim-index-scoped bound rigid value; other -> type-index-scope bound rigid right)
     else type-index-scope bound rigid left && type-index-scope bound rigid right
   UPropAnd left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
   UPropOr left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
@@ -1457,11 +1480,15 @@ type-index-scope bound rigid ty = case ty of
   UTuple fields -> type-index-scope bound rigid fields
   USigma id name domain body -> type-index-scope bound rigid domain && type-index-scope (id : bound) rigid body
   UForall qs body -> type-index-scope bound rigid body
-  UQual qs body -> requirements-index-scope bound rigid (uquals-list qs) && type-index-scope bound rigid body
+  UQual qs body -> uquals-index-scope bound rigid qs && type-index-scope bound rigid body
   UVia inner _ -> type-index-scope bound rigid inner
   UArg a rest -> type-index-scope bound rigid a && type-index-scope bound rigid rest
   UEnd -> True
   UError -> False
+uquals-index-scope: List Nat -> List Nat -> UQuals -> Bool
+uquals-index-scope bound rigid qs = case qs of
+  UQEnd -> True
+  UQCons _ ty rest -> type-index-scope bound rigid ty && uquals-index-scope bound rigid rest
 quant-index-bounds: List Quant -> List Nat -> List Nat
 quant-index-bounds qs bound = case qs of
   [] -> bound

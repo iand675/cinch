@@ -247,6 +247,7 @@ numeric-method-for-types gamma method first second = case selected-method-functi
   Some function -> total-numeric-operation function
   None -> None
 -- A type-only caller has no selected implementation body to inspect.
+#[diverges]
 pow2-int: Int -> Int
 pow2-int n = if n <= 0 then 1 else let half = pow2-int (int-div n 2) in if int-rem n 2 == 0 then half * half else 2 * half * half
 
@@ -401,10 +402,12 @@ structural-core-spine term arguments = case term of
   other -> (term, arguments)
 structural-core-undischarged: CoreTerm -> CoreTerm
 structural-core-undischarged term = case term of CDischarge sp ty evidence pure body -> structural-core-undischarged body; other -> term
+#[diverges]
 core-strict-functional-value: UType -> Bool
 core-strict-functional-value ty = case numeric-carrier-view ty of
   UTuple fields -> core-strict-functional-fields fields
   carrier -> integer-index-carrier carrier || bool-type carrier || body-types-equal carrier (UCon "Unit" KType)
+#[diverges]
 core-strict-functional-fields: UType -> Bool
 core-strict-functional-fields fields = case fields of
   UEnd -> True
@@ -422,8 +425,12 @@ core-strict-functional-symbols function index = case function of
   UFun domain result -> if not (nat-type domain) then None else case core-strict-functional-symbols result (index + 1) of
     Some more -> Some (AVariable ("#strict-input:" <> nat-to-string index) : more)
     None -> None
-  UFunEff domain (URow UEnd) result -> core-strict-functional-symbols (UFun domain result) index
-  UPi id name domain (URow UEnd) result -> core-strict-functional-symbols (UFun domain result) index
+  UFunEff domain (URow UEnd) result -> if not (nat-type domain) then None else case core-strict-functional-symbols result (index + 1) of
+    Some more -> Some (AVariable ("#strict-input:" <> nat-to-string index) : more)
+    None -> None
+  UPi id name domain (URow UEnd) result -> if not (nat-type domain) then None else case core-strict-functional-symbols result (index + 1) of
+    Some more -> Some (AVariable ("#strict-input:" <> nat-to-string index) : more)
+    None -> None
   URequire predicates body -> core-strict-functional-symbols body index
   other -> if nat-type function then Some [] else None
 core-strict-functional-patterns: ProofScope -> List CorePattern -> Bool
@@ -615,6 +622,7 @@ grind-tight-adj dist edges adj rev-adj = case edges of
         grind-tight-adj dist rest (gm-set src (dst : fns) adj) (gm-set dst (src : rns) rev-adj)
       other -> grind-tight-adj dist rest adj rev-adj
 
+#[diverges]
 grind-dfs-neighbors: Int -> List Int -> GMap (List Int) -> GMap Bool -> List Int -> (GMap Bool, List Int)
 grind-dfs-neighbors fuel ns adj visited order = case ns of
   [] -> (visited, order)
@@ -622,6 +630,7 @@ grind-dfs-neighbors fuel ns adj visited order = case ns of
     let (v1, o1) = grind-dfs-visit fuel w adj visited order in
     grind-dfs-neighbors fuel rest adj v1 o1
 
+#[diverges]
 grind-dfs-visit: Int -> Int -> GMap (List Int) -> GMap Bool -> List Int -> (GMap Bool, List Int)
 grind-dfs-visit fuel u adj visited order =
   let seen = case gm-lookup u visited of Some b -> b; None -> False in
@@ -631,6 +640,7 @@ grind-dfs-visit fuel u adj visited order =
     let (v1, o1) = grind-dfs-neighbors (fuel - 1) ns adj (gm-set u True visited) order in
     (v1, u : o1)
 
+#[decreases(n - v)]
 grind-kosaraju-pass1: Int -> Int -> GMap (List Int) -> GMap Bool -> List Int -> List Int
 grind-kosaraju-pass1 v n adj visited order =
   if v >= n then order
@@ -780,6 +790,7 @@ grind-sx-build cs vt next-slack los his rows basic-set = case cs of
       let his1 = grind-tighten-hi next-slack r his in
       grind-sx-build rest vt (next-slack + 1) los1 his1 ((next-slack, rterms) : rows) (gm-set next-slack True basic-set)
 
+#[decreases(total - v)]
 grind-sx-bounds-ok: Int -> Int -> GMap GRat -> GMap GRat -> Bool
 grind-sx-bounds-ok v total los his =
   if v >= total then True
@@ -808,6 +819,7 @@ grind-sx-seed-one i num-orig los his =
               None -> None
               Some off -> grind-rat-add l off)
 
+#[decreases(num-orig - i)]
 grind-sx-seed-orig: Int -> Int -> GMap GRat -> GMap GRat -> GMap GRat -> Option (GMap GRat)
 grind-sx-seed-orig i num-orig los his acc =
   if i >= num-orig then Some acc
@@ -990,6 +1002,7 @@ grind-sx-slack dir-up nb rows los his vals =
     None -> None
     Some b0 -> grind-sx-row-slack dir-up nb rows los his vals b0
 
+#[decreases(num-orig - j)]
 grind-sx-collides: Int -> Int -> Int -> GRat -> GMap GRat -> Bool
 grind-sx-collides j num-orig nb vnb vals =
   if j >= num-orig then False
@@ -1000,6 +1013,7 @@ grind-sx-collides j num-orig nb vnb vals =
     let hi-v = grind-rat-max vnb vj in
     grind-rat-diff-lt-one lo-v hi-v || grind-sx-collides (j + 1) num-orig nb vnb vals
 
+#[decreases(num-orig - nb)]
 grind-sx-nudge-loop: Int -> Int -> List (Int, List (Int, GRat)) -> GMap Bool -> GMap GRat -> GMap GRat -> GMap GRat -> GMap Bool -> (GMap GRat, GMap Bool)
 grind-sx-nudge-loop nb num-orig rows basic-set los his vals tight =
   if nb >= num-orig then (vals, tight)
@@ -1060,6 +1074,7 @@ grind-sx-basic-tight num-orig rows los his tight = case rows of
           else tight in
     grind-sx-basic-tight num-orig rest los his next
 
+#[decreases(pivots)]
 grind-sx-pivot-loop: Int -> Int -> GVarTab -> GMap GRat -> GMap GRat -> List (Int, List (Int, GRat)) -> GMap Bool -> GMap GRat -> GSimplexOutcome
 grind-sx-pivot-loop pivots num-orig vt los his rows basic-set vals =
   case grind-sx-find-violated rows los his vals None of
@@ -1284,6 +1299,7 @@ core-bv-compare relation first second =
   else if relation == "sle" then Some (BvNot 1 (BvComparison BvSignedLess second first))
   else if relation == "sgt" then Some (BvComparison BvSignedLess second first)
   else if relation == "sge" then Some (BvNot 1 (BvComparison BvSignedLess first second)) else None
+#[decreases(width - offset)]
 core-bv-swap: Nat -> Nat -> BvExpr -> BvExpr -> BvExpr
 core-bv-swap width offset input acc = if offset + 8 > width then acc else
   let byte = BvResize 8 False (BvShift width BvLshr input (BvLiteral offset)) in
@@ -1361,7 +1377,9 @@ core-bv-scalar-inputs function index = case function of
   UFun domain result -> case core-bv-width domain of
     Some width -> case core-bv-scalar-inputs result (index + 1) of Some (more, out) -> Some (CBWord domain (BvVariable width ("#llvm-argument:" <> nat-to-string index)) : more, out); None -> None
     None -> None
-  UFunEff domain (URow UEnd) result -> core-bv-scalar-inputs (UFun domain result) index
+  UFunEff domain (URow UEnd) result -> case core-bv-width domain of
+    Some width -> case core-bv-scalar-inputs result (index + 1) of Some (more, out) -> Some (CBWord domain (BvVariable width ("#llvm-argument:" <> nat-to-string index)) : more, out); None -> None
+    None -> None
   other -> if core-bv-scalar-type function then Some ([], function) else None
 core-bv-little-endian: ProofScope -> Bool
 core-bv-little-endian gamma = case gamma.core-sources of Some sources -> (case sources.profile of Some profile -> profile.endian == "little"; None -> False); None -> False
@@ -1374,11 +1392,11 @@ core-nat-to-u64 n = case checked-nat-to-i64 n of
 
 core-bv-vector-tokens: List String -> List String
 core-bv-vector-tokens tokens = case tokens of
-  count : "x" : element : rest -> if string-starts-with "<" count && string-ends-with ">" element && string-length element > 0 then
-    ("v" <> string-drop 1 count <> string-take (core-nat-to-u64 (string-length element - 1)) element) : core-bv-vector-tokens rest
-    else count : core-bv-vector-tokens ("x" : element : rest)
-  first : rest -> first : core-bv-vector-tokens rest
   [] -> []
+  count : rest -> case rest of
+    "x" : element : tail | string-starts-with "<" count && string-ends-with ">" element && string-length element > 0 ->
+      ("v" <> string-drop 1 count <> string-take (core-nat-to-u64 (string-length element - 1)) element) : core-bv-vector-tokens tail
+    other -> count : core-bv-vector-tokens rest
 core-bv-vector-type: String -> Option (Nat, Nat)
 core-bv-vector-type carrier = if not (string-starts-with "v" carrier) then None else case string-split-on "i" (string-drop 1 carrier) of
   [count, bits] -> case (decimal-value count, core-bv-llvm-width ("i" <> bits)) of
@@ -1474,6 +1492,7 @@ core-bv-vector-instruction little tokens registers = case tokens of
 
 core-bytes-value-type: CoreBytesValue -> UType
 core-bytes-value-type value = case value of CBNumber ty n -> core-bytes-runtime-carrier ty; CBBuffer ty ref -> core-bytes-runtime-carrier ty; CBConstruct ty name fields -> core-bytes-runtime-carrier ty; CBCallable term arguments -> core-type term; CBClosure term locals scope facts -> core-type term; CBCondition predicate -> UCon "Bool" KType; CBWord ty word -> core-bytes-runtime-carrier ty; CBPromotedWord ty word -> UCon "Int" KType; CBBoolean word -> UCon "Bool" KType; CBComparison first second -> UCon "I64" KType
+#[diverges]
 core-bytes-runtime-carrier: UType -> UType
 core-bytes-runtime-carrier ty = case refinement-view ty of
   URefine id name carrier predicate -> if valid-type ty then core-bytes-runtime-carrier carrier else UError

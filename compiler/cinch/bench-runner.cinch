@@ -181,8 +181,11 @@ parse-bench-run-ignored s =
   else if string-compare s "only" == 0 then Some BenchIgnoredOnly
   else None
 
-parse-bench-cli-loop: BenchCliConfig -> List String -> List String -> Result String (BenchCliConfig, String, String, String)
-parse-bench-cli-loop cfg pos ws = case cfg of
+#[decreases(fuel)]
+parse-bench-cli-loop-f: Nat -> BenchCliConfig -> List String -> List String -> Result String (BenchCliConfig, String, String, String)
+parse-bench-cli-loop-f fuel cfg pos ws =
+  if fuel == 0 then Err "too many CLI arguments"
+  else case cfg of
   MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr ->
     case ws of
       Nil -> case reverse pos of
@@ -191,129 +194,132 @@ parse-bench-cli-loop cfg pos ws = case cfg of
         other -> Err "usage: cinch bench [OPTIONS...] RUNTIME PREFIX SOURCE [FILTER...]"
       Cons flag rest ->
         if string-compare flag "--" == 0 then
-          parse-bench-cli-loop cfg (reverse rest <> pos) Nil
+          parse-bench-cli-loop-f (fuel - 1) cfg (reverse rest <> pos) Nil
         else if string-compare flag "--warm-up-time" == 0 || string-compare flag "--warmup" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some ms -> parse-bench-cli-loop (MkBenchCliConfig (Some ms) mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some ms -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig (Some ms) mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               None -> Err ("invalid millisecond count for " <> flag <> ": " <> n)
             Nil -> Err (flag <> " requires a millisecond count"))
         else if string-compare flag "--measurement-time" == 0 || string-compare flag "--measurement" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some ms | ms > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm (Some ms) ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some ms | ms > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm (Some ms) ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err ("invalid millisecond count for " <> flag <> ": " <> n)
             Nil -> Err (flag <> " requires a positive millisecond count"))
         else if string-compare flag "--sample-size" == 0 || string-compare flag "--samples" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some k | k >= 10 -> parse-bench-cli-loop (MkBenchCliConfig wm mm (Some k) nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some k | k >= 10 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm (Some k) nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err (flag <> " requires an integer >= 10 (got `" <> n <> "`)")
             Nil -> Err (flag <> " requires an integer >= 10"))
         else if string-compare flag "--nresamples" == 0 || string-compare flag "--resamples" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some k | k >= 50 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss (Some k) nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some k | k >= 50 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss (Some k) nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err (flag <> " requires an integer >= 50 (got `" <> n <> "`)")
             Nil -> Err (flag <> " requires an integer >= 50"))
         else if string-compare flag "--noise-threshold" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some pct | pct <= 100 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr (pct * 100) sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some pct | pct <= 100 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr (pct * 100) sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err ("--noise-threshold expects an integer percentage 0..100 (got `" <> n <> "`)")
             Nil -> Err "--noise-threshold requires a percentage")
         else if string-compare flag "--significance-level" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some pct | pct > 0 && pct <= 50 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt (pct * 100) q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some pct | pct > 0 && pct <= 50 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt (pct * 100) q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err ("--significance-level expects an integer percentage 1..50 (got `" <> n <> "`)")
             Nil -> Err "--significance-level requires a percentage")
         else if string-compare flag "--quick" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg True ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg True ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--exact" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q True lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q True lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--list" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex True lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex True lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--list-json" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex True True nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex True True nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--no-run" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj True lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj True lc ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--leak-check" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn True ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn True ol cl fe pf ri col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--opt-level" == 0 then
           (case rest of
             Cons n more -> case parse-nat-word n of
-              Some k | k <= 3 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc k cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
+              Some k | k <= 3 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc k cl fe pf ri col fm sb bl bd fr jr cr hr) pos more
               other -> Err ("--opt-level expects 0, 1, 2, or 3 (got `" <> n <> "`)")
             Nil -> Err "--opt-level requires 0, 1, 2, or 3")
         else if string-compare flag "--clang" == 0 then
           (case rest of
-            Cons p more | string-length p > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol p fe pf ri col fm sb bl bd fr jr cr hr) pos more
+            Cons p more | string-length p > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol p fe pf ri col fm sb bl bd fr jr cr hr) pos more
             other -> Err "--clang requires a path")
         else if string-compare flag "-E" == 0 || string-compare flag "--filter-expr" == 0 then
           (case rest of
-            Cons expr more -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl (Cons expr fe) pf ri col fm sb bl bd fr jr cr hr) pos more
+            Cons expr more -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl (Cons expr fe) pf ri col fm sb bl bd fr jr cr hr) pos more
             Nil -> Err (flag <> " requires a filter expression"))
         else if string-compare flag "--run-ignored" == 0 then
           (case rest of
             Cons mode more -> case parse-bench-run-ignored mode of
-              Some m -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf m col fm sb bl bd fr jr cr hr) pos more
+              Some m -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf m col fm sb bl bd fr jr cr hr) pos more
               None -> Err ("--run-ignored expects default, all, or only (got `" <> mode <> "`)")
             Nil -> Err "--run-ignored requires default, all, or only")
         else if string-compare flag "--ignored" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf BenchIgnoredOnly col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf BenchIgnoredOnly col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--include-ignored" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf BenchIgnoredAll col fm sb bl bd fr jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf BenchIgnoredAll col fm sb bl bd fr jr cr hr) pos rest
         else if string-compare flag "--color" == 0 then
           (case rest of
             Cons v more ->
               if string-compare v "always" == 0 || string-compare v "auto" == 0 then
-                parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri True fm sb bl bd fr jr cr hr) pos more
+                parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri True fm sb bl bd fr jr cr hr) pos more
               else if string-compare v "never" == 0 then
-                parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri False fm sb bl bd fr jr cr hr) pos more
+                parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri False fm sb bl bd fr jr cr hr) pos more
               else Err ("--color expects auto, always, or never (got `" <> v <> "`)")
             Nil -> Err "--color requires auto, always, or never")
         else if string-compare flag "--format" == 0 then
           (case rest of
             Cons v more ->
               if string-compare v "human" == 0 then
-                parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatHuman sb bl bd fr jr cr hr) pos more
+                parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatHuman sb bl bd fr jr cr hr) pos more
               else if string-compare v "json" == 0 then
-                parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatJson sb bl bd fr jr cr hr) pos more
+                parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatJson sb bl bd fr jr cr hr) pos more
               else if string-compare v "csv" == 0 then
-                parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatCsv sb bl bd fr jr cr hr) pos more
+                parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col BenchFormatCsv sb bl bd fr jr cr hr) pos more
               else Err ("--format expects human, json, or csv (got `" <> v <> "`)")
             Nil -> Err "--format requires human, json, or csv")
         else if string-compare flag "--save-baseline" == 0 then
           (case rest of
-            Cons nm more | string-length nm > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm (Some nm) bl bd fr jr cr hr) pos more
+            Cons nm more | string-length nm > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm (Some nm) bl bd fr jr cr hr) pos more
             other -> Err "--save-baseline requires a non-empty name")
         else if string-compare flag "--baseline" == 0 then
           (case rest of
-            Cons nm more | string-length nm > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb (Some nm) bd fr jr cr hr) pos more
+            Cons nm more | string-length nm > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb (Some nm) bd fr jr cr hr) pos more
             other -> Err "--baseline requires a non-empty name")
         else if string-compare flag "--baseline-dir" == 0 then
           (case rest of
-            Cons d more | string-length d > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl d fr jr cr hr) pos more
+            Cons d more | string-length d > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl d fr jr cr hr) pos more
             other -> Err "--baseline-dir requires a directory path")
         else if string-compare flag "--fail-on-regression" == 0 then
-          parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd True jr cr hr) pos rest
+          parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd True jr cr hr) pos rest
         else if string-compare flag "--json-report" == 0 then
           (case rest of
-            Cons p more | string-length p > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr (Some p) cr hr) pos more
+            Cons p more | string-length p > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr (Some p) cr hr) pos more
             other -> Err "--json-report requires an output path")
         else if string-compare flag "--csv-report" == 0 then
           (case rest of
-            Cons p more | string-length p > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr (Some p) hr) pos more
+            Cons p more | string-length p > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr (Some p) hr) pos more
             other -> Err "--csv-report requires an output path")
         else if string-compare flag "--html-report" == 0 then
           (case rest of
-            Cons p more | string-length p > 0 -> parse-bench-cli-loop (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr (Some p)) pos more
+            Cons p more | string-length p > 0 -> parse-bench-cli-loop-f (fuel - 1) (MkBenchCliConfig wm mm ss nr nt sg q ex lo lj nrn lc ol cl fe pf ri col fm sb bl bd fr jr cr (Some p)) pos more
             other -> Err "--html-report requires an output path")
         else if string-starts-with "-" flag then
           Err ("unknown bench option: " <> flag)
         else
-          parse-bench-cli-loop cfg (Cons flag pos) rest
+          parse-bench-cli-loop-f (fuel - 1) cfg (Cons flag pos) rest
+
+parse-bench-cli-loop: BenchCliConfig -> List String -> List String -> Result String (BenchCliConfig, String, String, String)
+parse-bench-cli-loop cfg pos ws = parse-bench-cli-loop-f (list-length ws + 1) cfg pos ws
 
 parse-bench-cli-args: List String -> Result String (BenchCliConfig, String, String, String)
 parse-bench-cli-args words = parse-bench-cli-loop default-bench-cli-config Nil words
@@ -374,30 +380,36 @@ read-pred-arg cs depth acc = case cs of
     else if code == 41 && depth > 0 then read-pred-arg rest (depth - 1) (Cons ch acc)
     else read-pred-arg rest depth (Cons ch acc)
 
-lex-filter-loop: List Char -> List BenchFilterTok -> Result String (List BenchFilterTok)
-lex-filter-loop cs acc = case skip-spaces cs of
+#[decreases(fuel)]
+lex-filter-loop-f: Nat -> List Char -> List BenchFilterTok -> Result String (List BenchFilterTok)
+lex-filter-loop-f fuel cs acc =
+  if fuel == 0 then Err "filter expression too long"
+  else case skip-spaces cs of
   Nil -> Ok (reverse acc)
   Cons ch rest ->
     let code = char-code ch in
-    if code == 40 then lex-filter-loop rest (Cons BFTLParen acc)
-    else if code == 41 then lex-filter-loop rest (Cons BFTRParen acc)
-    else if code == 33 then lex-filter-loop rest (Cons BFTNot acc)
-    else if code == 38 then lex-filter-loop rest (Cons BFTAnd acc)
-    else if code == 124 then lex-filter-loop rest (Cons BFTOr acc)
-    else if code == 45 then lex-filter-loop rest (Cons BFTMinus acc)
+    if code == 40 then lex-filter-loop-f (fuel - 1) rest (Cons BFTLParen acc)
+    else if code == 41 then lex-filter-loop-f (fuel - 1) rest (Cons BFTRParen acc)
+    else if code == 33 then lex-filter-loop-f (fuel - 1) rest (Cons BFTNot acc)
+    else if code == 38 then lex-filter-loop-f (fuel - 1) rest (Cons BFTAnd acc)
+    else if code == 124 then lex-filter-loop-f (fuel - 1) rest (Cons BFTOr acc)
+    else if code == 45 then lex-filter-loop-f (fuel - 1) rest (Cons BFTMinus acc)
     else if is-ident-code code then
       case read-ident-chars (Cons ch rest) Nil of
         (word, after) ->
-          if string-compare word "and" == 0 then lex-filter-loop after (Cons BFTAnd acc)
-          else if string-compare word "or" == 0 then lex-filter-loop after (Cons BFTOr acc)
-          else if string-compare word "not" == 0 then lex-filter-loop after (Cons BFTNot acc)
+          if string-compare word "and" == 0 then lex-filter-loop-f (fuel - 1) after (Cons BFTAnd acc)
+          else if string-compare word "or" == 0 then lex-filter-loop-f (fuel - 1) after (Cons BFTOr acc)
+          else if string-compare word "not" == 0 then lex-filter-loop-f (fuel - 1) after (Cons BFTNot acc)
           else case skip-spaces after of
             Cons open more | char-code open == 40 ->
               case read-pred-arg more 0 Nil of
                 Err msg -> Err msg
-                Ok (arg, tail) -> lex-filter-loop tail (Cons (BFTPred word arg) acc)
+                Ok (arg, tail) -> lex-filter-loop-f (fuel - 1) tail (Cons (BFTPred word arg) acc)
             other -> Err ("expected `(` after predicate `" <> word <> "` in filter expression")
     else Err ("unexpected character in filter expression")
+
+lex-filter-loop: List Char -> List BenchFilterTok -> Result String (List BenchFilterTok)
+lex-filter-loop cs acc = lex-filter-loop-f (list-length cs + 1) cs acc
 
 parse-filter-pred: String -> String -> Result String BenchFilterExpr
 parse-filter-pred name arg =
@@ -410,46 +422,64 @@ parse-filter-pred name arg =
   else if string-compare name "ignored" == 0 then Ok BFEIgnored
   else Err ("unknown filter predicate `" <> name <> "`")
 
-parse-filter-atom: List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
-parse-filter-atom ts = case ts of
-  Cons BFTNot rest -> case parse-filter-atom rest of
-    Err msg -> Err msg
-    Ok (inner, tail) -> Ok (BFENot inner, tail)
-  Cons BFTLParen rest -> case parse-filter-or rest of
-    Err msg -> Err msg
-    Ok (inner, Cons BFTRParen tail) -> Ok (inner, tail)
-    Ok (_, _) -> Err "expected `)` in filter expression"
-  Cons (BFTPred nm arg) rest -> case parse-filter-pred nm arg of
-    Err msg -> Err msg
-    Ok expr -> Ok (expr, rest)
-  other -> Err "expected predicate or `(` in filter expression"
+#[decreases(fuel)]
+parse-filter-atom-f: Nat -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
+parse-filter-atom-f fuel ts =
+  if fuel == 0 then Err "filter expression too deeply nested"
+  else case ts of
+    Cons BFTNot rest -> case parse-filter-atom-f (fuel - 1) rest of
+      Err msg -> Err msg
+      Ok (inner, tail) -> Ok (BFENot inner, tail)
+    Cons BFTLParen rest -> case parse-filter-or-f (fuel - 1) rest of
+      Err msg -> Err msg
+      Ok (inner, Cons BFTRParen tail) -> Ok (inner, tail)
+      Ok (_, _) -> Err "expected `)` in filter expression"
+    Cons (BFTPred nm arg) rest -> case parse-filter-pred nm arg of
+      Err msg -> Err msg
+      Ok expr -> Ok (expr, rest)
+    other -> Err "expected predicate or `(` in filter expression"
 
-parse-filter-and-tail: BenchFilterExpr -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
-parse-filter-and-tail lhs ts = case ts of
-  Cons BFTAnd rest -> case parse-filter-atom rest of
-    Err msg -> Err msg
-    Ok (rhs, tail) -> parse-filter-and-tail (BFEAnd lhs rhs) tail
-  Cons BFTMinus rest -> case parse-filter-atom rest of
-    Err msg -> Err msg
-    Ok (rhs, tail) -> parse-filter-and-tail (BFEAnd lhs (BFENot rhs)) tail
-  other -> Ok (lhs, ts)
+#[decreases(fuel)]
+parse-filter-and-tail-f: Nat -> BenchFilterExpr -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
+parse-filter-and-tail-f fuel lhs ts =
+  if fuel == 0 then Err "filter expression too deeply nested"
+  else case ts of
+    Cons BFTAnd rest -> case parse-filter-atom-f (fuel - 1) rest of
+      Err msg -> Err msg
+      Ok (rhs, tail) -> parse-filter-and-tail-f (fuel - 1) (BFEAnd lhs rhs) tail
+    Cons BFTMinus rest -> case parse-filter-atom-f (fuel - 1) rest of
+      Err msg -> Err msg
+      Ok (rhs, tail) -> parse-filter-and-tail-f (fuel - 1) (BFEAnd lhs (BFENot rhs)) tail
+    other -> Ok (lhs, ts)
 
-parse-filter-and: List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
-parse-filter-and ts = case parse-filter-atom ts of
-  Err msg -> Err msg
-  Ok (lhs, rest) -> parse-filter-and-tail lhs rest
-
-parse-filter-or-tail: BenchFilterExpr -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
-parse-filter-or-tail lhs ts = case ts of
-  Cons BFTOr rest -> case parse-filter-and rest of
+#[decreases(fuel)]
+parse-filter-and-f: Nat -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
+parse-filter-and-f fuel ts =
+  if fuel == 0 then Err "filter expression too deeply nested"
+  else case parse-filter-atom-f (fuel - 1) ts of
     Err msg -> Err msg
-    Ok (rhs, tail) -> parse-filter-or-tail (BFEOr lhs rhs) tail
-  other -> Ok (lhs, ts)
+    Ok (lhs, rest) -> parse-filter-and-tail-f (fuel - 1) lhs rest
+
+#[decreases(fuel)]
+parse-filter-or-tail-f: Nat -> BenchFilterExpr -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
+parse-filter-or-tail-f fuel lhs ts =
+  if fuel == 0 then Err "filter expression too deeply nested"
+  else case ts of
+    Cons BFTOr rest -> case parse-filter-and-f (fuel - 1) rest of
+      Err msg -> Err msg
+      Ok (rhs, tail) -> parse-filter-or-tail-f (fuel - 1) (BFEOr lhs rhs) tail
+    other -> Ok (lhs, ts)
+
+#[decreases(fuel)]
+parse-filter-or-f: Nat -> List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
+parse-filter-or-f fuel ts =
+  if fuel == 0 then Err "filter expression too deeply nested"
+  else case parse-filter-and-f (fuel - 1) ts of
+    Err msg -> Err msg
+    Ok (lhs, rest) -> parse-filter-or-tail-f (fuel - 1) lhs rest
 
 parse-filter-or: List BenchFilterTok -> Result String (BenchFilterExpr, List BenchFilterTok)
-parse-filter-or ts = case parse-filter-and ts of
-  Err msg -> Err msg
-  Ok (lhs, rest) -> parse-filter-or-tail lhs rest
+parse-filter-or ts = parse-filter-or-f (list-length ts * 8 + 8) ts
 
 parse-filter-expr: String -> Result String BenchFilterExpr
 parse-filter-expr raw = case lex-filter-loop (unpack raw) Nil of
@@ -592,6 +622,7 @@ list-benchmarks-output cfg all-benches =
 -- Child process execution and wire-protocol parsing
 -- ------------------------------------------------------------------
 
+#[diverges]
 drain-pipe: forall r. Child -> Stream -> List String -> [IO r] String
 drain-pipe c s acc = case child-read c s 8192 of
   Err _ -> string-concat-all (reverse acc)
@@ -877,10 +908,14 @@ format-signed-pct: F64 -> String
 format-signed-pct v =
   (if fgt-f64 v (i64-to-f64 0) then "+" else "") <> format-f64-fixed 2 v <> "%"
 
+#[decreases(fuel)]
+pad-right-f: Nat -> Nat -> String -> String
+pad-right-f fuel width s =
+  if fuel == 0 || string-length s >= width then s <> " "
+  else pad-right-f (fuel - 1) width (s <> " ")
+
 pad-right: Nat -> String -> String
-pad-right width s =
-  if string-length s >= width then s <> " "
-  else pad-right width (s <> " ")
+pad-right width s = pad-right-f (width + 1) width s
 
 render-outlier-row: U64 -> U64 -> String -> String
 render-outlier-row count total lbl =
@@ -1254,10 +1289,10 @@ run-benchmark-suite cfg executable compile-ms all-benches =
                 other -> () in
           let prog = path-from-string executable in
           let exe-path = if path-is-absolute prog then prog else path-from-string ("./" <> executable) in
-          let t0 = clock-monotonic-ns () in
+          let t0 = clock-monotonic-ns in
           case run-benches-seq exe-path cfg base-opt runnable Nil 0 of
             (results, errors) ->
-              let t1 = clock-monotonic-ns () in
+              let t1 = clock-monotonic-ns in
               let total-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
               let (imp, reg) = count-cmp-changes results (0, 0) in
               let skip-n = list-length skipped in

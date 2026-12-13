@@ -227,6 +227,7 @@ core-carrier-matches gamma carrier declared =
     [] -> False
     other -> contract-equal carrier (normalize-core-type gamma declared))
 
+#[diverges]
 byte-observation-reading: ProofScope -> UType -> Option Arithmetic
 byte-observation-reading gamma value = if not (typed-index-admissible (UIndexByteLength value)) then None else case value of
   UIndex carrier (IRigid id name level) -> case proof-local id gamma of
@@ -241,9 +242,9 @@ byte-observation-reading gamma value = if not (typed-index-admissible (UIndexByt
     None -> None
   UIndexCall function arguments -> total-value-call-key gamma value "Bytes"
   other -> None
-
 -- Cardinality is distinct from the empty/nonempty observation. A cons
 -- adds exactly one to its tail, independently of the element value.
+#[diverges]
 length-reading: ProofScope -> UType -> Option Arithmetic
 length-reading gamma input = case typed-index-carrier input of
   Some carrier -> if contract-equal carrier (UCon "Bytes" KType) then byte-observation-reading gamma input
@@ -406,7 +407,7 @@ float-builtin-condition: ProofScope -> List Proposition -> CoreTerm -> Option Pr
 float-builtin-condition gamma facts term = case scoped-core-wrapper-call gamma facts term of
   Some actual -> float-primitive-builtin-condition gamma facts actual
   None -> float-primitive-builtin-condition gamma facts term
-
+#[diverges]
 scoped-core-condition: ProofScope -> List Proposition -> CoreTerm -> Option Proposition
 scoped-core-condition gamma facts term = if not (bool-type (core-type term)) then None else case term of
   CPrimitive sp ty operation (CArgumentsEnd end) -> if operation == "decision-true" then Some PTruth else if operation == "decision-false" then Some PFalsehood else None
@@ -462,6 +463,7 @@ scoped-core-condition gamma facts term = if not (bool-type (core-type term)) the
 -- operands; false p || q implies both negations, even if one is opaque.
 -- A known test fact is in scope when reading the selected operand. Never
 -- negate a partial reading to describe the opposite branch.
+#[diverges]
 scoped-core-branch: ProofScope -> List Proposition -> CoreTerm -> Bool -> Option Proposition
 scoped-core-branch gamma facts condition positive = if not (bool-type (core-type condition)) then None else
   case scoped-core-condition gamma facts condition of
@@ -496,6 +498,7 @@ scoped-core-branch gamma facts condition positive = if not (bool-type (core-type
 -- have failed. Callers add a refutation only for covering rows.
 -- These are the pattern forms that can produce facts below. A type
 -- substitution changes neither their form nor the constructor's name.
+#[diverges]
 scoped-core-case-facts: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> Bool -> List Proposition
 scoped-core-case-facts gamma facts value pattern positive = case pattern of
   CPAs sp ty id name inner ->
@@ -586,7 +589,7 @@ case-branch-facts gamma facts value pattern positive =
 -- guard is false. Read it in the outer scope so no row binding escapes.
 scoped-core-case-rest-facts: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
 scoped-core-case-rest-facts gamma facts value pattern body =
-  case-rest-facts-(\ty -> ty) (\term -> term) gamma facts value pattern body
+  case-rest-facts-using (\ty -> ty) (\term -> term) gamma facts value pattern body
 case-rest-facts-using: (UType -> UType) -> (CoreTerm -> CoreTerm) -> ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
 case-rest-facts-using normalize ready gamma facts value pattern body =
   if alternative-covers-using normalize body then scoped-core-case-facts gamma facts value pattern False
@@ -1053,7 +1056,7 @@ discharge-scope: ProofScope -> List Proposition -> CoreTerm -> (ProofScope, List
 discharge-scope gamma facts term = if writes-move-nothing gamma facts then (gamma, facts) else
   let writes = call-operand-writes term in
   (proof-after-writes gamma writes, facts-after-writes gamma facts writes)
-
+#[diverges]
 typed-index-arithmetic: ProofScope -> UType -> Option Arithmetic
 typed-index-arithmetic gamma value = if not (typed-index-admissible value) then None else case value of
   UIndexCall function args -> if not (integer-carrier (UCon (total-result function) KType)) then None else case body-function function (scope-bodies gamma) of Some binding -> (case body-index-arguments gamma function args of Some values -> Some (ACall (body-call-key binding) values); None -> None); None -> None
@@ -1084,6 +1087,7 @@ typed-index-arithmetic gamma value = if not (typed-index-admissible value) then 
       other -> Some (AVariable (string-concat "#tf:" (type-text value)))
     other -> None
   other -> None
+#[diverges]
 ascii-predicate: ProofScope -> UType -> Option Proposition
 ascii-predicate gamma value = case typed-index-carrier value of
   Some carrier | ascii-carrier carrier && typed-index-admissible value -> (case value of
@@ -1091,6 +1095,7 @@ ascii-predicate gamma value = case typed-index-carrier value of
     UIndexList element (UArg (UIndex ty (ICharacter c)) rest) -> if char-code c < 128 then ascii-predicate gamma rest else Some PFalsehood
     other -> structural-local-predicate gamma carrier value "#kernel.ascii" ascii-predicate)
   other -> None
+#[diverges]
 ordered-predicate: ProofScope -> UType -> Option Proposition
 ordered-predicate gamma value = case typed-index-carrier value of
   Some carrier | ordered-carrier carrier && typed-index-admissible value -> (case value of
@@ -1105,31 +1110,37 @@ ordered-predicate gamma value = case typed-index-carrier value of
       other -> None)
     other -> structural-local-predicate gamma carrier value "#kernel.ordered" ordered-predicate)
   other -> None
+#[diverges]
 not-nan-predicate: ProofScope -> UType -> Option Proposition
 not-nan-predicate gamma value = case typed-index-carrier value of
   Some carrier | float-carrier carrier && typed-index-admissible value ->
     structural-local-predicate gamma carrier value "#kernel.not-nan" not-nan-predicate
   other -> None
+#[diverges]
 finite-predicate: ProofScope -> UType -> Option Proposition
 finite-predicate gamma value = case typed-index-carrier value of
   Some carrier | float-carrier carrier && typed-index-admissible value ->
     structural-local-predicate gamma carrier value "#kernel.finite" finite-predicate
   other -> None
+#[diverges]
 float-nonzero-predicate: ProofScope -> UType -> Option Proposition
 float-nonzero-predicate gamma value = case typed-index-carrier value of
   Some carrier | float-carrier carrier && typed-index-admissible value ->
     structural-local-predicate gamma carrier value "#kernel.float-nonzero" float-nonzero-predicate
   other -> None
+#[diverges]
 float-positive-predicate: ProofScope -> UType -> Option Proposition
 float-positive-predicate gamma value = case typed-index-carrier value of
   Some carrier | float-carrier carrier && typed-index-admissible value ->
     structural-local-predicate gamma carrier value "#kernel.float-positive" float-positive-predicate
   other -> None
+#[diverges]
 float-nonneg-predicate: ProofScope -> UType -> Option Proposition
 float-nonneg-predicate gamma value = case typed-index-carrier value of
   Some carrier | float-carrier carrier && typed-index-admissible value ->
     structural-local-predicate gamma carrier value "#kernel.float-nonneg" float-nonneg-predicate
   other -> None
+#[diverges]
 float-compare-operand: ProofScope -> UType -> Option Arithmetic
 float-compare-operand gamma value = case value of
   UIndexPromote inner -> float-compare-operand gamma inner
@@ -1162,6 +1173,7 @@ structural-local-predicate gamma carrier value op recurse = case value of
       Some key -> Some (PCompare Equal (ACall op (AArgument key AArgumentsEnd)) (AInteger 1))
       None -> None)
   other -> None
+#[diverges]
 core-predicate: ProofScope -> UType -> Option Proposition
 core-predicate gamma raw = let predicate = normalize-core-type gamma raw in if not (valid-type predicate && kind-equal (type-kind predicate) KProp) then None else case predicate of
   UPropLit value -> Some (if value then PTruth else PFalsehood)
@@ -1734,7 +1746,7 @@ close-grind-open proms gamma base-facts goal hyps = case goal of
       || ring-proves goal
       || ring-proves (subst-eq-hyps all-hyps goal)
       || prove-grind-check-with proms gamma facts goal
-
+#[diverges]
 exec-utype-seq: List PromotedFn -> ProofScope -> List Proposition -> List String -> List (UType, List UType) -> Result String Bool
 exec-utype-seq proms gamma base-facts steps goals = case (goals, steps) of
   ([], _) -> Ok True
@@ -1909,7 +1921,7 @@ core-proof-actual-inputs-total gamma facts term = case term of
   CDischarge sp ty evidence dictionary-free body -> core-proof-actual-inputs-total gamma facts body
   CUse sp ty name role actuals -> role == "value"
   other -> False
-
+#[diverges]
 scoped-erased-witness-lemmas: List PromotedFn -> List (String, Bool, Scheme) -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
 scoped-erased-witness-lemmas proms suggestions gamma facts raw-expected witness =
   let all-lemmas = [] in
@@ -2045,7 +2057,6 @@ scoped-erased-witness-lemmas proms suggestions gamma facts raw-expected witness 
          else False)
   other -> scoped-proof-reference-in gamma facts expected witness ||
     (core-proof-actual-inputs-total gamma facts witness && scoped-theorem-application gamma facts expected witness)
-
 scoped-erased-witness-list: List PromotedFn -> ProofScope -> List Proposition -> List CoreTerm -> Bool
 scoped-erased-witness-list proms gamma facts args = case args of
   [] -> True
@@ -2058,7 +2069,6 @@ scoped-erased-witness-list proms gamma facts args = case args of
           CProofTodo _ _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
           other -> True in
     ok && scoped-erased-witness-list proms gamma facts rest
-
 actual-math-index: ProofScope -> List Proposition -> String -> CoreTerm -> CoreTerm -> Option UType
 actual-math-index gamma facts op first second = case actual-index gamma facts first of
   Some left -> case actual-index gamma facts second of
@@ -2103,14 +2113,12 @@ actual-tuple-indices gamma facts types fields = case (types, fields) of
           None -> None
         other -> None
   other -> None
-
 scoped-ctor-args: ProofScope -> List Proposition -> List CoreTerm -> Option (List UType)
 scoped-ctor-args gamma facts args = case args of
   [] -> Some []
   first : rest -> case actual-index gamma facts first of
     Some v -> (case scoped-ctor-args gamma facts rest of Some vs -> Some (v : vs); None -> None)
     None -> None
-
 scoped-constructor-index: ProofScope -> List Proposition -> CoreTerm -> Option UType
 scoped-constructor-index gamma facts term = case constructor-app-parts term of
   Some (name, function, args) -> if proof-term gamma facts term then
@@ -2240,7 +2248,6 @@ actual-bisim-index-in gamma facts lams term = case term of
         other -> None)
       other -> None)
   other -> actual-index gamma facts term
-
 arrow-result: ProofScope -> List Proposition -> UType -> CoreTerm -> Option (UType, UType)
 arrow-result gamma facts fun argument = if erased-value-arrow fun then None else case arrow-shape (without-index-levels fun) of
   UPi id name domain row result -> if not (body-types-equal domain (core-type argument)) then None
@@ -2301,7 +2308,6 @@ proof-expected-in fams proms gamma facts expected term = case expected of
     if kind-equal (type-kind reduced) KProp then scoped-erased-witness gamma facts (reduce-types fams [] expected) term else case refinement-view reduced of
       URefine id name carrier predicate -> body-types-equal reduced (normalize-core-type-facts gamma facts (core-type term)) && proof-refined-term gamma facts term
       other -> proof-term gamma facts term
-
 proof-contract-clauses-checked-in-effects: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> List (Nat, UType) -> UType -> List CoreClause -> Bool
 proof-contract-clauses-checked-in-effects fams proms bodies guards effs values expected clauses =
   proof-equations-in fams proms (with-proof-effects effs (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope values [])))) expected [] clauses
@@ -2318,6 +2324,7 @@ proof-equations-in fams proms scope expected earlier clauses = case clauses of
 -- Diagnostics replay only a refused path. The checks above remain the
 -- authority; an application refusal distinguishes its telescope from a
 -- failed arithmetic certificate instead of blaming the whole definition.
+#[diverges]
 total-call-values: ProofScope -> List Proposition -> UType -> List CoreTerm -> Option (UType, UType)
 total-call-values gamma facts ty inputs = case inputs of
   [] -> Some (UEnd, ty)
@@ -2388,7 +2395,6 @@ goal-assumptions gamma facts goals =
   -- supplies its bounds. Both proof search and certificate checking rebuild
   -- these facts from the same declaration-bound body authority.
   hypotheses <> goals-body-facts gamma (hypotheses <> goals)
-
 guarded-actuals: ProofScope -> List Proposition -> List CoreTerm -> Option (List UType)
 guarded-actuals gamma facts arguments = case arguments of
   [] -> Some []
@@ -2401,7 +2407,6 @@ scoped-guarded-call-index gamma facts term = case term of
     Some (binding, arguments) -> (case guarded-actuals gamma facts arguments of Some values -> guarded-index binding values; None -> None)
     None -> None)
   other -> None
-
 guarded-actual-readings: ProofScope -> List Proposition -> List CoreTerm -> Option (List Arithmetic)
 guarded-actual-readings gamma facts arguments = case arguments of
   [] -> Some []
@@ -2498,6 +2503,7 @@ core-strict-functional-alternatives fuel gamma visiting alternatives = case alte
   CAlternativesEnd sp -> True
   CAlternative sp pattern body rest -> core-strict-functional-pattern gamma pattern && core-strict-functional-term fuel gamma visiting body && core-strict-functional-alternatives fuel gamma visiting rest
   other -> False
+#[diverges]
 core-strict-functional-term: Nat -> ProofScope -> List String -> CoreTerm -> Bool
 core-strict-functional-term fuel gamma visiting term = if fuel == 0 || not (core-strict-functional-type (core-type term) && contract-equal (core-effects term) (URow UEnd)) then False else case term of
   CUse sp function name role [] -> core-strict-functional-head (fuel - 1) gamma visiting function name role
@@ -2572,7 +2578,6 @@ structural-core-opaque-arguments gamma facts inputs = case inputs of
       other -> None
 
 -- === Congruence Closure & Grind Solver ===
-
 grind-nonint-index: ProofScope -> UType -> Option Arithmetic
 grind-nonint-index gamma value = case value of
   UCon name KType ->
@@ -2609,7 +2614,6 @@ grind-nonint-index gamma value = case value of
       else Some (ACall (string-concat "#tf:" name) (grind-uapp-args gamma args))
     other -> None
   other -> None
-
 grind-any-index: ProofScope -> UType -> Option Arithmetic
 grind-any-index gamma value = case typed-index-arithmetic gamma value of
   Some a -> Some a
@@ -2679,7 +2683,6 @@ grind-eval-core gamma fn-id pvals = case gamma.core-sources of
           case core-reduction-call 256 gamma sources definition arg-utypes of
             Some (UIndex carrier (IInteger z)) | integer-index-carrier carrier -> Some (AInteger z)
             other -> None
-
 grind-eval-promoted: ProofScope -> List PromotedFn -> String -> PValList UType -> Option Arithmetic
 grind-eval-promoted gamma proms name pvals =
   if ge-i64 (string-compare name "#tf:fn:") 0 && lt-i64 (string-compare name "#tf:fn;") 0 then
@@ -2695,7 +2698,6 @@ grind-eval-promoted gamma proms name pvals =
       Some res -> Some res
       None -> grind-eval-core gamma fn-id pvals
   else None
-
 grind-prop-sym-app: ProofScope -> List PromotedFn -> Int -> String -> List Int -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
 grind-prop-sym-app gamma proms id name args rest changed gg =
   if gbs-has id (gg.gg-unfolded) then grind-prop-eval-apps gamma proms rest changed gg
@@ -2714,7 +2716,6 @@ grind-prop-sym-app gamma proms id name args rest changed gg =
             grind-prop-eval-apps gamma proms rest (changed || did) g2
         other -> grind-prop-eval-apps gamma proms rest changed g-mark)
       None -> grind-prop-eval-apps gamma proms rest changed g-mark
-
 grind-prop-eval-apps: ProofScope -> List PromotedFn -> List (Int, GrindNode) -> Bool -> GrindGraph -> (Bool, GrindGraph)
 grind-prop-eval-apps gamma proms nodes changed gg =
   if not (grind-can-eval-apps gamma proms) then (changed, gg)
@@ -2740,7 +2741,7 @@ grind-prop-eval-apps gamma proms nodes changed gg =
               [] -> grind-prop-eval-apps gamma proms rest changed gg
               _ : _ -> grind-prop-sym-app gamma proms id name args rest changed gg)
     other : rest -> grind-prop-eval-apps gamma proms rest changed gg
-
+#[diverges]
 grind-propagate-loop: List GrindFact -> ProofScope -> List PromotedFn -> Int -> Bool -> GrindGraph -> GrindGraph
 grind-propagate-loop facts gamma proms rounds poly-dirty gg = if rounds <= 0 then gg else
   let snap = gg.gg-nodes in
@@ -2754,10 +2755,8 @@ grind-propagate-loop facts gamma proms rounds poly-dirty gg = if rounds <= 0 the
   let need-poly = g4.gg-has-bin && (poly-dirty || poly-ctor || poly-app || c2 || c3 || c4) in
   let (c5, g5) = if need-poly then grind-prop-polys facts c4 g4 else (c4, g4) in
   if c5 then grind-propagate-loop facts gamma proms (rounds - 1) False g5 else g5
-
 grind-propagate: List GrindFact -> ProofScope -> List PromotedFn -> Int -> GrindGraph -> GrindGraph
 grind-propagate facts gamma proms rounds gg = grind-propagate-loop facts gamma proms rounds True gg
-
 grind-cc-goal: ProofScope -> List PromotedFn -> GrindGraph -> List GrindFact -> Proposition -> Option (List Int)
 grind-cc-goal gamma proms gg facts goal = case goal of
   PTruth -> Some []
@@ -2810,7 +2809,6 @@ grind-cc-goal gamma proms gg facts goal = case goal of
         None -> grind-match-fact gg facts goal)
       None -> grind-match-fact gg facts goal)
   other -> grind-match-fact gg facts goal
-
 grind-propagate-la: List GrindFact -> ProofScope -> List PromotedFn -> GrindGraph -> List Proposition -> (Bool, GrindGraph)
 grind-propagate-la facts gamma proms gg la-hyps =
   let cs = grind-collect-lin-list la-hyps [] in
@@ -2836,7 +2834,7 @@ grind-propagate-la facts gamma proms gg la-hyps =
               let (_, _, mf, gf) = grind-fallback-outer la-hyps interesting reps fb-limit ob1 m1 g1 in
               (mf, gf)) in
           if m2 then (True, grind-propagate facts gamma proms 32 g2) else (False, g2)
-
+#[diverges]
 grind-no-loop: ProofScope -> List PromotedFn -> Int -> GrindGraph -> List GrindFact -> Proposition -> Bool
 grind-no-loop gamma proms rounds gg facts goal =
   case grind-cc-contradiction gg facts of
@@ -2864,7 +2862,7 @@ grind-no-loop gamma proms rounds gg facts goal =
             else
               let (merged, g1) = grind-propagate-la facts gamma proms gg la-hyps in
               if merged then grind-no-loop gamma proms (rounds - 1) g1 facts goal else False
-
+#[diverges]
 grind-solve-branch: ProofScope -> List PromotedFn -> Int -> Int -> List GrindFact -> Proposition -> (Bool, Int)
 grind-solve-branch gamma proms depth budget facts raw-goal =
   let goal = grind-norm-prop raw-goal in
@@ -2900,12 +2898,10 @@ grind-solve-branch gamma proms depth budget facts raw-goal =
               let (ok-a, b3) = grind-solve-branch gamma proms 0 b2 facts a in
               if ok-a then (True, b3) else grind-solve-branch gamma proms 0 b3 facts b
             other -> (False, b2)
-
 grind-solve: ProofScope -> List PromotedFn -> List Proposition -> Proposition -> Bool
 grind-solve gamma proms hypotheses goal =
   let facts = grind-flatten-hyps 0 hypotheses in
   let (ok, _) = grind-solve-branch gamma proms 4 32 facts goal in ok
-
 grind-index-facts: ProofScope -> UType -> List Proposition
 grind-index-facts gamma value =
   let bounds = (case typed-index-carrier value of
@@ -2927,12 +2923,10 @@ grind-index-facts gamma value =
     UIndexForget a -> grind-index-facts gamma a
     UIndexCall _ args -> grind-index-facts gamma args
     other -> [])
-
 grind-proof-index-facts: ProofScope -> List (Nat, UType) -> List Proposition
 grind-proof-index-facts gamma proofs = case proofs of
   [] -> []
   (_, predicate) : rest -> grind-index-facts gamma predicate <> grind-proof-index-facts gamma rest
-
 prove-grind-check-with: List PromotedFn -> ProofScope -> List Proposition -> UType -> Bool
 prove-grind-check-with proms gamma facts expected = case grind-predicate gamma expected of
   Some goal ->
@@ -2945,7 +2939,6 @@ prove-grind-check-with proms gamma facts expected = case grind-predicate gamma e
       let extra = grind-erased-predicates gamma (gamma.proofs) in
       grind-solve gamma proms (extra <> base) PFalsehood
     else False
-
 core-application-chain: ProofScope -> List Proposition -> CoreTerm -> Bool
 core-application-chain gamma facts term = case term of
   CApply sp ty function argument -> core-application-chain gamma facts function && checked-proof-application gamma facts ty (URow UEnd) function argument
@@ -3009,6 +3002,7 @@ core-reduction-guarded-arguments fuel gamma facts sources bindings arguments = c
         Some more -> Some (AInteger number : more)
         None -> None
     other -> None
+#[diverges]
 core-reduction-term: Nat -> ProofScope -> List Proposition -> TotalCoreSources -> List (Nat, UType) -> CoreTerm -> Option UType
 core-reduction-term fuel gamma facts sources bindings term = if fuel == 0 || not (contract-equal (core-effects term) (URow UEnd)) then None else case term of
   CLocal sp ty id name [] -> case structural-core-opening id bindings of
@@ -3076,7 +3070,7 @@ core-reduction-index fuel gamma value = if fuel == 0 then None else case gamma.c
           None -> None
         None -> None
     other -> None
-
+#[diverges]
 core-source-proof-pending: ProofScope -> TotalCoreSources -> List (CoreDefinition, Bool) -> HashMap String Bool -> Bool -> List CoreDefinition -> Option Bool
 core-source-proof-pending gamma sources pending seen assumed selected = case pending of
   -- ASSUMED is retained typing provenance, never a successful strict audit.
@@ -3117,6 +3111,7 @@ scope-case-pattern gamma facts scrutinee pattern = let bound = proof-pattern pat
     other -> bound
 normalize-core-type: ProofScope -> UType -> UType
 normalize-core-type gamma ty = if checked-body-type-authorized (gamma.bodies) ty then normalize-core-type-with 256 gamma [] ty else UError
+#[diverges]
 normalize-core-type-with: Nat -> ProofScope -> List Proposition -> UType -> UType
 normalize-core-type-with fuel gamma facts ty = if fuel == 0 then ty else
   let rebuilt = map-type-immediate (normalize-core-type-with (fuel - 1) gamma facts) ty in
@@ -3369,6 +3364,7 @@ core-primitive-call gamma facts term = if not (contract-equal (core-effects term
           then Some (implementation, arguments) else None
         None -> None
     other -> None
+#[diverges]
 core-wrapper-expand: Nat -> List String -> ProofScope -> List Proposition -> CoreTerm -> Option CoreTerm
 core-wrapper-expand fuel visiting gamma facts term = if fuel == 0 then None else case core-primitive-call gamma facts term of
   Some primitive -> Some term
@@ -3569,6 +3565,7 @@ core-bytes-index-primitive fuel gamma facts views implementation arguments world
         Some (values, after) -> core-bytes-primitive gamma facts (core-bv-result (scheme-body scheme) arguments) implementation values after
         None -> None
     other -> core-bytes-index-primitive fuel gamma facts rest implementation arguments world
+#[diverges]
 core-bytes-index: Nat -> ProofScope -> List Proposition -> UType -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
 core-bytes-index fuel gamma facts value world = if fuel == 0 || not (valid-type value && core-index-scoped-exact gamma value) then None else case value of
   UIndexForget input -> core-bytes-index (fuel - 1) gamma facts input world
@@ -3655,6 +3652,7 @@ core-bv-equal-fields gamma facts first second = case (first, second) of
     (Some head, Some tail) -> Some (BvBinary 1 BvAnd head tail)
     other -> None
   other -> None
+#[diverges]
 core-bv-proposition: Nat -> ProofScope -> List Proposition -> UType -> CoreBytesWorld -> Option (BvExpr, CoreBytesWorld)
 core-bv-proposition fuel gamma facts predicate world = if fuel == 0 then None else case predicate of
   UPropLit flag -> Some (BvConstant 1 (if flag then 1 else 0), world)
@@ -3741,6 +3739,7 @@ core-bytes-tuple fuel gamma facts locals fields world = case fields of
   other -> None
 core-bv-scalar-terms: Nat -> ProofScope -> List String -> List CoreTerm -> Bool
 core-bv-scalar-terms fuel gamma visiting terms = case terms of [] -> True; first : rest -> core-bv-scalar-term fuel gamma visiting first && core-bv-scalar-terms fuel gamma visiting rest
+#[diverges]
 core-bv-scalar-term: Nat -> ProofScope -> List String -> CoreTerm -> Bool
 core-bv-scalar-term fuel gamma visiting term = if fuel == 0 || not (core-bv-scalar-type (core-type term) && contract-equal (core-effects term) (URow UEnd)) then False else
   (case term of
@@ -3771,6 +3770,7 @@ core-bv-scalar-primitive: ProofScope -> UType -> PrimitiveImplementation -> Bool
 core-bv-scalar-primitive gamma function implementation = case core-bv-scalar-inputs function 0 of
   Some (arguments, result) -> case core-bytes-primitive gamma [] result implementation arguments (CBWorld 0 bytes-empty-ledger [] False) of Some answer -> True; None -> False
   None -> False
+#[diverges]
 core-bv-scalar-index: Nat -> ProofScope -> UType -> Bool
 core-bv-scalar-index fuel gamma value = if fuel == 0 then False else case value of
   UIndex carrier (IRigid id name level) -> core-bv-scalar-type carrier && (case proof-local id gamma of Some declared -> body-types-equal carrier declared; None -> False) && (case scope-value id gamma of Some alias -> core-bv-scalar-index (fuel - 1) (scope-without-value id gamma) alias; None -> True)
@@ -3876,11 +3876,13 @@ core-bytes-write gamma facts destination event world = case world of
   CBWorld next ledger roots dirty -> case bytes-step (core-bytes-arithmetic gamma facts) core-bytes-disjoint ledger event of
     Some checked -> Some (CBConstruct (UCon "Unit" KType) "#unit" [], CBWorld (next + 1) checked roots (dirty || core-bytes-external destination))
     None -> None
+#[diverges]
 core-bytes-condition: ProofScope -> List Proposition -> CoreBytesValue -> Option Bool
 core-bytes-condition gamma facts value = case value of
   CBCondition proposition -> if core-bytes-prove facts proposition then Some True else if core-bytes-prove facts (PNegate proposition) then Some False else None
   CBConstruct ty name [] -> case scoped-core-condition gamma facts (CUse (Span 0 0 1 1) ty name "constructor" []) of Some proposition -> core-bytes-condition gamma facts (CBCondition proposition); None -> None
   other -> core-bv-condition gamma facts value
+#[diverges]
 core-bytes-reference-arity: ProofScope -> CoreTerm -> Option Nat
 core-bytes-reference-arity gamma head = case (gamma.core-sources, head) of
   (Some sources, CUse sp function name role actuals) ->
@@ -3919,6 +3921,7 @@ core-bytes-apply-callable fuel gamma facts head result reversed world = case cor
     if supplied < count then Some (CBCallable head reversed, world)
     else if supplied == count then core-bytes-call fuel gamma facts head result (core-bytes-reverse reversed []) world else None
   None -> None
+#[diverges]
 core-bytes-call: Nat -> ProofScope -> List Proposition -> CoreTerm -> UType -> List CoreBytesValue -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
 core-bytes-call fuel gamma facts head result arguments world = if fuel == 0 then None else case (gamma.core-sources, head) of
   (Some sources, CUse sp function name role actuals) -> if not (core-bv-call-types function arguments result) then None else
@@ -3952,6 +3955,7 @@ core-bytes-clauses fuel gamma facts instantiate arguments clauses world = case c
     CBMatch locals -> core-bytes-eval fuel gamma facts locals (map-term-types instantiate body) world
     CBMismatch -> core-bytes-clauses fuel gamma facts instantiate arguments rest world
     CBUnknown -> None
+#[diverges]
 core-bytes-eval: Nat -> ProofScope -> List Proposition -> List (Nat, CoreBytesValue) -> CoreTerm -> CoreBytesWorld -> Option (CoreBytesValue, CoreBytesWorld)
 core-bytes-eval fuel gamma facts locals term world = if fuel == 0 || not (contract-equal (core-effects term) (URow UEnd)) then None else case term of
   CLocal sp ty id name [] -> case core-bytes-lookup id locals of

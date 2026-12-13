@@ -24,7 +24,7 @@
 import cinch/ast
 import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CForget, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefine, CRefineProof, CRequire, CTuple, CUse, CWith, CorePattern, CoreTerm, core-type, map-evidences, map-givens)
 import cinch/core/ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types)
-import cinch/type/syntax (KType, Quant, UApp, UArg, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQual, URigid, USigma, UTuple, UType, UUsageArrow, UVia, map-uquals, mapped)
+import cinch/type/syntax (KType, Quant, UApp, UArg, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQCons, UQEnd, UQual, UQuals, URigid, USigma, UTuple, UType, UUsageArrow, UVia, mapped)
 import cinch/type/pretty (repr-type-key)
 import cinch/type/subst (substitute-rigid-types)
 import cinch/type (Scheme, map-requirements, map-scheme-types, qualified, scheme-body, scheme-params, scheme-requirements, strip-via, substitute-bound)
@@ -122,6 +122,7 @@ repr-nat-to-u64 n = case checked-nat-to-i64 n of
 short-of: String -> String
 short-of s = short-of-loop s
 
+#[diverges]
 short-of-loop: String -> String
 short-of-loop s = case string-index-of "." s of
   Some idx -> short-of-loop (string-drop (wrapping-add-u64 idx 1) s)
@@ -154,6 +155,7 @@ owner-module-of s =
     strip-last-segment full ""
   else "Main"
 
+#[diverges]
 strip-last-segment: String -> String -> String
 strip-last-segment rem acc = case string-index-of "." rem of
   Some idx ->
@@ -170,6 +172,7 @@ mk-repr-sym: String -> String -> String
 mk-repr-sym inst suffix = inst <> suffix
 
 -- Canonical type key for AST types matching `cinch/type.repr-type-key`.
+#[diverges]
 repr-ast-type-key: TypeExpr -> String
 repr-ast-type-key ty = case ty of
   TVia _ inner _ -> repr-ast-type-key inner
@@ -177,6 +180,7 @@ repr-ast-type-key ty = case ty of
   TApp _ head args -> repr-ast-app-key (repr-ast-type-key head) (type-args-of args)
   other -> ""
 
+#[diverges]
 repr-ast-app-key: String -> List TypeExpr -> String
 repr-ast-app-key acc args = case args of
   [] -> acc
@@ -215,16 +219,23 @@ split-type-head ty = case ty of
   other -> None
 
 -- Substitute type parameters in a `TypeExpr`.
+#[diverges]
+subst-type-ast-list: List (String, TypeExpr) -> List TypeExpr -> List TypeExpr
+subst-type-ast-list env xs = case xs of
+  [] -> []
+  first : rest -> subst-type-ast env first : subst-type-ast-list env rest
+
+#[diverges]
 subst-type-ast: List (String, TypeExpr) -> TypeExpr -> TypeExpr
 subst-type-ast env ty = case ty of
   TName sp name -> case lookup-pair name env of
     Some rep -> rep
     None -> ty
-  TApp sp h args -> TApp sp (subst-type-ast env h) (type-arg-spine sp (map (subst-type-ast env) (type-args-of args)))
+  TApp sp h args -> TApp sp (subst-type-ast env h) (type-arg-spine sp (subst-type-ast-list env (type-args-of args)))
   TFun sp a b -> TFun sp (subst-type-ast env a) (subst-type-ast env b)
   TFunEff sp a row b -> TFunEff sp (subst-type-ast env a) (subst-type-ast env row) (subst-type-ast env b)
   TUsageArrow sp u a -> TUsageArrow sp u (subst-type-ast env a)
-  TTuple sp xs -> TTuple sp (type-arg-spine sp (map (subst-type-ast env) (type-args-of xs)))
+  TTuple sp xs -> TTuple sp (type-arg-spine sp (subst-type-ast-list env (type-args-of xs)))
   TList sp x -> TList sp (subst-type-ast env x)
   TVia sp b inst -> TVia sp (subst-type-ast env b) inst
   TForall sp qs body -> TForall sp qs (subst-type-ast env body)
@@ -370,15 +381,22 @@ pat-var-names ps = case ps of
 
 -- Rewrite references to target ADT constructors inside the `view` body
 -- into the synthesized `<inst>_view_<ctor>` constructors.
+#[diverges]
+rewrite-view-expr-list: List ReprCtorSpec -> List Expr -> List Expr
+rewrite-view-expr-list ctors xs = case xs of
+  [] -> []
+  first : rest -> rewrite-view-expr ctors first : rewrite-view-expr-list ctors rest
+
+#[diverges]
 rewrite-view-expr: List ReprCtorSpec -> Expr -> Expr
 rewrite-view-expr ctors e = case e of
   ECon sp name args ->
-    let mapped-args = expr-spine sp (map (rewrite-view-expr ctors) (exprs-of args)) in
+    let mapped-args = expr-spine sp (rewrite-view-expr-list ctors (exprs-of args)) in
     case find-ctor-by-orig name ctors of
       Some c -> ECon sp (c.ctor-view-id) mapped-args
       None -> ECon sp name mapped-args
   EFamilyCon sp fallback alt args ->
-    let mapped-args = expr-spine sp (map (rewrite-view-expr ctors) (exprs-of args)) in
+    let mapped-args = expr-spine sp (rewrite-view-expr-list ctors (exprs-of args)) in
     case find-ctor-by-orig fallback ctors of
       Some c -> ECon sp (c.ctor-view-id) mapped-args
       None -> EFamilyCon sp fallback alt mapped-args
@@ -396,14 +414,16 @@ rewrite-view-expr ctors e = case e of
   ECase sp scrut alts -> ECase sp (rewrite-view-expr ctors scrut) (rewrite-view-alts ctors alts)
   EGuarded sp g b -> EGuarded sp (rewrite-view-expr ctors g) (rewrite-view-expr ctors b)
   EAnn sp x t -> EAnn sp (rewrite-view-expr ctors x) t
-  ETuple sp xs -> ETuple sp (expr-spine sp (map (rewrite-view-expr ctors) (exprs-of xs)))
+  ETuple sp xs -> ETuple sp (expr-spine sp (rewrite-view-expr-list ctors (exprs-of xs)))
   other -> e
 
+#[diverges]
 rewrite-view-bindings: List ReprCtorSpec -> Expr -> Expr
 rewrite-view-bindings ctors bs = case bs of
   EBinding sp n rhs rest -> EBinding sp n (rewrite-view-expr ctors rhs) (rewrite-view-bindings ctors rest)
   other -> bs
 
+#[diverges]
 rewrite-view-alts: List ReprCtorSpec -> Expr -> Expr
 rewrite-view-alts ctors alts = case alts of
   EAlt sp pat body rest -> EAlt sp pat (rewrite-view-expr ctors body) (rewrite-view-alts ctors rest)
@@ -658,13 +678,20 @@ flatten-expr-app e acc = case e of
   EAnn _ inner _ -> flatten-expr-app inner acc
   other -> (e, acc)
 
+#[diverges]
+subst-expr-list: List (String, Expr) -> List Expr -> List Expr
+subst-expr-list env xs = case xs of
+  [] -> []
+  first : rest -> subst-expr env first : subst-expr-list env rest
+
+#[diverges]
 subst-expr: List (String, Expr) -> Expr -> Expr
 subst-expr env e = case e of
   EVar _ name -> case lookup-pair name env of
     Some rep -> rep
     None -> e
-  ECon sp n args -> ECon sp n (expr-spine sp (map (subst-expr env) (exprs-of args)))
-  EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (subst-expr env) (exprs-of args)))
+  ECon sp n args -> ECon sp n (expr-spine sp (subst-expr-list env (exprs-of args)))
+  EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (subst-expr-list env (exprs-of args)))
   EApp sp f a -> EApp sp (subst-expr env f) (subst-expr env a)
   EBin sp op l r -> EBin sp op (subst-expr env l) (subst-expr env r)
   ENeg sp x -> ENeg sp (subst-expr env x)
@@ -673,9 +700,10 @@ subst-expr env e = case e of
   ELet sp bs body -> ELet sp (subst-bindings env bs) (subst-expr (drop-binding-names bs env) body)
   ELam sp ps body -> ELam sp ps (subst-expr (drop-pat-names ps env) body)
   EAnn sp x t -> EAnn sp (subst-expr env x) t
-  ETuple sp xs -> ETuple sp (expr-spine sp (map (subst-expr env) (exprs-of xs)))
+  ETuple sp xs -> ETuple sp (expr-spine sp (subst-expr-list env (exprs-of xs)))
   other -> e
 
+#[diverges]
 drop-pat-names: List Pat -> List (String, Expr) -> List (String, Expr)
 drop-pat-names ps env = case ps of
   [] -> env
@@ -694,17 +722,20 @@ remove-pair k xs = case xs of
   [] -> []
   (a, b) : rest -> if a == k then remove-pair k rest else (a, b) : (remove-pair k rest)
 
+#[diverges]
 subst-bindings: List (String, Expr) -> Expr -> Expr
 subst-bindings env bs = case bs of
   EBinding sp n rhs rest -> EBinding sp n (subst-expr env rhs) (subst-bindings env rest)
   other -> bs
 
+#[diverges]
 subst-alts: List (String, Expr) -> Expr -> Expr
 subst-alts env alts = case alts of
   EAlt sp pat body rest -> EAlt sp pat (subst-expr (drop-pat-names [pat] env) body) (subst-alts env rest)
   other -> alts
 
 -- Structural AST equality (flattening curried `EApp` and ignoring spans/anns).
+#[diverges]
 expr-eq: Expr -> Expr -> Bool
 expr-eq a b =
   let (ha, aa) = flatten-expr-app a [] in
@@ -713,6 +744,7 @@ expr-eq a b =
     expr-atom-eq ha hb && expr-list-eq aa ab
   else expr-atom-eq ha hb
 
+#[diverges]
 expr-atom-eq: Expr -> Expr -> Bool
 expr-atom-eq a b = case a of
   EVar _ x -> (case b of
@@ -734,12 +766,14 @@ expr-atom-eq a b = case a of
   ETuple _ x -> (case b of ETuple _ y -> expr-list-eq (exprs-of x) (exprs-of y); other -> False)
   other -> False
 
+#[diverges]
 expr-list-eq: List Expr -> List Expr -> Bool
 expr-list-eq xs ys = case (xs, ys) of
   ([], []) -> True
   (x : xs-rest, y : ys-rest) -> expr-eq x y && expr-list-eq xs-rest ys-rest
   other -> False
 
+#[diverges]
 alts-eq: Expr -> Expr -> Bool
 alts-eq a b = case a of
   EAltsEnd _ -> (case b of EAltsEnd _ -> True; other -> False)
@@ -752,6 +786,7 @@ alts-eq a b = case a of
     other -> False)
   other -> False
 
+#[diverges]
 match-pat-alpha: Span -> Pat -> Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
 match-pat-alpha sp a b idx = case a of
   PWild _ -> (case b of PWild _ -> Some ([], [], idx); other -> None)
@@ -782,6 +817,7 @@ match-pat-alpha sp a b idx = case a of
     other -> None)
   other -> None
 
+#[diverges]
 match-pats-alpha: Span -> List Pat -> List Pat -> Nat -> Option (List (String, Expr), List (String, Expr), Nat)
 match-pats-alpha sp xs ys idx = case (xs, ys) of
   ([], []) -> Some ([], [], idx)
@@ -793,6 +829,7 @@ match-pats-alpha sp xs ys idx = case (xs, ys) of
   other -> None
 
 -- Match a constructor pattern against an AST expression.
+#[diverges]
 match-ast-pat: Pat -> Expr -> Option (List (String, Expr))
 match-ast-pat pat e = case pat of
   PWild _ -> Some []
@@ -815,6 +852,7 @@ match-ast-pat pat e = case pat of
     if cname-ok then match-ast-pats (pats-of pargs) args [] else None
   other -> None
 
+#[diverges]
 match-ast-pats: List Pat -> List Expr -> List (String, Expr) -> Option (List (String, Expr))
 match-ast-pats ps es acc = case (ps, es) of
   ([], []) -> Some acc
@@ -847,6 +885,13 @@ push-case-into-alts outer-sp inner-alts outer-alts = case inner-alts of
   other -> inner-alts
 
 -- Multi-step beta-iota AST reduction (with fuel + case-of-case commutation).
+#[diverges]
+ast-reduce-list: List (String, List Pat, Expr) -> Nat -> List Expr -> List Expr
+ast-reduce-list funs fuel xs = case xs of
+  [] -> []
+  first : rest -> ast-reduce funs fuel first : ast-reduce-list funs fuel rest
+
+#[diverges]
 ast-reduce: List (String, List Pat, Expr) -> Nat -> Expr -> Expr
 ast-reduce funs fuel e =
   if fuel == 0 then e
@@ -875,7 +920,7 @@ ast-reduce funs fuel e =
             None -> ECase sp sc1 (reduce-alts-bodies funs (fuel - 1) alts)
     EApp sp _ _ ->
       let (head, args) = flatten-expr-app e [] in
-      let args1 = map (ast-reduce funs (fuel - 1)) args in
+      let args1 = ast-reduce-list funs (fuel - 1) args in
       case head of
         EVar _ fname -> case find-ast-fun fname funs of
           Some (pats, body) | list-length pats == list-length args1 ->
@@ -888,10 +933,11 @@ ast-reduce funs fuel e =
       case find-ast-fun fname funs of
         Some ([], body) -> ast-reduce funs (fuel - 1) body
         other -> e
-    ECon sp n args -> ECon sp n (expr-spine sp (map (ast-reduce funs (fuel - 1)) (exprs-of args)))
-    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (ast-reduce funs (fuel - 1)) (exprs-of args)))
+    ECon sp n args -> ECon sp n (expr-spine sp (ast-reduce-list funs (fuel - 1) (exprs-of args)))
+    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (ast-reduce-list funs (fuel - 1) (exprs-of args)))
     other -> e
 
+#[diverges]
 try-reduce-alts: List (String, List Pat, Expr) -> Nat -> Expr -> Expr -> Option Expr
 try-reduce-alts funs fuel sc alts = case alts of
   EAlt _ pat body rest -> case match-ast-pat pat sc of
@@ -899,33 +945,43 @@ try-reduce-alts funs fuel sc alts = case alts of
     None -> try-reduce-alts funs fuel sc rest
   other -> None
 
+#[diverges]
 reduce-alts-bodies: List (String, List Pat, Expr) -> Nat -> Expr -> Expr
 reduce-alts-bodies funs fuel alts = case alts of
   EAlt sp pat body rest -> EAlt sp pat (ast-reduce funs fuel body) (reduce-alts-bodies funs fuel rest)
   other -> alts
 
 -- Rewrite every occurrence of `from` with `to` inside an AST expression.
+#[diverges]
+rewrite-expr-eq-list: Expr -> Expr -> List Expr -> List Expr
+rewrite-expr-eq-list from dst xs = case xs of
+  [] -> []
+  first : rest -> rewrite-expr-eq from dst first : rewrite-expr-eq-list from dst rest
+
+#[diverges]
 rewrite-expr-eq: Expr -> Expr -> Expr -> Expr
 rewrite-expr-eq from dst e =
   if expr-eq e from then dst
   else case e of
     EApp sp f a -> EApp sp (rewrite-expr-eq from dst f) (rewrite-expr-eq from dst a)
-    ECon sp n args -> ECon sp n (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of args)))
-    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of args)))
+    ECon sp n args -> ECon sp n (expr-spine sp (rewrite-expr-eq-list from dst (exprs-of args)))
+    EFamilyCon sp fb alt args -> EFamilyCon sp fb alt (expr-spine sp (rewrite-expr-eq-list from dst (exprs-of args)))
     EBin sp op l r -> EBin sp op (rewrite-expr-eq from dst l) (rewrite-expr-eq from dst r)
     ENeg sp x -> ENeg sp (rewrite-expr-eq from dst x)
     EIf sp c t f -> EIf sp (rewrite-expr-eq from dst c) (rewrite-expr-eq from dst t) (rewrite-expr-eq from dst f)
     ECase sp sc alts -> ECase sp (rewrite-expr-eq from dst sc) (rewrite-alts-eq from dst alts)
     ELet sp bs body -> ELet sp (rewrite-bindings-eq from dst bs) (rewrite-expr-eq from dst body)
     EAnn sp x t -> EAnn sp (rewrite-expr-eq from dst x) t
-    ETuple sp xs -> ETuple sp (expr-spine sp (map (rewrite-expr-eq from dst) (exprs-of xs)))
+    ETuple sp xs -> ETuple sp (expr-spine sp (rewrite-expr-eq-list from dst (exprs-of xs)))
     other -> e
 
+#[diverges]
 rewrite-bindings-eq: Expr -> Expr -> Expr -> Expr
 rewrite-bindings-eq from dst bs = case bs of
   EBinding sp n rhs rest -> EBinding sp n (rewrite-expr-eq from dst rhs) (rewrite-bindings-eq from dst rest)
   other -> bs
 
+#[diverges]
 rewrite-alts-eq: Expr -> Expr -> Expr -> Expr
 rewrite-alts-eq from dst alts = case alts of
   EAlt sp pat body rest -> EAlt sp pat (rewrite-expr-eq from dst body) (rewrite-alts-eq from dst rest)
@@ -1248,6 +1304,11 @@ implicit-lr-scope lrs = case lrs of
     else implicit-lr-scope rest
 
 -- Replace active target types (and `UVia`) with their carrier `UType`.
+rewrite-uquals: List LowerRepr -> List (String, LowerRepr) -> UQuals -> UQuals
+rewrite-uquals all-lrs scope qs = case qs of
+  UQEnd -> UQEnd
+  UQCons n t rest -> UQCons n (rewrite-utype all-lrs scope t) (rewrite-uquals all-lrs scope rest)
+
 rewrite-utype: List LowerRepr -> List (String, LowerRepr) -> UType -> UType
 rewrite-utype all-lrs scope ty = case active-lr-for all-lrs scope ty of
   Some lr -> lr.lr-carrier-ty
@@ -1261,7 +1322,7 @@ rewrite-utype all-lrs scope ty = case active-lr-for all-lrs scope ty of
     UTuple xs -> UTuple (rewrite-utype all-lrs scope xs)
     USigma id n d b -> USigma id n (rewrite-utype all-lrs scope d) (rewrite-utype all-lrs scope b)
     UForall qs b -> UForall qs (rewrite-utype all-lrs scope b)
-    UQual qs b -> UQual (map-uquals (rewrite-utype all-lrs scope) qs) (rewrite-utype all-lrs scope b)
+    UQual qs b -> UQual (rewrite-uquals all-lrs scope qs) (rewrite-utype all-lrs scope b)
     UArg a rest -> UArg (rewrite-utype all-lrs scope a) (rewrite-utype all-lrs scope rest)
     other -> ty
 
@@ -1314,6 +1375,7 @@ lower-defs-loop scope defs ls acc = case defs of
       let (d1, ls1) = lower-one-def scope d ls in
       lower-defs-loop scope rest ls1 (d1 : acc)
 
+#[diverges]
 lower-one-def: List (String, LowerRepr) -> CoreDefinition -> LowerState -> (CoreDefinition, LowerState)
 lower-one-def scope d ls =
   let lrs = ls.ls-all-lrs in
@@ -1322,6 +1384,7 @@ lower-one-def scope d ls =
   let givens1 = map-givens (rewrite-utype lrs scope) (d.givens) in
   (CoreDefinition (d.s) (d.name) sc1 (d.openings) givens1 (d.private-types) clauses1, ls1)
 
+#[diverges]
 lower-clauses: String -> List (String, LowerRepr) -> List CoreClause -> LowerState -> List CoreClause -> (List CoreClause, LowerState)
 lower-clauses unit scope clauses ls acc = case clauses of
   [] -> (reverse acc, ls)
@@ -1407,6 +1470,7 @@ find-spec-by-target tgt specs = case specs of
   s : rest -> if s.spec-target-id == tgt then Some s else find-spec-by-target tgt rest
 
 -- Lower one `CoreTerm` through Tier 1, Tier 2, and Tier 3!
+#[diverges]
 lower-term: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
 lower-term unit scope term ls =
   let lrs = ls.ls-all-lrs in
@@ -1528,6 +1592,7 @@ lower-term unit scope term ls =
       (CWith sp (rewrite-utype lrs scope ty) given val1 body1, ls2)
     other -> (term, ls)
 
+#[diverges]
 lower-arg-spine: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
 lower-arg-spine unit scope args ls = case args of
   CArgument sp a rest ->
@@ -1536,6 +1601,7 @@ lower-arg-spine unit scope args ls = case args of
     (CArgument sp a1 rest1, ls2)
   other -> (args, ls)
 
+#[diverges]
 lower-alts: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
 lower-alts unit scope alts ls = case alts of
   CAlternative sp pat body rest ->
@@ -1554,6 +1620,7 @@ alts-match-repr-ctors alts ctors = case alts of
   CAlternative _ _ _ rest -> alts-match-repr-ctors rest ctors
   other -> False
 
+#[diverges]
 lower-view-alts: String -> List (String, LowerRepr) -> LowerRepr -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
 lower-view-alts unit scope lr alts ls = case alts of
   CAlternative sp pat body rest ->
@@ -1599,6 +1666,7 @@ build-core-fun-type args ret = case args of
 -- Lower a flattened `CApply` spine: handles Tier 1 constructors,
 -- Tier 1 `specialize`, Tier 2 polymorphic specialization, and Tier 3
 -- opaque/Rank-2 lazy 1-step ViewProxy boundaries!
+#[diverges]
 lower-app-spine: String -> List (String, LowerRepr) -> CoreTerm -> LowerState -> (CoreTerm, LowerState)
 lower-app-spine unit scope term ls =
   let lrs = ls.ls-all-lrs in
@@ -1659,6 +1727,7 @@ lower-app-spine unit scope term ls =
       let (head1, ls2) = lower-term unit scope head ls1 in
       (rebuild-rewritten-apps lrs scope head1 lowered-args, ls2)
 
+#[diverges]
 lower-app-args: String -> List (String, LowerRepr) -> List (Span, UType, CoreTerm) -> LowerState -> List (Span, UType, CoreTerm) -> (List (Span, UType, CoreTerm), LowerState)
 lower-app-args unit scope args ls acc = case args of
   [] -> (reverse acc, ls)
@@ -1728,6 +1797,7 @@ wrap-boundary-args lazy-proxy lrs scope raw-tys args = case (raw-tys, args) of
   other -> args
 
 -- Tier 2: Demand-driven polymorphic specialization!
+#[diverges]
 ensure-poly-spec: List (String, LowerRepr) -> CoreDefinition -> List UType -> LowerState -> (String, LowerState)
 ensure-poly-spec scope poly-def actuals ls =
   let key = (poly-def.name) <> "|" <> type-keys-str actuals <> "|" <> scope-keys-str scope in

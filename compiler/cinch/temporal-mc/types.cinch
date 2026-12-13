@@ -295,6 +295,7 @@ display-ident text = case export-global text of
   Ok decoded -> short-ident decoded
   Err _ -> short-ident text
 
+#[diverges]
 short-ident-from: String -> Nat -> Nat -> String
 short-ident-from text idx start =
   let len = string-length text in
@@ -308,6 +309,7 @@ short-ident-from text idx start =
 ends-with-dot: String -> String -> Bool
 ends-with-dot text suffix = same text suffix || same (short-ident text) suffix
 
+#[diverges]
 string-contains-at: String -> String -> Nat -> Nat -> Bool
 string-contains-at haystack needle idx limit =
   if idx > limit then False
@@ -622,6 +624,7 @@ mc-finite-sum xss = case xss of
       Err msg -> Err msg
       Ok more -> Ok (elems <> more)
 
+#[diverges]
 unmangle-dash-from: String -> Nat -> Nat -> List String -> String
 unmangle-dash-from text idx start acc =
   let len = string-length text in
@@ -907,6 +910,7 @@ mc-scalar operation values fuel =
 
 mc-string-bytes: String -> List Nat
 mc-string-bytes text = let bytes = string-to-bytes text in let size = bytes-len bytes in mc-host-bytes bytes 0 size
+#[decreases(size - index)]
 mc-host-bytes: (size <= bytes-len bytes) => (bytes: Bytes) -> (index: Nat) -> (size: Nat) -> List Nat
 mc-host-bytes bytes index size = if index >= size then [] else bytes-get bytes index : mc-host-bytes bytes (index + 1) size
 mc-fill-host-bytes: Bytes -> Nat -> List Nat -> Result String Unit
@@ -1130,6 +1134,7 @@ mc-strict-fields factory fields = case fields of
 -- Match RuntimeIr's strict-field initialization order: select the first field
 -- whose actual self-value dependencies are already initialized. Never retry
 -- a partially evaluated field, which could allocate or mutate buffers.
+#[diverges]
 mc-definition-dependencies: CoreInstance -> CoreDefinition -> List String -> Nat -> Result String (List Nat, Nat)
 mc-definition-dependencies factory definition seen fuel =
   if fuel == 0 then Err "dictionary dependency analysis exhausted evaluation fuel"
@@ -1137,6 +1142,7 @@ mc-definition-dependencies factory definition seen fuel =
   let (captured, own-givens) = split-at-nat (list-length (scheme-requirements (factory.scheme))) (definition.givens) in case own-givens of
     self : rest -> mc-clause-dependencies factory (self.symbol) ((definition.name) : seen) (definition.clauses) (fuel - 1)
     [] -> Err "checked dictionary method lacks its defining self evidence"
+#[diverges]
 mc-clause-dependencies: CoreInstance -> String -> List String -> List CoreClause -> Nat -> Result String (List Nat, Nat)
 mc-clause-dependencies factory key seen clauses fuel = case clauses of
   [] -> Ok ([], fuel)
@@ -1145,6 +1151,7 @@ mc-clause-dependencies factory key seen clauses fuel = case clauses of
     Ok (first, rem) -> case mc-clause-dependencies factory key seen rest rem of
       Err error -> Err error
       Ok (more, done) -> Ok (first <> more, done)
+#[diverges]
 mc-term-dependencies: CoreInstance -> String -> List String -> CoreTerm -> Nat -> Result String (List Nat, Nat)
 mc-term-dependencies factory key seen term fuel = if fuel == 0 then Err "dictionary dependency analysis exhausted evaluation fuel" else case term of
   CMethod sp ty name owner slot actuals ((CEGiven at given-ty symbol) : extra) | symbol == key ->
@@ -1153,6 +1160,7 @@ mc-term-dependencies factory key seen term fuel = if fuel == 0 then Err "diction
       Some field -> if mc-strict-slot factory (field.field-definition) then Ok ([slot], fuel - 1)
         else mc-definition-dependencies factory (field.field-definition) seen (fuel - 1))
   other -> mc-terms-dependencies factory key seen (mc-dependency-children term) (fuel - 1)
+#[diverges]
 mc-terms-dependencies: CoreInstance -> String -> List String -> List CoreTerm -> Nat -> Result String (List Nat, Nat)
 mc-terms-dependencies factory key seen terms fuel = case terms of
   [] -> Ok ([], fuel)

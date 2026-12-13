@@ -118,10 +118,17 @@ temporal-recursive owner clauses = case clauses of
   [] -> False
   (CoreClause sp patterns body) : rest -> calls-name owner body || temporal-recursive owner rest
 
+#[diverges]
+calls-name-list: String -> List CoreTerm -> Bool
+calls-name-list owner children = case children of
+  [] -> False
+  first : rest -> calls-name owner first || calls-name-list owner rest
+
+#[diverges]
 calls-name: String -> CoreTerm -> Bool
 calls-name owner term = case callee-name term of
   Some callee -> callee == owner
-  None -> any-child (\child -> calls-name owner child) term
+  None -> calls-name-list owner (term-children term)
 
 any-child: (CoreTerm -> Bool) -> CoreTerm -> Bool
 any-child predicate term = any-of predicate (term-children term)
@@ -142,11 +149,18 @@ temporal-descent owner clauses = case clauses of
   (CoreClause sp patterns body) : rest ->
     descends-in owner patterns body || temporal-descent owner rest
 
+#[diverges]
+descends-in-list: String -> List CorePattern -> List CoreTerm -> Bool
+descends-in-list owner patterns children = case children of
+  [] -> False
+  first : rest -> descends-in owner patterns first || descends-in-list owner patterns rest
+
+#[diverges]
 descends-in: String -> List CorePattern -> CoreTerm -> Bool
 descends-in owner patterns term = case term of
   CApply sp ty f x -> self-descent owner patterns f x || descends-in owner patterns f || descends-in owner patterns x
   CApplyEff sp ty row f x -> self-descent owner patterns f x || descends-in owner patterns f || descends-in owner patterns x
-  other -> any-of (descends-in owner patterns) (term-children other)
+  other -> descends-in-list owner patterns (term-children other)
 
 -- A self-call whose argument is a variable the clause bound under a
 -- constructor pattern of the same position: that argument is smaller than
@@ -178,6 +192,7 @@ pattern-binds pattern id = case pattern of
   CPField sp field rest -> pattern-binds field id || pattern-binds rest id
   other -> False
 
+#[diverges]
 step-term: String -> CoreTerm -> List TemporalStep
 step-term owner term = case term of
   CPrimitive sp ty op args ->
@@ -192,6 +207,7 @@ step-term owner term = case term of
 -- Every subterm, in the order the Core term carries them. The generic walk
 -- keeps this walker total: a term it does not name still contributes the
 -- steps its children perform.
+#[diverges]
 step-terms: String -> List CoreTerm -> List TemporalStep
 step-terms owner terms = case terms of
   [] -> []
@@ -223,6 +239,7 @@ first-reading args = case args of
 -- A call's step. A call to the definition itself whose borrow argument is
 -- one of the caller's own places passed unchanged is the inductive
 -- discharge; anything else is a step with no decidable post-state.
+#[diverges]
 call-step: String -> Span -> CoreTerm -> CoreTerm -> List TemporalStep
 call-step owner sp f x = case callee-name f of
   Some callee -> if callee == owner then
@@ -315,6 +332,7 @@ literal-reading text = case unpack text of
   [] -> None
   first : rest -> if eq-char first '-' then signed-digits rest 0 else unsigned-digits text 0 0
 
+#[diverges]
 unsigned-digits: String -> Nat -> Int -> Option Arithmetic
 unsigned-digits text index acc = case string-char-at text index of
   None -> if index == 0 then None else Some (AInteger acc)
@@ -718,6 +736,7 @@ establishes params prop steps = case steps of
 -- and `joinAllOrCancel`. The finite liveness claims read them as their
 -- subject (core specification section 10; concurrency specification
 -- section 2).
+#[diverges]
 string-contains-at: String -> String -> Nat -> Nat -> Bool
 string-contains-at haystack needle idx limit =
   if idx > limit then False

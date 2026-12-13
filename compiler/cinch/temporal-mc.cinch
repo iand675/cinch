@@ -96,6 +96,7 @@ explore-machine inspecting ctx input = case (ctx, input) of
                           bfs-loop sp ctx mname state-ty ready-actions fair sf fair-each sf-each sym-map explored-meta limit por-pairs
                             [0] Nil 1 0 False 0 states0 visited0 raw-seen0 hash-map-empty hash-map-empty
 
+#[diverges]
 bfs-loop: Span -> McContext -> String -> UType -> List ReadyAction -> List String -> List String -> List String -> List String
   -> HashMap String (List String) -> ExploredMeta -> Nat -> Nat
   -> List Nat -> List Nat -> Nat -> Nat -> Bool -> Nat
@@ -165,6 +166,7 @@ reconstruct-trace rfields goal states parents =
   let steps = trace-back goal parents Nil in
   render-trace-steps rfields steps states None 0
 
+#[diverges]
 trace-back: Nat -> HashMap Nat (Nat, String) -> List (Option String, Nat) -> List (Option String, Nat)
 trace-back node parents acc =
   if node == 0 then Cons (None, 0) acc
@@ -256,6 +258,7 @@ tarjan-sccs nodes allowed adj =
   case tarjan-loop nodes allowed adj init of
     MkTarjanState _ _ _ _ _ sccs -> sccs
 
+#[diverges]
 tarjan-loop: List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> TarjanState -> TarjanState
 tarjan-loop nodes allowed adj st = case nodes of
   Nil -> st
@@ -269,6 +272,7 @@ tarjan-loop nodes allowed adj st = case nodes of
           let st2 = tarjan-run [MkTarjanFrame v es] allowed adj st1 in
           tarjan-loop rest allowed adj st2
 
+#[diverges]
 tarjan-run: List TarjanFrame -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> TarjanState -> TarjanState
 tarjan-run frames allowed adj st = case frames of
   Nil -> st
@@ -345,6 +349,7 @@ seed-allowed starts allowed q seen = case starts of
     if flag-true s allowed && not (flag-true s seen) then seed-allowed rest allowed (Cons s q) (hash-map-insert s 1 seen)
     else seed-allowed rest allowed q seen
 
+#[diverges]
 bfs-rest-loop: List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
   -> HashMap Nat Nat -> List Nat -> (List Nat, HashMap Nat Nat)
 bfs-rest-loop q-front q-back allowed adj seen order = case q-front of
@@ -377,6 +382,7 @@ find-fair-scc nodes allowed adj wf sf wfe sfe =
   let sccs = tarjan-sccs nodes allowed adj in
   check-sccs-fair sccs adj wf sf wfe sfe
 
+#[diverges]
 check-sccs-fair: List (List Nat) -> HashMap Nat (List (String, String, Nat))
   -> List String -> List String -> List String -> List String -> Option (Nat, List (String, Nat))
 check-sccs-fair sccs adj wf sf wfe sfe = case sccs of
@@ -574,6 +580,7 @@ seed-cycle-bfs entry edges comp-map q seen parents = case edges of
     else if flag-true w seen then seed-cycle-bfs entry rest comp-map q seen parents
     else seed-cycle-bfs entry rest comp-map (Cons w q) (hash-map-insert w 1 seen) (hash-map-insert w (entry, lbl) parents)
 
+#[diverges]
 cycle-bfs-loop: Nat -> List Nat -> List Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat))
   -> HashMap Nat Nat -> HashMap Nat (Nat, String) -> List (String, Nat)
 cycle-bfs-loop entry q-front q-back comp-map adj seen parents = case q-front of
@@ -596,6 +603,7 @@ step-cycle-edges entry u edges comp-map q-back seen parents = case edges of
     else if flag-true w seen then step-cycle-edges entry u rest comp-map q-back seen parents
     else step-cycle-edges entry u rest comp-map (Cons w q-back) (hash-map-insert w 1 seen) (hash-map-insert w (u, lbl) parents)
 
+#[diverges]
 rebuild-cycle-path: Nat -> Nat -> HashMap Nat (Nat, String) -> List (String, Nat) -> List (String, Nat)
 rebuild-cycle-path entry cur parents acc =
   if cur == entry then acc
@@ -622,11 +630,13 @@ machine-scope-note m = case m of
 all-state-ids: Nat -> Nat -> List Nat
 all-state-ids idx total = all-state-ids-acc idx total Nil
 
+#[diverges]
 all-state-ids-acc: Nat -> Nat -> List Nat -> List Nat
 all-state-ids-acc idx total acc =
   if idx >= total then reverse acc
   else all-state-ids-acc (idx + 1) total (Cons idx acc)
 
+#[diverges]
 invert-bool-map: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat
 invert-bool-map idx total m acc =
   if idx >= total then acc
@@ -635,17 +645,20 @@ invert-bool-map idx total m acc =
 filter-map-true: Nat -> Nat -> HashMap Nat Nat -> List Nat
 filter-map-true idx total m = filter-map-true-acc idx total m Nil
 
+#[diverges]
 filter-map-true-acc: Nat -> Nat -> HashMap Nat Nat -> List Nat -> List Nat
 filter-map-true-acc idx total m acc =
   if idx >= total then reverse acc
   else if flag-true idx m then filter-map-true-acc (idx + 1) total m (Cons idx acc)
   else filter-map-true-acc (idx + 1) total m acc
 
+#[diverges]
 all-true-map: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat
 all-true-map idx total acc =
   if idx >= total then acc
   else all-true-map (idx + 1) total (hash-map-insert idx 1 acc)
 
+#[diverges]
 and-bool-maps: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat
 and-bool-maps idx total a b acc =
   if idx >= total then acc
@@ -660,6 +673,7 @@ eval-env-assumptions ctx preds nstates states cur = case preds of
     Err msg -> Err msg
     Ok pmap -> eval-env-assumptions ctx rest nstates states (and-bool-maps 0 nstates cur pmap hash-map-empty)
 
+#[diverges]
 find-first-false-in: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> Option Nat
 find-first-false-in idx total allowed m =
   if idx >= total then None
@@ -777,6 +791,7 @@ check-machine-contract ctx explored-machine mc-contract = case (explored-machine
                     let dst-text = (case hash-map-lookup dst states of Some v -> render-mc-value-with rfields v; None -> "?") in
                     Err (mc-diag sp (cat ["temporal stability violation in contract `", cname, "` on machine `", mshort, "`: predicate flipped from True to False on `--[", lbl, "]-->`:\n", trace, "\n  --[", lbl, "]-->\n  ", dst-text])))
 
+#[diverges]
 find-stability-violation-in: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Option (Nat, String, Nat)
 find-stability-violation-in idx total env-reach q-in-env qmap adj =
   if idx >= total then None
@@ -794,6 +809,7 @@ find-edge-to-false-in src es env-reach qmap = case es of
     if flag-true dst env-reach && flag-false dst qmap then Some (src, lbl, dst)
     else find-edge-to-false-in src rest env-reach qmap
 
+#[diverges]
 find-first-false: Nat -> Nat -> HashMap Nat Nat -> Option Nat
 find-first-false idx total m =
   if idx >= total then None
@@ -803,12 +819,14 @@ find-first-false idx total m =
 filter-p-not-q: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat
 filter-p-not-q idx total pmap qmap = filter-p-not-q-acc idx total pmap qmap Nil
 
+#[diverges]
 filter-p-not-q-acc: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat Nat -> List Nat -> List Nat
 filter-p-not-q-acc idx total pmap qmap acc =
   if idx >= total then reverse acc
   else if flag-true idx pmap && not (flag-true idx qmap) then filter-p-not-q-acc (idx + 1) total pmap qmap (Cons idx acc)
   else filter-p-not-q-acc (idx + 1) total pmap qmap acc
 
+#[diverges]
 find-stability-violation: Nat -> Nat -> HashMap Nat Nat -> HashMap Nat (List (String, String, Nat)) -> Option (Nat, String, Nat)
 find-stability-violation idx total qmap adj =
   if idx >= total then None
@@ -828,6 +846,7 @@ find-edge-to-false src es qmap = case es of
 
 -- ------------------------------------------------------------------ stuttering refinement verification
 
+#[diverges]
 eval-view-all: McContext -> CoreTerm -> HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue -> HashMap Nat McValue -> Result String (HashMap Nat McValue)
 eval-view-all ctx view-term abs-sym idx total states acc =
   if idx >= total then Ok acc
@@ -850,6 +869,7 @@ eval-measure-on ctx m-term cv =
       Ok (McInt n, _) -> Ok n
       Ok other -> Err "refinement `measure` did not return a number"
 
+#[diverges]
 build-abs-edge-set: Nat -> Nat -> HashMap Nat McValue -> HashMap Nat (List (String, String, Nat)) -> HashMap String Bool -> HashMap String Bool
 build-abs-edge-set idx total abs-states abs-adj acc =
   if idx >= total then acc
@@ -897,6 +917,7 @@ check-refines ctx explored ref = case ref of
                 other -> Err (mc-diag sp "missing initial state for refinement check")
       other -> Err (mc-diag sp (cat ["refinement `refines ", cshort, " ", ashort, "` references an unexplored machine"]))
 
+#[diverges]
 check-refines-steps: Span -> McContext -> String -> String -> Nat -> Nat
   -> HashMap Nat McValue -> HashMap Nat (List (String, String, Nat)) -> HashMap Nat (Nat, String)
   -> HashMap Nat McValue -> HashMap String Bool -> Option CoreTerm -> Nat -> Nat
@@ -1025,6 +1046,7 @@ build-action-reports rfields m-wf m-sf m-wfe m-sfe actions = case actions of
           (has-str sym m-wf) (has-str sym m-sf) (has-str sym m-wfe) (has-str sym m-sfe) in
     Cons rep (build-action-reports rfields m-wf m-sf m-wfe m-sfe rest)
 
+#[diverges]
 collect-states-list: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue -> List String -> List String
 collect-states-list rfields idx total states acc =
   if idx >= total then reverse acc
@@ -1044,6 +1066,7 @@ map-edge-row rfields src-opt states es e-acc d-acc = case es of
           other -> None in
     map-edge-row rfields src-opt states rest (Cons (lbl, dst) e-acc) (Cons diff-opt d-acc)
 
+#[diverges]
 collect-edges-diffs-deadlocks: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue
   -> HashMap Nat (List (String, String, Nat))
   -> List (List (String, Nat)) -> List (List (Option String)) -> List Nat
@@ -1059,6 +1082,7 @@ collect-edges-diffs-deadlocks rfields idx total states adj edges-acc diffs-acc d
         collect-edges-diffs-deadlocks rfields (idx + 1) total states adj
           (Cons erow edges-acc) (Cons drow diffs-acc) dead2
 
+#[diverges]
 collect-parents-and-diameter: Nat -> Nat -> HashMap Nat (Nat, String)
   -> HashMap Nat Nat -> Nat -> List (Option (Nat, String)) -> (List (Option (Nat, String)), Nat)
 collect-parents-and-diameter idx total parents depths max-d acc =
@@ -1167,6 +1191,7 @@ find-explored-by-name home wanted ms = case ms of
       if same mname wanted || same short wanted || same (cat [home, ".", short]) wanted then Some em
       else find-explored-by-name home wanted rest
 
+#[diverges]
 find-first-pred-match: McContext -> CoreTerm -> Nat -> Nat -> HashMap Nat McValue -> Result String (Option Nat)
 find-first-pred-match ctx pred-term idx total states =
   if idx >= total then Ok None

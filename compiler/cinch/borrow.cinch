@@ -295,6 +295,7 @@ lookup-local-mask key n-args table = case hash-map-lookup key table of
 
 -- Traverse a term collecting parameter indices used in owned positions,
 -- and checking self-tail call arguments when `in-tail` is True.
+#[diverges]
 analyze-term: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List (Nat, Nat) -> List Nat -> CoreTerm -> List Nat -> List Nat
 analyze-term self arity self-mask modes imported in-tail pids bvars term owned = case term of
   CLocal sp ty id name actuals -> (case lookup-id id pids of
@@ -343,6 +344,7 @@ analyze-term self arity self-mask modes imported in-tail pids bvars term owned =
       None -> analyze-term self arity self-mask modes imported False pids bvars clo owned)
   other -> analyze-term-list self arity self-mask modes imported False pids bvars (runtime-term-children term) owned
 
+#[diverges]
 analyze-alts: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List (Nat, Nat) -> List Nat -> Option Nat -> Bool -> CoreTerm -> List Nat -> List Nat
 analyze-alts self arity self-mask modes imported in-tail pids bvars scrut-param scrut-borrowed alts owned = case alts of
   CAlternative sp pat body rest ->
@@ -355,6 +357,7 @@ analyze-alts self arity self-mask modes imported in-tail pids bvars scrut-param 
     analyze-alts self arity self-mask modes imported in-tail pids bvars scrut-param scrut-borrowed rest o1
   other -> owned
 
+#[diverges]
 analyze-application: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List (Nat, Nat) -> List Nat -> CoreTerm -> List Nat -> List Nat
 analyze-application self arity self-mask modes imported in-tail pids bvars term owned =
   let h = borrow-call-head term in
@@ -391,6 +394,7 @@ analyze-application self arity self-mask modes imported in-tail pids bvars term 
       let o1 = analyze-term self arity self-mask modes imported False pids bvars h o0 in
       analyze-term-list self arity self-mask modes imported False pids bvars args o1
 
+#[diverges]
 analyze-readonly-args: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> List (Nat, Nat) -> List Nat -> List CoreTerm -> List Nat -> List Nat
 analyze-readonly-args self arity self-mask modes imported pids bvars args owned = case args of
   [] -> owned
@@ -400,6 +404,7 @@ analyze-readonly-args self arity self-mask modes imported pids bvars args owned 
           None -> analyze-term self arity self-mask modes imported False pids bvars arg owned) in
     analyze-readonly-args self arity self-mask modes imported pids bvars rest o1
 
+#[diverges]
 analyze-call-args: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> List (Nat, Nat) -> List Nat -> List CoreTerm -> List Bool -> List Nat -> List Nat
 analyze-call-args self arity self-mask modes imported pids bvars args callee-mask owned = case (args, callee-mask) of
   (arg : rest, is-borrowed : more) ->
@@ -416,6 +421,7 @@ analyze-call-args self arity self-mask modes imported pids bvars args callee-mas
     analyze-call-args self arity self-mask modes imported pids bvars rest [] o1
   other -> owned
 
+#[diverges]
 analyze-term-list: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List (Nat, Nat) -> List Nat -> List CoreTerm -> List Nat -> List Nat
 analyze-term-list self arity self-mask modes imported in-tail pids bvars terms owned = case terms of
   [] -> owned
@@ -447,6 +453,7 @@ has-text needle xs = case xs of
   [] -> False
   x : rest -> if same-text x needle then True else has-text needle rest
 
+#[diverges]
 collect-local-callees-term: String -> HashMap String (CoreDefinition, Nat) -> CoreTerm -> List String -> List String
 collect-local-callees-term self def-table term acc = case term of
   CUse sp ty name role actuals | not (same-text role "foreign") && not (same-text role "constructor") && not (same-text name self) ->
@@ -461,6 +468,7 @@ collect-local-callees-term self def-table term acc = case term of
     collect-local-callees-term self def-table x (collect-local-callees-term self def-table f acc)
   other -> collect-local-callees-list self def-table (runtime-term-children term) acc
 
+#[diverges]
 collect-local-callees-list: String -> HashMap String (CoreDefinition, Nat) -> List CoreTerm -> List String -> List String
 collect-local-callees-list self def-table terms acc = case terms of
   [] -> acc

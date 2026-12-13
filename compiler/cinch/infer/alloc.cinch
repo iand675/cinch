@@ -358,6 +358,7 @@ source-default-definitions ds descriptions = case ds of
 -- Recheck its already owner-resolved clauses at the specialized method
 -- contract with explicit source-binder aliases. This keeps direct self
 -- method dependencies visible to strict dictionary initialization.
+#[diverges]
 source-default-call: String -> UType -> Nat -> Expr -> (List Pat, Expr)
 source-default-call symbol ty next call = case arrow-shape ty of
   URequire predicates body -> source-default-call symbol body next call
@@ -366,11 +367,13 @@ source-default-call symbol ty next call = case arrow-shape ty of
   UProofFun predicate row result -> source-default-call-argument symbol result next call
   UPi id name domain row result -> source-default-call-argument symbol result next call
   other -> ([], call)
+#[diverges]
 source-default-call-argument: String -> UType -> Nat -> Expr -> (List Pat, Expr)
 source-default-call-argument symbol result next call =
   let name = string-concat "#instance-default-argument-" (int-to-string (nat-to-int next)) in
   case source-default-call symbol result (next + 1) (EApp zero call (EVar zero name)) of
     (more, body) -> ((PVar zero name) : more, body)
+#[diverges]
 default-arrow-result: Nat -> UType -> UType
 default-arrow-result count ty = if count == 0 then ty else case arrow-shape ty of
   URequire predicate body -> default-arrow-result count body
@@ -597,6 +600,7 @@ elaborate-prim-body-uses classes kinds bodies st = case bodies of
     case elaborate-prim-uses classes kinds uses st of
       (checked-one, s1) -> case elaborate-prim-body-uses classes kinds rest s1 of
         (more, s2) -> (checked-one : more, s2)
+#[diverges]
 storage-observation-body: Nat -> UType -> Option UType
 storage-observation-body remaining ty = if remaining == 0 then Some ty else
   (case ty of
@@ -811,6 +815,7 @@ register-checked-scalar-view sp name symbol operation actual metadata kinds env 
     register-total-value sp name actual kinds env (check-imported-value sp actual metadata st)
   else (env, add-error sp "imported scalar intrinsic requires its exact canonical nominal scheme" st)
 -- | Classify runtime carriers only for ordinary provider fallback, retaining the full checked contract on the binding.
+#[diverges]
 scalar-provider-carrier-view: UType -> UType
 scalar-provider-carrier-view ty = case refinement-view ty of
   URefine id name carrier predicate -> scalar-provider-carrier-view carrier
@@ -996,6 +1001,7 @@ data-neighbors: String -> HashMap String (List String) -> List String
 data-neighbors name edges = case hash-map-lookup name edges of Some found -> found; None -> []
 -- Every name a chain of edges leads to from the pending ones, the pending
 -- ones included.
+#[diverges]
 data-reached: HashMap String (List String) -> List String -> HashMap String Bool -> HashMap String Bool
 data-reached edges pending seen = case pending of
   [] -> seen
@@ -1083,7 +1089,7 @@ check-clauses classes kinds families env locals ty earlier cs st = case cs of
         let norm-pats = normalize-patterns sr patterns in
         let norm-earlier = normalize-prior-clauses sr earlier in
         let next-earlier =
-              if alternative-covers-(normalize sr) rhs then
+              if alternative-covers-using (normalize sr) rhs then
                 extend-equation-prefix-with (make-proof-scope [] []) [] norm-pats (CUnit zero (UCon "Unit" KType)) norm-earlier
               else
                 let eq-gamma = proof-patterns norm-pats (proof-context env sr) in
@@ -1110,12 +1116,14 @@ caller-region-ids pairs = case pairs of
 -- dies with the call: no checked value may contain one, wherever the
 -- value puts it (`Ref r a` in a declared type is inhabited by a place
 -- the caller passes in).
+#[diverges]
 caller-borrow-in-term: List Nat -> CoreTerm -> Bool
 caller-borrow-in-term regions term = case term of
   CPrimitive sp ty operation args -> (case borrow-type-parts ty of
     Some (mutable, region, carrier) -> (if operation == "borrow" || operation == "mut-borrow" then caller-region-of region regions else False) || caller-borrow-in-terms regions (term-children term)
     None -> caller-borrow-in-terms regions (term-children term))
   other -> caller-borrow-in-terms regions (term-children term)
+#[diverges]
 caller-borrow-in-terms: List Nat -> List CoreTerm -> Bool
 caller-borrow-in-terms regions terms = case terms of
   [] -> False
@@ -1165,11 +1173,13 @@ check-definition-with-annotations classes kinds families env sp name cs annotati
               other -> if same-arity then ensure-equation-coverage sp families env (take-types count types) cs (check-overlap cs [] returned)
                 else add-error sp "function clauses disagree with their declared arity" returned in
         (Some (CoreDefinition sp name (checked-scheme b) pairs givens [] clauses), with-current-decl prev-decl (restore-level level covered))
+#[diverges]
 pat-covers: Pat -> Pat -> Bool
 pat-covers first second = if wildcard first then True else case constructor-pattern "" first of
   PCon s name args -> (case constructor-pattern "" second of PCon t other xs -> name == other && row-covers (pats-of args) (pats-of xs); other -> False)
   PTuple s args -> (case constructor-pattern "" second of PTuple t xs -> row-covers (pats-of args) (pats-of xs); other -> False)
   other -> False
+#[diverges]
 row-covers: List Pat -> List Pat -> Bool
 row-covers first second = case first of
   [] -> (case second of [] -> True; other -> False)

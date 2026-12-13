@@ -83,7 +83,7 @@ type-json ty = case ty of
   CTVector n t -> JObj "Vector" (JArr (JNum (nat-to-int n)) (JArr (type-json t) JArrEnd)) JObjEnd
   CTArray n t -> JObj "Array" (JArr (JNum (nat-to-int n)) (JArr (type-json t) JArrEnd)) JObjEnd
   CTStructEnd -> JObj "Struct" JArrEnd JObjEnd
-  CTStructField first rest -> JObj "Struct" (struct-json (CTStructField first rest)) JObjEnd
+  CTStructField first rest -> JObj "Struct" (JArr (type-json first) (struct-json rest)) JObjEnd
 struct-json: CtType -> Json
 struct-json fields = case fields of
   CTStructEnd -> JArrEnd
@@ -155,60 +155,87 @@ decimal-loop cs acc = case cs of
   Cons c rest -> let n = char-code c in if n < 48 || n > 57 then Err "invalid LLVM integer" else decimal-loop rest (acc * 10 + n - 48)
 decimal: String -> Result String Nat
 decimal s = if string-length s == 0 then Err "empty integer" else decimal-loop (unpack s) 0
-parse-type: List String -> Result String (CtType, List String)
-parse-type ts = case ts of
-  Nil -> Err "missing LLVM type"
-  Cons token rest ->
-    if same token "void" then Ok (CTVoid, rest)
-    else if same token "ptr" then Ok (CTPointer, rest)
-    else if same token "<" || same token "[" then case rest of
-      Cons amount (Cons "x" tail) -> case decimal amount of
-        Err e -> Err e
-        Ok n -> if n == 0 then Err "empty vector/array unsupported" else case parse-type tail of
+#[decreases(fuel)]
+parse-type-f: Nat -> List String -> Result String (CtType, List String)
+parse-type-f fuel ts =
+  if fuel == 0 then Err "LLVM type nesting limit exceeded"
+  else case ts of
+    Nil -> Err "missing LLVM type"
+    Cons token rest ->
+      if same token "void" then Ok (CTVoid, rest)
+      else if same token "ptr" then Ok (CTPointer, rest)
+      else if same token "<" || same token "[" then case rest of
+        Cons amount (Cons "x" tail) -> case decimal amount of
           Err e -> Err e
-          Ok (element, after) -> case expect (if same token "<" then ">" else "]") after of
+          Ok n -> if n == 0 then Err "empty vector/array unsupported" else case parse-type-f (fuel - 1) tail of
             Err e -> Err e
-            Ok final -> Ok (if same token "<" then CTVector n element else CTArray n element, final)
-      other -> Err "invalid vector/array type"
-    else if same token "{" then case parse-fields rest of Err e -> Err e; Ok (fields, tail) -> Ok (struct-type fields, tail)
-    else if string-starts-with "i" token && 1 <= string-length token then case decimal (string-slice token 1 (string-length token)) of
-      Ok n -> if n == 0 || n > 128 then Err "unsupported integer width" else Ok (CTInt n, rest)
+            Ok (element, after) -> case expect (if same token "<" then ">" else "]") after of
+              Err e -> Err e
+              Ok final -> Ok (if same token "<" then CTVector n element else CTArray n element, final)
+        other -> Err "invalid vector/array type"
+      else if same token "{" then case parse-fields-f (fuel - 1) rest of Err e -> Err e; Ok (fields, tail) -> Ok (struct-type fields, tail)
+      else if string-starts-with "i" token && 1 <= string-length token then case decimal (string-slice token 1 (string-length token)) of
+        Ok n -> if n == 0 || n > 128 then Err "unsupported integer width" else Ok (CTInt n, rest)
+        Err e -> Err e
+      else Err "unsupported LLVM type"
+
+parse-type: List String -> Result String (CtType, List String)
+parse-type ts = parse-type-f (count ts * 4 + 16) ts
+
+#[decreases(fuel)]
+parse-fields-f: Nat -> List String -> Result String (List CtType, List String)
+parse-fields-f fuel ts =
+  if fuel == 0 then Err "LLVM type nesting limit exceeded"
+  else case ts of
+    Cons "}" rest -> Ok (Nil, rest)
+    other -> case parse-type-f (fuel - 1) ts of
       Err e -> Err e
-    else Err "unsupported LLVM type"
-parse-fields: List String -> Result String (List CtType, List String)
-parse-fields ts = case ts of
-  Cons "}" rest -> Ok (Nil, rest)
-  other -> case parse-type ts of
-    Err e -> Err e
-    Ok (ty, tail) -> case tail of
-      Cons "," rest -> case parse-fields rest of Err e -> Err e; Ok (types, final) -> Ok (Cons ty types, final)
-      Cons "}" rest -> Ok ([ty], rest)
-      other -> Err "invalid aggregate type"
+      Ok (ty, tail) -> case tail of
+        Cons "," rest -> case parse-fields-f (fuel - 1) rest of Err e -> Err e; Ok (types, final) -> Ok (Cons ty types, final)
+        Cons "}" rest -> Ok ([ty], rest)
+        other -> Err "invalid aggregate type"
+
+#[decreases(fuel)]
+parse-value-f: Nat -> CtType -> List String -> Result String (CtOperand, List String)
+parse-value-f fuel ty ts =
+  if fuel == 0 then Err "LLVM value nesting limit exceeded"
+  else case ts of
+    Nil -> Err "missing LLVM operand"
+    Cons token rest ->
+      if string-starts-with "%" token then case symbol "%" token of Err e -> Err e; Ok name -> Ok (CtOperand ty (Some name), rest)
+      else if same token "<" then case ty of
+        CTVector n element -> case vector-constant-f (fuel - 1) n element rest of Err e -> Err e; Ok after -> Ok (CtOperand ty None, after)
+        other -> Err "vector constant type mismatch"
+      else if contains token ["poison", "undef", "zeroinitializer"] && not (type-equal ty CTVoid) then Ok (CtOperand ty None, rest)
+      else if contains token ["true", "false"] && type-equal ty (CTInt 1) then Ok (CtOperand ty None, rest)
+      else if same token "null" && type-equal ty CTPointer then Ok (CtOperand ty None, rest)
+      else case ty of
+        CTInt width -> let number = if string-starts-with "-" token && 1 <= string-length token then string-slice token 1 (string-length token) else token in
+          case decimal number of Err e -> Err e; Ok n -> Ok (CtOperand ty None, rest)
+        other -> Err "unsupported LLVM constant"
+
 parse-value: CtType -> List String -> Result String (CtOperand, List String)
-parse-value ty ts = case ts of
-  Nil -> Err "missing LLVM operand"
-  Cons token rest ->
-    if string-starts-with "%" token then case symbol "%" token of Err e -> Err e; Ok name -> Ok (CtOperand ty (Some name), rest)
-    else if same token "<" then case ty of
-      CTVector n element -> case vector-constant n element rest of Err e -> Err e; Ok after -> Ok (CtOperand ty None, after)
-      other -> Err "vector constant type mismatch"
-    else if contains token ["poison", "undef", "zeroinitializer"] && not (type-equal ty CTVoid) then Ok (CtOperand ty None, rest)
-    else if contains token ["true", "false"] && type-equal ty (CTInt 1) then Ok (CtOperand ty None, rest)
-    else if same token "null" && type-equal ty CTPointer then Ok (CtOperand ty None, rest)
-    else case ty of
-      CTInt width -> let number = if string-starts-with "-" token && 1 <= string-length token then string-slice token 1 (string-length token) else token in
-        case decimal number of Err e -> Err e; Ok n -> Ok (CtOperand ty None, rest)
-      other -> Err "unsupported LLVM constant"
-vector-constant: Nat -> CtType -> List String -> Result String (List String)
-vector-constant remaining element ts =
-  if remaining == 0 then expect ">" ts
-  else case parse-typed-value ts of
+parse-value ty ts = parse-value-f (count ts * 4 + 16) ty ts
+
+#[decreases(fuel)]
+vector-constant-f: Nat -> Nat -> CtType -> List String -> Result String (List String)
+vector-constant-f fuel remaining element ts =
+  if fuel == 0 then Err "LLVM vector constant limit exceeded"
+  else if remaining == 0 then expect ">" ts
+  else case parse-typed-value-f (fuel - 1) ts of
     Err e -> Err e
     Ok (CtOperand ty reg, tail) -> if not (type-equal ty element) then Err "vector element type mismatch" else case reg of
       Some n -> Err "nonconstant vector literal"
-      None -> if remaining == 1 then vector-constant 0 element tail else case expect "," tail of Err e -> Err e; Ok rest -> vector-constant (remaining - 1) element rest
+      None -> if remaining == 1 then vector-constant-f (fuel - 1) 0 element tail else case expect "," tail of Err e -> Err e; Ok rest -> vector-constant-f (fuel - 1) (remaining - 1) element rest
+
+#[decreases(fuel)]
+parse-typed-value-f: Nat -> List String -> Result String (CtOperand, List String)
+parse-typed-value-f fuel ts =
+  if fuel == 0 then Err "LLVM typed value nesting limit exceeded"
+  else case parse-type-f (fuel - 1) ts of Err e -> Err e; Ok (ty, rest) -> parse-value-f (fuel - 1) ty rest
+
 parse-typed-value: List String -> Result String (CtOperand, List String)
-parse-typed-value ts = case parse-type ts of Err e -> Err e; Ok (ty, rest) -> parse-value ty rest
+parse-typed-value ts = parse-typed-value-f (count ts * 4 + 16) ts
 scalar-integer: CtType -> Bool
 scalar-integer ty = case ty of CTInt n -> True; other -> False
 operand-type: CtOperand -> CtType
@@ -228,15 +255,21 @@ empty-abi: CtAbi
 empty-abi = MkCtAbi CTVoid Nil "ccc"
 comma-value: List String -> Result String (CtOperand, List String)
 comma-value ts = case expect "," ts of Err e -> Err e; Ok rest -> parse-typed-value rest
+#[decreases(fuel)]
+parse-args-f: Nat -> List String -> Result String (List CtOperand, List String)
+parse-args-f fuel ts =
+  if fuel == 0 then Err "call argument limit exceeded"
+  else case ts of
+    Cons ")" rest -> Ok (Nil, rest)
+    other -> case parse-typed-value ts of
+      Err e -> Err e
+      Ok (arg, after) -> case after of
+        Cons "," rest -> case parse-args-f (fuel - 1) rest of Err e -> Err e; Ok (args, final) -> Ok (Cons arg args, final)
+        Cons ")" rest -> Ok ([arg], rest)
+        other -> Err "invalid call arguments"
+
 parse-args: List String -> Result String (List CtOperand, List String)
-parse-args ts = case ts of
-  Cons ")" rest -> Ok (Nil, rest)
-  other -> case parse-typed-value ts of
-    Err e -> Err e
-    Ok (arg, after) -> case after of
-      Cons "," rest -> case parse-args rest of Err e -> Err e; Ok (args, final) -> Ok (Cons arg args, final)
-      Cons ")" rest -> Ok ([arg], rest)
-      other -> Err "invalid call arguments"
+parse-args ts = parse-args-f (count ts + 1) ts
 operand-types: List CtOperand -> List CtType
 operand-types xs = case xs of Nil -> Nil; Cons x rest -> Cons (operand-type x) (operand-types rest)
 skip-flags: List String -> List String
@@ -246,17 +279,22 @@ alignment ts = case ts of
   Nil -> Ok Nil
   Cons "," (Cons "align" (Cons amount rest)) -> case decimal amount of Err e -> Err e; Ok n -> if power-two n then Ok rest else Err "invalid alignment"
   other -> Err "unsupported LLVM instruction suffix"
-power-two: Nat -> Bool
-power-two n =
-  if n == 1 then True
+#[decreases(fuel)]
+power-two-f: Nat -> Nat -> Bool
+power-two-f fuel n =
+  if fuel == 0 then False
+  else if n == 1 then True
   else if n == 0 then False
   else case checked-rem n 2 of
     None -> False
     Some r ->
       if r /= 0 then False
       else case checked-div n 2 of
-        Some q -> power-two q
+        Some q -> power-two-f (fuel - 1) q
         None -> False
+
+power-two: Nat -> Bool
+power-two n = power-two-f (n + 1) n
 
 -- Each instruction returns its typed operands and trace-relevant operation.
 -- Empty result names denote void/ignored-call results, never missing SSA facts.
@@ -343,11 +381,17 @@ valid-cast op a b =
     (CTInt x, CTInt y) -> if same op "trunc" then x > y else x < y
     (CTVector n (CTInt x), CTVector m (CTInt y)) -> n == m && (if same op "trunc" then x > y else x < y)
     other -> False
+#[decreases(fuel)]
+gep-indices-f: Nat -> List String -> Result String (List CtOperand)
+gep-indices-f fuel ts =
+  if fuel == 0 then Err "GEP index limit exceeded"
+  else case ts of
+    Nil -> Ok Nil
+    Cons "," rest -> case parse-typed-value rest of Err e -> Err e; Ok (arg, tail) -> if not (scalar-integer (operand-type arg)) then Err "GEP index type" else case gep-indices-f (fuel - 1) tail of Err e -> Err e; Ok args -> Ok (Cons arg args)
+    other -> Err "GEP suffix"
+
 gep-indices: List String -> Result String (List CtOperand)
-gep-indices ts = case ts of
-  Nil -> Ok Nil
-  Cons "," rest -> case parse-typed-value rest of Err e -> Err e; Ok (arg, tail) -> if not (scalar-integer (operand-type arg)) then Err "GEP index type" else case gep-indices tail of Err e -> Err e; Ok args -> Ok (Cons arg args)
-  other -> Err "GEP suffix"
+gep-indices ts = gep-indices-f (count ts + 1) ts
 vector-inst: String -> String -> String -> List String -> Result String CtInst
 vector-inst block result op ts = case parse-typed-value ts of
   Err e -> Err e
@@ -374,33 +418,45 @@ branch-inst block result ts = case ts of
         (Ok a, Ok b) -> finish-inst block result CTVoid "branch" [condition] "" empty-abi [a, b] Nil rest
         other -> Err "branch target"
     other -> Err "malformed branch"
-phi-inputs: CtType -> List String -> Result String (List CtOperand, List String)
-phi-inputs ty ts = case expect "[" ts of
-  Err e -> Err e
-  Ok rest -> case parse-value ty rest of
+#[decreases(fuel)]
+phi-inputs-f: Nat -> CtType -> List String -> Result String (List CtOperand, List String)
+phi-inputs-f fuel ty ts =
+  if fuel == 0 then Err "phi incoming edge limit exceeded"
+  else case expect "[" ts of
     Err e -> Err e
-    Ok (value, Cons "," (Cons label (Cons "]" tail))) -> case symbol "%" label of
+    Ok rest -> case parse-value ty rest of
       Err e -> Err e
-      Ok predecessor -> case tail of
-        Nil -> Ok ([value], [predecessor])
-        Cons "," after -> case phi-inputs ty after of Err e -> Err e; Ok (values, labels) -> Ok (Cons value values, Cons predecessor labels)
-        other -> Err "phi suffix"
-    other -> Err "malformed phi"
+      Ok (value, Cons "," (Cons label (Cons "]" tail))) -> case symbol "%" label of
+        Err e -> Err e
+        Ok predecessor -> case tail of
+          Nil -> Ok ([value], [predecessor])
+          Cons "," after -> case phi-inputs-f (fuel - 1) ty after of Err e -> Err e; Ok (values, labels) -> Ok (Cons value values, Cons predecessor labels)
+          other -> Err "phi suffix"
+      other -> Err "malformed phi"
+
+phi-inputs: CtType -> List String -> Result String (List CtOperand, List String)
+phi-inputs ty ts = phi-inputs-f (count ts + 1) ty ts
 
 skip-linkage: List String -> List String
 skip-linkage ts = case ts of Cons x rest -> if contains x ["internal", "private", "dso_local", "linkonce_odr", "hidden"] then skip-linkage rest else ts; Nil -> Nil
+#[decreases(fuel)]
+header-params-f: Nat -> List String -> Nat -> Result String (List CtType, List String, List String)
+header-params-f fuel ts index =
+  if fuel == 0 then Err "function parameter limit exceeded"
+  else case ts of
+    Cons ")" rest -> Ok (Nil, Nil, rest)
+    other -> case parse-type ts of
+      Err e -> Err e
+      Ok (ty, tail) -> let read-name = parameter-name index tail in
+        case read-name of
+          Err e -> Err e
+          Ok (name, after) -> case after of
+            Cons "," rest -> case header-params-f (fuel - 1) rest (index + 1) of Err e -> Err e; Ok (types, names, final) -> Ok (Cons ty types, Cons name names, final)
+            Cons ")" rest -> Ok ([ty], [name], rest)
+            other -> Err "invalid function parameter"
+
 header-params: List String -> Nat -> Result String (List CtType, List String, List String)
-header-params ts index = case ts of
-  Cons ")" rest -> Ok (Nil, Nil, rest)
-  other -> case parse-type ts of
-    Err e -> Err e
-    Ok (ty, tail) -> let read-name = parameter-name index tail in
-      case read-name of
-        Err e -> Err e
-        Ok (name, after) -> case after of
-          Cons "," rest -> case header-params rest (index + 1) of Err e -> Err e; Ok (types, names, final) -> Ok (Cons ty types, Cons name names, final)
-          Cons ")" rest -> Ok ([ty], [name], rest)
-          other -> Err "invalid function parameter"
+header-params ts index = header-params-f (count ts + 1) ts index
 parameter-name: Nat -> List String -> Result String (String, List String)
 parameter-name index tokens = case tokens of
   Nil -> Err "missing function header"
@@ -435,25 +491,32 @@ function-body name abi params lines block reversed blocks saw-label = case lines
       let base = if not saw-label && count reversed == 0 then Nil else blocks in
       if contains next base then Err "duplicate basic block" else function-body name abi params rest next reversed (Cons next base) True
     Ok ts -> case instruction block ts of Err e -> Err e; Ok inst -> function-body name abi params rest block (Cons inst reversed) blocks saw-label
-module-loop: List String -> String -> String -> List CtFunction -> List (String, CtAbi) -> Result String CtModule
-module-loop lines triple layout functions declarations = case lines of
-  Nil -> Ok (CtModule triple layout (reverse functions) (reverse declarations))
-  Cons line rest -> case lex line of
-    Err e -> Err e
-    Ok Nil -> module-loop rest triple layout functions declarations
-    Ok (Cons "target" (Cons kind (Cons "=" (Cons value Nil)))) ->
-      if not (string-starts-with "\"" value) || string-length value < 2 then Err "invalid target/layout" else
-        let raw = string-slice value 1 (string-length value - 1) in
-        if same kind "triple" then module-loop rest raw layout functions declarations
-        else if same kind "datalayout" then module-loop rest triple raw functions declarations
-        else Err "unknown target declaration"
-    Ok (Cons "define" tail) -> case header tail of
+#[decreases(fuel)]
+module-loop-f: Nat -> List String -> String -> String -> List CtFunction -> List (String, CtAbi) -> Result String CtModule
+module-loop-f fuel lines triple layout functions declarations =
+  if fuel == 0 then Err "LLVM module line limit exceeded"
+  else case lines of
+    Nil -> Ok (CtModule triple layout (reverse functions) (reverse declarations))
+    Cons line rest -> case lex line of
       Err e -> Err e
-      Ok (name, abi, params) -> if has-function name functions then Err "duplicate function" else case function-body name abi params rest "entry" Nil ["entry"] False of
+      Ok Nil -> module-loop-f (fuel - 1) rest triple layout functions declarations
+      Ok (Cons "target" (Cons kind (Cons "=" (Cons value Nil)))) ->
+        if not (string-starts-with "\"" value) || string-length value < 2 then Err "invalid target/layout" else
+          let raw = string-slice value 1 (string-length value - 1) in
+          if same kind "triple" then module-loop-f (fuel - 1) rest raw layout functions declarations
+          else if same kind "datalayout" then module-loop-f (fuel - 1) rest triple raw functions declarations
+          else Err "unknown target declaration"
+      Ok (Cons "define" tail) -> case header tail of
         Err e -> Err e
-        Ok (function, after) -> module-loop after triple layout (Cons function functions) declarations
-    Ok (Cons "declare" tail) -> case header tail of Err e -> Err e; Ok (name, abi, params) -> if has-abi name declarations then Err "duplicate declaration" else module-loop rest triple layout functions (Cons (name, abi) declarations)
-    Ok (Cons first tail) -> if same first "source_filename" || same first "attributes" || string-starts-with "!" first then module-loop rest triple layout functions declarations else Err "unsupported LLVM module declaration"
+        Ok (name, abi, params) -> if has-function name functions then Err "duplicate function" else case function-body name abi params rest "entry" Nil ["entry"] False of
+          Err e -> Err e
+          Ok (function, after) -> module-loop-f (fuel - 1) after triple layout (Cons function functions) declarations
+      Ok (Cons "declare" tail) -> case header tail of Err e -> Err e; Ok (name, abi, params) -> if has-abi name declarations then Err "duplicate declaration" else module-loop-f (fuel - 1) rest triple layout functions (Cons (name, abi) declarations)
+      Ok (Cons first tail) -> if same first "source_filename" || same first "attributes" || string-starts-with "!" first then module-loop-f (fuel - 1) rest triple layout functions declarations else Err "unsupported LLVM module declaration"
+
+module-loop: List String -> String -> String -> List CtFunction -> List (String, CtAbi) -> Result String CtModule
+module-loop lines triple layout functions declarations =
+  module-loop-f (count lines + 1) lines triple layout functions declarations
 parse-module: String -> String -> Result String CtModule
 parse-module ir root = case rooted-source ir root of
   Err e -> Err e
@@ -511,10 +574,22 @@ check-structure remaining whole blocks types result terminated nonphi = case rem
         Ok done -> check-structure rest whole blocks types result (if same op "branch" || same op "return" then unique block terminated else terminated) (if count phi == 0 then unique block nonphi else nonphi)
 -- Dominance is checked by path exclusion. A definition block dominates a use
 -- iff no CFG path from entry to use avoids it. Phi uses occur on their edges.
+label-budget: List CtInst -> Nat
+label-budget body = case body of
+  Nil -> 0
+  Cons (CtInst r ty op args name abi labels phi b) rest -> count labels + 1 + label-budget rest
+
+#[decreases(fuel)]
+reaches-without-f: Nat -> String -> String -> String -> List CtInst -> List String -> List String -> Bool
+reaches-without-f fuel entry destination avoid body pending visited =
+  if fuel == 0 then False
+  else case pending of
+    Nil -> False
+    Cons block rest -> if same block avoid || contains block visited then reaches-without-f (fuel - 1) entry destination avoid body rest visited else if same block destination then True else reaches-without-f (fuel - 1) entry destination avoid body (successor-labels block body <> rest) (Cons block visited)
+
 reaches-without: String -> String -> String -> List CtInst -> List String -> List String -> Bool
-reaches-without entry destination avoid body pending visited = case pending of
-  Nil -> False
-  Cons block rest -> if same block avoid || contains block visited then reaches-without entry destination avoid body rest visited else if same block destination then True else reaches-without entry destination avoid body (successor-labels block body <> rest) (Cons block visited)
+reaches-without entry destination avoid body pending visited =
+  reaches-without-f (count pending + label-budget body + 1) entry destination avoid body pending visited
 successor-labels: String -> List CtInst -> List String
 successor-labels block body = case body of Nil -> Nil; Cons (CtInst r ty op args name abi labels phi b) rest -> if same b block then labels <> successor-labels block rest else successor-labels block rest
 definition-block: String -> List CtInst -> Option String
@@ -672,10 +747,16 @@ facts-json: List CtDerivation -> Json
 facts-json facts = case facts of Nil -> JObjEnd; Cons (MkCtDerivation context values ret) rest -> JObj (context-key context) (derivation-json (MkCtDerivation context values ret)) (facts-json rest)
 context-key: CtContext -> String
 context-key context = hash-json (context-json context)
+#[decreases(fuel)]
+produce-fixed-f: Nat -> CtPolicy -> CtModule -> List CtDerivation -> Result String (List CtDerivation)
+produce-fixed-f fuel policy graph facts =
+  if fuel == 0 then Err "constant-time fixed-point iteration limit exceeded"
+  else case produce-pass facts policy graph facts of
+    Err e -> Err e
+    Ok next -> if json-eq (facts-json facts) (facts-json next) then Ok next else produce-fixed-f (fuel - 1) policy graph next
+
 produce-fixed: CtPolicy -> CtModule -> List CtDerivation -> Result String (List CtDerivation)
-produce-fixed policy graph facts = case produce-pass facts policy graph facts of
-  Err e -> Err e
-  Ok next -> if json-eq (facts-json facts) (facts-json next) then Ok next else produce-fixed policy graph next
+produce-fixed policy graph facts = produce-fixed-f 100000 policy graph facts
 direct-contexts: List CtInst -> List (String, Bool) -> List CtFunction -> Result String (List CtContext)
 direct-contexts body values functions = case body of
   Nil -> Ok Nil
@@ -684,14 +765,27 @@ direct-contexts body values functions = case body of
     Ok contexts -> if same op "call" && has-function name functions then (case arg-secrets args values of Err e -> Err e; Ok flags -> Ok (Cons (MkCtContext name flags) contexts)) else Ok contexts
 has-context: CtContext -> List CtContext -> Bool
 has-context context contexts = case contexts of Nil -> False; Cons c rest -> context-equal context c || has-context context rest
+
+total-inst-budget: List CtFunction -> Nat
+total-inst-budget fs = case fs of
+  Nil -> 0
+  Cons (CtFunction n abi ps body blocks) rest -> count body + 1 + total-inst-budget rest
+
+#[decreases(fuel)]
+closure-f: Nat -> List CtContext -> List CtContext -> List CtDerivation -> List CtFunction -> Result String (List CtContext)
+closure-f fuel pending visited facts functions =
+  if fuel == 0 then Err "constant-time call closure limit exceeded"
+  else case pending of
+    Nil -> Ok visited
+    Cons context rest -> if has-context context visited then closure-f (fuel - 1) rest visited facts functions else case (find-facts context facts, context) of
+      (Ok (MkCtDerivation c values returns), MkCtContext name flags) -> case find-function name functions of
+        Err e -> Err e
+        Ok (CtFunction n abi ps body blocks) -> case direct-contexts body values functions of Err e -> Err e; Ok next -> closure-f (fuel - 1) (next <> rest) (Cons context visited) facts functions
+      other -> Err "missing dependency closure"
+
 closure: List CtContext -> List CtContext -> List CtDerivation -> List CtFunction -> Result String (List CtContext)
-closure pending visited facts functions = case pending of
-  Nil -> Ok visited
-  Cons context rest -> if has-context context visited then closure rest visited facts functions else case (find-facts context facts, context) of
-    (Ok (MkCtDerivation c values returns), MkCtContext name flags) -> case find-function name functions of
-      Err e -> Err e
-      Ok (CtFunction n abi ps body blocks) -> case direct-contexts body values functions of Err e -> Err e; Ok next -> closure (next <> rest) (Cons context visited) facts functions
-    other -> Err "missing dependency closure"
+closure pending visited facts functions =
+  closure-f (count pending + count facts * (total-inst-budget functions + 1) + 1) pending visited facts functions
 retain-facts: List CtDerivation -> List CtContext -> List CtDerivation
 retain-facts facts contexts = case facts of Nil -> Nil; Cons f rest -> case f of MkCtDerivation c vs r -> if has-context c contexts then Cons f (retain-facts rest contexts) else retain-facts rest contexts
 certify-constant-time: String -> CtPolicy -> Result String CtCertificate
@@ -792,27 +886,34 @@ raw-has-function: String -> List (String, String, List String) -> Bool
 raw-has-function name functions = case functions of Nil -> False; Cons (n, header, body) rest -> same name n || raw-has-function name rest
 raw-has-declaration: String -> List (String, String) -> Bool
 raw-has-declaration name declarations = case declarations of Nil -> False; Cons (n, header) rest -> same name n || raw-has-declaration name rest
-raw-module: List String -> List String -> List String -> List (String, String, List String) -> List (String, String) -> Result String (List String, List (String, String, List String), List (String, String))
-raw-module lines preamble targets functions declarations = case lines of
-  Nil -> Ok (reverse preamble, functions, declarations)
-  Cons line rest ->
-    let stripped = string-strip line in
-    if same stripped "" || string-starts-with ";" stripped || string-starts-with "@" stripped || string-starts-with "%" stripped || string-starts-with "!" stripped || string-starts-with "source_filename " stripped || string-starts-with "attributes " stripped then raw-module rest preamble targets functions declarations
-    else case lex line of
-      Err e -> Err e
-      Ok (Cons "target" (Cons kind tail)) ->
-        if not (contains kind ["triple", "datalayout"]) || contains kind targets then Err "invalid/duplicate target declaration"
-        else raw-module rest (Cons line preamble) (Cons kind targets) functions declarations
-      Ok (Cons "define" tail) -> case raw-name tail of
+#[decreases(fuel)]
+raw-module-f: Nat -> List String -> List String -> List String -> List (String, String, List String) -> List (String, String) -> Result String (List String, List (String, String, List String), List (String, String))
+raw-module-f fuel lines preamble targets functions declarations =
+  if fuel == 0 then Err "LLVM raw module line limit exceeded"
+  else case lines of
+    Nil -> Ok (reverse preamble, functions, declarations)
+    Cons line rest ->
+      let stripped = string-strip line in
+      if same stripped "" || string-starts-with ";" stripped || string-starts-with "@" stripped || string-starts-with "%" stripped || string-starts-with "!" stripped || string-starts-with "source_filename " stripped || string-starts-with "attributes " stripped then raw-module-f (fuel - 1) rest preamble targets functions declarations
+      else case lex line of
         Err e -> Err e
-        Ok name -> if raw-has-function name functions then Err "duplicate function" else case raw-body rest Nil of
+        Ok (Cons "target" (Cons kind tail)) ->
+          if not (contains kind ["triple", "datalayout"]) || contains kind targets then Err "invalid/duplicate target declaration"
+          else raw-module-f (fuel - 1) rest (Cons line preamble) (Cons kind targets) functions declarations
+        Ok (Cons "define" tail) -> case raw-name tail of
           Err e -> Err e
-          Ok (body, after) -> raw-module after preamble targets (Cons (name, line, body) functions) declarations
-      Ok (Cons "declare" tail) -> case raw-name tail of
-        Err e -> Err e
-        Ok name -> if raw-has-declaration name declarations then Err "duplicate declaration" else raw-module rest preamble targets functions (Cons (name, line) declarations)
-      Ok Nil -> raw-module rest preamble targets functions declarations
-      other -> Err "unsupported LLVM module declaration"
+          Ok name -> if raw-has-function name functions then Err "duplicate function" else case raw-body rest Nil of
+            Err e -> Err e
+            Ok (body, after) -> raw-module-f (fuel - 1) after preamble targets (Cons (name, line, body) functions) declarations
+        Ok (Cons "declare" tail) -> case raw-name tail of
+          Err e -> Err e
+          Ok name -> if raw-has-declaration name declarations then Err "duplicate declaration" else raw-module-f (fuel - 1) rest preamble targets functions (Cons (name, line) declarations)
+        Ok Nil -> raw-module-f (fuel - 1) rest preamble targets functions declarations
+        other -> Err "unsupported LLVM module declaration"
+
+raw-module: List String -> List String -> List String -> List (String, String, List String) -> List (String, String) -> Result String (List String, List (String, String, List String), List (String, String))
+raw-module lines preamble targets functions declarations =
+  raw-module-f (count lines + 1) lines preamble targets functions declarations
 raw-find-function: String -> List (String, String, List String) -> Result String (String, List String)
 raw-find-function name functions = case functions of
   Nil -> Err "missing actual root/callee body"
@@ -842,21 +943,33 @@ raw-duplicate-abi name function declarations =
         other -> Err "invalid duplicate ABI"
       other -> Err "invalid declaration"
     other -> Err "invalid definition"
-raw-select: List String -> List String -> List (String, String, List String) -> List (String, String) -> List String -> Result String (List String)
-raw-select pending visited functions declarations selected = case pending of
-  Nil -> Ok (reverse selected)
-  Cons name rest ->
-    if contains name visited then raw-select rest visited functions declarations selected
-    else if raw-has-function name functions then case raw-find-function name functions of
-      Err e -> Err e
-      Ok (header, body) -> case raw-duplicate-abi name header declarations of
+total-raw-lines: List (String, String, List String) -> Nat
+total-raw-lines fs = case fs of
+  Nil -> 0
+  Cons (n, header, body) rest -> count body + 1 + total-raw-lines rest
+
+#[decreases(fuel)]
+raw-select-f: Nat -> List String -> List String -> List (String, String, List String) -> List (String, String) -> List String -> Result String (List String)
+raw-select-f fuel pending visited functions declarations selected =
+  if fuel == 0 then Err "constant-time raw selection limit exceeded"
+  else case pending of
+    Nil -> Ok (reverse selected)
+    Cons name rest ->
+      if contains name visited then raw-select-f (fuel - 1) rest visited functions declarations selected
+      else if raw-has-function name functions then case raw-find-function name functions of
         Err e -> Err e
-        Ok done -> case raw-calls body of
+        Ok (header, body) -> case raw-duplicate-abi name header declarations of
           Err e -> Err e
-          Ok callees -> raw-select (callees <> rest) (Cons name visited) functions declarations (Cons (string-concat-all [header, "\n", join-lines body, "}\n"]) selected)
-    else case raw-find-declaration name declarations of
-      Err e -> Err e
-      Ok header -> raw-select rest (Cons name visited) functions declarations (Cons (string-concat-all [header, "\n"]) selected)
+          Ok done -> case raw-calls body of
+            Err e -> Err e
+            Ok callees -> raw-select-f (fuel - 1) (callees <> rest) (Cons name visited) functions declarations (Cons (string-concat-all [header, "\n", join-lines body, "}\n"]) selected)
+      else case raw-find-declaration name declarations of
+        Err e -> Err e
+        Ok header -> raw-select-f (fuel - 1) rest (Cons name visited) functions declarations (Cons (string-concat-all [header, "\n"]) selected)
+
+raw-select: List String -> List String -> List (String, String, List String) -> List (String, String) -> List String -> Result String (List String)
+raw-select pending visited functions declarations selected =
+  raw-select-f (count pending + total-raw-lines functions + count declarations + 1) pending visited functions declarations selected
 rooted-source: String -> String -> Result String String
 rooted-source ir root = case raw-module (string-split-on "\n" ir) Nil Nil Nil Nil of
   Err e -> Err e

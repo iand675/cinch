@@ -321,11 +321,11 @@ builtin-constructor-index-kinds declarations = case declarations of
       other -> more
 close-typing-context-with-usage: Option TargetProfile -> List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
 close-typing-context-with-usage profile kinds declarations effects datas definitions usage =
-  close-typing-context-(kind-declarations (kernel-effect-kinds <> kinds)) declarations effects datas definitions usage
+  close-typing-context-using (kind-declarations (kernel-effect-kinds <> kinds)) declarations effects datas definitions usage
     (\operation -> operation-registered operation declarations) (\unit -> close-globals-with-source-data profile declarations definitions datas)
 close-typing-context-with-indexes: Option TargetProfile -> KindDeclarations -> GlobalDeclarations -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
 close-typing-context-with-indexes profile kinds declarations effects datas definitions usage =
-  close-typing-context-(prefix-kind-declarations kernel-effect-kinds kinds) (declarations.global-declarations) effects datas definitions usage
+  close-typing-context-using (prefix-kind-declarations kernel-effect-kinds kinds) (declarations.global-declarations) effects datas definitions usage
     (indexed-operation-registered declarations) (\unit -> close-indexed-globals profile declarations definitions datas)
 close-typing-context-using: KindDeclarations -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> (CoreOperation -> Bool) -> (Unit -> Option CoreGlobals) -> Option TypingContext
 close-typing-context-using kinds declarations effects datas definitions usage registered close =
@@ -403,11 +403,13 @@ task-usage-fields context owner actuals = case hash-map-lookup owner (context.us
   None -> None
   Some shape -> usage-fields-for shape actuals
 -- | Run the existing structural property walk over imported fields under the actual type arguments.
+#[diverges]
 task-usage-walk: TypingContext -> String -> List UType -> Bool -> List UType -> Nat -> Option (List UType)
 task-usage-walk context owner actuals sharing seen fuel = case task-usage-fields context owner actuals of
   Some fields -> task-types-walk context sharing seen fuel fields
   None -> None
 -- | Retain the same transfer walk for hidden fields; mutable cells still require a shareable payload.
+#[diverges]
 task-usage-transfer: TypingContext -> String -> List UType -> List UType -> Nat -> Bool
 task-usage-transfer context owner actuals seen fuel = case task-usage-fields context owner actuals of
   Some fields -> task-transfer-types context seen fuel [] fields
@@ -617,8 +619,10 @@ task-data-closed: KindIndex -> List CoreData -> Bool
 task-data-closed kinds datas = case datas of
   [] -> True
   d : rest -> core-data-closed d && effect-kind-declared (core-data-name d) (core-data-kind d) kinds && task-data-closed kinds rest
+#[diverges]
 task-base: UType -> UType
 task-base ty = case refinement-view ty of URefine id name carrier predicate -> task-base carrier; URequire predicates body -> task-base body; other -> ty
+#[diverges]
 task-type-spine: UType -> List UType -> (UType, List UType)
 task-type-spine ty args = case task-base ty of UApp f x -> task-type-spine f (x : args); other -> (other, args)
 task-actuals: List Quant -> List UType -> List (Nat, UType)
@@ -633,6 +637,7 @@ task-seen-type ty seen = case seen of
        other -> equal-type ty old)) || task-seen-type ty rest
 -- A partial imported constructor table or an opaque resource supplies no
 -- structural Copy evidence.
+#[diverges]
 copyable-type: TypingContext -> List UType -> Nat -> UType -> Bool
 copyable-type context seen fuel ty = if fuel == 0 then False else let remaining = fuel - 1 in case task-base ty of
   UTuple fields -> copyable-tuple context seen remaining fields
@@ -646,11 +651,13 @@ copyable-type context seen fuel ty = if fuel == 0 then False else let remaining 
   UCon name KType -> has name ["Int", "Nat", "Bool", "Unit", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
     || copyable-data context seen remaining ty
   other -> copyable-data context seen remaining ty
+#[diverges]
 copyable-tuple: TypingContext -> List UType -> Nat -> UType -> Bool
 copyable-tuple context seen fuel fields = case fields of
   UEnd -> True
   UArg first rest -> copyable-type context seen fuel first && copyable-tuple context seen fuel rest
   other -> False
+#[diverges]
 copyable-data: TypingContext -> List UType -> Nat -> UType -> Bool
 copyable-data context seen fuel ty = if task-seen-type ty seen then True else case task-type-spine ty [] of
   (UCon name kind, args) -> (case hash-map-lookup name (context.data-map) of
@@ -661,15 +668,18 @@ copyable-data context seen fuel ty = if task-seen-type ty seen then True else ca
     None -> copyable-usage context name args (ty : seen) fuel)
   other -> False
 -- | Apply the ordinary Copy walk to hidden fields without making their constructors callable.
+#[diverges]
 copyable-usage: TypingContext -> String -> List UType -> List UType -> Nat -> Bool
 copyable-usage context owner args seen fuel = case task-usage-fields context owner args of
   Some fields -> copyable-fields context seen fuel [] fields
   None -> False
+#[diverges]
 copyable-constructors: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Bool
 copyable-constructors context seen fuel pairs constructors = case constructors of
   [] -> True
   constructor : rest -> copyable-fields context seen fuel pairs (core-constructor-fields constructor)
     && copyable-constructors context seen fuel pairs rest
+#[diverges]
 copyable-fields: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List UType -> Bool
 copyable-fields context seen fuel pairs fields = case fields of
   [] -> True
@@ -723,6 +733,7 @@ task-shareable: TypingContext -> List UType -> Nat -> UType -> Bool
 task-shareable context seen fuel ty = case task-shareable-walk context seen fuel ty of
   Some _ -> True
   None -> False
+#[diverges]
 task-shareable-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
   UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
@@ -752,6 +763,7 @@ task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task
   other -> task-data-walk context True seen fuel ty
 -- A closed scalar/data value cannot hide a scoped closure. This allows
 -- ordinary saturated calls to return such values without inventing loans.
+#[diverges]
 task-region-free-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-region-free-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
   UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Symbol", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
@@ -765,8 +777,10 @@ task-region-free-walk context seen fuel ty = if fuel == 0 then None else case ta
       None -> None
       Some seen1 -> task-region-free-walk context seen1 (fuel - 1) second)
   other -> task-data-walk context False seen fuel ty
+#[diverges]
 task-property-walk: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
 task-property-walk context sharing seen fuel ty = if sharing then task-shareable-walk context seen fuel ty else task-region-free-walk context seen fuel ty
+#[diverges]
 task-fields-walk: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
 task-fields-walk context sharing seen fuel fields = case fields of
   UEnd -> Some seen
@@ -778,12 +792,14 @@ task-types-property: TypingContext -> Bool -> List UType -> Nat -> List UType ->
 task-types-property context sharing seen fuel types = case task-types-walk context sharing seen fuel types of
   Some _ -> True
   None -> False
+#[diverges]
 task-types-walk: TypingContext -> Bool -> List UType -> Nat -> List UType -> Option (List UType)
 task-types-walk context sharing seen fuel types = case types of
   [] -> Some seen
   ty : rest -> case task-property-walk context sharing seen fuel ty of
     None -> None
     Some seen1 -> task-types-walk context sharing seen1 fuel rest
+#[diverges]
 task-data-walk: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
 task-data-walk context sharing seen fuel ty = if fuel == 0 then None else if task-seen-type ty seen then Some seen else case task-type-spine ty [] of
   (UCon name kind, args) -> if sharing && (case hash-map-lookup name (context.signature-owners) of Some _ -> True; None -> False) then task-types-walk context True (ty : seen) (fuel - 1) args else
@@ -795,6 +811,7 @@ task-data-walk context sharing seen fuel ty = if fuel == 0 then None else if tas
           Some seen1 -> Some seen1
           None -> if sharing then task-usage-walk context name args True (ty : seen) (fuel - 1) else None) else None)
   other -> None
+#[diverges]
 task-constructors-walk: TypingContext -> Bool -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Option (List UType)
 task-constructors-walk context sharing seen fuel pairs ctors = case ctors of
   [] -> Some seen
@@ -819,6 +836,7 @@ share-apply-args: UType -> List UType -> UType
 share-apply-args head args = case args of
   [] -> head
   a : rest -> share-apply-args (UApp head a) rest
+#[diverges]
 share-summary-fields: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
 share-summary-fields datas usage seen fuel fields = case fields of
   UEnd -> Some seen
@@ -826,18 +844,21 @@ share-summary-fields datas usage seen fuel fields = case fields of
     None -> None
     Some seen1 -> share-summary-fields datas usage seen1 fuel more
   other -> None
+#[diverges]
 share-summary-types: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> List UType -> Option (List UType)
 share-summary-types datas usage seen fuel types = case types of
   [] -> Some seen
   ty : rest -> case share-summary-walk datas usage seen fuel ty of
     None -> None
     Some seen1 -> share-summary-types datas usage seen1 fuel rest
+#[diverges]
 share-summary-usage: HashMap String CoreData -> HashMap String UsageShape -> String -> List UType -> List UType -> Nat -> Option (List UType)
 share-summary-usage datas usage owner actuals seen fuel = case hash-map-lookup owner usage of
   None -> None
   Some shape -> case usage-fields-for shape actuals of
     Some fields -> share-summary-types datas usage seen fuel fields
     None -> None
+#[diverges]
 share-summary-data-ctors: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> List UType -> List CoreConstructor -> Option (List UType)
 share-summary-data-ctors datas usage seen fuel args ctors = case ctors of
   [] -> Some seen
@@ -852,6 +873,7 @@ share-summary-data-ctors datas usage seen fuel args ctors = case ctors of
             Some seen1 -> share-summary-data-ctors datas usage seen1 fuel args rest)
         else None
       other -> None
+#[diverges]
 share-summary-data-walk: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
 share-summary-data-walk datas usage seen fuel ty =
   if fuel == 0 then None
@@ -870,6 +892,7 @@ share-summary-data-walk datas usage seen fuel ty =
                   None -> share-summary-usage datas usage name args (ty : seen) (fuel - 1))
           else None)
     other -> None
+#[diverges]
 share-summary-walk: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
 share-summary-walk datas usage seen fuel ty = if fuel == 0 then None else case task-base ty of
   UCon name KType ->
@@ -935,6 +958,7 @@ qual-evidences-match context reqs evs = case (reqs, evs) of
   other -> False
 task-handle-type: UType -> Bool
 task-handle-type ty = case task-parts (task-base ty) of Some parts -> True; None -> False
+#[diverges]
 task-free: List Nat -> CoreTerm -> List (Nat, UType)
 task-free bound term = case term of
   CLocal sp ty id name actuals -> if task-id-present id bound then [] else [(id, ty)]
@@ -946,6 +970,7 @@ task-free bound term = case term of
     task-free-children (recursive-function-ids members <> bound) (recursive-functions members <> [body])
   CAlternative sp p body rest -> task-free (task-pattern-ids p <> bound) body <> task-free bound rest
   other -> task-free-children bound (runtime-term-children term)
+#[diverges]
 task-free-children: List Nat -> List CoreTerm -> List (Nat, UType)
 task-free-children bound terms = case terms of [] -> []; first : rest -> task-free bound first <> task-free-children bound rest
 use-count-sequence: Option (Nat, Nat) -> Option (Nat, Nat) -> Option (Nat, Nat)
@@ -987,20 +1012,24 @@ use-count-after interrupted first uses next =
     CSpawn sp ty token callback -> union-effects (core-effects token) (core-effects callback)
     other -> core-effects first) in
   use-count-sequence uses (if interrupts-usage interrupted before then use-count-choice (Some (0, 0)) next else next)
+#[diverges]
 use-count-list: UseInterruptions -> Nat -> List CoreTerm -> Option (Nat, Nat)
 use-count-list interrupted id terms = case terms of
   [] -> Some (0, 0)
   first : rest -> use-count-after interrupted first (use-count interrupted id first) (use-count-list interrupted id rest)
+#[diverges]
 use-count-once: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
 use-count-once interrupted id callback = case callback of
   CLambda sp ty p body -> if task-id-present id (task-pattern-ids p) then Some (0, 0) else use-count interrupted id body
   other -> use-count interrupted id callback
+#[diverges]
 use-count: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
 use-count interrupted id term = case interrupted of
   CountingPlace path inner -> (case record-place id term of
     Some actual -> if place-prefix actual path then Some (1, 1) else Some (0, 0)
     None -> use-count-term interrupted id term)
   other -> use-count-term interrupted id term
+#[diverges]
 use-count-term: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
 use-count-term interrupted id term = case term of
   CLocal sp ty key name actuals -> if id == key then Some (1, 1) else Some (0, 0)
@@ -1033,6 +1062,7 @@ use-count-term interrupted id term = case term of
     (use-count (resuming-context sp interrupted label handled-by) id body)
   other -> use-count-list interrupted id (runtime-term-children term)
 -- A many-shot frame: any use inside the callback is unbounded.
+#[diverges]
 use-count-unbounded: Nat -> CoreTerm -> Option (Nat, Nat)
 use-count-unbounded id callback = case callback of
   CLambda sp ty p body -> if task-id-present id (task-pattern-ids p) then Some (0, 0) else (if task-id-present id (task-free-ids body) then None else Some (0, 0))
@@ -1045,6 +1075,7 @@ par-free-ids: List (Nat, UType) -> List Nat
 par-free-ids free = case free of [] -> []; (id, ty) : rest -> id : (par-free-ids rest)
 use-pattern-total: CorePattern -> Bool
 use-pattern-total p = case p of CPWild sp ty -> True; CPVar sp ty id name -> True; CPAs sp ty id name inner -> use-pattern-total inner; other -> False
+#[diverges]
 use-count-row: UseInterruptions -> Nat -> CoreTerm -> CoreTerm -> Option (Nat, Nat)
 use-count-row interrupted id body rest = case body of
   CGuard sp ty guard value ->
@@ -1061,6 +1092,7 @@ use-count-row interrupted id body rest = case body of
   CForget sp ty value -> use-count-row interrupted id value rest
   CCast sp ty value -> use-count-row interrupted id value rest
   other -> use-count interrupted id body
+#[diverges]
 use-count-alternatives: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
 use-count-alternatives interrupted id alts = case alts of
   CAlternative sp p body (CAlternativesEnd end) -> use-count interrupted id body
@@ -1100,6 +1132,7 @@ place-prefix first second = case (first, second) of
   ([], rest) -> True
   (a : more, b : tail) -> a == b && place-prefix more tail
   other -> False
+#[diverges]
 projected-places: Nat -> List CoreTerm -> List (List Nat)
 projected-places root terms = case terms of
   [] -> []
@@ -1153,6 +1186,7 @@ copies-place id value = case value of
     string-starts-with "#record-field:" name && task-id-present key (task-pattern-ids pattern) && copies-place id source
   other -> False
 -- A strict alias moves the value and inherits the original use obligation.
+#[diverges]
 alias-usage-error: TypingContext -> ArrowUsage -> Nat -> CoreTerm -> Option (Span, String)
 alias-usage-error context usage id term = case term of
   CLet sp ty key name sc (CLocal at carrier original display []) body | id == original ->
@@ -1167,6 +1201,7 @@ alias-usage-error context usage id term = case term of
         else alias-usage-error context usage id value
       Some borrowed -> alias-usage-error context usage id value
   other -> alias-children-error context usage id (runtime-term-children term)
+#[diverges]
 alias-children-error: TypingContext -> ArrowUsage -> Nat -> List CoreTerm -> Option (Span, String)
 alias-children-error context usage id children = case children of
   [] -> None
@@ -1221,6 +1256,7 @@ task-forwarder-names: List CoreDefinition -> List String
 task-forwarder-names definitions = case definitions of
   [] -> []
   definition : rest -> if task-source-forwarder definition then (definition.name) : (task-forwarder-names rest) else task-forwarder-names rest
+#[diverges]
 task-transfer-safe: TypingContext -> List UType -> Nat -> UType -> Bool
 task-transfer-safe context seen fuel ty = if fuel == 0 then False else
   let base = task-base ty in
@@ -1244,10 +1280,12 @@ task-transfer-safe context seen fuel ty = if fuel == 0 then False else
                   Some fields -> task-transfer-types context (base : seen) remaining [] fields
                   None -> (case borrow-regions base of [] -> True; other -> False)))
             other -> (case borrow-regions base of [] -> True; other -> False))))
+#[diverges]
 task-transfer-types: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List UType -> Bool
 task-transfer-types context seen fuel pairs types = case types of
   [] -> True
   ty : rest -> task-transfer-safe context seen fuel (substitute-bound pairs ty) && task-transfer-types context seen fuel pairs rest
+#[diverges]
 task-transfer-constructors: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Bool
 task-transfer-constructors context seen fuel pairs constructors = case constructors of
   [] -> True

@@ -106,7 +106,7 @@ driver-args argv = case parse-args driver-specs argv of
 -- ------------------------------------------------------- the argv reader
 
 read-argv: forall r. [IO r] Result Diagnostic (List String)
-read-argv u = case process-args u of
+read-argv = case process-args of
   Ok words -> Ok words
   Err _ -> Err (diagnostic "could not read process arguments")
 
@@ -114,6 +114,7 @@ read-argv u = case process-args u of
 
 -- Drain one of a child's output pipes to its end, counting the bytes
 -- (the child must not block on a full pipe the caller never reads).
+#[diverges]
 drain: forall r. (seq: ResultSequencing ProcessError) => Child -> Stream -> Nat -> [IO r] Result ProcessError Nat
 drain c s acc = do
   b <- child-read c s 4096

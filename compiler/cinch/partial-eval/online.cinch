@@ -353,6 +353,7 @@ pe-prim-scalar-op op = case op of
   "cinch.prim.wrappingMulI64" -> Some ("wrapping-mul", "I64", "I64")
   other -> pe-parse-machine-global op
 
+#[diverges]
 pe-eval-domain: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> CoreTerm -> Option PeDomain
 pe-eval-domain vals doms depth term =
   if depth == 0 then None
@@ -602,6 +603,7 @@ pe-divrem-safe-in-domain vals doms op sc a b =
           && (int-from-i64 (db.dom-smin) > (0 - 1) || int-from-i64 (db.dom-smax) < (0 - 1) || gt-i64 (da.dom-smin) (fallback.dom-smin))
       else False
 
+#[diverges]
 pe-discardable-in-domain: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> CoreTerm -> Bool
 pe-discardable-in-domain ctors vals doms depth term =
   if depth == 0 then False
@@ -623,6 +625,7 @@ pe-discardable-in-domain ctors vals doms depth term =
           None -> False)
       other2 -> False
 
+#[diverges]
 pe-all-discardable-in-domain: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> List CoreTerm -> Bool
 pe-all-discardable-in-domain ctors vals doms depth terms = case terms of
   [] -> True
@@ -630,6 +633,7 @@ pe-all-discardable-in-domain ctors vals doms depth terms = case terms of
     pe-discardable-in-domain ctors vals doms depth first
       && pe-all-discardable-in-domain ctors vals doms depth rest
 
+#[diverges]
 pe-lemire-inv-loop: U64 -> U64 -> Nat -> U64
 pe-lemire-inv-loop d inv steps =
   if steps == 0 then inv
@@ -832,6 +836,7 @@ pe-case-after-scrut tables env fuel sp ty s alts =
                 other2 -> None in
           CCase sp ty s (pe-alts tables env fuel scrut-id alts))
 
+#[diverges]
 pe-term: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
 pe-term tables env fuel term =
   if fuel == 0 then term

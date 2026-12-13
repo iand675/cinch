@@ -102,7 +102,7 @@ list-pattern-shape ty name constructor fields positive = case core-list-element 
     other -> None
   None -> None
 core-alternative-covers: CoreTerm -> Bool
-core-alternative-covers body = alternative-covers-(\ty -> ty) body
+core-alternative-covers body = alternative-covers-using (\ty -> ty) body
 data PriorClause
   | PriorCovering: List CorePattern -> PriorClause
   | PriorGuarded: List CorePattern -> List Nat -> Proposition -> PriorClause
@@ -357,6 +357,7 @@ all-spres-bound-by-prop body pres params = case params of
     (not (sprops-mention-svar p pres) || sprop-mentions-svar p body)
       && all-spres-bound-by-prop body pres rest
 
+#[decreases(bytes-len bs - idx)]
 parse-nat-bytes: Bytes -> Nat -> Nat -> Option Nat
 parse-nat-bytes bs idx acc =
   if idx < bytes-len bs then
@@ -500,14 +501,19 @@ scope-nat-vals vals = case vals of
 scope-hyp-utypes: ProofScope -> List UType
 scope-hyp-utypes gamma = map (\p -> case p of (_, t) -> t) (gamma.proofs)
 
+subst-prop-var-index: String -> UType -> UType -> IndexTerm -> UType
+subst-prop-var-index name repl carrier idx = case idx of
+  IBound _ n | n == name -> repl
+  IRigid _ n _ | n == name -> repl
+  IAdd a b -> UIndexMath "+" (subst-prop-var-index name repl carrier a) (subst-prop-var-index name repl carrier b)
+  ISubtract a b -> UIndexMath "-" (subst-prop-var-index name repl carrier a) (subst-prop-var-index name repl carrier b)
+  IMultiply a b -> UIndexMath "*" (subst-prop-var-index name repl carrier a) (subst-prop-var-index name repl carrier b)
+  other -> UIndex carrier idx
+
 subst-prop-var: String -> UType -> UType -> UType
 subst-prop-var name repl ty = case ty of
   UBound _ n _ | n == name -> repl
-  UIndex _ (IBound _ n) | n == name -> repl
-  UIndex _ (IRigid _ n _) | n == name -> repl
-  UIndex c (IAdd a b) -> UIndexMath "+" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
-  UIndex c (ISubtract a b) -> UIndexMath "-" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
-  UIndex c (IMultiply a b) -> UIndexMath "*" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+  UIndex c idx -> subst-prop-var-index name repl c idx
   UIndexMath op a b -> UIndexMath op (subst-prop-var name repl a) (subst-prop-var name repl b)
   UCompare op a b -> UCompare op (subst-prop-var name repl a) (subst-prop-var name repl b)
   UPropNot a -> UPropNot (subst-prop-var name repl a)
@@ -556,6 +562,7 @@ simplex-nat-to-u64 n = case checked-nat-to-i64 n of
   None -> max-bound-u64
 
 -- Parse simple arithmetic witness expressions (`3`, `k + 1`, `2 * n`, `-1`).
+#[diverges]
 parse-witness-utype: List UType -> String -> UType
 parse-witness-utype hs raw =
   let s = string-strip raw in
@@ -567,6 +574,7 @@ parse-witness-utype hs raw =
       parts -> fold-witness-mul hs parts)
     parts -> fold-witness-add hs parts
 
+#[diverges]
 fold-witness-add: List UType -> List String -> UType
 fold-witness-add hs parts = case parts of
   [] -> UIndex (UCon "Int" KType) (IInteger 0)
@@ -579,6 +587,7 @@ fold-witness-mul hs parts = case parts of
   [one] -> parse-witness-atom hs (string-strip one)
   first : rest -> UIndexMath "*" (parse-witness-atom hs (string-strip first)) (fold-witness-mul hs rest)
 
+#[diverges]
 parse-witness-atom: List UType -> String -> UType
 parse-witness-atom hs s =
   if string-starts-with "-" s && string-length s > 1 then
@@ -592,6 +601,7 @@ parse-witness-atom hs s =
 parse-int-text: String -> Option Int
 parse-int-text s = parse-int-digits (string-to-bytes s) 0 0
 
+#[decreases(bytes-len bs - i)]
 parse-int-digits: Bytes -> Nat -> Int -> Option Int
 parse-int-digits bs i acc =
   if bytes-len bs == 0 then None
@@ -782,6 +792,7 @@ intro-once-utype goal hyps = case goal of
   UPropNot p -> Some (UPropLit False, p : hyps)
   other -> None
 
+#[diverges]
 intro-all-utype: UType -> List UType -> (UType, List UType)
 intro-all-utype goal hyps = case intro-once-utype goal hyps of
   Some (g2, h2) -> intro-all-utype g2 h2
@@ -955,6 +966,7 @@ core-proof-decreasing-arguments column decreased origins arguments = case argume
 -- This is a read-dependency check, not a proof or termination decision.
 -- A formal's length is immutable, but is not the length of a caller's
 -- accidentally same-numbered input in a saved byte world.
+#[diverges]
 core-proof-observation-free-type: UType -> Bool
 core-proof-observation-free-type ty =
   not (volatile-borrow-index ty || core-index-byte-observer ty) &&
@@ -975,15 +987,19 @@ core-proof-observation-free-type ty =
       UTuple fields -> core-proof-observation-free-type fields
       USigma id name domain body -> core-proof-observation-free-types [domain, body]
       other -> core-proof-observation-free-types (proof-lemma-subterms ty))
+#[diverges]
 core-proof-observation-free-kind: Kind -> Bool
 core-proof-observation-free-kind kind = case kind of
   KValue carrier -> core-proof-observation-free-type carrier
   KFun first second -> core-proof-observation-free-kind first && core-proof-observation-free-kind second
   other -> True
+#[diverges]
 core-proof-observation-free-types: List UType -> Bool
 core-proof-observation-free-types types = case types of [] -> True; first : rest -> core-proof-observation-free-type first && core-proof-observation-free-types rest
+#[diverges]
 core-proof-observation-free-quants: List Quant -> Bool
 core-proof-observation-free-quants parameters = case parameters of [] -> True; first : rest -> core-proof-observation-free-kind (first.kind) && core-proof-observation-free-quants rest
+#[diverges]
 core-proof-observation-free-requirements: UQuals -> Bool
 core-proof-observation-free-requirements requirements = case requirements of
   UQEnd -> True
@@ -1034,6 +1050,7 @@ structural-core-evidence-authorized context evidence = case evidence of
   CEArgumentsEnd sp -> True
 structural-core-evidences-authorized: BodyBindings -> List CoreEvidence -> Bool
 structural-core-evidences-authorized context evidence = case evidence of [] -> True; first : rest -> structural-core-evidence-authorized context first && structural-core-evidences-authorized context rest
+#[diverges]
 structural-core-term-authorized: BodyBindings -> CoreTerm -> Bool
 structural-core-term-authorized context term = checked-body-type-authorized context (core-type term) &&
   structural-core-terms-authorized context (term-children term) && (case term of
@@ -1057,6 +1074,7 @@ structural-core-term-authorized context term = checked-body-type-authorized cont
     CQualElim sp ty value evidence -> structural-core-evidences-authorized context evidence
     CAlternative sp pattern body rest -> structural-core-pattern-authorized context pattern
     other -> True)
+#[diverges]
 structural-core-terms-authorized: BodyBindings -> List CoreTerm -> Bool
 structural-core-terms-authorized context terms = case terms of [] -> True; first : rest -> structural-core-term-authorized context first && structural-core-terms-authorized context rest
 structural-core-clauses-authorized: BodyBindings -> List CoreClause -> Bool
@@ -1425,7 +1443,9 @@ core-bytes-comparison-condition gamma facts operation arguments world = case arg
   [CBComparison left right, CBNumber carrier (AInteger 0)] -> if not (body-types-equal carrier (UCon "I64" KType)) then None else
     if operation == "icmp:eq:i64" then Some (CBCondition (core-bytes-view-proposition left right), world)
     else if operation == "icmp:ne:i64" then Some (CBCondition (PNegate (core-bytes-view-proposition left right)), world) else None
-  [CBNumber carrier (AInteger 0), CBComparison left right] -> core-bytes-comparison-condition gamma facts operation [CBComparison left right, CBNumber carrier (AInteger 0)] world
+  [CBNumber carrier (AInteger 0), CBComparison left right] -> if not (body-types-equal carrier (UCon "I64" KType)) then None else
+    if operation == "icmp:eq:i64" then Some (CBCondition (core-bytes-view-proposition left right), world)
+    else if operation == "icmp:ne:i64" then Some (CBCondition (PNegate (core-bytes-view-proposition left right)), world) else None
   other -> None
 core-bytes-observation-words: ProofScope -> List Proposition -> BytesArithmetic CoreBytesLeaf -> BytesView CoreBytesLeaf -> List (CoreBytesLeaf, BytesRead CoreBytesLeaf) -> List (BvExpr, BvExpr)
 core-bytes-observation-words gamma facts ops other observations = case observations of

@@ -81,6 +81,7 @@ nm-lookup k m =
       else if r == 2 then nm-lookup q c2
       else nm-lookup q c3
 
+#[diverges]
 nm-insert-u64: forall a. U64 -> a -> NatMap a -> NatMap a
 nm-insert-u64 k v m = case m of
   NMEmpty ->
@@ -102,6 +103,7 @@ nm-insert-u64 k v m = case m of
       else if eq-u64 r 2 then NMNode val c0 c1 (nm-insert-u64 q v c2) c3
       else NMNode val c0 c1 c2 (nm-insert-u64 q v c3)
 
+#[diverges]
 nm-insert: forall a. Nat -> a -> NatMap a -> NatMap a
 nm-insert k v m =
   if k <= 9223372036854775807 then nm-insert-u64 (nm-key k) v m
@@ -578,6 +580,7 @@ g-bv-smin w g = case u128-sign-bit w of (lo, hi) -> g-bv-pair w lo hi g
 g-bv-mask: Nat -> SemGraph -> (Nat, SemGraph)
 g-bv-mask w g = case u128-mask w of (lo, hi) -> g-bv-pair w lo hi g
 
+#[diverges]
 node-bv-width: Nat -> SemGraph -> Option Nat
 node-bv-width id g = case graph-node id g of
   None -> None
@@ -606,6 +609,7 @@ u128-shr p k = case p of
       let nhi = wrapping-shr-u64 hi (nat-u32 k) in
       (nlo, nhi)
 
+#[diverges]
 g-bv-extract: Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
 g-bv-extract hi lo a g =
   let out-w = saturating-sub hi lo + 1 in
@@ -627,6 +631,7 @@ g-bv-extract hi lo a g =
       other2 -> g-intern (NBvExtract hi lo a) g
 
 -- Memoized O(N) single-bit cone-of-influence extractor (key = id * 256 + bit).
+#[diverges]
 g-extract-bit-memo: Nat -> Nat -> NatMap Nat -> SemGraph -> (Nat, NatMap Nat, SemGraph)
 g-extract-bit-memo a bit memo g =
   let key = a * 256 + bit in
@@ -717,6 +722,7 @@ u128-eq: (U64, U64) -> (U64, U64) -> Bool
 u128-eq a b = case (a, b) of
   ((lo1, hi1), (lo2, hi2)) -> eq-u64 lo1 lo2 && eq-u64 hi1 hi2
 
+#[diverges]
 g-bv-bin: String -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
 g-bv-bin op w a b g =
   if a == b && same op "add" then
@@ -805,6 +811,7 @@ g-bv-tri op w a b s g = case graph-node s g of
     else g-intern (NBvTri op w a b s) g
   other -> g-intern (NBvTri op w a b s) g
 
+#[diverges]
 g-bv-cmp: String -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
 g-bv-cmp pred w a b g =
   if a == b && (same pred "eq" || same pred "ule" || same pred "uge" || same pred "sle" || same pred "sge") then g-bool True g
@@ -844,6 +851,7 @@ g-bv-cast op fw tw a g =
     other -> g-intern (NBvCast op fw tw a) g
 
 -- Canonical serialization of a goal node for content-addressed goal_hash.
+#[diverges]
 serialize-sem: Nat -> SemGraph -> String
 serialize-sem id g = case graph-node id g of
   None -> "?"
@@ -922,6 +930,7 @@ sem-canonical-node refs node = case node of
   NFpPred op w a -> NFpPred op w (sem-canonical-ref refs a)
   other -> node
 
+#[diverges]
 sem-dag-visit: Nat -> SemGraph -> Nat -> NatMap Nat -> List String -> (Nat, NatMap Nat, List String)
 sem-dag-visit id graph next refs rows = case nm-lookup id refs of
   Some canonical -> (next, refs, rows)
@@ -931,6 +940,7 @@ sem-dag-visit id graph next refs rows = case nm-lookup id refs of
       (after, known, prior) ->
         (after + 1, nm-insert id after known, node-key (sem-canonical-node known node) : prior)
 
+#[diverges]
 sem-dag-children: List Nat -> SemGraph -> Nat -> NatMap Nat -> List String -> (Nat, NatMap Nat, List String)
 sem-dag-children children graph next refs rows = case children of
   [] -> (next, refs, rows)
@@ -1037,6 +1047,7 @@ parse-ir-u64 tok =
     Nil -> None
     digits -> parse-u64-digits digits 0
 
+#[diverges]
 parse-llvm-type: String -> Option SemType
 parse-llvm-type s =
   if same s "i1" then Some SBool
@@ -1070,6 +1081,7 @@ parse-nat-digits cs acc = case cs of
     if is-ascii-digit c then parse-nat-digits rest (acc * 10 + saturating-sub (char-code c) 48)
     else None
 
+#[decreases(n)]
 repeat-lane: Nat -> (Nat, Nat) -> List (Nat, Nat)
 repeat-lane n lp = if n == 0 then Nil else Cons lp (repeat-lane (saturating-sub n 1) lp)
 
@@ -1078,6 +1090,7 @@ filter-nonempty-strs xs = case xs of
   Nil -> Nil
   Cons h t -> if string-length h > 0 then Cons h (filter-nonempty-strs t) else filter-nonempty-strs t
 
+#[diverges]
 resolve-vec-lit-lanes: List String -> SemType -> LlvmEnv -> Result String (List (Nat, Nat), SemGraph)
 resolve-vec-lit-lanes items elem-ty env = case env of
   MkLlvmEnv binds ub g ret -> case items of
@@ -1097,6 +1110,7 @@ resolve-vec-lit-lanes items elem-ty env = case env of
             _ -> Err (string-concat "vector literal lane type mismatch " raw))
         _ -> Err (string-concat "malformed vector literal lane " raw)
 
+#[diverges]
 resolve-operand: String -> SemType -> LlvmEnv -> Result String (SemVal, SemGraph)
 resolve-operand tok ty env = case env of
   MkLlvmEnv binds ub g ret ->

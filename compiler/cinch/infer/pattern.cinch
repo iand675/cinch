@@ -238,6 +238,7 @@ qual-evidence-holes: Span -> List CoreGiven -> List Requirement -> List CoreEvid
 qual-evidence-holes sp givens reqs = case reqs of
   [] -> []
   r : rest -> (CENeeded sp (r.ty) givens) : (qual-evidence-holes sp givens rest)
+#[diverges]
 poly-elim-all: Span -> List CheckedBinding -> CoreTerm -> Store -> (CoreTerm, Store)
 poly-elim-all sp env term st = case normalize st (core-type term) of
   UForall qs inner -> case open-scheme False (MkScheme (quants-list qs) inner) st of
@@ -327,6 +328,7 @@ lookup-runtime-ctor-for-promoted env promoted-name =
           Some b -> Some (checked-name b, checked-scheme b)
           None -> None
 
+#[diverges]
 synthesize-sing-carrier-term: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> UType -> Store -> (CoreTerm, Store)
 synthesize-sing-carrier-term sp classes kinds families env raw-carrier raw-val st =
   let carrier = normalize st raw-carrier in
@@ -357,6 +359,7 @@ synthesize-sing-carrier-term sp classes kinds families env raw-carrier raw-val s
         other -> term-error sp ("cannot synthesize sing: no Sing witness in scope for `" <> type-text val <> "`") st
       other -> term-error sp ("cannot synthesize sing: no Sing witness in scope for `" <> type-text val <> "`") st
 
+#[diverges]
 synthesize-sing-tuple-fields: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> UType -> Store -> (CoreTerm, Store)
 synthesize-sing-tuple-fields sp classes kinds families env cfields vfields st = case (cfields, vfields) of
   (UEnd, UEnd) -> (CArgumentsEnd sp, st)
@@ -366,6 +369,7 @@ synthesize-sing-tuple-fields sp classes kinds families env cfields vfields st = 
         (more, s2) -> (CArgument sp t1 more, s2)
   other -> (CArgumentsEnd sp, add-error sp "singleton tuple arity mismatch" st)
 
+#[diverges]
 synthesize-sing-ctor: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> String -> List UType -> Store -> (CoreTerm, Store)
 synthesize-sing-ctor sp classes kinds families env carrier promoted-name val-args st =
   case lookup-runtime-ctor-for-promoted env promoted-name of
@@ -379,6 +383,7 @@ synthesize-sing-ctor sp classes kinds families env carrier promoted-name val-arg
           let base-use = CUse sp (normalize s2 ctor-ty) cname "constructor" actuals in
           synthesize-sing-ctor-apply sp classes kinds families env base-use (normalize s2 ctor-ty) val-args s2
 
+#[diverges]
 synthesize-sing-ctor-apply: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> CoreTerm -> UType -> List UType -> Store -> (CoreTerm, Store)
 synthesize-sing-ctor-apply sp classes kinds families env fn fn-ty val-args st = case val-args of
   [] -> (fn, st)
@@ -404,6 +409,7 @@ scheme-expects-sing sc = case domains (scheme-body sc) of
   first : _ -> case sing-type-parts first of Some _ -> True; None -> False
   [] -> False
 
+#[diverges]
 apply-unwrapped-sing-args: Span -> CoreTerm -> List CoreTerm -> List (UType, UType) -> Store -> (CoreTerm, Store)
 apply-unwrapped-sing-args sp fn terms cvs st = case (terms, cvs) of
   ([], []) -> (fn, st)
@@ -446,6 +452,7 @@ subsume-term sp term expected st = case refinement-view (normalize st expected) 
 -- An immutable tuple can forget an element's comparison bounds when a
 -- consumer requests its underlying carrier. Keep all other element types
 -- so ordinary unification still checks widths, identities and tuple arity.
+#[diverges]
 project-tuple-fields: UType -> UType -> (UType, Bool)
 project-tuple-fields wanted actual = case wanted of
   UArg requested more -> (case actual of
@@ -1020,12 +1027,14 @@ recursive-lambda-shape patterns st = case patterns of
     (arg, fresh) -> case recursive-lambda-shape rest fresh of
       (result, None, ready) -> (case fresh-meta KRow ready of (row, done) -> (UFunEff arg row result, Some row, done))
       (result, owned, ready) -> (UFun arg result, owned, ready)
+#[diverges]
 recursive-edges: Bool -> CoreTerm -> List (Nat, Bool)
 recursive-edges guarded term = case term of
   CLocal sp ty id name actuals -> [(id, guarded)] <> recursive-child-edges guarded (term-children term)
   CLambda sp ty pattern body -> recursive-edges True body
   CPrimitive sp ty op args -> recursive-child-edges (guarded || op == "thunk-delay") (term-children term)
   other -> recursive-child-edges guarded (term-children term)
+#[diverges]
 recursive-child-edges: Bool -> List CoreTerm -> List (Nat, Bool)
 recursive-child-edges guarded terms = case terms of
   [] -> []
@@ -1039,6 +1048,7 @@ edges-from: Nat -> List (Nat, List (Nat, Bool)) -> List (Nat, Bool)
 edges-from id graph = case graph of
   [] -> []
   (key, edges) : rest -> if id == key then edges else edges-from id rest
+#[diverges]
 reaches-recursive-member: Nat -> List (Nat, Bool) -> List (Nat, List (Nat, Bool)) -> List Nat -> Bool
 reaches-recursive-member wanted pending graph seen = case pending of
   [] -> False
@@ -1103,6 +1113,7 @@ pick-recursive-member definitions before pending graph order = case definitions 
     if recursive-member-in-order id order && recursive-dependencies-ready (edges-from id graph) pending
     then Some (member, reverse before <> rest)
     else pick-recursive-member rest (member : before) pending graph order
+#[diverges]
 order-recursive-members: List RecursiveDefinition -> List (Nat, List (Nat, Bool)) -> List Nat -> List RecursiveDefinition -> Option (List RecursiveDefinition)
 order-recursive-members pending graph observations ordered = case pending of
   [] -> Some (reverse ordered)
@@ -1167,6 +1178,7 @@ recursive-definition-value id definitions = case definitions of
   (RecursiveDefinition sp key name syntax value) : rest -> if id == key then Some value else recursive-definition-value id rest
 -- Follow group aliases and partial applications to the group function a
 -- call enters, with the arguments it still needs before its body runs.
+#[diverges]
 recursive-callable: List RecursiveDefinition -> Nat -> Nat -> List Nat -> Option (Nat, Nat)
 recursive-callable group member arguments seen =
   if contains-meta member seen then None else case recursive-definition-value member group of
@@ -1230,6 +1242,7 @@ method-arrows: UType -> Store -> Nat -> List UType -> (List UType, Store)
 method-arrows ty st remaining acc = if remaining == 0 then (reverse acc, st) else
   case method-arrow-domain ty st of
     (domain, result, one) -> method-arrows result one (remaining - 1) (domain : acc)
+#[diverges]
 method-arrow-domain: UType -> Store -> (UType, UType, Store)
 method-arrow-domain ty st = case normalize st ty of
   URequire predicates body -> method-arrow-domain body st

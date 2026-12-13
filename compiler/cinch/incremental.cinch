@@ -116,6 +116,7 @@ strip-source-spans doc = case doc of
 -- Span-free canonical JSON projection of a single declaration's surface.
 -- `DFun` contributes only its name tag here; its clauses are hashed
 -- independently in `body-hashes` so body-only edits keep `surface-hash` stable.
+#[diverges]
 decl-surface-json: Decl -> Json
 decl-surface-json d = case d of
   DFun sp name clauses -> JArr (JStr "DFun") (JArr (JStr name) JArrEnd)
@@ -190,6 +191,7 @@ decl-surface-json d = case d of
   DUnmodeled sp text -> JArr (JStr "DUnmodeled") (JArr (JStr text) JArrEnd)
   other -> JArr (JStr "DOther") JArrEnd
 
+#[diverges]
 decls-surface-json: List Decl -> Json
 decls-surface-json ds = case ds of
   [] -> JArrEnd

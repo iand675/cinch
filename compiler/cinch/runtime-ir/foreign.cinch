@@ -193,6 +193,7 @@ handler-values: HandlerLowering -> Span -> List CoreTerm -> (List CoreTerm -> Na
 handler-values context sp values next cursor = case values of
   [] -> next [] cursor
   first : rest -> handler-cps context sp first (\value fresh -> handler-values context sp rest (\tail after -> next (value : tail) after) fresh) cursor
+#[diverges]
 handler-apply: Span -> CoreTerm -> List CoreTerm -> Option CoreTerm
 handler-apply sp fun values = case values of
   [] -> Some fun
@@ -221,6 +222,7 @@ handler-dispatch context sp response term next cursor = case (context, head term
 -- The continuation is ordinary Core and therefore uses the existing
 -- closure and reference-counting path. Only the operation clause can
 -- enter it, so aborting drops the captured continuation without running it.
+#[diverges]
 handler-cps: HandlerLowering -> Span -> CoreTerm -> (CoreTerm -> Nat -> Result String (CoreTerm, Nat)) -> Nat -> Result String (CoreTerm, Nat)
 handler-cps context at term next cursor = case context of
   HandlerLowering label output row frame operations ->
@@ -420,6 +422,7 @@ ev-lift-arg-spine fid args = case args of
       None -> None
   other -> None
 
+#[diverges]
 ev-build-op-spine: Span -> CoreTerm -> List CoreTerm -> CoreTerm
 ev-build-op-spine sp fun args = case args of
   [] -> fun
@@ -1001,6 +1004,7 @@ csr-merge-leaves a b = case (a, b) of
     None -> None)
   other -> None
 
+#[diverges]
 csr-term-leaves: Nat -> Writer -> String -> CoreTerm -> Option (List (String, List CoreTerm), List CsrPlan)
 csr-term-leaves fuel scoped self-name term = case term of
   CIf sp ty test yes no -> csr-merge-leaves (csr-term-leaves fuel scoped self-name yes) (csr-term-leaves fuel scoped self-name no)
@@ -1031,12 +1035,14 @@ csr-term-leaves fuel scoped self-name term = case term of
           other3 -> None)
         other3 -> None)
 
+#[diverges]
 csr-alts-leaves: Nat -> Writer -> String -> CoreTerm -> Option (List (String, List CoreTerm), List CsrPlan)
 csr-alts-leaves fuel scoped self-name alts = case alts of
   CAlternative sp pat body (CAlternativesEnd end) -> csr-term-leaves fuel scoped self-name body
   CAlternative sp pat body rest -> csr-merge-leaves (csr-term-leaves fuel scoped self-name body) (csr-alts-leaves fuel scoped self-name rest)
   other -> None
 
+#[diverges]
 csr-clauses-leaves: Nat -> Writer -> String -> List CoreClause -> Option (List (String, List CoreTerm), List CsrPlan)
 csr-clauses-leaves fuel scoped self-name clauses = case clauses of
   [CoreClause sp pats body] -> csr-term-leaves fuel scoped self-name body
@@ -1072,6 +1078,7 @@ csr-check-arm scoped cname args = case constructor cname (writer-program scoped)
 csr-plan: Writer -> CoreDefinition -> List Nat -> Option CsrPlan
 csr-plan w d classes = csr-plan-depth 4 w d classes
 
+#[diverges]
 csr-plan-depth: Nat -> Writer -> CoreDefinition -> List Nat -> Option CsrPlan
 csr-plan-depth fuel w d classes = case definition-context d classes w of
   None -> None

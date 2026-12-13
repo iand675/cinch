@@ -102,6 +102,7 @@ elaborate-module-inner collect-goals inspect-models tuning materialized load lab
   let imports = ElaborationImports interfaces classes (syntax, foreign-rows) ordered families nominal-rows read-usage plans (carrier-kinds, total-instances) in
   let prepared-mod = prepare-module-with-goals collect-goals imports label (module-decls m) in
   finish-module-context-native-inner inspect-models tuning imports True (m.name) prepared-mod
+#[diverges]
 source-native-proof-signatures: TypeContext -> List Decl -> HashMap String Bool -> HashMap String Bool
 source-native-proof-signatures kinds declarations index = case declarations of
   [] -> index
@@ -123,6 +124,7 @@ source-native-proof-call-type kinds syntax = case syntax of
   TFunEff sp domain row result -> source-native-proof-param-type kinds domain || source-native-proof-call-type kinds result
   TUsageArrow sp usage arrow -> source-native-proof-call-type kinds arrow
   other -> False
+#[diverges]
 source-native-proof-call-signatures: TypeContext -> List Decl -> HashMap String Bool -> HashMap String Bool
 source-native-proof-call-signatures kinds declarations index = case declarations of
   [] -> index
@@ -137,11 +139,13 @@ source-native-proof-head signatures expression = case expression of
   EVar sp name -> (case hash-map-lookup name signatures of Some needed -> needed; None -> False)
   ECon sp name arguments -> (case hash-map-lookup name signatures of Some needed -> needed; None -> False)
   other -> False
+#[diverges]
 source-native-proof-expressions: TypeContext -> HashMap String Bool -> List Expr -> (Bool, List String)
 source-native-proof-expressions kinds signatures expressions = case expressions of
   [] -> (False, [])
   first : rest -> let (needed, references) = source-native-proof-expression kinds signatures first in
     let (more-needed, more) = source-native-proof-expressions kinds signatures rest in (needed || more-needed, references <> more)
+#[diverges]
 source-native-proof-expression: TypeContext -> HashMap String Bool -> Expr -> (Bool, List String)
 source-native-proof-expression kinds signatures expression = if source-native-proof-head signatures expression then (True, expr-references expression) else case expression of
   EIf sp condition yes no ->
@@ -170,6 +174,7 @@ source-native-proof-expression kinds signatures expression = if source-native-pr
   EAnn sp value syntax -> let (needed, references) = source-native-proof-expression kinds signatures value in
     (needed || source-native-proof-type kinds syntax, declaration-references [DSig sp "#native-proof-annotation" syntax] <> references)
   other -> source-native-proof-expressions kinds signatures (source-expression-children expression)
+#[diverges]
 source-native-proof-binding-expression: TypeContext -> HashMap String Bool -> Expr -> Expr -> (Bool, List String)
 source-native-proof-binding-expression kinds signatures value body =
   let (body-needed, body-references) = source-native-proof-expression kinds signatures body in
@@ -214,6 +219,7 @@ check-proof-todos tuning home ds items st = case items of
     case check-proof-todos tuning home ds rest st1 of
       (more, done) -> (entry : more, done)
 
+#[diverges]
 is-unboxed-value-type: List CoreData -> UType -> Bool
 is-unboxed-value-type datas ty = case refinement-view ty of
   URefine id nm base pred -> is-unboxed-value-type datas base
@@ -265,6 +271,7 @@ uniform-container-name name =
   || ends-with-text name ".Channel" || ends-with-text name "$2eChannel"
   || ends-with-text name ".TVar" || ends-with-text name "$2eTVar"
 
+#[diverges]
 has-unboxed-uniform-container: List CoreData -> UType -> Bool
 has-unboxed-uniform-container datas ty = case refinement-view ty of
   URefine id nm base pred -> has-unboxed-uniform-container datas base
@@ -296,6 +303,7 @@ check-boxed-evidences datas evs st = case evs of
   [] -> st
   first : rest -> check-boxed-evidences datas rest (check-boxed-evidence datas first st)
 
+#[diverges]
 check-value-terms: Span -> Nat -> Bool -> Bool -> List CoreData -> List CoreTerm -> Store -> Store
 check-value-terms def-sp word-bits no-alloc no-raw-ptr datas terms st = case terms of
   [] -> st
@@ -317,6 +325,7 @@ type-has-raw-ptr ty = case ty of
   URefine id name base pred -> type-has-raw-ptr base
   other -> False
 
+#[diverges]
 check-value-term: Span -> Nat -> Bool -> Bool -> List CoreData -> CoreTerm -> Store -> Store
 check-value-term def-sp word-bits no-alloc no-raw-ptr datas term st =
   let s-box = (if has-unboxed-uniform-container datas (core-type term) then add-error def-sp "unboxed value type cannot be stored in uniform-word runtime container (wrap in Box)" st else st) in
@@ -490,6 +499,7 @@ cow-call-target-local term =
       other -> None)
     other -> None
 
+#[diverges]
 check-in-place-cow-args: String -> List Decl -> List CoreData -> Option Nat -> Nat -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
 check-in-place-cow-args def-name ds datas cb-idx idx args credits st = case args of
   [] -> (credits, st)
@@ -508,6 +518,7 @@ core-allocating-prim op =
     || op == "array-replicate" || op == "array-tabulate"
     || op == "string-concat" || op == "string-from-bytes" || op == "string-to-bytes"
 
+#[diverges]
 eval-bounded-terms: String -> Nat -> List Decl -> List CoreData -> List CoreTerm -> Store -> (Nat, Store)
 eval-bounded-terms def-name cap ds datas terms st = case terms of
   [] -> (0, st)
@@ -516,6 +527,7 @@ eval-bounded-terms def-name cap ds datas terms st = case terms of
     let (n2, s2) = eval-bounded-terms def-name cap ds datas rest s1 in
     (n1 + n2, s2)
 
+#[diverges]
 eval-bounded-alts: String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
 eval-bounded-alts def-name cap ds datas alts st = case alts of
   CAlternative sp pat body rest ->
@@ -524,6 +536,7 @@ eval-bounded-alts def-name cap ds datas alts st = case alts of
     (core-max-nat n1 n2, s2)
   other -> (0, st)
 
+#[diverges]
 eval-bounded-term: String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
 eval-bounded-term def-name cap ds datas term st = case term of
   CApply sp ty fn arg -> eval-bounded-app sp def-name cap ds datas term st
@@ -570,6 +583,7 @@ eval-bounded-term def-name cap ds datas term st = case term of
     else (0, st)
   other -> eval-bounded-terms def-name cap ds datas (term-children other) st
 
+#[diverges]
 eval-bounded-app: Span -> String -> Nat -> List Decl -> List CoreData -> CoreTerm -> Store -> (Nat, Store)
 eval-bounded-app sp def-name cap ds datas term st =
   let (head, args) = unwrap-core-app term [] in
@@ -655,6 +669,7 @@ consume-in-place-credit arity credits = case credits of
       Some remaining -> Some (c : remaining)
       None -> None
 
+#[diverges]
 check-in-place-terms: String -> List Decl -> List CoreData -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
 check-in-place-terms def-name ds datas terms credits st = case terms of
   [] -> (credits, st)
@@ -662,6 +677,7 @@ check-in-place-terms def-name ds datas terms credits st = case terms of
     let (c1, s1) = check-in-place-term def-name ds datas first credits st in
     check-in-place-terms def-name ds datas rest c1 s1
 
+#[diverges]
 check-in-place-alts: String -> List Decl -> List CoreData -> Option Nat -> CoreTerm -> List Nat -> Store -> Store
 check-in-place-alts def-name ds datas scrut-id alts credits st = case alts of
   CAlternative sp pat body rest ->
@@ -672,6 +688,7 @@ check-in-place-alts def-name ds datas scrut-id alts credits st = case alts of
     check-in-place-alts def-name ds datas scrut-id rest credits s1
   other -> st
 
+#[diverges]
 check-in-place-term: String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
 check-in-place-term def-name ds datas term credits st = case term of
   CApply sp ty fn arg -> check-in-place-app sp def-name ds datas term credits st
@@ -720,6 +737,7 @@ check-in-place-term def-name ds datas term credits st = case term of
     (credits, add-error sp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: local recursive closure allocation is forbidden") st)
   other -> check-in-place-terms def-name ds datas (term-children other) credits st
 
+#[diverges]
 check-in-place-app: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
 check-in-place-app sp def-name ds datas term credits st =
   let (head, args) = unwrap-core-app term [] in
@@ -1144,6 +1162,7 @@ module-contracts declarations = case declarations of
 source-subject: String -> String
 source-subject identity = source-subject-from identity 0 0
 
+#[diverges]
 source-subject-from: String -> Nat -> Nat -> String
 source-subject-from identity index start = case string-char-at identity index of
   None -> string-slice identity start (string-length identity)

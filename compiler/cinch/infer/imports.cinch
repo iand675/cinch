@@ -251,10 +251,12 @@ local-actuals sp params actuals earlier st = case params of
        local-actuals sp rest more ((q.id, actual) : earlier) (unify-kind sp expected (type-kind actual) st))
       else (earlier, add-error sp "invalid local index instantiation" st)
     [] -> (earlier, add-error sp "local index instantiation arity mismatch" st))
+#[diverges]
 reify-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
 reify-argument sp env term st = case store-errors st of
   error : rest -> (UError, st)
   [] -> reify-checked-argument sp env term st
+#[diverges]
 reify-ctor-arguments: Span -> List CheckedBinding -> List CoreTerm -> Store -> (UType, Store)
 reify-ctor-arguments sp env args st = case args of
   [] -> (UEnd, st)
@@ -262,6 +264,7 @@ reify-ctor-arguments sp env args st = case args of
     (v, s1) -> case reify-ctor-arguments sp env rest s1 of
       (vs, s2) -> (UArg v vs, s2)
 
+#[diverges]
 reify-checked-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
 reify-checked-argument sp env term st =
   let gamma = proof-context env st in
@@ -275,10 +278,12 @@ reify-checked-argument sp env term st =
     None -> (case nullary-constructor-index checked of
     Some value -> checked-typed-source-index sp value st
     None -> reify-observed-argument sp env gamma facts checked term st)
+#[diverges]
 reify-observed-argument: Span -> List CheckedBinding -> ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Store -> (UType, Store)
 reify-observed-argument sp env gamma facts checked term st = case scoped-structural-call-index gamma facts checked of
   Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
   None -> reify-total-observed-argument sp env gamma facts checked term st
+#[diverges]
 reify-total-observed-argument: Span -> List CheckedBinding -> ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Store -> (UType, Store)
 reify-total-observed-argument sp env gamma facts checked term st = case scoped-total-call-index gamma facts checked of
     Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
@@ -287,6 +292,7 @@ reify-total-observed-argument sp env gamma facts checked term st = case scoped-t
       None -> case scoped-borrow-read-index gamma checked of
         Some value -> checked-typed-source-index sp (normalize-core-type gamma value) st
         None -> reify-ordinary-argument sp env term st
+#[diverges]
 reify-ordinary-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
 reify-ordinary-argument sp env term st = case term of
   CPrimitive at ty op (CArgument arg value (CArgumentsEnd end)) | (op == "#kernel.length") ->
@@ -414,6 +420,7 @@ active-borrow-conflict loans env st = case env of
     other -> UError) in
     borrow-region-conflict loans (borrow-regions (normalize st ty)) || active-borrow-conflict loans rest st
 
+#[diverges]
 bind-arrow-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, UType, UType, Store)
 bind-arrow-pattern classes kinds families env locals pat expected st = case arrow-shape (normalize st expected) of
   UProofFun predicate effects result -> case bind-proof-pattern kinds env locals pat predicate st of
@@ -432,6 +439,7 @@ bind-arrow-pattern classes kinds families env locals pat expected st = case arro
     (domain, row, result, checked) -> case bind-arrow-value-pattern classes kinds families env locals pat expected domain checked of
       (bound, pattern, done) -> (bound, pattern, row, result, done)
 
+#[diverges]
 bind-arrow-value-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
 bind-arrow-value-pattern classes kinds families env locals pat function domain st =
   if erased-value-arrow (normalize st function) then bind-erased-value-pattern kinds env locals pat domain st
@@ -523,6 +531,7 @@ occurs-group group ty = case group of
   [] -> False
   first : rest -> occurs-owner first ty || occurs-group rest ty
 -- | Check strict positivity through direct occurrences and certified finite primitive payloads only.
+#[diverges]
 positive: TypeContext -> (String -> Option CoreData) -> List String -> UType -> Bool
 positive kinds definitions group ty = case ty of
   UPi id name a row b -> not (occurs-group group a) && positive kinds definitions group b
@@ -535,7 +544,7 @@ positive kinds definitions group ty = case ty of
       Some (row, result) -> not (occurs-group group row) && positive kinds definitions group result
       None -> (case root-name ty of
         Some name -> if has name group then positive-arguments group ty
-          else (case certified-array-payload kinds ty of Some element -> positive kinds definitions group element; None -> nested-positive definitions (positive kinds definitions group) (occurs-group group) ty)
+          else (case certified-array-payload kinds ty of Some element -> positive kinds definitions group element; None -> nested-positive definitions (\t -> positive kinds definitions group t) (occurs-group group) ty)
         None -> False))
     else True
   UTuple xs -> positive kinds definitions group xs
@@ -705,6 +714,7 @@ wrap-sing-rebinds sp rebinds body = case rebinds of
     let inner = wrap-sing-rebinds sp rest body in
     CLet sp (core-type inner) sid sname (mono sing-ty) (CCast sp sing-ty (CLocal sp fcarrier raw-id raw-name [])) inner
 
+#[diverges]
 bind-sing-pattern: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> Pat -> Store -> (CorePattern, UType, List (Nat, String, UType, UType, Nat, String), Store)
 bind-sing-pattern sp classes kinds families env raw-carrier pat st =
   let carrier = normalize st raw-carrier in
@@ -767,6 +777,7 @@ sing-ctor-promoted-kind args = case args of
   [] -> KType
   a : rest -> KFun (case type-kind a of KValue c -> KValue c; other -> KType) (sing-ctor-promoted-kind rest)
 
+#[diverges]
 bind-sing-tuple-fields: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> List Pat -> Store -> (CorePattern, UType, List (Nat, String, UType, UType, Nat, String), Store)
 bind-sing-tuple-fields sp classes kinds families env cfields pats st = case (cfields, pats) of
   (UEnd, []) -> (CPDone sp, UEnd, [], st)
@@ -776,6 +787,7 @@ bind-sing-tuple-fields sp classes kinds families env cfields pats st = case (cfi
         (more-p, more-v, rb2, s2) -> (CPField sp cp more-p, UArg pv more-v, rb1 <> rb2, s2)
   other -> (CPDone sp, UEnd, [], add-error sp "tuple pattern arity mismatch in singleton case" st)
 
+#[diverges]
 bind-sing-ctor-fields: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List UType -> List Pat -> Store -> (CorePattern, List UType, List (Nat, String, UType, UType, Nat, String), Store)
 bind-sing-ctor-fields sp classes kinds families env ftypes pats st = case (ftypes, pats) of
   ([], []) -> (CPDone sp, [], [], st)
@@ -942,6 +954,7 @@ substitute-index-rigids refs term = case term of
   IMultiply a b -> IMultiply (substitute-index-rigids refs a) (substitute-index-rigids refs b)
   IApply f x -> IApply (substitute-index-rigids refs f) (substitute-index-rigids refs x)
   other -> term
+#[diverges]
 substitute-rigids: List (Nat, UType) -> UType -> UType
 substitute-rigids refs ty = case refs of
   [] -> ty
@@ -965,7 +978,7 @@ substitute-rigids refs ty = case refs of
     UProofFun pred row res -> UProofFun (substitute-rigids refs pred) (substitute-rigids refs row) (substitute-rigids refs res)
     UUsageArrow u arrow -> UUsageArrow u (substitute-rigids refs arrow)
     UForall qs body -> UForall qs (substitute-rigids refs body)
-    UQual qs body -> UQual (map-uquals (substitute-rigids refs) qs) (substitute-rigids refs body)
+    UQual qs body -> UQual (map-uquals (\t -> substitute-rigids refs t) qs) (substitute-rigids refs body)
     UVia inner inst -> UVia (substitute-rigids refs inner) inst
     UCompare rel a b -> UCompare rel (substitute-rigids refs a) (substitute-rigids refs b)
     UPropAnd a b -> UPropAnd (substitute-rigids refs a) (substitute-rigids refs b)
@@ -1008,6 +1021,7 @@ skolemize-gadt-pairs keep-metas pairs st = case pairs of
         let skolem = UIndex carrier (IRigid rid ("$gadt_" <> nat-to-string rid) (s1.level)) in
         skolemize-gadt-pairs keep-metas rest (unify zero (UIndex carrier (IMeta mid)) skolem s1)
     other -> skolemize-gadt-pairs keep-metas rest st
+#[diverges]
 gadt-pre-match: UType -> UType -> Store -> Store
 gadt-pre-match raw-a raw-b st =
   let a = normalize st raw-a in
@@ -1033,6 +1047,7 @@ gadt-rigid-index-id: UType -> Option Nat
 gadt-rigid-index-id t = case t of
   UIndex _ term -> (case term of IRigid id _ _ -> Some id; other -> None)
   other -> None
+#[diverges]
 gadt-refine-match: Span -> List Nat -> UType -> UType -> List (Nat, UType) -> Store -> (List (Nat, UType), Store)
 gadt-refine-match sp local-ids raw-a raw-b refs st =
   let a = normalize st raw-a in
@@ -1069,10 +1084,12 @@ pattern-local-id pat = case pat of
   CPVar _ _ id _ -> [id]
   CPAs _ _ id _ inner -> id : (pattern-local-id inner)
   other -> []
+#[diverges]
 bind-pattern: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, Store)
 bind-pattern classes kinds families env locals pat expected st =
   case bind-pattern-refined classes kinds families env locals pat expected st of
     (bound, pattern, refs, sb) -> (bound, pattern, sb)
+#[diverges]
 bind-pattern-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), Store)
 bind-pattern-refined classes kinds families env locals pat expected st = case pat of
   PWild s -> (env, CPWild s expected, [], st)
@@ -1156,6 +1173,7 @@ pattern-fields ps st = case ps of
   PArgsEnd s -> (UEnd, st)
   PArg s x rest -> case fresh-meta KType st of (ty, ss) -> case pattern-fields rest ss of (ys, sy) -> (UArg ty ys, sy)
   other -> bad (pat-span ps) "malformed pattern spine" st
+#[diverges]
 bind-pattern-fields-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Pat -> UType -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), Store)
 bind-pattern-fields-refined classes kinds families env locals ps tys st = case ps of
   PArgsEnd s -> (case tys of UEnd -> (env, CPDone s, [], st); other -> (env, CPWild (pat-span ps) UError, [], add-error (pat-span ps) "tuple pattern arity mismatch" st))
@@ -1175,6 +1193,7 @@ indexable-constructor-pattern pat = case pat of
   PAnn sp inner ty -> PAnn sp (indexable-constructor-pattern inner) ty
   PWild sp -> PVar sp "#constructor-field"
   other -> PAs (pat-span pat) "#constructor-field" pat
+#[diverges]
 bind-constructor-refined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Pat -> UType -> List Nat -> Store -> (List CheckedBinding, CorePattern, List (Nat, UType), List Nat, UType, Store)
 bind-constructor-refined classes kinds families env locals sp ps ty local-ids st = case ps of
   PArgsEnd s -> (env, CPDone s, [], local-ids, ty, st)

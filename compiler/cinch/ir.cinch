@@ -148,6 +148,7 @@ llvm-name n = cat ["cinch_", n]
 
 -- Generate `e`, appending its instructions to the current block and
 -- returning the operand that denotes its value (`%vN` or a literal).
+#[diverges]
 gen-expr: Gen -> Expr -> (Gen, String)
 gen-expr g e = case e of
   EVar s name -> gen-use g name
@@ -482,6 +483,7 @@ clause-value-refusals fns clauses = case clauses of
 
 -- A global value is a nullary worker call. A non-nullary function in
 -- value position or a partial application needs closure lowering.
+#[diverges]
 value-refusals: List (String, Nat) -> List String -> Expr -> List Diagnostic
 value-refusals fns locals e = case e of
   EVar s name -> if name-in name locals then [] else case lookup-arity name fns of
@@ -680,6 +682,7 @@ pat-refusal p = case p of
   PWild s -> []
   other -> [diag (pat-span other) "a parameter pattern beyond a variable or wildcard is not lowered"]
 
+#[diverges]
 expr-refusals: List String -> Expr -> List Diagnostic
 expr-refusals fns e = case e of
   EVar s name -> []
@@ -749,6 +752,11 @@ expr-node-name e = case e of
   ECon s n args -> "constructor application"
   ERecord s name fields -> "record construction"
   ERecordField s name value rest -> "record field spine"
+  ERecordInit s path value rest -> "record initializer spine"
+  ERecordSpread s spread rest -> "record spread spine"
+  ETypeApp s expr ty -> "explicit type application"
+  EOptic s seg rest -> "optic path"
+  EOpticEnd s -> "optic path end"
   EProject s value name -> "field projection"
   ELitInt s text -> "integer literal"
   ELitFloat s text -> "float literal"

@@ -67,6 +67,7 @@ pe-max-total-clones = 128
 -- Basic helpers over Core terms, patterns, types, and literals
 -- ---------------------------------------------------------------------------
 
+#[diverges]
 pe-base: UType -> UType
 pe-base ty = case refinement-view ty of
   URefine _ _ carrier _ -> pe-base carrier
@@ -187,6 +188,7 @@ pe-is-closed-method term = case term of
 pe-is-pure-value: HashMap String Nat -> CoreTerm -> Bool
 pe-is-pure-value ctors term = pe-is-pure-value-with ctors hash-map-empty term
 
+#[diverges]
 pe-is-pure-value-with: HashMap String Nat -> HashMap String Nat -> CoreTerm -> Bool
 pe-is-pure-value-with ctors arities term = case term of
   CInt _ _ _ -> True
@@ -217,6 +219,7 @@ pe-is-pure-value-with ctors arities term = case term of
 pe-all-pure-values: HashMap String Nat -> List CoreTerm -> Bool
 pe-all-pure-values ctors terms = pe-all-pure-values-with ctors hash-map-empty terms
 
+#[diverges]
 pe-all-pure-values-with: HashMap String Nat -> HashMap String Nat -> List CoreTerm -> Bool
 pe-all-pure-values-with ctors arities terms = case terms of
   [] -> True
@@ -236,6 +239,7 @@ pe-is-discardable-local-type ty =
 pe-discardable: HashMap String Nat -> CoreTerm -> Bool
 pe-discardable ctors term = pe-discardable-with ctors hash-map-empty term
 
+#[diverges]
 pe-discardable-with: HashMap String Nat -> HashMap String Nat -> CoreTerm -> Bool
 pe-discardable-with ctors arities term =
   if not (pe-is-pure-row (core-effects term)) then False
@@ -272,18 +276,19 @@ pe-discardable-with ctors arities term =
         (case pe-method-op head of
           Some (op, tag) | not (op == "-" && tag == "Nat") -> pe-all-discardable-with ctors arities args
           other -> False)
-    CCast _ _ inner -> pe-discardable ctors inner
-    CForget _ _ inner -> pe-discardable ctors inner
-    CProved _ _ _ inner -> pe-discardable ctors inner
-    CRefine _ _ _ inner -> pe-discardable ctors inner
-    CRefineProof _ _ _ inner -> pe-discardable ctors inner
-    CRequire _ _ inner -> pe-discardable ctors inner
-    CDischarge _ _ _ _ inner -> pe-discardable ctors inner
+    CCast _ _ inner -> pe-discardable-with ctors arities inner
+    CForget _ _ inner -> pe-discardable-with ctors arities inner
+    CProved _ _ _ inner -> pe-discardable-with ctors arities inner
+    CRefine _ _ _ inner -> pe-discardable-with ctors arities inner
+    CRefineProof _ _ _ inner -> pe-discardable-with ctors arities inner
+    CRequire _ _ inner -> pe-discardable-with ctors arities inner
+    CDischarge _ _ _ _ inner -> pe-discardable-with ctors arities inner
     other -> False
 
 pe-all-discardable: HashMap String Nat -> List CoreTerm -> Bool
 pe-all-discardable ctors terms = pe-all-discardable-with ctors hash-map-empty terms
 
+#[diverges]
 pe-all-discardable-with: HashMap String Nat -> HashMap String Nat -> List CoreTerm -> Bool
 pe-all-discardable-with ctors arities terms = case terms of
   [] -> True
@@ -704,6 +709,7 @@ pe-parse-machine-divrem-global raw-name =
         None -> None)
     other -> None
 
+#[diverges]
 pe-strip-erased-tail: CoreTerm -> CoreTerm
 pe-strip-erased-tail term = case pe-unwrap-identity-term term of
   CErasedApply _ _ row f _ | pe-is-pure-row row -> pe-strip-erased-tail f
@@ -1027,6 +1033,7 @@ pe-kb-rot-const bits signed az ao s right =
           else bit-and-u64 (bit-or-u64 (wrapping-shl-u64 o s) (wrapping-shr-u64 o rem-s)) wmask in
     pe-dom-truncate-kb bits signed rz ro
 
+#[diverges]
 pe-kb-shl-loop: U32 -> Bool -> U64 -> U64 -> U32 -> U32 -> U64 -> U64 -> (U64, U64)
 pe-kb-shl-loop bits signed az ao s s-hi acc-z acc-o =
   if gt-u32 s s-hi then (acc-z, acc-o)
@@ -1034,6 +1041,7 @@ pe-kb-shl-loop bits signed az ao s s-hi acc-z acc-o =
     let (nz, no) = pe-kb-shl-const bits signed az ao s in
     pe-kb-shl-loop bits signed az ao (wrapping-add-u32 s 1) s-hi (bit-and-u64 acc-z nz) (bit-and-u64 acc-o no)
 
+#[diverges]
 pe-kb-shr-loop: U32 -> Bool -> U64 -> U64 -> U32 -> U32 -> U64 -> U64 -> (U64, U64)
 pe-kb-shr-loop bits signed az ao s s-hi acc-z acc-o =
   if gt-u32 s s-hi then (acc-z, acc-o)

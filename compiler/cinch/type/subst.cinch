@@ -11,7 +11,7 @@ import cinch/total (read-total-function, total-parameters, total-result, total-f
 import cinch/structural
 import cinch/structural-document
 import algebra/semigroup
-import cinch/type/syntax (ArrowUsage, BufferLength, Cell, ErrorLog, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, MismatchError, PlainError, QCons, QEnd, Quant, Quants, ReplaceBound, ReplaceMeta, ReplaceRigid, Store, StoreError, TypeFamilyRule, TypeFamilyRuleSet, TypeSubstitution, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageMany, WordToNat, add-error, append-effects, borrow-constructor-kind, both-index-terms, carrier-tree, comparison-literals-at, computational-arrow, contains-id, core-list-type, diagnostic-type-application, distinct-former-ids, effect-head, escapes, find-cell, former-kind, former-scope, former-spine, former-substitution, former-witnesses, has-forall, has-refine-former-head, index-measure-name, index-of-type, index-promotable-carrier, index-result-carrier, integer-carrier, integer-literal-valid, is-promoted-fn-head, is-promoted-value-type, joined-row-tails, kind-escapes, kind-is-ground, largest-id, later-kind, map-uquals, mapped, math-index, math-operation, mathematical-carrier, merge-ids, natural-carrier, natural-subtraction-defined, normalize-index, normalize-promoted-index, number-literal-valid, pair-all-ids, pair-free-bound, parse-arrow-usage, promotable-carrier, promoted-ctor-name, put-cell, quants-length, quants-list, quants-of, read-former-ids, readable-identities, refinement-pi, rename-quants, same-arrow-usage, same-compare-rel, same-index-measure, same-tag, sigma-pi, store-error-count, structural-alpha-slot, structural-arithmetic-valid, structural-pairs, tree, tree-natural, type-all-ids, type-application, type-free-bound, type-text, uquals-length, value-carrier, value-index-pairs, value-kind, wide-carrier, without-quant-ids, without-type-pair)
+import cinch/type/syntax (ArrowUsage, BufferLength, Cell, ErrorLog, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, MismatchError, PlainError, QCons, QEnd, Quant, Quants, ReplaceBound, ReplaceMeta, ReplaceRigid, Store, StoreError, TypeFamilyRule, TypeFamilyRuleSet, TypeSubstitution, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageMany, WordToNat, add-error, append-effects, borrow-constructor-kind, both-index-terms, carrier-tree, comparison-literals-at, computational-arrow, contains-id, core-list-type, diagnostic-type-application, distinct-former-ids, effect-head, escapes, find-cell, former-kind, former-scope, former-spine, former-substitution, former-witnesses, has-forall, has-refine-former-head, index-measure-name, index-of-type, index-promotable-carrier, index-result-carrier, integer-carrier, integer-literal-valid, is-promoted-fn-head, is-promoted-value-type, joined-row-tails, kind-escapes, kind-is-ground, largest-id, later-kind, mapped, math-index, math-operation, mathematical-carrier, merge-ids, natural-carrier, natural-subtraction-defined, normalize-index, normalize-promoted-index, number-literal-valid, pair-all-ids, pair-free-bound, parse-arrow-usage, promotable-carrier, promoted-ctor-name, put-cell, quants-length, quants-list, quants-of, read-former-ids, readable-identities, refinement-pi, rename-quants, same-arrow-usage, same-compare-rel, same-index-measure, same-tag, sigma-pi, store-error-count, structural-alpha-slot, structural-arithmetic-valid, structural-pairs, tree, tree-natural, type-all-ids, type-application, type-free-bound, type-text, uquals-length, value-carrier, value-index-pairs, value-kind, wide-carrier, without-quant-ids, without-type-pair)
 import cinch/type/pretty (app-head-name, apply-app-spine, arrow-constructor, display-type-text, empty-store, enter-level, fresh-id, function-pi, kind-result-carrier, known-metas, lookup-active-repr, lower, mismatch, opaque-carrier, patterns-apart, pi-level, promoted-arity-of, promoted-fn-kind, push-cell, repr-type-key, reserve-type-ids, restore-level, shared-rigids, split-args-at, store-active-reprs, thunk-kind, unwrap-app-spine, utypes-to-pvals)
 export ascii-carrier, borrow-type-parts, carrier-equal, core-list-element, core-tuple-fields, ctor-arrow-result, float-carrier, foreign-pointer, free-metas, fresh-meta, include-effects, index-runtime-admissible, instantiate-params, kind-equal, kind-metas, later-unrestricted, length-carrier, make-index-math, normalize, normalize-kind, normalized-free-metas, ordered-carrier, quant-metas, read-carrier-tree, read-checked-structural-function, read-kind-tree, refinement-view, same-quant-kinds, same-shape, store-errors, structural-actuals, structural-call-result, structural-call-valid, structural-function-equal, structural-function-valid, structural-specialize, substitute, substitute-rigid-types, transform-kind, transform-type, transform-type-nonempty, try-family-rules, type-kind, typed-index-admissible, typed-index-carrier, unify, unify-kind, union-effects, valid-app-arg-kind, valid-kind, valid-type, validate-type-indices
 is-later: UType -> Bool
@@ -322,6 +322,7 @@ normalize: Store -> UType -> UType
 normalize st ty =
   let has-fams = case st.type-families of [] -> False; other -> True in
   if needs-normalize has-fams st ty then normalize-with 64 st ty else ty
+#[diverges]
 normalize-with: Nat -> Store -> UType -> UType
 normalize-with fuel st ty = case ty of
   UPropLit value -> ty
@@ -412,10 +413,14 @@ normalize-with fuel st ty = case ty of
   UTuple xs -> UTuple (normalize-with fuel st xs)
   USigma id name domain body -> USigma id name (normalize-with fuel st domain) (normalize-with fuel st body)
   UForall qs body -> UForall qs (normalize-with fuel st body)
-  UQual qs body -> UQual (map-uquals (normalize-with fuel st) qs) (normalize-with fuel st body)
+  UQual qs body -> UQual (normalize-uquals fuel st qs) (normalize-with fuel st body)
   UVia inner inst -> UVia (normalize-with fuel st inner) inst
   UArg x rest -> UArg (normalize-with fuel st x) (normalize-with fuel st rest)
   other -> ty
+normalize-uquals: Nat -> Store -> UQuals -> UQuals
+normalize-uquals fuel st qs = case qs of
+  UQEnd -> UQEnd
+  UQCons n t r -> UQCons n (normalize-with fuel st t) (normalize-uquals fuel st r)
 pvals-ctor-kind: PValList UType -> Kind
 pvals-ctor-kind xs = case xs of
   PVEnd -> KType
@@ -599,6 +604,7 @@ type-kind ty = case ty of
 -- A formal type parameter may carry NonZero before its numeric
 -- carrier is known. This node is never a mathematical proposition in
 -- the proof reifier. Specialization must validate the concrete carrier.
+#[diverges]
 pending-nonzero-carrier: UType -> Bool
 pending-nonzero-carrier carrier = case refinement-view carrier of
   UBound id name kind -> kind-equal kind KType
@@ -606,6 +612,7 @@ pending-nonzero-carrier carrier = case refinement-view carrier of
   UMeta id kind -> kind-equal kind KType
   URefine id name base predicate -> valid-type carrier && pending-nonzero-carrier base
   other -> mathematical-carrier carrier || promotable-carrier carrier || float-carrier carrier
+#[diverges]
 normalize-pending-nonzero: UType -> UType
 normalize-pending-nonzero value = case typed-index-carrier value of
   Some carrier -> if mathematical-carrier carrier || float-carrier carrier then UPropNonZero value
@@ -635,6 +642,7 @@ ordered-carrier: UType -> Bool
 ordered-carrier carrier = case core-list-element carrier of
   Some element -> same-shape element (UCon "Nat" KType)
   None -> False
+#[diverges]
 float-carrier: UType -> Bool
 float-carrier carrier = case refinement-view carrier of
   UCon name KType -> same-tag name "F32" || same-tag name "F64"
@@ -916,6 +924,7 @@ bind-other-normalized sp id k ty st = case find-cell id st of
           else if has-forall solution-type then add-error sp (string-concat "a type variable cannot stand for a polymorphic type; annotate the binding with its polymorphic type: " (display-type-text solution-type)) checked
           else if escapes lev solution-type then add-error sp "a quantified type variable escapes its scope" checked
           else put-cell (Cell n lev (normalize-kind checked kind) (Some solution-type)) (lower lev metas checked)
+#[diverges]
 unify-kind: Span -> Kind -> Kind -> Store -> Store
 unify-kind sp first second st =
   if kind-is-ground first && kind-is-ground second && kind-equal first second then st
@@ -1188,6 +1197,7 @@ same-comparison-literals rel a b c d =
             None -> False)
       None -> False)
     None -> False)
+#[diverges]
 same-shape: UType -> UType -> Bool
 same-shape first second = case first of
   UPropLit a -> case second of UPropLit b -> if a then b else not b; other -> False
@@ -1290,11 +1300,13 @@ effect-label-spine st labels = case labels of
   UArg label rest -> labels
   UEnd -> UEnd
   other -> normalize st labels
+#[diverges]
 match-effects: Span -> Bool -> UType -> UType -> UType -> UType -> Store -> Option Store
 match-effects sp reverse-pass remaining candidates original-left original-right st = case effect-label-spine st remaining of
   UEnd -> if reverse-pass then match-effects sp False original-right original-left UEnd UEnd st else Some st
   UArg label rest -> match-effect-candidates sp reverse-pass (normalize st label) rest candidates candidates original-left original-right st
   other -> None
+#[diverges]
 match-effect-candidates: Span -> Bool -> UType -> UType -> UType -> UType -> UType -> UType -> Store -> Option Store
 match-effect-candidates sp reverse-pass label rest remaining all original-left original-right st = case effect-label-spine st remaining of
   UArg candidate more ->
@@ -1336,6 +1348,7 @@ union-effects-general first second = case effect-row-parts first of
       case labels of
         UEnd -> joined-row-tails tails
         other -> case tails of [] -> URow labels; more -> URowJoin (URow labels) (joined-row-tails tails)
+#[diverges]
 include-effects: Span -> UType -> UType -> Store -> Store
 include-effects sp actual allowed st =
   let a = normalize st actual in
@@ -1456,10 +1469,14 @@ transform-type-nonempty mode pairs ty = case ty of
   -- A polytype's own binders shadow a bound-variable substitution.
   UForall qs body -> UForall (transform-quants mode pairs qs)
     (transform-type mode (case mode of ReplaceBound -> without-quant-ids qs pairs; other -> pairs) body)
-  UQual qs body -> UQual (map-uquals (transform-type mode pairs) qs) (transform-type mode pairs body)
+  UQual qs body -> UQual (transform-uquals mode pairs qs) (transform-type mode pairs body)
   UVia inner inst -> UVia (transform-type mode pairs inner) inst
   UArg x rest -> UArg (transform-type-nonempty mode pairs x) (transform-type-nonempty mode pairs rest)
   other -> ty
+transform-uquals: TypeSubstitution -> List (Nat, UType) -> UQuals -> UQuals
+transform-uquals mode pairs qs = case qs of
+  UQEnd -> UQEnd
+  UQCons n t r -> UQCons n (transform-type mode pairs t) (transform-uquals mode pairs r)
 transform-quants: TypeSubstitution -> List (Nat, UType) -> Quants -> Quants
 transform-quants mode pairs qs = case qs of
   QEnd -> QEnd
@@ -1632,6 +1649,7 @@ solve-natural-sum sp carrier first second total st =
 -- Index conversion solves sorted first-order equations.
 -- Opaque applications/lambdas compare by alpha identity; their argument
 -- carriers and purity must be checked by the dependent elaborator.
+#[diverges]
 unify-index: Span -> UType -> IndexTerm -> IndexTerm -> Store -> Store
 unify-index sp carrier first second st =
   let a = normalize-index carrier (resolve-index st first) in
@@ -1940,6 +1958,7 @@ structural-call-valid function actuals args = if not (structural-function-valid 
     Some substitution -> structural-arguments-valid substitution (structural-parameters function) args
     None -> False
   None -> False
+#[diverges]
 structural-alpha-carrier: List Nat -> Json -> Json
 structural-alpha-carrier ids document = case document of
   JArr (JStr tag) (JArr (JNum id) (JArr (JStr name) (JArr (JNum level) (JArr (JStr kind) JArrEnd)))) ->

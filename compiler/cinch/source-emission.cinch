@@ -515,6 +515,7 @@ source-function-worker (ActualSourceFunction symbol public worker) = worker
 -- lookup. Support functions lacking a producer origin keep None, never Γ.
 source-function-inventory: String -> List SourceWorker -> List SourceFunction
 source-function-inventory ir workers = inventory-lines ir (string-to-bytes ir) (inventory-worker-index workers hash-map-empty) 0 []
+#[diverges]
 inventory-lines: String -> Bytes -> HashMap String (List SourceWorker) -> Nat -> List SourceFunction -> List SourceFunction
 inventory-lines ir bytes workers start backwards =
   if start >= bytes-len bytes then reverse backwards else
@@ -524,23 +525,27 @@ inventory-lines ir bytes workers start backwards =
           None -> backwards
           Some symbol -> ActualSourceFunction symbol (not (inventory-internal bytes start end || inventory-private bytes start end)) (inventory-worker symbol workers) : backwards in
     inventory-lines ir bytes workers (end + 1) more
+#[diverges]
 inventory-line-end: Bytes -> Nat -> Nat
 inventory-line-end bytes index = if index >= bytes-len bytes || bytes-get bytes index == 10 then index else inventory-line-end bytes (index + 1)
 inventory-define-prefix: Bytes -> Nat -> Bool
 inventory-define-prefix bytes start =
   if start + 6 >= bytes-len bytes then False else
     bytes-get bytes start == 100 && bytes-get bytes (start + 1) == 101 && bytes-get bytes (start + 2) == 102 && bytes-get bytes (start + 3) == 105 && bytes-get bytes (start + 4) == 110 && bytes-get bytes (start + 5) == 101 && bytes-get bytes (start + 6) == 32
+#[diverges]
 inventory-internal: Bytes -> Nat -> Nat -> Bool
 inventory-internal bytes index end =
   if index + 10 >= end || index + 9 >= bytes-len bytes then False
   else if bytes-get bytes index == 32 && bytes-get bytes (index + 1) == 105 && bytes-get bytes (index + 2) == 110 && bytes-get bytes (index + 3) == 116 && bytes-get bytes (index + 4) == 101 && bytes-get bytes (index + 5) == 114 && bytes-get bytes (index + 6) == 110 && bytes-get bytes (index + 7) == 97 && bytes-get bytes (index + 8) == 108 && bytes-get bytes (index + 9) == 32 then True
   else inventory-internal bytes (index + 1) end
+#[diverges]
 inventory-symbol: String -> Bytes -> Nat -> Nat -> Option String
 inventory-symbol ir bytes index end =
   if index >= end || index >= bytes-len bytes then None else if bytes-get bytes index == 64 then
     let quoted = index + 1 < end && index + 1 < bytes-len bytes && bytes-get bytes (index + 1) == 34 in
     inventory-symbol-end ir bytes index (index + (if quoted then 2 else 1)) end quoted
   else inventory-symbol ir bytes (index + 1) end
+#[diverges]
 inventory-symbol-end: String -> Bytes -> Nat -> Nat -> Nat -> Bool -> Option String
 inventory-symbol-end ir bytes start index end quoted =
   if index >= end || index >= bytes-len bytes then None else let byte = bytes-get bytes index in
@@ -660,12 +665,14 @@ index-source-clauses: CoreDefinition -> Nat -> List CoreClause -> HashMap Nat (L
 index-source-clauses definition clause clauses index = case clauses of
   [] -> index
   CoreClause span patterns body : rest -> index-source-clauses definition (clause + 1) rest (index-source-node definition clause [] body index)
+#[diverges]
 index-source-node: CoreDefinition -> Nat -> List Nat -> CoreTerm -> HashMap Nat (List SourceOriginalNode) -> HashMap Nat (List SourceOriginalNode)
 index-source-node definition clause reversed-path node index =
   let key = source-operation-key node in
   let prior = case hash-map-lookup key index of None -> []; Some entries -> entries in
   let entered = hash-map-insert key (ActualSourceOriginalNode definition clause reversed-path node : prior) index in
   index-source-children definition clause reversed-path 0 (runtime-term-children node) entered
+#[diverges]
 index-source-children: CoreDefinition -> Nat -> List Nat -> Nat -> List CoreTerm -> HashMap Nat (List SourceOriginalNode) -> HashMap Nat (List SourceOriginalNode)
 index-source-children definition clause reversed-path position children index = case children of
   [] -> index
@@ -725,6 +732,7 @@ source-emission-representations bounds rigids trace = case trace of
       let worker = ActualSourceWorker symbol entry kind public original residual parent parent-context mode operation captures parameters bounds rigids scopes in
       ActualSourceEmissionTrace definition classes counts ownership
         (SourceTransport (transport.closures) (transport.captures) (transport.constants) (transport.request) (Some worker) (transport.expressions) (transport.workers) (transport.calls) (transport.invocations) (transport.unpackings) (transport.results))
+#[diverges]
 inventory-private: Bytes -> Nat -> Nat -> Bool
 inventory-private bytes index end =
   if index + 8 >= end || index + 8 >= bytes-len bytes then False
@@ -784,6 +792,7 @@ source-worker-parent-context: SourceWorker -> Option SourceWorker
 source-worker-parent-context (ActualSourceWorker symbol entry kind public original residual parent parent-context mode operation captures parameters bounds rigids scopes) = parent-context
 -- A generated constructor/dictionary/partial adapter has a checked creation
 -- site, not a fictional CoreDefinition or the caller's function environment.
+#[diverges]
 source-worker-operation-owner: SourceWorker -> Option CoreDefinition
 source-worker-operation-owner worker = case source-worker-definition worker of
   Some owner -> Some owner
@@ -944,6 +953,7 @@ source-matching-scopes definition scopes = case scopes of
     other -> source-matching-scopes definition rest
 source-scope-member: Nat -> List Nat -> Bool
 source-scope-member id ids = case ids of [] -> False; first : rest -> id == first || source-scope-member id rest
+#[diverges]
 source-node-preserved: SourceInstantiation -> Nat -> Bool
 source-node-preserved origin id = if source-scope-member id (origin.preserved) then True else case hash-map-lookup id (origin.nodes) of
   None -> False

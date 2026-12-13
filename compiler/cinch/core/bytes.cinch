@@ -26,7 +26,7 @@ import algebra/semigroup
 import cinch/structural hiding (SAtom)
 import cinch/bytes-content
 import cinch/bit-vector-proof
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofSearch, CProved, CQualElim, CQualIntro, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CorePattern, CoreTerm, closed-quants, contract-equal, core-effects, core-type, effect-quants-scoped, effect-requirements, effect-type-scope, evidence-type, map-givens, map-recursive-functions, scheme-closed, scheme-index-scope)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofSearch, CProved, CQualElim, CQualIntro, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CorePattern, CoreTerm, closed-quants, contract-equal, core-effects, core-type, effect-quants-scoped, effect-requirements, effect-type-scope, evidence-type, map-givens, map-recursive-functions, scheme-closed, scheme-index-scope)
 import cinch/core/ops (CBFrame, CoreClause, CoreDefinition, CoreObservationFrame, ProofScope, TotalCoreIndex, TotalCoreSources, bool-type, byte-length-function, clauses-metas, core-definition-has-proof-todo, core-mutable-writes, freeze-type, given-metas, guard-fallthrough-writes, map-scheme, map-term-types, nat-type, normalize-pattern-types, numeric-carrier-view, opening-value-types, scheme-concludes-prop, scoped-branch-writes, seal-patterns, total-core-has, unique, with-proof-effects, write-branch-literal)
 import cinch/core/total (GBitSet, byte-length-variable, contract-equal-in, core-definition-result-types, core-definition-result-types-with, decimal-value, declaration-scheme-closed, definition-clause-types-in, definition-given-types-in, empty-core-observations, evidence-index-scope-with, evidences-index-scope-with, givens-closed, givens-index-scope, make-proof-scope, pattern-scope-with, patterns-result-in, proof-lemma-actuals, proof-lemma-match, proof-lemma-subterms, proof-local, proof-spine-list, proof-variable, same-number-sort, scoped-clauses, structural-core-opening, valid-clauses, with-checked-body-bindings)
 import cinch/core/proof-scope (GM0, GMono)
@@ -250,9 +250,11 @@ proof-clauses clauses = case clauses of [] -> True; (CoreClause s patterns body)
 -- positions. Seal against the completed types: keep a valid certificate,
 -- otherwise search again in the actual frozen context. The independent
 -- proof-term pass still checks the resulting certificate without repair.
+#[diverges]
 refresh-case-alternatives: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
 refresh-case-alternatives gamma facts value alternatives =
   refresh-case-alternatives-with gamma facts value [] alternatives
+#[diverges]
 refresh-case-alternatives-with: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> CoreTerm
 refresh-case-alternatives-with gamma facts value priors alternatives = case alternatives of
   CAlternative sp pattern body rest -> let bound = scope-case-pattern gamma facts value pattern in
@@ -261,6 +263,14 @@ refresh-case-alternatives-with gamma facts value priors alternatives = case alte
     CAlternative sp pattern refreshed
       (refresh-case-alternatives-with (proof-after-writes gamma (guard-fallthrough-writes refreshed)) (case-rest-facts gamma facts value pattern refreshed) value (extend-case-guards bound branch-facts pattern refreshed priors) rest)
   other -> other
+#[diverges]
+refresh-recursive-functions: ProofScope -> List Proposition -> CoreTerm -> CoreTerm
+refresh-recursive-functions gamma facts members = case members of
+  CRecursiveBindingsEnd -> CRecursiveBindingsEnd
+  CRecursiveBinding id name value rest ->
+    CRecursiveBinding id name (refresh-certificates gamma facts value) (refresh-recursive-functions gamma facts rest)
+  other -> members
+#[diverges]
 refresh-certificates: ProofScope -> List Proposition -> CoreTerm -> CoreTerm
 refresh-certificates gamma facts term = case term of
   CHandler s ty returned operations -> CHandler s ty (refresh-certificates gamma facts returned) (refresh-certificates gamma facts operations)
@@ -325,10 +335,10 @@ refresh-certificates gamma facts term = case term of
       let writes = core-mutable-writes value in
       CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (prepend-ref-set-post-fact gamma facts value (facts-after-writes gamma more writes)) body)
   CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
-    CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
+    CRecursiveFunctions s ty (refresh-recursive-functions bound facts members) (refresh-certificates bound facts body)
   CRecursiveValues s ty region members body ->
     let (bound, live) = recursive-value-proof-scope gamma facts members in
-    CRecursiveValues s ty region (map-recursive-functions (refresh-certificates bound live) members) (refresh-certificates bound live body)
+    CRecursiveValues s ty region (refresh-recursive-functions bound live members) (refresh-certificates bound live body)
   CIf s ty condition yes no -> let c = refresh-certificates gamma facts condition in
     let no-proofs = case gamma.proofs of [] -> True; other -> False in
     let yes-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c True) in
@@ -356,6 +366,7 @@ refresh-certificates gamma facts term = case term of
 -- a scope with neither is returned unchanged by every write list. This is
 -- an identity, not an approximation: both are the identity on such a scope
 -- by their own definitions.
+#[diverges]
 refresh-after-term: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
 refresh-after-term gamma facts first rest = let (scope, live) = term-scope gamma facts first in
   refresh-certificates scope live rest
@@ -487,6 +498,7 @@ proof-equations-refusal fams proms scope expected earlier clauses = case clauses
       Some result -> if proof-expected-in fams proms gamma facts result body then
         proof-equations-refusal fams proms scope expected (extend-equation-prefix-with gamma facts patterns body earlier) rest
         else proof-expected-refusal fams proms gamma facts result body
+#[diverges]
 proof-expected-refusal: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> String
 proof-expected-refusal fams proms gamma facts expected term = case reduce-types fams proms expected of
   URequire predicates result -> case term of
@@ -496,6 +508,7 @@ proof-expected-refusal fams proms gamma facts expected term = case reduce-types 
       None -> "required predicates cannot be reconstructed in the equation scope: " <> canonical-json (carrier-tree predicates) <> " types " <> canonical-json (proof-scope-types-document (gamma.types))
     other -> "required contract has no retained introduction"
   other -> proof-witness-refusal gamma facts expected term
+#[diverges]
 proof-witness-refusal: ProofScope -> List Proposition -> UType -> CoreTerm -> String
 proof-witness-refusal gamma facts expected term =
   if not (scoped-contract-equal-in gamma facts expected (core-type term)) then
@@ -520,6 +533,7 @@ proof-scope-types-document: List (Nat, UType) -> Json
 proof-scope-types-document types = case types of
   [] -> JArrEnd
   (id, ty) : rest -> JArr (JArr (JNum (nat-to-int id)) (JArr (carrier-tree ty) JArrEnd)) (proof-scope-types-document rest)
+#[diverges]
 proof-term-refusal: ProofScope -> List Proposition -> CoreTerm -> String
 proof-term-refusal gamma facts term = case term of
   CLet sp ty id name sc rhs body -> if not (proof-term gamma facts rhs) then "let " <> name <> ": " <> proof-term-refusal gamma facts rhs
@@ -548,6 +562,7 @@ proof-term-refusal gamma facts term = case term of
         else "")
   CUse sp ty name role actuals -> "proof global " <> name <> " at type " <> show ty
   other -> "retained proof term at type " <> show (core-type term)
+#[diverges]
 proof-application-refusal: ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> String
 proof-application-refusal gamma facts ty row fun argument =
   if not (proof-term gamma facts fun) then proof-term-refusal gamma facts fun
@@ -707,6 +722,7 @@ total-core-operation operation terms values = case terms of
       None -> None)
     other -> None
   other -> None
+#[diverges]
 total-core-expressions: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> List CoreTerm -> Option (List Json, List String)
 total-core-expressions bindings index scope terms = case terms of
   [] -> Some ([], [])
@@ -715,6 +731,7 @@ total-core-expressions bindings index scope terms = case terms of
       Some (more, others) -> Some (value : more, calls <> others)
       None -> None
     None -> None
+#[diverges]
 total-core-call: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> CoreTerm -> Option (Json, List String)
 total-core-call bindings index scope term = case total-core-head term of
   CUse sp ty name role [] -> (case total-core-expressions bindings index scope (total-core-arguments term []) of
@@ -759,6 +776,7 @@ total-core-bool-pattern pattern = case pattern of
   CPConstructor sp ty name [] constructor (CPDone end) | bool-type ty && bool-type constructor ->
     if name == "True" then Some True else if name == "False" then Some False else None
   other -> None
+#[diverges]
 total-core-conditional: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> UType -> CoreTerm -> CoreTerm -> CoreTerm -> Option (Json, List String)
 total-core-conditional bindings index scope result condition yes no =
   if not (bool-type (core-type condition) && contract-equal result (core-type yes) && contract-equal result (core-type no)) then None else
@@ -769,6 +787,7 @@ total-core-conditional bindings index scope result condition yes no =
         None -> None
       None -> None
     None -> None
+#[diverges]
 total-core-expression: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> CoreTerm -> Option (Json, List String)
 total-core-expression bindings index scope term = if not (contract-equal (core-effects term) (URow UEnd)) then None else case term of
   CLocal sp ty id name [] -> (case total-core-local id scope 0 of
@@ -881,6 +900,7 @@ total-core-order-merge first second = case first of
     b : right -> if string-compare (total-core-identity a) (total-core-identity b) <= 0
       then a : (total-core-order-merge left second)
       else b : (total-core-order-merge first right)
+#[diverges]
 total-core-ordered: List Json -> List Json
 total-core-ordered rows = case rows of
   [] -> []
@@ -888,6 +908,7 @@ total-core-ordered rows = case rows of
     [] -> rows
     second : more -> (case total-core-halve rows rows [] of
       (left, right) -> total-core-order-merge (total-core-ordered left) (total-core-ordered right))
+#[diverges]
 total-core-collapse: List Json -> Option (List Json)
 total-core-collapse rows = case rows of
   [] -> Some []
@@ -908,6 +929,7 @@ total-core-gather: List BodyBinding -> TotalCoreIndex -> String -> Option (List 
 total-core-gather bindings index name = case total-core-gather-into bindings index hash-map-empty hash-map-empty [] name of
   Some (backwards, seen) -> Some (reverse backwards)
   None -> None
+#[diverges]
 total-core-gather-into: List BodyBinding -> TotalCoreIndex -> HashMap String () -> HashMap String () -> List Json -> String -> Option (List Json, HashMap String ())
 total-core-gather-into bindings index visiting seen tail name =
   case hash-map-lookup name visiting of
@@ -927,6 +949,7 @@ total-core-document-into: List Json -> List Json -> List Json
 total-core-document-into rows tail = case rows of
   [] -> tail
   first : rest -> total-core-document-into rest (first : tail)
+#[diverges]
 total-core-gather-list-into: List BodyBinding -> TotalCoreIndex -> HashMap String () -> HashMap String () -> List Json -> List String -> Option (List Json, HashMap String ())
 total-core-gather-list-into bindings index visiting seen tail references = case references of
   [] -> Some (tail, seen)
@@ -1224,6 +1247,7 @@ structural-core-function-parts ty = case ty of
   other -> if valid-type ty && kind-equal (type-kind ty) KType then Some ([], ty) else None
 structural-core-fields: CorePattern -> Option (CorePattern, CorePattern)
 structural-core-fields pattern = case pattern of CPField sp head (CPField at tail (CPDone end)) -> Some (head, tail); other -> None
+#[diverges]
 structural-core-lower-pattern: CorePattern -> Option (StructuralPattern UType)
 structural-core-lower-pattern pattern = case pattern of
   CPVar sp ty id name -> Some (SBind id ty)
@@ -1235,6 +1259,7 @@ structural-core-lower-pattern pattern = case pattern of
       (Some element, Some (head, tail)) -> case (structural-core-lower-pattern head, structural-core-lower-pattern tail) of (Some first, Some rest) -> Some (SConsPattern element first rest); other -> None
       other -> None
   other -> None
+#[diverges]
 structural-core-pattern-fields: CorePattern -> Option (List (StructuralPattern UType))
 structural-core-pattern-fields fields = case fields of
   CPDone sp -> Some []
@@ -1244,6 +1269,7 @@ structural-core-lower-patterns: List CorePattern -> Option (List (StructuralPatt
 structural-core-lower-patterns patterns = case patterns of
   [] -> Some []
   first : rest -> case (structural-core-lower-pattern first, structural-core-lower-patterns rest) of (Some value, Some more) -> Some (value : more); other -> None
+#[diverges]
 structural-core-lower-arguments: ProofScope -> List CoreTerm -> Option (StructuralArguments UType)
 structural-core-lower-arguments gamma arguments = case arguments of
   [] -> Some SArgumentsEnd
@@ -1257,6 +1283,7 @@ structural-core-list-case alternatives = case alternatives of
     (CAlternative source (CPConstructor at ty nil actuals constructor (CPDone end)) empty (CAlternativesEnd done)) ->
       if nil == global-data-core-nil && cons == global-data-core-cons then Some (empty, head, tail, nonempty) else None
   other -> None
+#[diverges]
 structural-core-lower-alternatives: ProofScope -> CoreTerm -> Option (List (StructuralClause UType))
 structural-core-lower-alternatives gamma alternatives = case alternatives of
   CAlternativesEnd sp -> Some []
@@ -1264,6 +1291,7 @@ structural-core-lower-alternatives gamma alternatives = case alternatives of
     (Some value, Some expression, Some more) -> Some (SClause [value] expression : more)
     other -> None
   other -> None
+#[diverges]
 structural-core-lower-term: ProofScope -> CoreTerm -> Option (StructuralExpr UType)
 structural-core-lower-term gamma term = if not (structural-core-equal-type (core-effects term) (URow UEnd)) then None else case term of
   CLocal sp ty id name [] -> Some (SLocal id)
@@ -1283,6 +1311,7 @@ structural-core-lower-term gamma term = if not (structural-core-equal-type (core
   CApply sp ty fun argument -> structural-core-lower-call gamma term
   CApplyEff sp ty (URow UEnd) fun argument -> structural-core-lower-call gamma term
   other -> None
+#[diverges]
 structural-core-lower-call: ProofScope -> CoreTerm -> Option (StructuralExpr UType)
 structural-core-lower-call gamma term = case structural-core-spine term [] of
   (CUse sp ty name role actuals, arguments) ->
@@ -1298,6 +1327,7 @@ structural-core-lower-call gamma term = case structural-core-spine term [] of
       None -> None
     other -> None
   other -> None
+#[diverges]
 structural-core-lower-arithmetic: ProofScope -> String -> UType -> CoreTerm -> CoreTerm -> Option (StructuralExpr UType)
 structural-core-lower-arithmetic gamma operation carrier left right =
   if not (structural-arithmetic-valid operation carrier && body-types-equal carrier (core-type left) && body-types-equal carrier (core-type right)) then None else
@@ -1350,6 +1380,7 @@ structural-core-definition-index definitions table = case definitions of
   first : rest -> case hash-map-lookup (first.name) table of
     Some prior -> None
     None -> structural-core-definition-index rest (hash-map-insert (first.name) first table)
+#[diverges]
 structural-core-reconstruct: HashMap String CoreDefinition -> ProofScope -> List String -> String -> Option (StructuralFunction UType)
 structural-core-reconstruct definitions gamma visiting name = if total-core-has name visiting then None else case hash-map-lookup name definitions of
   None -> None
@@ -1358,6 +1389,7 @@ structural-core-reconstruct definitions gamma visiting name = if total-core-has 
     Some clauses -> case structural-core-reachable definitions gamma (name : visiting) name (structural-core-clause-names clauses) [] of
       Some dependencies -> structural-core-function gamma dependencies definition
       None -> None
+#[diverges]
 structural-core-reachable: HashMap String CoreDefinition -> ProofScope -> List String -> String -> List String -> List (StructuralFunction UType) -> Option (List (StructuralFunction UType))
 structural-core-reachable definitions gamma visiting self names found = case names of
   [] -> Some found
@@ -1365,6 +1397,7 @@ structural-core-reachable definitions gamma visiting self names found = case nam
     case structural-core-reconstruct definitions gamma visiting name of
       Some function -> structural-core-reachable definitions gamma visiting self rest (function : found)
       None -> None
+#[diverges]
 structural-core-register-function: HashMap String CoreDefinition -> StructuralFunction UType -> BodyBindings -> BodyBindings
 structural-core-register-function definitions function context =
   let dependencies = structural-core-register-functions definitions (structural-dependencies function) context in
@@ -1373,6 +1406,7 @@ structural-core-register-function definitions function context =
       Some checked -> checked
       None -> dependencies
     None -> dependencies
+#[diverges]
 structural-core-register-functions: HashMap String CoreDefinition -> List (StructuralFunction UType) -> BodyBindings -> BodyBindings
 structural-core-register-functions definitions functions context = case functions of
   [] -> context
@@ -1458,6 +1492,7 @@ proof-lemma-telescope ty = case ty of
   URequire predicates result -> proof-lemma-telescope result
   UProofFun predicate (URow UEnd) result -> proof-lemma-telescope result
   other -> if valid-type ty && kind-equal (type-kind ty) KProp then Some ([], ty) else None
+#[diverges]
 proof-lemma-find: List Quant -> List Quant -> List Quant -> UType -> List UType -> Option (List UType, List UType)
 proof-lemma-find all types values pattern pending = case pending of
   [] -> None

@@ -45,6 +45,7 @@
 -- `main`'s value is not an `Int`.
 
 
+import data/non-zero (non-zero)
 import text/lex (Span)
 import cinch/ast
 import cinch/report
@@ -170,10 +171,11 @@ spine-ok-alts e = case e of
 lit-int-value: String -> Int
 lit-int-value s = lit-int-digits s 0 (string-length s) 0
 
+#[decreases(n - i)]
 lit-int-digits: String -> Nat -> Nat -> Int -> Int
-lit-int-digits s i n acc = case i == n of
-  True -> acc
-  False -> case string-char-at s i of
+lit-int-digits s i n acc =
+  if i >= n then acc
+  else case string-char-at s i of
     None -> acc
     Some c -> case digit-value c of
       None -> acc
@@ -213,28 +215,21 @@ value-equal l r = case l of
     VChr b -> Some (eq-char a b)
     other -> None
   VCon n a -> case r of
-    VCon n2 b -> value-args-equal n n2 a b
+    VCon n2 b -> if n == n2 then value-spine-equal a b else Some False
     other -> None
   VTuple xs -> case r of
-    VTuple ys -> value-list-equal (args-to-list xs) (args-to-list ys)
+    VTuple ys -> value-spine-equal xs ys
     other -> None
   other -> None
 
-value-args-equal: String -> String -> Value -> Value -> Option Bool
-value-args-equal n n2 a b = case n == n2 of
-  False -> Some False
-  True -> value-list-equal (args-to-list a) (args-to-list b)
-
-value-list-equal: List Value -> List Value -> Option Bool
-value-list-equal xs ys = case xs of
-  [] -> case ys of
-    [] -> Some True
-    other -> Some False
-  x : rest -> case ys of
-    [] -> Some False
-    y : yrest -> case value-equal x y of
-      None -> None
-      Some b -> if b then value-list-equal rest yrest else Some False
+value-spine-equal: Value -> Value -> Option Bool
+value-spine-equal xs ys = case (xs, ys) of
+  (VArg x xrest, VArg y yrest) -> case value-equal x y of
+    None -> None
+    Some b -> if b then value-spine-equal xrest yrest else Some False
+  (VArg _ _, _) -> Some False
+  (_, VArg _ _) -> Some False
+  other -> Some True
 
 -- ------------------------------------------------------------- pattern matching
 
@@ -262,19 +257,35 @@ pat-match p v = case p of
       None -> MBad s (string-concat "bad character literal pattern: " text)
       Some d -> if eq-char c d then MHit VEnvEnd else MMiss
     other -> MMiss
-  PFamilyCon s fallback candidate args -> pat-match (PCon s fallback args) v
-  PCon s n args -> case v of
-    VBool b -> case pats-of args of
-      [] -> if (n == "True" && b) || (n == "False" && not b) then MHit VEnvEnd else MMiss
-      first : rest -> MMiss
-    VCon n2 vargs -> case n == n2 of
-      False -> MMiss
-      True -> pat-match-spine (pats-of args) (args-to-list vargs)
-    other -> MMiss
+  PFamilyCon s fallback candidate args -> pat-match-con fallback args v
+  PCon s n args -> pat-match-con n args v
   PTuple s args -> case v of
-    VTuple fields -> pat-match-spine (pats-of args) (args-to-list fields)
+    VTuple fields -> pat-match-args args (args-to-list fields)
     other -> MMiss
   other -> MBad (pat-span other) "unsupported pattern: this pattern form is outside the eval fragment"
+
+pat-match-con: String -> Pat -> Value -> Matched
+pat-match-con n args v = case v of
+  VBool b -> case args of
+    PArg _ _ _ -> MMiss
+    other -> if (n == "True" && b) || (n == "False" && not b) then MHit VEnvEnd else MMiss
+  VCon n2 vargs -> case n == n2 of
+    False -> MMiss
+    True -> pat-match-args args (args-to-list vargs)
+  other -> MMiss
+
+pat-match-args: Pat -> List Value -> Matched
+pat-match-args args vs = case (args, vs) of
+  (PArg _ first rest, v : vrest) -> case pat-match first v of
+    MMiss -> MMiss
+    MBad s msg -> MBad s msg
+    MHit bs -> case pat-match-args rest vrest of
+      MMiss -> MMiss
+      MBad s msg -> MBad s msg
+      MHit bs2 -> MHit (env-merge bs bs2)
+  (PArg _ _ _, []) -> MMiss
+  (other, v : vrest) -> MMiss
+  (other, []) -> MHit VEnvEnd
 
 pat-match-spine: List Pat -> List Value -> Matched
 pat-match-spine ps vs = case ps of
@@ -302,9 +313,9 @@ arith-test tag a b =
   if tag == 0 then Some (int-add a b)
   else if tag == 1 then Some (int-sub a b)
   else if tag == 2 then Some (int-mul a b)
-  else case decide (NonZero b) of
-    Yes w -> Some (int-div a (NonZero b w))
-    No _ -> None
+  else case non-zero b of
+    Some d -> Some (int-div a d)
+    None -> None
 
 rel-test: Nat -> Int -> Int -> Bool
 rel-test tag a b =
@@ -386,214 +397,266 @@ clause-arity-message name given arity =
 -- either evaluates its body (no parameters left) or keeps the remaining
 -- ones; a constructor gains an argument; a top-level function collects
 -- one more argument.
-apply-value: Value -> Span -> Value -> Value -> Result (List Diagnostic) Value
-apply-value globals s f arg = case f of
-  VClosure ps body cenv -> case ps of
-    [] -> fail s "cannot apply a non-function"
-    p : rest -> case pat-match p arg of
-      MHit bs -> case rest of
-        [] -> eval-expr globals (env-merge bs cenv) body
-        p2 : more -> Ok (VClosure rest body (env-merge bs cenv))
-      MMiss -> fail s "the pattern of this lambda parameter did not match the argument"
-      MBad sp msg -> Err ([Diagnostic rung sp msg])
-  VFun name arity clauses collected -> apply-fun globals s name arity clauses (arg-push collected arg)
-  VCon n cargs -> Ok (VCon n (arg-push cargs arg))
-  other -> fail s "cannot apply a non-function"
+#[decreases(fuel)]
+apply-value-f: Nat -> Value -> Span -> Value -> Value -> Result (List Diagnostic) Value
+apply-value-f fuel globals s f arg =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case f of
+    VClosure ps body cenv -> case ps of
+      [] -> fail s "cannot apply a non-function"
+      p : rest -> case pat-match p arg of
+        MHit bs -> case rest of
+          [] -> eval-expr-f (fuel - 1) globals (env-merge bs cenv) body
+          p2 : more -> Ok (VClosure rest body (env-merge bs cenv))
+        MMiss -> fail s "the pattern of this lambda parameter did not match the argument"
+        MBad sp msg -> Err ([Diagnostic rung sp msg])
+    VFun name arity clauses collected -> apply-fun-f (fuel - 1) globals s name arity clauses (arg-push collected arg)
+    VCon n cargs -> Ok (VCon n (arg-push cargs arg))
+    other -> fail s "cannot apply a non-function"
 
 -- A top-level function one argument richer: short of its arity it stays a
 -- value, at its arity it runs its clauses, and past it the call disagrees
 -- with the declaration.
-apply-fun: Value -> Span -> String -> Nat -> List (List Pat, Expr) -> Value -> Result (List Diagnostic) Value
-apply-fun globals s name arity clauses collected =
-  let have = list-length (args-to-list collected) in
-  if have < arity then Ok (VFun name arity clauses collected)
-  else if have > arity then fail s (over-applied-message name have arity)
-  else run-clauses globals s name arity clauses (args-to-list collected)
+#[decreases(fuel)]
+apply-fun-f: Nat -> Value -> Span -> String -> Nat -> List (List Pat, Expr) -> Value -> Result (List Diagnostic) Value
+apply-fun-f fuel globals s name arity clauses collected =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else
+    let have = list-length (args-to-list collected) in
+    if have < arity then Ok (VFun name arity clauses collected)
+    else if have > arity then fail s (over-applied-message name have arity)
+    else run-clauses-f (fuel - 1) globals s name arity clauses (args-to-list collected)
 
 -- The first clause whose patterns match the arguments, its body evaluated
 -- in the top-level environment extended with the pattern's bindings. A
 -- clause whose parameter count disagrees with the declaration is refused
 -- by name, and a function all of whose clauses ran out is refused as a
 -- call with no matching clause.
-run-clauses: Value -> Span -> String -> Nat -> List (List Pat, Expr) -> List Value -> Result (List Diagnostic) Value
-run-clauses globals s name arity clauses args = case clauses of
-  [] -> fail s (string-concat "no clause of " (string-concat name " matches these arguments"))
-  c : rest -> case c of
-    (pats, body) -> case list-length pats == arity of
-      False -> fail s (clause-arity-message name (list-length pats) arity)
-      True -> case pat-match-spine pats args of
-        MHit bs -> eval-expr globals (env-merge bs globals) body
-        MMiss -> run-clauses globals s name arity rest args
-        MBad sp msg -> Err ([Diagnostic rung sp msg])
+#[decreases(fuel)]
+run-clauses-f: Nat -> Value -> Span -> String -> Nat -> List (List Pat, Expr) -> List Value -> Result (List Diagnostic) Value
+run-clauses-f fuel globals s name arity clauses args =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case clauses of
+    [] -> fail s (string-concat "no clause of " (string-concat name " matches these arguments"))
+    c : rest -> case c of
+      (pats, body) -> case list-length pats == arity of
+        False -> fail s (clause-arity-message name (list-length pats) arity)
+        True -> case pat-match-spine pats args of
+          MHit bs -> eval-expr-f (fuel - 1) globals (env-merge bs globals) body
+          MMiss -> run-clauses-f (fuel - 1) globals s name arity rest args
+          MBad sp msg -> Err ([Diagnostic rung sp msg])
 
 -- ------------------------------------------------------------- the evaluator
 
-eval-args: Value -> Value -> List Expr -> Result (List Diagnostic) (List Value)
-eval-args globals env es = case es of
-  [] -> Ok []
-  e : rest -> case eval-expr globals env e of
-    Err ds -> Err ds
-    Ok v -> case eval-args globals env rest of
+#[decreases(fuel)]
+eval-args-f: Nat -> Value -> Value -> List Expr -> Result (List Diagnostic) (List Value)
+eval-args-f fuel globals env es =
+  if fuel == 0 then fail zero-span "evaluation step limit exceeded"
+  else case es of
+    [] -> Ok []
+    e : rest -> case eval-expr-f (fuel - 1) globals env e of
       Err ds -> Err ds
-      Ok vs -> Ok (v : vs)
+      Ok v -> case eval-args-f (fuel - 1) globals env rest of
+        Err ds -> Err ds
+        Ok vs -> Ok (v : vs)
 
-eval-con: Value -> Value -> Span -> String -> Expr -> Result (List Diagnostic) Value
-eval-con globals env s n args = case spine-ok-exprs args of
-  False -> fail s "malformed argument spine"
-  True -> case eval-args globals env (exprs-of args) of
-    Err ds -> Err ds
-    Ok vs ->
-      if n == "True" || n == "False" then
-        case vs of
-          [] -> Ok (VBool (n == "True"))
-          first : rest -> fail s "Boolean constructors take no arguments"
-      else Ok (VCon n (args-from-list vs))
-
-eval-tuple: Value -> Value -> Span -> Expr -> Result (List Diagnostic) Value
-eval-tuple globals env s args = case spine-ok-exprs args of
-  False -> fail s "malformed tuple expression spine"
-  True -> case eval-args globals env (exprs-of args) of
-    Err ds -> Err ds
-    Ok values -> Ok (VTuple (args-from-list values))
-
-eval-app: Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
-eval-app globals env s f a = case eval-expr globals env f of
-  Err ds -> Err ds
-  Ok fv -> case eval-expr globals env a of
-    Err ds -> Err ds
-    Ok av -> apply-value globals s fv av
-
-eval-bin: Value -> Value -> Span -> String -> Expr -> Expr -> Result (List Diagnostic) Value
-eval-bin globals env s op l r = case eval-expr globals env l of
-  Err ds -> Err ds
-  Ok lv -> case eval-expr globals env r of
-    Err ds -> Err ds
-    Ok rv -> apply-op s op lv rv
-
-eval-neg: Value -> Value -> Span -> Expr -> Result (List Diagnostic) Value
-eval-neg globals env s x = case eval-expr globals env x of
-  Err ds -> Err ds
-  Ok v -> case v of
-    VInt n -> Ok (VInt (int-neg n))
-    other -> fail s "the operand of unary minus is not an Int"
-
-eval-if: Value -> Value -> Span -> Expr -> Expr -> Expr -> Result (List Diagnostic) Value
-eval-if globals env s c t f = case eval-expr globals env c of
-  Err ds -> Err ds
-  Ok cv -> case cv of
-    VBool b -> if b then eval-expr globals env t else eval-expr globals env f
-    other -> fail s "the condition of an if is not a Bool"
-
-eval-bindings: Value -> Value -> List (String, Expr) -> Result (List Diagnostic) Value
-eval-bindings globals env bs = case bs of
-  [] -> Ok env
-  b : rest -> case b of
-    (n, rhs) -> case eval-expr globals env rhs of
+#[decreases(fuel)]
+eval-con-f: Nat -> Value -> Value -> Span -> String -> Expr -> Result (List Diagnostic) Value
+eval-con-f fuel globals env s n args =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case spine-ok-exprs args of
+    False -> fail s "malformed argument spine"
+    True -> case eval-args-f (fuel - 1) globals env (exprs-of args) of
       Err ds -> Err ds
-      Ok v -> eval-bindings globals (env-bind n v env) rest
+      Ok vs ->
+        if n == "True" || n == "False" then
+          case vs of
+            [] -> Ok (VBool (n == "True"))
+            first : rest -> fail s "Boolean constructors take no arguments"
+        else Ok (VCon n (args-from-list vs))
 
-eval-let: Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
-eval-let globals env s bs body = case spine-ok-bindings bs of
-  False -> fail s "malformed let binding spine"
-  True -> case eval-bindings globals env (bindings-of bs) of
+#[decreases(fuel)]
+eval-tuple-f: Nat -> Value -> Value -> Span -> Expr -> Result (List Diagnostic) Value
+eval-tuple-f fuel globals env s args =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case spine-ok-exprs args of
+    False -> fail s "malformed tuple expression spine"
+    True -> case eval-args-f (fuel - 1) globals env (exprs-of args) of
+      Err ds -> Err ds
+      Ok values -> Ok (VTuple (args-from-list values))
+
+#[decreases(fuel)]
+eval-app-f: Nat -> Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
+eval-app-f fuel globals env s f a =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case eval-expr-f (fuel - 1) globals env f of
     Err ds -> Err ds
-    Ok env2 -> eval-expr globals env2 body
+    Ok fv -> case eval-expr-f (fuel - 1) globals env a of
+      Err ds -> Err ds
+      Ok av -> apply-value-f (fuel - 1) globals s fv av
 
-run-alts: Value -> Value -> Span -> Value -> List (Pat, Expr) -> Result (List Diagnostic) Value
-run-alts globals env s sv alts = case alts of
-  [] -> fail s "case expression has no matching alternative"
-  a : rest -> case a of
-    (p, body) -> case pat-match p sv of
-      MHit bs -> run-alt-body globals env (env-merge bs env) s sv rest body
-      MMiss -> run-alts globals env s sv rest
-      MBad sp msg -> Err ([Diagnostic rung sp msg])
-
-run-alt-body: Value -> Value -> Value -> Span -> Value -> List (Pat, Expr) -> Expr -> Result (List Diagnostic) Value
-run-alt-body globals env bound s sv rest body = case body of
-  EGuarded gs guard rhs -> case eval-expr globals bound guard of
+#[decreases(fuel)]
+eval-bin-f: Nat -> Value -> Value -> Span -> String -> Expr -> Expr -> Result (List Diagnostic) Value
+eval-bin-f fuel globals env s op l r =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case eval-expr-f (fuel - 1) globals env l of
     Err ds -> Err ds
-    Ok (VBool flag) -> if flag then eval-expr globals bound rhs else run-alts globals env s sv rest
-    Ok other -> fail gs "the guard of a case alternative is not a Bool"
-  other -> eval-expr globals bound other
+    Ok lv -> case eval-expr-f (fuel - 1) globals env r of
+      Err ds -> Err ds
+      Ok rv -> apply-op s op lv rv
 
-eval-case: Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
-eval-case globals env s scrut alts = case spine-ok-alts alts of
-  False -> fail s "malformed alternative spine"
-  True -> case eval-expr globals env scrut of
+#[decreases(fuel)]
+eval-neg-f: Nat -> Value -> Value -> Span -> Expr -> Result (List Diagnostic) Value
+eval-neg-f fuel globals env s x =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case eval-expr-f (fuel - 1) globals env x of
     Err ds -> Err ds
-    Ok sv -> run-alts globals env s sv (alts-of alts)
+    Ok v -> case v of
+      VInt n -> Ok (VInt (int-neg n))
+      other -> fail s "the operand of unary minus is not an Int"
+
+#[decreases(fuel)]
+eval-if-f: Nat -> Value -> Value -> Span -> Expr -> Expr -> Expr -> Result (List Diagnostic) Value
+eval-if-f fuel globals env s c t f =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case eval-expr-f (fuel - 1) globals env c of
+    Err ds -> Err ds
+    Ok cv -> case cv of
+      VBool b -> if b then eval-expr-f (fuel - 1) globals env t else eval-expr-f (fuel - 1) globals env f
+      other -> fail s "the condition of an if is not a Bool"
+
+#[decreases(fuel)]
+eval-bindings-f: Nat -> Value -> Value -> List (String, Expr) -> Result (List Diagnostic) Value
+eval-bindings-f fuel globals env bs =
+  if fuel == 0 then fail zero-span "evaluation step limit exceeded"
+  else case bs of
+    [] -> Ok env
+    b : rest -> case b of
+      (n, rhs) -> case eval-expr-f (fuel - 1) globals env rhs of
+        Err ds -> Err ds
+        Ok v -> eval-bindings-f (fuel - 1) globals (env-bind n v env) rest
+
+#[decreases(fuel)]
+eval-let-f: Nat -> Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
+eval-let-f fuel globals env s bs body =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case spine-ok-bindings bs of
+    False -> fail s "malformed let binding spine"
+    True -> case eval-bindings-f (fuel - 1) globals env (bindings-of bs) of
+      Err ds -> Err ds
+      Ok env2 -> eval-expr-f (fuel - 1) globals env2 body
+
+#[decreases(fuel)]
+run-alts-f: Nat -> Value -> Value -> Span -> Value -> List (Pat, Expr) -> Result (List Diagnostic) Value
+run-alts-f fuel globals env s sv alts =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case alts of
+    [] -> fail s "case expression has no matching alternative"
+    a : rest -> case a of
+      (p, body) -> case pat-match p sv of
+        MHit bs -> run-alt-body-f (fuel - 1) globals env (env-merge bs env) s sv rest body
+        MMiss -> run-alts-f (fuel - 1) globals env s sv rest
+        MBad sp msg -> Err ([Diagnostic rung sp msg])
+
+#[decreases(fuel)]
+run-alt-body-f: Nat -> Value -> Value -> Value -> Span -> Value -> List (Pat, Expr) -> Expr -> Result (List Diagnostic) Value
+run-alt-body-f fuel globals env bound s sv rest body =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case body of
+    EGuarded gs guard rhs -> case eval-expr-f (fuel - 1) globals bound guard of
+      Err ds -> Err ds
+      Ok (VBool flag) -> if flag then eval-expr-f (fuel - 1) globals bound rhs else run-alts-f (fuel - 1) globals env s sv rest
+      Ok other -> fail gs "the guard of a case alternative is not a Bool"
+    other -> eval-expr-f (fuel - 1) globals bound other
+
+#[decreases(fuel)]
+eval-case-f: Nat -> Value -> Value -> Span -> Expr -> Expr -> Result (List Diagnostic) Value
+eval-case-f fuel globals env s scrut alts =
+  if fuel == 0 then fail s "evaluation step limit exceeded"
+  else case spine-ok-alts alts of
+    False -> fail s "malformed alternative spine"
+    True -> case eval-expr-f (fuel - 1) globals env scrut of
+      Err ds -> Err ds
+      Ok sv -> run-alts-f (fuel - 1) globals env s sv (alts-of alts)
 
 eval-expr: Value -> Value -> Expr -> Result (List Diagnostic) Value
-eval-expr globals env e = case e of
-  EVar s n -> case env-lookup n env of
-    None -> fail s (string-concat "unbound variable: " n)
-    Some v -> case v of
-      VFun name arity clauses collected -> if arity == 0 then apply-fun globals s name arity clauses collected else Ok v
-      other -> Ok v
-  EFamilyCon s fallback candidate args -> eval-con globals env s fallback args
-  ECon s n args -> eval-con globals env s n args
-  ERecord s name fields -> fail s "record construction requires typed record evaluation"
-  ERecordField s name value rest -> fail s "record field spine is not an expression"
-  EProject s value name -> fail s "field projection requires typed record evaluation"
-  ELitInt s text -> Ok (VInt (lit-int-value text))
-  ELitStr s text -> Ok (VStr text)
-  ELitSym s text -> Ok (VSymbol text)
-  ELitChar s text -> case string-first-char text of
-    None -> fail s (string-concat "bad character literal: " text)
-    Some c -> Ok (VChr c)
-  EUnit s -> Ok VUnit
-  EApp s f a -> eval-app globals env s f a
-  EBin s op l r -> eval-bin globals env s op l r
-  ENeg s x -> eval-neg globals env s x
-  ELam s ps body -> Ok (VClosure ps body env)
-  ELet s bs body -> eval-let globals env s bs body
-  ELetScope sp body -> eval-expr globals env body
-  ELocalGroup sp (ELocalStrict at (PTuple site fields) rhs (ELocalEnd end)) body -> eval-case globals env sp rhs (alt-spine sp [(PTuple site fields, body)])
-  EIf s c t f -> eval-if globals env s c t f
-  ECase s scrut alts -> eval-case globals env s scrut alts
-  EGuarded s guard body -> fail s "a guarded body is valid only inside a case alternative"
-  EForget s atoms x -> eval-expr globals env x
-  EAnn s x t -> eval-expr globals env x
-  ELitFloat s text -> fail s "unsupported expression: float literal"
-  ETuple s xs -> eval-tuple globals env s xs
-  EList s xs -> fail s "unsupported expression: list literal"
-  ERange s xs -> fail s "unsupported expression: range literal"
-  EMap s xs -> fail s "unsupported expression: map literal"
-  EForall s vs body -> fail s "unsupported expression: forall"
-  EUsing s bounds body -> fail s "unsupported expression: implicit using"
-  EBind s n rhs -> fail s "unsupported expression: bind statement"
-  EDoLet s simple stmts -> fail s "unsupported expression: do let group"
-  EDo s stmts -> fail s "unsupported expression: do block"
-  EHandle s body h -> fail s "unsupported expression: handle"
-  EHandler s label clauses -> fail s "unsupported expression: handler"
-  EHandlerClause s name pats continuation body rest -> fail s "unsupported expression: handler clause"
-  EHandlerEnd s -> fail s "unsupported expression: handler clause end"
-  ESupplied s bs body -> fail s "unsupported expression: capability supply"
-  EWith s bs body -> fail s "unsupported expression: with"
-  EWithRepr s ty inst body -> eval-expr globals env body
-  EArg s x rest -> fail s "unsupported expression: argument spine cell"
-  EArgsEnd s -> fail s "unsupported expression: argument spine end"
-  EBinding s n rhs rest -> fail s "unsupported expression: binding spine cell"
-  EBindingsEnd s -> fail s "unsupported expression: binding spine end"
-  ELocalGroup sp bindings body -> fail sp "lazy local bindings are unavailable in this evaluator"
-  ELetRec sp bindings body -> fail sp "recursive local bindings require the typed evaluator"
-  ELocalStrict sp pattern value rest -> fail sp "a local binding entry requires its enclosing group"
-  ELocalMemo sp name value rest -> fail sp "a local binding entry requires its enclosing group"
-  ELocalSignature sp name ty rest -> fail sp "a local binding entry requires its enclosing group"
-  ELocalEnd sp -> fail sp "a local binding entry requires its enclosing group"
-  EAlt s p body rest -> fail s "unsupported expression: alternative spine cell"
-  EAltsEnd s -> fail s "unsupported expression: alternative spine end"
-  EQuote s body -> fail s "a quotation requires the typed checker"
-  EClosedMutationQuote s owner original operand -> fail s "an authenticated mutation quotation requires the typed checker"
-  ESplice s expression -> fail s "a splice requires a compile-time quotation"
-  ESyntaxNamed s home name source -> fail s "unresolved syntax construction reached evaluation"
-  EDefinitionName s home name -> fail s "unresolved macro definition reference reached evaluation"
-  ESyntaxReference s key name -> fail s "unresolved macro binding reference reached evaluation"
-  ESyntaxCaptureUnder s key name body -> fail s "unresolved macro scope reached evaluation"
-  ETemplateScope s home body -> fail s "unresolved macro scope reached evaluation"
-  EArgumentScope s body -> fail s "unresolved macro scope reached evaluation"
-  EMacroCall s path tokens -> fail s "a macro invocation requires compile-time expansion"
-  EUnmodeled s text -> fail s (string-concat "unmodeled expression: " text)
+eval-expr globals env e = eval-expr-f 1000000 globals env e
+
+#[decreases(fuel)]
+eval-expr-f: Nat -> Value -> Value -> Expr -> Result (List Diagnostic) Value
+eval-expr-f fuel globals env e =
+  if fuel == 0 then fail (expr-span e) "evaluation step limit exceeded"
+  else case e of
+    EVar s n -> case env-lookup n env of
+      None -> fail s (string-concat "unbound variable: " n)
+      Some v -> case v of
+        VFun name arity clauses collected -> if arity == 0 then apply-fun-f (fuel - 1) globals s name arity clauses collected else Ok v
+        other -> Ok v
+    EFamilyCon s fallback candidate args -> eval-con-f (fuel - 1) globals env s fallback args
+    ECon s n args -> eval-con-f (fuel - 1) globals env s n args
+    ERecord s name fields -> fail s "record construction requires typed record evaluation"
+    ERecordField s name value rest -> fail s "record field spine is not an expression"
+    EProject s value name -> fail s "field projection requires typed record evaluation"
+    ELitInt s text -> Ok (VInt (lit-int-value text))
+    ELitStr s text -> Ok (VStr text)
+    ELitSym s text -> Ok (VSymbol text)
+    ELitChar s text -> case string-first-char text of
+      None -> fail s (string-concat "bad character literal: " text)
+      Some c -> Ok (VChr c)
+    EUnit s -> Ok VUnit
+    EApp s f a -> eval-app-f (fuel - 1) globals env s f a
+    EBin s op l r -> eval-bin-f (fuel - 1) globals env s op l r
+    ENeg s x -> eval-neg-f (fuel - 1) globals env s x
+    ELam s ps body -> Ok (VClosure ps body env)
+    ELet s bs body -> eval-let-f (fuel - 1) globals env s bs body
+    ELetScope sp body -> eval-expr-f (fuel - 1) globals env body
+    ELocalGroup sp (ELocalStrict at (PTuple site fields) rhs (ELocalEnd end)) body -> eval-case-f (fuel - 1) globals env sp rhs (alt-spine sp [(PTuple site fields, body)])
+    EIf s c t f -> eval-if-f (fuel - 1) globals env s c t f
+    ECase s scrut alts -> eval-case-f (fuel - 1) globals env s scrut alts
+    EGuarded s guard body -> fail s "a guarded body is valid only inside a case alternative"
+    EForget s atoms x -> eval-expr-f (fuel - 1) globals env x
+    EAnn s x t -> eval-expr-f (fuel - 1) globals env x
+    ELitFloat s text -> fail s "unsupported expression: float literal"
+    ETuple s xs -> eval-tuple-f (fuel - 1) globals env s xs
+    EList s xs -> fail s "unsupported expression: list literal"
+    ERange s xs -> fail s "unsupported expression: range literal"
+    EMap s xs -> fail s "unsupported expression: map literal"
+    EForall s vs body -> fail s "unsupported expression: forall"
+    EUsing s bounds body -> fail s "unsupported expression: implicit using"
+    EBind s n rhs -> fail s "unsupported expression: bind statement"
+    EDoLet s simple stmts -> fail s "unsupported expression: do let group"
+    EDo s stmts -> fail s "unsupported expression: do block"
+    EHandle s body h -> fail s "unsupported expression: handle"
+    EHandler s label clauses -> fail s "unsupported expression: handler"
+    EHandlerClause s name pats continuation body rest -> fail s "unsupported expression: handler clause"
+    EHandlerEnd s -> fail s "unsupported expression: handler clause end"
+    ESupplied s bs body -> fail s "unsupported expression: capability supply"
+    EWith s bs body -> fail s "unsupported expression: with"
+    EWithRepr s ty inst body -> eval-expr-f (fuel - 1) globals env body
+    EArg s x rest -> fail s "unsupported expression: argument spine cell"
+    EArgsEnd s -> fail s "unsupported expression: argument spine end"
+    EBinding s n rhs rest -> fail s "unsupported expression: binding spine cell"
+    EBindingsEnd s -> fail s "unsupported expression: binding spine end"
+    ELocalGroup sp bindings body -> fail sp "lazy local bindings are unavailable in this evaluator"
+    ELetRec sp bindings body -> fail sp "recursive local bindings require the typed evaluator"
+    ELocalStrict sp pattern value rest -> fail sp "a local binding entry requires its enclosing group"
+    ELocalMemo sp name value rest -> fail sp "a local binding entry requires its enclosing group"
+    ELocalSignature sp name ty rest -> fail sp "a local binding entry requires its enclosing group"
+    ELocalEnd sp -> fail sp "a local binding entry requires its enclosing group"
+    EAlt s p body rest -> fail s "unsupported expression: alternative spine cell"
+    EAltsEnd s -> fail s "unsupported expression: alternative spine end"
+    EQuote s body -> fail s "a quotation requires the typed checker"
+    EClosedMutationQuote s owner original operand -> fail s "an authenticated mutation quotation requires the typed checker"
+    ESplice s expression -> fail s "a splice requires a compile-time quotation"
+    ESyntaxNamed s home name source -> fail s "unresolved syntax construction reached evaluation"
+    EDefinitionName s home name -> fail s "unresolved macro definition reference reached evaluation"
+    ESyntaxReference s key name -> fail s "unresolved macro binding reference reached evaluation"
+    ESyntaxCaptureUnder s key name body -> fail s "unresolved macro scope reached evaluation"
+    ETemplateScope s home body -> fail s "unresolved macro scope reached evaluation"
+    EArgumentScope s body -> fail s "unresolved macro scope reached evaluation"
+    EMacroCall s path tokens -> fail s "a macro invocation requires compile-time expansion"
+    EUnmodeled s text -> fail s (string-concat "unmodeled expression: " text)
+    other -> fail (expr-span other) "unsupported expression in eval fragment"
 
 -- ------------------------------------------------- the top-level environment
 
@@ -778,10 +841,11 @@ eval-expr-in-program p e = case p of
 
 -- ------------------------------------------------------------- rendering
 
-render-args: List Value -> String
-render-args vs = case vs of
-  [] -> empty-string
-  v : rest -> string-concat " " (string-concat (render-value v) (render-args rest))
+render-spine: Value -> String
+render-spine vs = case vs of
+  VArgsEnd -> empty-string
+  VArg v rest -> string-concat " " (string-concat (render-value v) (render-spine rest))
+  other -> empty-string
 
 -- A value as text, for a report file rather than for the language (the
 -- interpreter's answer is the value itself).
@@ -793,10 +857,10 @@ render-value v = case v of
   VStr s -> s
   VSymbol text -> string-concat "'" text
   VChr c -> char-string c
-  VCon n args -> string-concat n (render-args (args-to-list args))
-  VTuple args -> string-concat "(" (string-concat (render-args (args-to-list args)) ")")
+  VCon n args -> string-concat n (render-spine args)
+  VTuple args -> string-concat "(" (string-concat (render-spine args) ")")
   VArgsEnd -> "()"
-  VArg x rest -> render-args (args-to-list (VArg x rest))
+  VArg x rest -> string-concat " " (string-concat (render-value x) (render-spine rest))
   VClosure ps body env -> "<lambda>"
   VFun n ar clauses collected -> string-concat "<function " (string-concat n ">")
   VEnvEnd -> "<env>"

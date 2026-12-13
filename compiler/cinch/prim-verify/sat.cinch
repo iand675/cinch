@@ -641,6 +641,7 @@ verify-alethe text = verify-alethe-lines (string-split-on "\n" text) Nil 0 False
 -- 12. Verified `rewrite ... justify verify` Rules
 -- ==========================================================================
 
+#[diverges]
 utype-to-sem-type: Nat -> UType -> Option SemType
 utype-to-sem-type word-bits ty = case refinement-view ty of
   URefine id nm base pred -> utype-to-sem-type word-bits base
@@ -806,6 +807,7 @@ sv-ite cond th el g = case (th, el) of
       Ok (fm, g1) -> Ok (SvRecord ct fm, g1)
   other -> Err "mismatched scalar/record branch shapes in if"
 
+#[diverges]
 alloc-shape-fields: String -> List (String, SpecShape) -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecFields, Nat, SemGraph)
 alloc-shape-fields prefix fs recs next-idx depth g = case fs of
   Nil -> Ok (SFEnd, next-idx, g)
@@ -816,6 +818,7 @@ alloc-shape-fields prefix fs recs next-idx depth g = case fs of
         Err e -> Err e
         Ok (frest, idx2, g2) -> Ok (SFCons fname fv frest, idx2, g2)
 
+#[diverges]
 alloc-shape-param: String -> SpecShape -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecVal, Nat, SemGraph)
 alloc-shape-param prefix sh recs next-idx depth g = case sh of
   SSUnit -> Ok (SvUnit, next-idx, g)
@@ -835,6 +838,7 @@ alloc-shape-param prefix sh recs next-idx depth g = case sh of
 data SpecMem
   | MkSpecMem: List (Nat, U64, Nat) -> Nat -> SpecMem
 
+#[diverges]
 mem-split-base-off: Nat -> SemGraph -> (Nat, U64)
 mem-split-base-off id g = case graph-node id g of
   Some (NBvBin "add" w a b) ->
@@ -873,6 +877,7 @@ mem-load-byte base off mem g = case mem of
       let (nid, g1) = g-var next-p (SBv 8) nm g in
       (nid, MkSpecMem (Cons (base, off, nid) slots) (next-p + 1), g1)
 
+#[diverges]
 mem-store-le-loop: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
 mem-store-le-loop base off val i nbytes mem g =
   if i >= nbytes then (mem, g)
@@ -883,6 +888,7 @@ mem-store-le-loop base off val i nbytes mem g =
     let mem1 = case mem of MkSpecMem slots np -> MkSpecMem (mem-insert-slot base (wrapping-add-u64 off (nat-u64 i)) byte slots) np in
     mem-store-le-loop base off val (i + 1) nbytes mem1 g1
 
+#[diverges]
 mem-load-le-loop: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
 mem-load-le-loop base off acc i nbytes mem g =
   if i >= nbytes then (acc, mem, g)
@@ -971,6 +977,7 @@ sv-splat-loop rem lane acc g =
   if rem == 0 then (acc, g)
   else let (acc1, g1) = g-bv-concat acc lane g in sv-splat-loop (saturating-sub rem 1) lane acc1 g1
 
+#[diverges]
 sv-simd-bin-lanes: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
 sv-simd-bin-lanes op lane lanes ew va vb g =
   let lo = lane * ew in
@@ -991,6 +998,7 @@ sv-simd-bin-lanes op lane lanes ew va vb g =
     let (hi-rest, g4) = sv-simd-bin-lanes op (lane + 1) lanes ew va vb g3 in
     g-bv-concat hi-rest out g4
 
+#[diverges]
 sv-simd-rot-lanes: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
 sv-simd-rot-lanes op lane lanes ew va sh g =
   let lo = lane * ew in

@@ -47,6 +47,7 @@ primitive-object-callable: ForeignPlan -> Bool
 primitive-object-callable plan = case foreign-inline plan of
   Some (InlinePrimitive owner family [] llvm assembly variants req-isa) -> pure-primitive-arrows (scheme-body ((plan.boundary).scheme))
   other -> False
+#[diverges]
 pure-primitive-arrows: UType -> Bool
 pure-primitive-arrows ty = case refinement-view ty of
   UFun domain result -> pure-primitive-arrows result
@@ -193,6 +194,7 @@ arrow-envelope-error importing row result = case row of
     other -> if importing && not (accounted-labels labels) then Some "foreign import needs a function type, closed explicit rows and accounted result effects: a foreign import must declare its effects because an external function is not pure"
       else if closed-row row then None else Some "foreign effect rows must be closed and explicit"
   other -> Some "foreign effect rows must be closed and explicit"
+#[diverges]
 unwrap-refinement: UType -> UType
 unwrap-refinement ty = case refinement-view ty of
   URefine id name base pred -> unwrap-refinement base
@@ -273,6 +275,7 @@ checked-foreign-plan-for importing word-bits abstracts aggregates has-byval has-
           if result.class == "aggregate" && not has-sret then
             Err "a foreign result cannot be an aggregate without `#[sret]`"
           else Ok (ForeignPlan (ForeignBoundary symbol scheme arguments result (if importing then trust else None)) None)
+#[diverges]
 primitive-carrier-for: Nat -> UType -> Result String ForeignParameter
 primitive-carrier-for word-bits ty =
   let pb = ptr-byte-width word-bits in
@@ -286,6 +289,7 @@ primitive-carrier-for word-bits ty =
         Some (width, signed) -> Ok (ForeignParameter ty "scalar" "value" width width signed False)
         None -> Err "a prim needs a first-order machine scalar or pointer carrier")
     other -> Err "a prim needs a first-order machine scalar or pointer carrier"
+#[diverges]
 primitive-use-result-for: Nat -> UType -> Result String ForeignParameter
 primitive-use-result-for word-bits ty = case refinement-view ty of
   URefine id name base pred -> primitive-use-result-for word-bits base
@@ -782,6 +786,7 @@ has-variant-mask mask vs = case vs of
   [] -> False
   (RuntimePrimVariant m f frag) : rest -> m == mask || has-variant-mask mask rest
 
+#[diverges]
 isa-popcount: Nat -> Nat
 isa-popcount n =
   if n == 0 then 0
@@ -907,6 +912,7 @@ local-symbol-loop cs acc = case cs of
   [] -> pack (reverse acc)
   c : rest -> if char-code c == 46 then local-symbol-loop rest [] else local-symbol-loop rest (c : acc)
 
+#[diverges]
 carrier-base-name: UType -> String
 carrier-base-name ty = case refinement-view ty of
   URefine id nm base pred -> carrier-base-name base

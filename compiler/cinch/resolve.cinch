@@ -112,6 +112,7 @@ import-cycle: Module -> List Module -> List Diagnostic
 import-cycle first remaining = case cycle-from (first.name) (module-name-index remaining) hash-map-empty [] of
   Some (site, chain) -> fail site (cat ["module import cycle: ", render-cycle chain])
   None -> fail (first.span) (cat ["unresolved module imports involving ", first.name])
+#[diverges]
 cycle-from: String -> HashMap String Module -> HashMap String Bool -> List String -> Option (Span, List String)
 cycle-from name remaining seen visited = case hash-map-lookup name remaining of
   None -> None
@@ -199,6 +200,7 @@ rename-record-fields dependent visible locals fields = case fields of
   [] -> []
   (name, ty) : rest -> (name, rename-type visible locals ty) : (rename-record-fields dependent visible (if dependent then name : locals else locals) rest)
 
+#[diverges]
 rename-bindings: Visible -> List String -> Expr -> (Expr, List String, List Diagnostic)
 rename-bindings visible locals bs = case bs of
   EBindingsEnd s -> (bs, locals, [])
@@ -207,6 +209,7 @@ rename-bindings visible locals bs = case bs of
       (others, names, more) -> (EBinding s name body others, names, errors <> more)
   other -> (bs, locals, fail (expr-span bs) "malformed lexical binding spine")
 
+#[diverges]
 rename-group-bindings: Visible -> List String -> List String -> Expr -> (Expr, List Diagnostic)
 rename-group-bindings visible strict all bindings = case bindings of
   ELocalEnd sp -> (bindings, [])
@@ -220,6 +223,7 @@ rename-group-bindings visible strict all bindings = case bindings of
   ELocalSignature sp name ty rest -> (case rename-group-bindings visible strict all rest of
     (more, errors) -> (ELocalSignature sp name (rename-type visible all ty) more, errors))
   other -> (bindings, fail (expr-span bindings) "malformed local group")
+#[diverges]
 rename-local-group: Bool -> Visible -> List String -> Span -> Expr -> Expr -> (Expr, List Diagnostic)
 rename-local-group recursive visible locals sp bindings body =
   let sites = group-binding-sites bindings in
@@ -233,6 +237,7 @@ rename-local-group recursive visible locals sp bindings body =
     (renamed, more) -> (case rename-expr visible all body of
       (value, others) -> (if recursive then ELetRec sp renamed value else ELocalGroup sp renamed value, errors <> more <> others)))
 
+#[diverges]
 rename-alts: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-alts visible locals alts = case alts of
   EAltsEnd s -> (alts, [])
@@ -242,6 +247,7 @@ rename-alts visible locals alts = case alts of
         (others, tail-errors) -> (EAlt s renamed rhs others, errors <> more <> tail-errors)
   other -> (alts, fail (expr-span alts) "malformed case alternative spine")
 
+#[diverges]
 rename-branch-value: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-branch-value visible locals syntax = case syntax of
   ECon sp name (EArg at input (EArgsEnd end)) | branch-predicate-former visible name ->
@@ -257,6 +263,7 @@ rename-branch-value visible locals syntax = case syntax of
   other -> rename-expr visible locals syntax
 -- Predicate operators denote logical operations here. Ordinary applications
 -- retain their declaration-owned bindings and cannot become decision authority.
+#[diverges]
 rename-decision-syntax: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-decision-syntax visible locals syntax = case syntax of
   ECon sp name arguments -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative", "Not", "True", "False"] then
@@ -277,6 +284,7 @@ rename-decision-syntax visible locals syntax = case syntax of
   EArg sp first rest -> (case rename-decision-syntax visible locals first of (value, errors) -> case rename-decision-syntax visible locals rest of (more, others) -> (EArg sp value more, errors <> others))
   EArgsEnd sp -> (syntax, [])
   other -> rename-expr visible locals syntax
+#[diverges]
 rename-do: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-do visible locals statements = case statements of
   EArgsEnd sp -> (statements, [])
@@ -303,6 +311,7 @@ resolve-app-fold head args = case args of
   [] -> head
   a : rest -> resolve-app-fold (EApp (span-join (expr-span head) (expr-span a)) head a) rest
 
+#[diverges]
 rename-expr-list: Visible -> List String -> List Expr -> (List Expr, List Diagnostic)
 rename-expr-list visible locals es = case es of
   [] -> ([], [])
@@ -310,6 +319,7 @@ rename-expr-list visible locals es = case es of
     (head, errs) -> case rename-expr-list visible locals rest of
       (tail, more) -> (head : tail, errs <> more)
 
+#[diverges]
 rename-syntax-island: Visible -> List String -> Span -> String -> Expr -> Expr -> List Expr -> (Expr, List Diagnostic)
 rename-syntax-island visible locals sp fn-name tag-var parts-list holes =
   case rename-expr-list visible locals holes of
@@ -323,6 +333,7 @@ rename-syntax-island visible locals sp fn-name tag-var parts-list holes =
               let holes-list = EList sp (expr-spine sp renamed-holes) in
               (EApp sp (EApp sp renamed-tag parts-list) holes-list, tag-errs <> hole-errs)
 
+#[diverges]
 rename-expr: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-expr visible locals e = case e of
   -- The payload is already resolved in its authenticated defining scope.
@@ -366,15 +377,15 @@ rename-expr visible locals e = case e of
     Some (fn-name, tag-var, parts-list, holes) ->
       rename-syntax-island visible locals s fn-name tag-var parts-list holes
     None -> if builtin-decision-use visible locals f then
-      (case rename-expr visible locals f of (head, errors) -> case rename-decision-syntax visible locals a of (argument, more) -> (EApp s head argument, errors <> more))
-    else (case rename-expr visible locals f of
-      (head, errors) -> case rename-expr visible locals a of
-        (arg, more) -> (case head of
-          EVar at name | (name == "b.ignore") -> (ELet s (EBinding s "#discard" arg (EBindingsEnd s)) (EUnit s), errors <> more)
-          EVar at name | (name == "b.Proof.search") -> (case arg of
-            ELitStr sp plan -> (EApp s head (ELitStr sp (resolve-tactic-plan sp visible locals plan)), errors <> more)
-            other -> (EApp s head arg, errors <> more))
-          other -> (EApp s head arg, errors <> more)))
+        (case rename-expr visible locals f of (head, errors) -> case rename-decision-syntax visible locals a of (argument, more) -> (EApp s head argument, errors <> more))
+      else (case rename-expr visible locals f of
+        (head, errors) -> case rename-expr visible locals a of
+          (arg, more) -> (case head of
+            EVar at name | (name == "b.ignore") -> (ELet s (EBinding s "#discard" arg (EBindingsEnd s)) (EUnit s), errors <> more)
+            EVar at name | (name == "b.Proof.search") -> (case arg of
+              ELitStr sp plan -> (EApp s head (ELitStr sp (resolve-tactic-plan sp visible locals plan)), errors <> more)
+              other -> (EApp s head arg, errors <> more))
+            other -> (EApp s head arg, errors <> more)))
   EBin s op a b -> case rename-expr visible locals a of
     (left, errors) -> case rename-expr visible locals b of
       (right, more) ->
@@ -543,6 +554,7 @@ extend-generated bindings index = case bindings of
   [] -> index
   entry : rest -> hash-map-insert (entry.name) entry (extend-generated rest index)
 
+#[diverges]
 rename-decl: String -> Visible -> List Decl -> HashMap String (List String) -> Decl -> (List Decl, List Diagnostic)
 rename-decl home visible declarations methods d = case d of
   DExternal s name category (Some ty) metadata | (home == stage-quotation-module) && category == "stage-primitive" ->
@@ -931,8 +943,10 @@ rename-law visible locals syntax = case syntax of
       (second, more) -> (LawEquation first second, errors <> more)
   LawProposition ty -> (LawProposition (rename-type visible locals ty), [])
 
+#[diverges]
 rename-decls: String -> Visible -> List Decl -> (List Decl, List Diagnostic)
 rename-decls home visible ds = rename-decls-with home visible ds (method-scopes ds) ds
+#[diverges]
 rename-decls-with: String -> Visible -> List Decl -> HashMap String (List String) -> List Decl -> (List Decl, List Diagnostic)
 rename-decls-with home visible all methods ds = case ds of
   [] -> ([], [])
@@ -1299,6 +1313,7 @@ filter-unreferenced seen names acc = case names of
   name : rest ->
     if referenced name seen then filter-unreferenced seen rest acc
     else filter-unreferenced (hash-map-insert name True seen) rest (name : acc)
+#[diverges]
 close-record-references: (List (List String) -> List Decl) -> HashMap String Bool -> HashMap String Bool -> List String -> List (List String) -> (HashMap String Bool, List String)
 close-record-references select ref-set records acc groups =
   let selected = select (acc : groups) in
@@ -1352,6 +1367,7 @@ known-imports declarations seen names = case declarations of
 source-import-closure: String -> List Module -> List String
 source-import-closure owner modules = walk-source-imports [owner, "Prelude"] (module-name-index modules) hash-map-empty []
 
+#[diverges]
 walk-source-imports: List String -> HashMap String Module -> HashMap String Bool -> List String -> List String
 walk-source-imports pending modules seen visited = case pending of
   [] -> visited

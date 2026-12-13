@@ -139,6 +139,7 @@ spec-ctor-match symbol args locals ctors = case ctors of
     if cname == symbol && spec-args-match-ids args ids locals then cols
     else spec-ctor-match symbol args locals rest
 
+#[diverges]
 spec-is-nat-type: Store -> UType -> Bool
 spec-is-nat-type st ty = case normalize st ty of
   UCon name _ -> name == "Nat" || name == "Data.Nat.Nat" || name == "Data.Core.Nat" || string-ends-with ".Nat" name
@@ -154,6 +155,7 @@ spec-is-nat-type st ty = case normalize st ty of
 spec-nat-has: Nat -> List Nat -> Bool
 spec-nat-has wanted xs = case xs of [] -> False; x : rest -> x == wanted || spec-nat-has wanted rest
 
+#[diverges]
 spec-unwrap-value: CoreTerm -> CoreTerm
 spec-unwrap-value term = case term of
   CForget _ _ inner -> spec-unwrap-value inner
@@ -248,6 +250,7 @@ spec-cmp-op cond = case spec-unwrap-value cond of
       other -> None
   other -> None
 
+#[diverges]
 spec-nat-guards: CoreTerm -> (List Nat, List Nat)
 spec-nat-guards cond = case spec-unwrap-value cond of
   CIf _ _ a yes no ->
@@ -318,6 +321,7 @@ spec-nat-guards cond = case spec-unwrap-value cond of
             _ -> ([], []))
         else ([], [])
 
+#[diverges]
 spec-term-origins: Store -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List Nat -> CoreTerm -> List (Nat, Bool)
 spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term of
   Some (op, lhs, rhs) ->
@@ -362,17 +366,20 @@ spec-build-edges st dst-col args locals ctors pos-vars acc = case args of
     let srcs = spec-term-origins st locals ctors pos-vars arg in
     spec-build-edges st (dst-col + 1) rest locals ctors pos-vars (spec-add-arg-edges dst-col srcs acc)
 
+#[diverges]
 spec-any-mentions: (String -> Option (Nat, Nat)) -> List CoreTerm -> Bool
 spec-any-mentions callees terms = case terms of
   [] -> False
   first : rest -> spec-mentions-callee callees first || spec-any-mentions callees rest
 
+#[diverges]
 spec-mentions-callee: (String -> Option (Nat, Nat)) -> CoreTerm -> Bool
 spec-mentions-callee callees term = case term of
   CUse _ _ symbol _ _ -> case callees symbol of Some _ -> True; None -> False
   CQualifiedUse _ _ symbol _ _ _ -> case callees symbol of Some _ -> True; None -> False
   other -> spec-any-mentions callees (term-children other)
 
+#[diverges]
 spec-collect-terms-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List CoreTerm -> Option (List SizeGraph)
 spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars terms = case terms of
   [] -> Some []
@@ -447,6 +454,7 @@ spec-ctors-slot pat sl ctors = case (pat, sl) of
     spec-ctors-slot-fields fields slot-os ctors
   _ -> ctors
 
+#[diverges]
 spec-collect-alternatives-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> Option Nat -> List (Nat, Bool) -> Option SpecScrutSlot -> CoreTerm -> Option (List SizeGraph)
 spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars scrut-id val-origins scrut-slot arms = case arms of
   CAlternativesEnd sp -> Some []
@@ -489,6 +497,7 @@ spec-last-three xs = case xs of
   _ : rest -> spec-last-three rest
   other -> None
 
+#[diverges]
 spec-try-ho-call: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> List CoreTerm -> Option (Option (List SizeGraph))
 spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-vars head args = case spec-ho-kind head of
   None -> None
@@ -554,6 +563,7 @@ spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-
         None -> None)
     else None
 
+#[diverges]
 spec-handle-apply: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> Option (List SizeGraph)
 spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars term =
   case spec-unwind-apply-mode allow-eff term [] of
@@ -575,6 +585,7 @@ spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos
               None -> None
               Some g2 -> Some (g1 <> g2)
 
+#[diverges]
 spec-collect-term-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> Option (List SizeGraph)
 spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars term = case term of
   CUse sp ty symbol role actuals -> case callees symbol of
@@ -745,6 +756,7 @@ source-without name locals = case locals of
   [] -> []
   (key, owner) : rest -> if key == name then source-without name rest else (key, owner) : (source-without name rest)
 
+#[diverges]
 source-remember: Pat -> List (Nat, Bool) -> List (String, List (Nat, Bool)) -> List (String, List (Nat, Bool))
 source-remember pattern parent locals = case pattern of
   PVar sp name -> case parent of [] -> source-without name locals; _ : _ -> (name, parent) : locals
@@ -914,6 +926,7 @@ source-ctors-slot pat sl ctors = case (pat, sl) of
     source-ctors-slot-fields pfields slot-os ctors
   _ -> ctors
 
+#[diverges]
 source-collect-terms: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (String, SourceScrutSlot) -> List Expr -> Option (List SizeGraph)
 source-collect-terms callees self-idx src-arity locals ctors slots terms = case terms of
   [] -> Some []
@@ -923,6 +936,7 @@ source-collect-terms callees self-idx src-arity locals ctors slots terms = case 
       None -> None
       Some g2 -> Some (g1 <> g2)
 
+#[diverges]
 source-collect-alternatives: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (String, SourceScrutSlot) -> List (Nat, Bool) -> Option SourceScrutSlot -> Expr -> Option (List SizeGraph)
 source-collect-alternatives callees self-idx src-arity locals ctors slots val-origins scrut-slot alts = case alts of
   EAltsEnd sp -> Some []
@@ -938,6 +952,7 @@ source-collect-alternatives callees self-idx src-arity locals ctors slots val-or
         Some g2 -> Some (g1 <> g2))
   other -> None
 
+#[diverges]
 source-collect-let: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (String, SourceScrutSlot) -> Expr -> Expr -> Option (List SizeGraph)
 source-collect-let callees self-idx src-arity locals ctors slots bindings body = case bindings of
   EBindingsEnd sp -> source-collect-term callees self-idx src-arity locals ctors slots body
@@ -975,6 +990,7 @@ source-collect-let callees self-idx src-arity locals ctors slots bindings body =
     if source-mentions-any callees (expr-references bindings) then None
     else source-collect-term callees self-idx src-arity locals ctors slots body
 
+#[diverges]
 source-collect-term: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (String, SourceScrutSlot) -> Expr -> Option (List SizeGraph)
 source-collect-term callees self-idx src-arity locals ctors slots term = case term of
   EVar sp symbol -> case callees symbol of

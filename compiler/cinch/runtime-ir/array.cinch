@@ -136,10 +136,12 @@ clauses-have-val-ops: List CoreClause -> Bool
 clauses-have-val-ops clauses = case clauses of
   [] -> False
   (CoreClause sp ps body) : rest -> term-has-val-ops body || clauses-have-val-ops rest
+#[diverges]
 term-has-val-ops: CoreTerm -> Bool
 term-has-val-ops term = case term of
   CPrimitive sp ty op args -> string-starts-with "val-" op || term-has-val-ops args
   other -> terms-have-val-ops (term-children other)
+#[diverges]
 terms-have-val-ops: List CoreTerm -> Bool
 terms-have-val-ops terms = case terms of
   [] -> False
@@ -256,6 +258,7 @@ any-val-term: RuntimeContext -> List CoreTerm -> Bool
 any-val-term context terms = case terms of
   [] -> False
   first : rest -> is-value-type context (core-type first) || any-val-term context rest
+#[diverges]
 peel-arrows: Nat -> UType -> UType
 peel-arrows n ty = if n == 0 then ty else case arrow-shape (base ty) of
   UFun domain result -> peel-arrows (n - 1) result
@@ -650,6 +653,7 @@ external-param-types: List Nat -> List String
 external-param-types params = case params of [] -> []; first : rest -> (class-llvm first) : (external-param-types rest)
 class-llvm: Nat -> String
 class-llvm code = if code == 3 then "i128" else "i64"
+#[diverges]
 repeat-word-types: Nat -> List String
 repeat-word-types n = if n == 0 then [] else "i64" : (repeat-word-types (n - 1))
 value-types: List (Nat, UType) -> List UType
@@ -731,6 +735,7 @@ factory-bindings requirements index = case requirements of [] -> []; first : res
 store-one: Writer -> String -> Nat -> String -> Writer
 store-one w pointer index value = let (ready, slot) = fresh w "%ptr" in
   insn4 (insn6 ready "  " slot " = getelementptr i64, ptr " pointer ", i64 " (nat-to-string index)) "  store i64 " value ", ptr " slot
+#[diverges]
 zeros: Nat -> List String
 zeros count = if count == 0 then [] else "0" : (zeros (count - 1))
 static-method: Writer -> CoreDefinition -> List Nat -> Option (List Nat, Nat)
@@ -788,6 +793,7 @@ captured-bindings saved index = case saved of
   other : rest -> captured-bindings rest index
 capture-roots: List UType -> Nat -> List Local
 capture-roots types index = case types of [] -> []; ty : rest -> (Discard ty (cat ["%arg", nat-to-string index])) : (capture-roots rest (index + 1))
+#[diverges]
 any-rec-needs-closure: Nat -> Nat -> List CoreTerm -> Bool
 any-rec-needs-closure id arity terms = case terms of
   [] -> False
@@ -796,6 +802,7 @@ any-term-uses: Nat -> List CoreTerm -> Bool
 any-term-uses id terms = case terms of
   [] -> False
   first : rest -> term-uses id first || any-term-uses id rest
+#[diverges]
 rec-needs-closure: Nat -> Nat -> CoreTerm -> Bool
 rec-needs-closure id arity term =
   if arity == 0 then term-uses id term
@@ -874,6 +881,7 @@ load-arguments count index merged w = if count == 0 then (w, []) else case load-
 -- the filled count, the matching argv word otherwise. The argv address is
 -- a non-inbounds byte GEP: a slot that selects a saved word still computes
 -- the pointer it does not load.
+#[diverges]
 merge-words: Writer -> String -> Nat -> Nat -> String -> String -> Writer
 merge-words w frame index count filled saved-bytes = if index == count then w else
   let (one, saved) = fresh w "%ptr" in

@@ -140,6 +140,7 @@ lss-unbox-check-h-ops ctx st ctor-owners env gdicts comp-map cplan fname adt-ty 
       None -> None
   other -> Some (umaps, sid)
 
+#[diverges]
 lss-unbox-check-term: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
 lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps = case term of
   CApply _ _ _ _ -> lss-unbox-check-app ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps
@@ -443,6 +444,7 @@ lss-web-mono-unboxable ctx st sid-limit datas data-map ctor-owners flattened-cto
               let u-final = LssUnboxMaps (u-next.um-lets) (u-next.um-params) (u-next.um-schemes) (u-next.um-ctor-rewrites) sid-plans1 claimed1 in
               Some (u-final, mono-new-datas, next-unbox-idx1)
 
+#[diverges]
 lss-fresh-adt-name: HashMap String CoreData -> Nat -> (String, Nat)
 lss-fresh-adt-name data-map idx =
   let cand = string-concat "#Defunc$" (nat-to-string idx) in
@@ -591,6 +593,7 @@ lss-assoc-lookup k xs = case xs of
   [] -> None
   (id, v) : rest -> if id == k then Some v else lss-assoc-lookup k rest
 
+#[diverges]
 lss-resolve-plan-reps-go: Span -> Nat -> List (Nat, CoreTerm) -> List LssSlotPlan -> List CoreTerm -> (List CoreTerm, List (Option (List CoreTerm)))
 lss-resolve-plan-reps-go sp idx keep-map splans fvars = case splans of
   [] -> ([], [])
@@ -644,11 +647,13 @@ lss-splice-flat-env-args idx cid args flat-slots = case (args, flat-slots) of
           None -> None))
   other -> None
 
+#[diverges]
 lss-rw-flat-list: Nat -> String -> String -> UType -> Nat -> List (Option (List CoreTerm)) -> List CoreTerm -> List CoreTerm
 lss-rw-flat-list cid fn-name wname wty env-len flat-slots xs = case xs of
   [] -> []
   first : rest -> (lss-rw-flat-worker-calls cid fn-name wname wty env-len flat-slots first) : (lss-rw-flat-list cid fn-name wname wty env-len flat-slots rest)
 
+#[diverges]
 lss-rw-flat-worker-calls: Nat -> String -> String -> UType -> Nat -> List (Option (List CoreTerm)) -> CoreTerm -> CoreTerm
 lss-rw-flat-worker-calls cid fn-name wname wty env-len flat-slots term = case term of
   CApply sp rty _ _ ->
@@ -1028,6 +1033,7 @@ lss-rw-web-app ctx st ctor-owners env gdicts plans umaps fname known-wenv nid os
                 let rebuilt = if rw1 || rw2 then lss-rebuild-app-fallback term head1 args1 else term in
                 (rebuilt, orig-val, nid2, osid2, rw1 || rw2)
 
+#[diverges]
 lss-rw-web-term: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Nat, Bool)
 lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid term =
   let (orig-val, _) = lss-eval-ro-at ctx st env gdicts osid term in

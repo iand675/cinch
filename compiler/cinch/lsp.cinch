@@ -56,7 +56,7 @@ import data/string (empty-string, pack, string-char-at, string-compare, string-c
 import effect/fs (fs-read)
 import prim/machine (lt-i64)
 import text/lex (Span, span-start, span-end, span-line, span-col, LToken, lt-span, lt-token, lt-virtual,
-                 Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF,
+                 Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TInnerAttr, TColon, TQualSlash, TProjDot, TOpticDot, TLArrowOpt, TPrimFrag, TTickName, TTickType, TEOF,
                  Lexed, LexedTokens, LexedFail, lex-source)
 import text/parse (ParseOutcome, Parsed, Failed, ParseErrorBundle, ParseError, EFail, EUnexpected, bundle-errors, error-span, error-messages, render-item)
 import text/scan (string-contains, string-downcase-ascii, string-drop, string-ends-with, string-lines, string-starts-with, string-strip, string-take)
@@ -200,6 +200,7 @@ uri-to-path uri =
   let clean = strip-query-frag body in
   pack (percent-decode-chars (unpack clean) [])
 
+#[diverges]
 trim-leading-slash: String -> String
 trim-leading-slash s =
   if string-starts-with "/" s then trim-leading-slash (string-drop 1 s) else s
@@ -214,6 +215,7 @@ lsp-nat-to-u64 n = case checked-nat-to-i64 n of
   Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
   None -> max-bound-u64
 
+#[diverges]
 trim-trailing-slash: String -> String
 trim-trailing-slash s =
   if string-ends-with "/" s && string-length s > 0 then
@@ -249,6 +251,7 @@ uri-of-key st key =
 
 -- ----------------------------------------------------------- stdio framing
 
+#[diverges]
 read-header-line: forall r. Bytes -> Bytes -> List String -> [IO r] Option String
 read-header-line nl cr acc = case ioRead 1 of
   None -> case acc of
@@ -282,6 +285,7 @@ copy-chunks-into chunks offset buf = case chunks of
       copy-chunks-into rest (offset + n) buf
     else buf
 
+#[diverges]
 read-exact-bytes: forall r. Nat -> List Bytes -> [IO r] Option Bytes
 read-exact-bytes remaining acc =
   if remaining == 0 then Some (concat-byte-chunks (reverse acc))
@@ -293,6 +297,7 @@ read-exact-bytes remaining acc =
       else if got >= remaining then Some (concat-byte-chunks (reverse (chunk : acc)))
       else read-exact-bytes (saturating-sub remaining got) (chunk : acc)
 
+#[diverges]
 read-headers: forall r. Bytes -> Bytes -> Option Nat -> [IO r] Option (Option Nat)
 read-headers nl cr len-opt = case read-header-line nl cr [] of
   None -> None
@@ -398,6 +403,7 @@ find-band-for-byte off bands = case bands of
     if off >= b.band-byte-start && off <= b.band-byte-end then Some b
     else find-band-for-byte off rest
 
+#[diverges]
 byte-offset-to-line-col: Bytes -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat)
 byte-offset-to-line-col bs limit idx line col =
   if idx >= limit || idx >= bytes-len bs then (line, col)
@@ -473,6 +479,12 @@ token-char-len tok = case tok of
   TWord s -> string-length s
   TPunct s -> string-length s
   TAttr s -> string-length s + 3
+  TInnerAttr s -> string-length s + 4
+  TColon -> 1
+  TQualSlash -> 1
+  TProjDot -> 1
+  TOpticDot -> 2
+  TLArrowOpt -> 3
   TPrimFrag s -> string-length s
   TTickName s -> string-length s + 1
   TTickType s -> string-length s + 2
@@ -523,6 +535,7 @@ skip-balanced-delim open close depth toks last-tok = case toks of
       else skip-balanced-delim open close (saturating-sub depth 1) rest t
     else skip-balanced-delim open close depth rest t
 
+#[diverges]
 scan-tactic-step-end: List LToken -> LToken -> (LToken, List LToken)
 scan-tactic-step-end toks last-tok = case toks of
   [] -> (last-tok, [])
@@ -545,6 +558,7 @@ scan-tactic-step-end toks last-tok = case toks of
       scan-tactic-step-end rest t
     else (last-tok, toks)
 
+#[diverges]
 scan-by-alt-chain: List LToken -> LToken -> LToken
 scan-by-alt-chain toks last-tok = case toks of
   [] -> last-tok
@@ -653,6 +667,7 @@ compare-located-goal a b = case compare-str (a.loc-file) (b.loc-file) of
 
 -- -------------------------------------------------------- AST indexing
 
+#[diverges]
 render-type-expr: TypeExpr -> String
 render-type-expr ty = case ty of
   TName _ n -> n
@@ -724,6 +739,7 @@ render-scheme-text sc =
   string-concat-all [pfx, rfx, body]
 
 -- LSP CompletionItemKind: Function=3, Method=2, Constructor=4, Field=5, Class=7, TypeParameter=25
+#[diverges]
 index-decl-defs: String -> List FileBand -> Decl -> List SymDef -> List SymDef
 index-decl-defs mod-name bands d acc = case d of
   DSig sp name ty -> push-def sp mod-name name 3 "function" (render-type-expr ty) bands acc
@@ -979,6 +995,7 @@ ident-at-pos text line col =
             let end = scan-ident-right line-str c0 len in
             if end > start then Some (string-take (lsp-nat-to-u64 (saturating-sub end start)) (string-drop (lsp-nat-to-u64 start) line-str)) else None
 
+#[diverges]
 scan-ident-left: String -> Nat -> Nat
 scan-ident-left s idx =
   if idx == 0 then 0
@@ -986,6 +1003,7 @@ scan-ident-left s idx =
     Some ch | is-qual-ident-char ch -> scan-ident-left s (saturating-sub idx 1)
     other -> idx
 
+#[diverges]
 scan-ident-right: String -> Nat -> Nat -> Nat
 scan-ident-right s idx len =
   if idx >= len then len
@@ -1004,6 +1022,7 @@ prefix-before-pos text line col =
       let start = scan-prefix-left line-str clamped in
       if clamped > start then string-take (lsp-nat-to-u64 (saturating-sub clamped start)) (string-drop (lsp-nat-to-u64 start) line-str) else ""
 
+#[diverges]
 scan-prefix-left: String -> Nat -> Nat
 scan-prefix-left s idx =
   if idx == 0 then 0
@@ -1445,6 +1464,7 @@ handle-message st body = case parse-json "<lsp>" body of
 
 -- ------------------------------------------------------------- main loop
 
+#[diverges]
 lsp-loop: forall r. Bytes -> Bytes -> LspState -> [IO r] Int
 lsp-loop nl cr st = case read-lsp-frame nl cr of
   None -> 0

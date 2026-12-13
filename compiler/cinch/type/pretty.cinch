@@ -7,7 +7,7 @@ import cinch/promote
 import cinch/structural
 import cinch/structural-document
 import algebra/semigroup
-import cinch/type/syntax (Cell, CellLeaf, CellRun, CellStore, EmptyCells, ErrorLog, KFun, KRow, KType, KValue, Kind, MismatchError, Quant, Store, TypeFamilyRuleSet, UApp, UArg, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, cell, cell-fork, cell-tree-level, contains-id, find-cell, kind-is-ground, largest-id, map-uquals, mathematical-carrier, max-cell-level, merge-ids, prepend-error, promoted-ctor-name, promoted-str-name, put-cell, readable-identities, same-tag, tree, type-all-ids, type-application, type-text)
+import cinch/type/syntax (Cell, CellLeaf, CellRun, CellStore, EmptyCells, ErrorLog, KFun, KRow, KType, KValue, Kind, MismatchError, Quant, Store, TypeFamilyRuleSet, UApp, UArg, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, cell, cell-fork, cell-tree-level, contains-id, find-cell, kind-is-ground, largest-id, mathematical-carrier, max-cell-level, merge-ids, prepend-error, promoted-ctor-name, promoted-str-name, put-cell, readable-identities, same-tag, tree, type-all-ids, type-application, type-text)
 
 export app-head-name, apply-app-spine, arrow-constructor, arrow-constructor-kind, display-type-text, empty-store, enter-level, fresh-id, function-pi, kind-result-carrier, known-metas, lookup-active-repr, lookup-type-family, lower, mismatch, opaque-carrier, patterns-apart, pi-level, promoted-arity-of, promoted-fn-kind, push-cell, repr-type-key, reserve-type-ids, restore-level, shared-rigids, split-args-at, store-active-reprs, strip-str-prefix, thunk-kind, unwrap-app-spine, utypes-to-pvals
 
@@ -77,10 +77,14 @@ opaque-carrier ty = case ty of
   UTuple fields -> UTuple (opaque-carrier fields)
   USigma id name domain body -> USigma id name (opaque-carrier domain) (opaque-carrier body)
   UForall qs body -> UForall qs (opaque-carrier body)
-  UQual qs body -> UQual (map-uquals opaque-carrier qs) (opaque-carrier body)
+  UQual qs body -> UQual (opaque-uquals qs) (opaque-carrier body)
   UVia inner inst -> UVia (opaque-carrier inner) inst
   UArg first rest -> UArg (opaque-carrier first) (opaque-carrier rest)
   other -> ty
+opaque-uquals: UQuals -> UQuals
+opaque-uquals qs = case qs of
+  UQEnd -> UQEnd
+  UQCons name ty rest -> UQCons name (opaque-carrier ty) (opaque-uquals rest)
 opaque-index: IndexTerm -> IndexTerm
 opaque-index term = case term of
   IMeta id -> IRigid (id * 2) "#kind-meta" 0
@@ -148,12 +152,17 @@ promoted-arity-of proms id = case lookup-promoted-fn id proms of
   Some f -> Some (f.fn-arity)
   None -> promoted-builtin-arity id
 
+index-to-pval: List PromotedFn -> UType -> IndexTerm -> PVal UType
+index-to-pval proms carrier term = case term of
+  IInteger n -> if mathematical-carrier carrier then PVNat n else PVOpaque (UIndex carrier term)
+  IAdd a b -> PVSymAdd (index-to-pval proms carrier a) (index-to-pval proms carrier b)
+  ISubtract a b -> PVSymSub (index-to-pval proms carrier a) (index-to-pval proms carrier b)
+  IMultiply a b -> PVSymMul (index-to-pval proms carrier a) (index-to-pval proms carrier b)
+  other -> PVOpaque (UIndex carrier term)
+
 utype-to-pval: List PromotedFn -> UType -> PVal UType
 utype-to-pval proms ty = case ty of
-  UIndex carrier (IInteger n) -> if mathematical-carrier carrier then PVNat n else PVOpaque ty
-  UIndex carrier (IAdd a b) -> PVSymAdd (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
-  UIndex carrier (ISubtract a b) -> PVSymSub (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
-  UIndex carrier (IMultiply a b) -> PVSymMul (utype-to-pval proms (UIndex carrier a)) (utype-to-pval proms (UIndex carrier b))
+  UIndex carrier term -> index-to-pval proms carrier term
   UIndexMath op l r ->
     if same-tag op "+" then PVSymAdd (utype-to-pval proms l) (utype-to-pval proms r)
     else if same-tag op "-" then PVSymSub (utype-to-pval proms l) (utype-to-pval proms r)
@@ -171,17 +180,23 @@ utype-to-pval proms ty = case ty of
         None -> PVOpaque ty
     else PVOpaque ty
   UTuple fields -> PVTuple (uarg-to-pvals proms fields)
-  UApp _ _ -> case unwrap-app-spine ty [] of
-    (UCon name k, args) ->
-      if promoted-ctor-name name then PVCon name (utypes-to-pvals proms args)
+  UApp f x -> case app-pvals proms f (PVArg (utype-to-pval proms x) PVEnd) of
+    (Some name, args) ->
+      if promoted-ctor-name name then PVCon name args
       else if is-promoted-fn-name name then
         let id = strip-promoted-fn-name name in
         case promoted-arity-of proms id of
-          Some arity -> PVPartial id arity (utypes-to-pvals proms args)
+          Some arity -> PVPartial id arity args
           None -> PVOpaque ty
       else PVOpaque ty
     other -> PVOpaque ty
   other -> PVOpaque ty
+
+app-pvals: List PromotedFn -> UType -> PValList UType -> (Option String, PValList UType)
+app-pvals proms ty acc = case ty of
+  UCon name k -> (Some name, acc)
+  UApp f x -> app-pvals proms f (PVArg (utype-to-pval proms x) acc)
+  other -> (None, PVEnd)
 
 uarg-to-pvals: List PromotedFn -> UType -> PValList UType
 uarg-to-pvals proms spine = case spine of
@@ -242,8 +257,13 @@ is-pat-var pvars ty = case ty of
   other -> False
 
 patterns-apart: List TypeFamilyRuleSet -> List Nat -> UType -> List Nat -> UType -> Bool
-patterns-apart fams pv1 a pv2 b =
-  if is-pat-var pv1 a || is-pat-var pv2 b then False
+patterns-apart fams pv1 a pv2 b = patterns-apart-b 4096 fams pv1 a pv2 b
+
+#[decreases(budget)]
+patterns-apart-b: Nat -> List TypeFamilyRuleSet -> List Nat -> UType -> List Nat -> UType -> Bool
+patterns-apart-b budget fams pv1 a pv2 b =
+  if budget == 0 then False
+  else if is-pat-var pv1 a || is-pat-var pv2 b then False
   else if is-type-family-head fams a || is-type-family-head fams b then False
   else case a of
     UMeta id k -> False
@@ -286,9 +306,9 @@ patterns-apart fams pv1 a pv2 b =
         case unwrap-app-spine a [] of
           (h1, args1) -> case unwrap-app-spine b [] of
             (h2, args2) ->
-              if patterns-apart fams pv1 h1 pv2 h2 then True
+              if patterns-apart-b (budget - 1) fams pv1 h1 pv2 h2 then True
               else if list-length args1 /= list-length args2 then True
-              else lists-apart fams pv1 args1 pv2 args2
+              else lists-apart-b (budget - 1) fams pv1 args1 pv2 args2
       UTuple ys -> True
       UIndex c2 t2 -> True
       other -> False
@@ -298,25 +318,28 @@ patterns-apart fams pv1 a pv2 b =
       UIndexMath op2 x2 y2 -> False
       UIndex c2 (IRigid id n l) -> False
       UIndex c2 (IMeta id) -> False
-      UTuple ys -> patterns-apart fams pv1 xs pv2 ys
+      UTuple ys -> patterns-apart-b (budget - 1) fams pv1 xs pv2 ys
       UCon n2 k2 -> True
       UApp f2 x2 -> True
       UIndex c2 t2 -> True
       other -> False
     UArg a1 r1 -> case b of
-      UArg a2 r2 -> patterns-apart fams pv1 a1 pv2 a2 || patterns-apart fams pv1 r1 pv2 r2
+      UArg a2 r2 -> patterns-apart-b (budget - 1) fams pv1 a1 pv2 a2 || patterns-apart-b (budget - 1) fams pv1 r1 pv2 r2
       other -> False
     UFun a1 b1 -> case b of
-      UFun a2 b2 -> patterns-apart fams pv1 a1 pv2 a2 || patterns-apart fams pv1 b1 pv2 b2
+      UFun a2 b2 -> patterns-apart-b (budget - 1) fams pv1 a1 pv2 a2 || patterns-apart-b (budget - 1) fams pv1 b1 pv2 b2
       other -> False
     other -> False
 
-lists-apart: List TypeFamilyRuleSet -> List Nat -> List UType -> List Nat -> List UType -> Bool
-lists-apart fams pv1 xs pv2 ys = case xs of
-  a : ra -> case ys of
-    b : rb -> patterns-apart fams pv1 a pv2 b || lists-apart fams pv1 ra pv2 rb
+#[decreases(budget)]
+lists-apart-b: Nat -> List TypeFamilyRuleSet -> List Nat -> List UType -> List Nat -> List UType -> Bool
+lists-apart-b budget fams pv1 xs pv2 ys =
+  if budget == 0 then False
+  else case xs of
+    a : ra -> case ys of
+      b : rb -> patterns-apart-b (budget - 1) fams pv1 a pv2 b || lists-apart-b (budget - 1) fams pv1 ra pv2 rb
+      [] -> False
     [] -> False
-  [] -> False
 
 lower: Nat -> List Nat -> Store -> Store
 lower level ids st = case ids of

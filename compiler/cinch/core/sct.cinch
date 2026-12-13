@@ -183,6 +183,7 @@ sct-compose-backward prevs g st = case prevs of
     SctStepFail err -> SctStepFail err
     SctStepOk next-st -> sct-compose-backward rest g next-st
 
+#[diverges]
 sct-loop: SctState -> SctResult
 sct-loop st = case st of
   SctState seen by-caller by-callee work count -> case work of
@@ -231,6 +232,7 @@ sct-targets-for src edges = case edges of
     let more = sct-targets-for src rest in
     if s == src then ("param#" <> nat-to-string d <> (if st then " (<)" else " (<=)")) : more else more
 
+#[decreases(arity - col)]
 sct-describe-params: Nat -> Nat -> List SGEdge -> List String
 sct-describe-params col arity edges =
   if col >= arity then []
@@ -365,6 +367,7 @@ core-proof-def-arity-rest arity clauses = case clauses of
   CoreClause _ patterns _ : rest ->
     if core-proof-runtime-arity patterns == arity then core-proof-def-arity-rest arity rest else None
 
+#[diverges]
 core-proof-references: HashMap String CoreDefinition -> CoreTerm -> List String
 core-proof-references definitions term = case term of
   CUse sp ty name role actuals -> case hash-map-lookup name definitions of
@@ -372,6 +375,7 @@ core-proof-references definitions term = case term of
     None -> []
   other -> core-proof-references-in definitions (term-children term)
 
+#[diverges]
 core-proof-references-in: HashMap String CoreDefinition -> List CoreTerm -> List String
 core-proof-references-in definitions terms = case terms of
   [] -> []
@@ -382,6 +386,7 @@ core-proof-clause-references definitions clauses = case clauses of
   [] -> []
   CoreClause sp patterns body : rest -> core-proof-references definitions body <> core-proof-clause-references definitions rest
 
+#[diverges]
 core-proof-gather-closure: HashMap String CoreDefinition -> List String -> List String -> Option (List String)
 core-proof-gather-closure definitions queue seen = case queue of
   [] -> Some seen

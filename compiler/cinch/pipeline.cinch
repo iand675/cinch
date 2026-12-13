@@ -605,7 +605,7 @@ run-checked-test-harness tuning cfg inlining debug reclaim profile provider obje
         let use-inline = effective-inlining tuning inlining in
         let use-debug = debug || config-leak-check cfg in
         let clang = config-clang cfg in
-        case clock-monotonic-ns () of
+        case clock-monotonic-ns of
           t0 ->
             case emit-runtime-test-harness-for-profile-tuned tuning profile use-inline use-debug reclaim checked provider of
               Err errors -> report-test-failure ir (render-source-diagnostics src errors) pipeline-emit-refused
@@ -631,7 +631,7 @@ run-checked-test-harness tuning cfg inlining debug reclaim profile provider obje
                           Ok (0, _) -> Ok ()
                           other -> Err "bootstrap.test: clang failed to link standalone test harness binary") of
                       Err msg -> report-test-failure ir msg pipeline-emit-refused
-                      Ok _ -> case clock-monotonic-ns () of
+                      Ok _ -> case clock-monotonic-ns of
                         t1 ->
                           let compile-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                           if config-no-run cfg then
@@ -782,7 +782,7 @@ run-checked-bench-harness tuning cfg inlining debug reclaim profile provider obj
         let use-debug = debug || bench-cfg-leak-check cfg in
         let clang = bench-cfg-clang cfg in
         let opt-flag = "-O" <> nat-to-string (bench-cfg-opt-level cfg) in
-        case clock-monotonic-ns () of
+        case clock-monotonic-ns of
           t0 ->
             case emit-runtime-bench-harness-for-profile-tuned tuning profile use-inline use-debug reclaim checked provider of
               Err errors -> report-bench-failure ir (render-source-diagnostics src errors) pipeline-emit-refused
@@ -807,7 +807,7 @@ run-checked-bench-harness tuning cfg inlining debug reclaim profile provider obj
                           Ok (0, _) -> Ok ()
                           other -> Err "bootstrap.bench: clang failed to link standalone benchmark harness binary") of
                       Err msg -> report-bench-failure ir msg pipeline-emit-refused
-                      Ok _ -> case clock-monotonic-ns () of
+                      Ok _ -> case clock-monotonic-ns of
                         t1 ->
                           let compile-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                           if bench-cfg-no-run cfg then
@@ -1189,7 +1189,7 @@ run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests
                                 1
                               Some rt-path ->
                                 let clang = case clang-opt of Some c -> c; None -> "clang" in
-                                let unique = string-from-u64 (clock-monotonic-ns ()) in
+                                let unique = string-from-u64 (clock-monotonic-ns) in
                                 let ll-path = "/tmp/cinch_mutate_" <> unique <> ".ll" in
                                 let bin-path = "/tmp/cinch_mutate_" <> unique <> "_bin" in
                                 case fs-write (path-from-string ll-path) (string-to-bytes ir-text) of

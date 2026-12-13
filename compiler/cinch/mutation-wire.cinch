@@ -202,31 +202,51 @@ qualify-declaration globals syntax = case syntax of
   JArr (JStr tag) (JArr (JBool flag) (JArr (JStr name) (JArr params (JArr subject (JArr members JArrEnd))))) | tag == "DInstance" ->
     array [JStr tag, JBool flag, JStr (qualify-name globals name), qualify-default-clauses globals params, qualify-default-clauses globals subject, qualify-declarations globals members]
   other -> syntax
+decl-doc-size: Decl -> Nat
+decl-doc-size d = case d of
+  DClass sp name params members -> 1 + decl-doc-size members
+  DInstance sp flag name params subject members -> 1 + decl-doc-size members
+  DDecl sp first rest -> 1 + decl-doc-size first + decl-doc-size rest
+  other -> 1
+
+#[decreases(fuel)]
+declaration-document-f: Nat -> Decl -> Option Json
+declaration-document-f fuel declaration =
+  if fuel == 0 then None
+  else case declaration of
+    DSig sp name ty -> Some (array [JStr "DSig", JStr name, source-identity-type ty])
+    DMethod sp label name ty -> Some (array [JStr "DMethod", JStr label, JStr name, source-identity-type ty])
+    DFun sp name clauses -> Some (array [JStr "DFun", JStr name, source-clauses-document clauses])
+    DData sp name params ctors -> Some (array [JStr "DData", JStr name, params-document params, fields-document ctors])
+    DRecord sp name params fields -> Some (array [JStr "DRecord", JStr name, params-document params, fields-document fields])
+    DCodata sp name params fields -> Some (array [JStr "DCodata", JStr name, params-document params, fields-document fields])
+    DClass sp name params members -> (case declarations-document-f (fuel - 1) (native-group-declarations (decls-of members)) of
+      Some body -> Some (array [JStr "DClass", JStr name, params-document params, body])
+      None -> None)
+    DInstance sp flag name params subject members -> (case declarations-document-f (fuel - 1) (native-group-declarations (decls-of members)) of
+      Some body -> Some (array [JStr "DInstance", JBool flag, JStr name, params-document params, source-identity-type subject, body])
+      None -> None)
+    DLaw sp name equation -> Some (array [JStr "DLaw", JStr name, source-law-document equation])
+    DMutateAttr sp name (Ok (MkMutateAttrSpec MutatePluginKind [])) -> Some (array [JStr "DMutator", JStr name])
+    DPrim sp name ty specification bodies -> Some (array [JStr "DPrim", JStr name, source-identity-type ty,
+      (case specification of Some expression -> source-identity-expr expression; None -> JNull), primitive-bodies-document bodies])
+    other -> None
+
 declaration-document: Decl -> Option Json
-declaration-document declaration = case declaration of
-  DSig sp name ty -> Some (array [JStr "DSig", JStr name, source-identity-type ty])
-  DMethod sp label name ty -> Some (array [JStr "DMethod", JStr label, JStr name, source-identity-type ty])
-  DFun sp name clauses -> Some (array [JStr "DFun", JStr name, source-clauses-document clauses])
-  DData sp name params ctors -> Some (array [JStr "DData", JStr name, params-document params, fields-document ctors])
-  DRecord sp name params fields -> Some (array [JStr "DRecord", JStr name, params-document params, fields-document fields])
-  DCodata sp name params fields -> Some (array [JStr "DCodata", JStr name, params-document params, fields-document fields])
-  DClass sp name params members -> (case declarations-document (native-group-declarations (decls-of members)) of
-    Some body -> Some (array [JStr "DClass", JStr name, params-document params, body])
-    None -> None)
-  DInstance sp flag name params subject members -> (case declarations-document (native-group-declarations (decls-of members)) of
-    Some body -> Some (array [JStr "DInstance", JBool flag, JStr name, params-document params, source-identity-type subject, body])
-    None -> None)
-  DLaw sp name equation -> Some (array [JStr "DLaw", JStr name, source-law-document equation])
-  DMutateAttr sp name (Ok (MkMutateAttrSpec MutatePluginKind [])) -> Some (array [JStr "DMutator", JStr name])
-  DPrim sp name ty specification bodies -> Some (array [JStr "DPrim", JStr name, source-identity-type ty,
-    (case specification of Some expression -> source-identity-expr expression; None -> JNull), primitive-bodies-document bodies])
-  other -> None
+declaration-document declaration = declaration-document-f (decl-doc-size declaration + 4) declaration
+
+#[decreases(fuel)]
+declarations-document-f: Nat -> List Decl -> Option Json
+declarations-document-f fuel declarations =
+  if fuel == 0 then None
+  else case declarations of
+    [] -> Some JArrEnd
+    declaration : rest -> (case (declaration-document-f (fuel - 1) declaration, declarations-document-f (fuel - 1) rest) of
+      (Some first, Some more) -> Some (JArr first more)
+      other -> None)
+
 declarations-document: List Decl -> Option Json
-declarations-document declarations = case declarations of
-  [] -> Some JArrEnd
-  declaration : rest -> (case (declaration-document declaration, declarations-document rest) of
-    (Some first, Some more) -> Some (JArr first more)
-    other -> None)
+declarations-document declarations = declarations-document-f 10000 declarations
 
 decode-params: Span -> (String -> Option String) -> Json -> Option (List TypeParam)
 decode-params sp globals syntax = case syntax of
@@ -303,6 +323,7 @@ native-source-closure sp doc = case field "native_module" (field "exports" doc) 
       Some declarations -> Ok declarations
       None -> Err "unsupported portable native declaration"
 
+#[decreases(bytes-len prefix - i)]
 bytes-prefix-eq: Bytes -> Bytes -> Nat -> Bool
 bytes-prefix-eq prefix full i =
   if i < bytes-len prefix && i < bytes-len full then
@@ -318,8 +339,8 @@ native-defining-identity home identity = owned home identity
 declaration-owned: String -> Decl -> Bool
 declaration-owned home declaration = case declaration of
   DMethod sp label name ty -> owned-name home name
-  DClass sp name params members -> owned-name home name && class-members-owned home name (decls-of members)
-  DInstance sp flag name params subject members -> owned-name home name && members-owned home (decls-of members)
+  DClass sp name params members -> owned-name home name && class-members-owned home name members
+  DInstance sp flag name params subject members -> owned-name home name && members-owned home members
   DData sp name params ctors -> owned-name home name && fields-owned home ctors
   DMutateAttr sp name specification -> owned-name home name
   other -> case decl-name declaration of Some name -> owned-name home name; None -> False
@@ -329,18 +350,19 @@ fields-owned: String -> List (String, TypeExpr) -> Bool
 fields-owned home fields = case fields of [] -> True; (name, ty) : rest -> owned-name home name && fields-owned home rest
 declarations-owned: String -> List Decl -> Bool
 declarations-owned home declarations = case declarations of [] -> True; first : rest -> declaration-owned home first && declarations-owned home rest
-class-members-owned: String -> String -> List Decl -> Bool
+class-members-owned: String -> String -> Decl -> Bool
 class-members-owned home owner declarations = case declarations of
-  [] -> True
-  (DMethod sp label symbol ty) : rest -> (case raw-interface-global owner of
-    Some identity -> default-local label && symbol == interface-global (identity <> "." <> label)
-      && class-members-owned home owner rest
-    None -> False)
-  first : rest -> member-owned home first && class-members-owned home owner rest
-members-owned: String -> List Decl -> Bool
+  DDecl sp first rest -> (case first of
+    DMethod msp label symbol ty -> (case raw-interface-global owner of
+      Some identity -> default-local label && symbol == interface-global (identity <> "." <> label)
+        && class-members-owned home owner rest
+      None -> False)
+    other -> member-owned home first && class-members-owned home owner rest)
+  other -> True
+members-owned: String -> Decl -> Bool
 members-owned home declarations = case declarations of
-  [] -> True
-  first : rest -> member-owned home first && members-owned home rest
+  DDecl sp first rest -> member-owned home first && members-owned home rest
+  other -> True
 member-owned: String -> Decl -> Bool
 member-owned home declaration = case declaration of
   DLaw sp name equation -> default-local name

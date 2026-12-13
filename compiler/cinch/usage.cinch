@@ -508,6 +508,7 @@ unwrap-usage-spine ty args = case ty of
   UApp first last -> unwrap-usage-spine first (last : args)
   other -> (ty, args)
 
+#[diverges]
 checked-nominal-args: Bool -> List Quant -> List (String, String, Bool) -> List UType -> Option (List (String, Kind))
 checked-nominal-args allow-nominals params names args = case args of
   [] -> Some []
@@ -526,6 +527,7 @@ checked-arg-words: List (String, Kind) -> String
 checked-arg-words items = case items of [] -> ""; (text, k) : rest -> string-concat-all [" ", text, checked-arg-words rest]
 
 -- | Print only the same closed first-order carriers accepted by the ownership reader.
+#[diverges]
 checked-field: Bool -> List Quant -> List (String, String, Bool) -> UType -> Option String
 checked-field allow-nominals params names ty = case ty of
   UCon name KType -> if scalar name then Some name else if allow-nominals then
@@ -563,6 +565,7 @@ checked-field allow-nominals params names ty = case ty of
   other -> None
 
 -- | Preserve every tuple component; callbacks, hidden indices and unsupported fields yield no proof.
+#[diverges]
 checked-tuple: Bool -> List Quant -> List (String, String, Bool) -> UType -> Option String
 checked-tuple allow-nominals params names fields = case fields of
   UEnd -> Some ""

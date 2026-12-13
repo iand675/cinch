@@ -396,6 +396,7 @@ find-def name ds = case ds of
   [] -> None
   d : rest -> if d.name == name then Some d else find-def name rest
 
+#[diverges]
 reduce-ad-type: AdCtx -> UType -> UType
 reduce-ad-type ctx raw =
   let ty = reduce-types (ctx.fams) (ctx.proms) raw in
@@ -411,6 +412,13 @@ quant-pairs qs actuals = case (qs, actuals) of
   (q : qr, a : ar) -> (q.id, a) : (quant-pairs qr ar)
   other -> []
 
+#[diverges]
+ad-types-of-list: AdCtx -> List UType -> List AdType
+ad-types-of-list ctx ts = case ts of
+  [] -> []
+  t : rest -> ad-type-of ctx t : ad-types-of-list ctx rest
+
+#[diverges]
 ad-type-of: AdCtx -> UType -> AdType
 ad-type-of ctx raw =
   let ty = reduce-ad-type ctx raw in
@@ -422,7 +430,7 @@ ad-type-of ctx raw =
         Some d -> ad-type-of-data ctx d []
         None -> AdNonDiff
     UTuple spine ->
-      let ts = list-map (ad-type-of ctx) (uarg-to-utype-list spine) in
+      let ts = ad-types-of-list ctx (uarg-to-utype-list spine) in
       if ad-list-any-active (ad-list-from-list ts) then AdTuple (ad-list-from-list ts) else AdNonDiff
     UFun _ _ -> AdClosure
     UFunEff _ _ _ -> AdClosure
@@ -447,6 +455,7 @@ ad-type-of ctx raw =
       other -> AdNonDiff
     other -> AdNonDiff
 
+#[diverges]
 ad-type-of-data: AdCtx -> CoreData -> List UType -> AdType
 ad-type-of-data ctx d actuals = case core-data-constructors d of
   [ctor] ->
@@ -454,7 +463,7 @@ ad-type-of-data ctx d actuals = case core-data-constructors d of
     let pairs = quant-pairs (scheme-params sc) actuals in
     let inst-ctor-ty = reduce-ad-type ctx (substitute-bound pairs (scheme-body sc)) in
     let ftypes = list-map (\ft -> reduce-ad-type ctx (substitute-bound pairs ft)) (core-constructor-fields ctor) in
-    let fad = list-map (ad-type-of ctx) ftypes in
+    let fad = ad-types-of-list ctx ftypes in
     let fad-list = ad-list-from-list fad in
     if ad-list-any-active fad-list then
       AdProduct (ctor.constructor-name) (core-data-name d) actuals ftypes inst-ctor-ty fad-list
@@ -475,6 +484,7 @@ strip-wrappers term = case term of
   CDischarge _ _ _ _ body -> strip-wrappers body
   other -> term
 
+#[diverges]
 unwrap-core-app: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
 unwrap-core-app term acc = case strip-wrappers term of
   CApply _ _ f x -> unwrap-core-app f (x : acc)
@@ -507,12 +517,14 @@ is-ad-wrapper-name name =
   || c == "Data.AD.hvp-f32"
   || c == "Data.AD.hvp-f64"
 
+#[diverges]
 term-mentions-ad: CoreTerm -> Bool
 term-mentions-ad term = case term of
   CUse _ _ name _ _ -> is-jvp2-name name || is-vjp2-name name || is-ad-wrapper-name name
   CQualifiedUse _ _ name _ _ _ -> is-jvp2-name name || is-vjp2-name name || is-ad-wrapper-name name
   other -> terms-mention-ad (term-children term)
 
+#[diverges]
 terms-mention-ad: List CoreTerm -> Bool
 terms-mention-ad ts = case ts of
   [] -> False
@@ -795,12 +807,14 @@ clauses-call-name nm cs = case cs of
   [] -> False
   (CoreClause _ _ body) : rest -> term-calls-name nm body || clauses-call-name nm rest
 
+#[diverges]
 term-calls-name: String -> CoreTerm -> Bool
 term-calls-name nm term = case term of
   CUse _ _ name _ _ -> name == nm
   CQualifiedUse _ _ name _ _ _ -> name == nm
   other -> terms-call-name nm (term-children term)
 
+#[diverges]
 terms-call-name: String -> List CoreTerm -> Bool
 terms-call-name nm ts = case ts of
   [] -> False
@@ -821,6 +835,7 @@ pat-bound-ids pat = case pat of
   CPField _ h t -> pat-bound-ids h <> pat-bound-ids t
   other -> []
 
+#[diverges]
 free-locals-in: List Nat -> CoreTerm -> List Nat -> List Nat
 free-locals-in bound term acc = case term of
   CLocal _ _ id _ _ -> if has-nat id bound || has-nat id acc then acc else id : acc
@@ -832,6 +847,7 @@ free-locals-in bound term acc = case term of
     free-locals-list rids (body : (recursive-functions members)) acc
   other -> free-locals-list bound (term-children term) acc
 
+#[diverges]
 free-locals-list: List Nat -> List CoreTerm -> List Nat -> List Nat
 free-locals-list bound ts acc = case ts of
   [] -> acc
@@ -874,6 +890,7 @@ mk-arr-add sp p a b st =
             let body = CIf sp arr-ty (eq-zero va) vb (CIf sp arr-ty (eq-zero vb) va summed) in
             (CLet sp arr-ty id-a "$aa" (mono arr-ty) a (CLet sp arr-ty id-b "$ab" (mono arr-ty) b body), s3)
 
+#[diverges]
 ad-zero: Span -> AdType -> UType -> Option CoreTerm -> AdState -> (CoreTerm, AdState)
 ad-zero sp adty uty primal st = case adty of
   AdNonDiff -> case primal of
@@ -921,6 +938,7 @@ ad-zero sp adty uty primal st = case adty of
     Some p -> (p, st)
     None -> (CUnit sp uty, st)
 
+#[diverges]
 ad-zero-list: Span -> List AdType -> List UType -> List (Option CoreTerm) -> AdState -> (List CoreTerm, AdState)
 ad-zero-list sp ads tys ps st = case (ads, tys, ps) of
   (a : ar, t : tr, p : pr) -> case ad-zero sp a t p st of
@@ -937,6 +955,7 @@ fresh-field-vars sp tys prefix st = case tys of
       case fresh-field-vars sp rest prefix s1 of
         (ps, vs, s2) -> ((CPVar sp ty id nm) : ps, (CLocal sp ty id nm []) : vs, s2)
 
+#[diverges]
 ad-add: AdCtx -> Span -> AdType -> UType -> CoreTerm -> CoreTerm -> AdState -> (CoreTerm, AdState)
 ad-add ctx sp adty uty a b st = case adty of
   AdNonDiff -> (a, st)
@@ -974,6 +993,7 @@ ad-add ctx sp adty uty a b st = case adty of
             (CCase sp uty a (CAlternative sp none-pat b (CAlternative sp some-a inner-b (CAlternativesEnd sp))), s3)
   AdClosure -> (a, st)
 
+#[diverges]
 ad-add-list: AdCtx -> Span -> List AdType -> List UType -> List CoreTerm -> List CoreTerm -> AdState -> (List CoreTerm, AdState)
 ad-add-list ctx sp ads tys xs ys st = case (ads, tys, xs, ys) of
   (a : ar, t : tr, x : xr, y : yr) -> case ad-add ctx sp a t x y st of

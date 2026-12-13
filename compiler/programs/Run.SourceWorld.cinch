@@ -220,7 +220,7 @@ verdict index results = case results of
   Cons False _ -> index
 
 main: [IO r] Int
-main unit = with (io = newIO ()) in case read-argv () of
+main unit = with (io = newIO ()) in case read-argv of
   Ok ["--interfaces", package] -> case read-validated-interfaces package of
     Err _ -> 91
     Ok admitted -> let checking = prepare-source-world admitted in case fs-read (path-from-string "nonce.txt") of

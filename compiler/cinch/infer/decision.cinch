@@ -39,6 +39,7 @@ data DecisionHooks = {
   hook-check: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store),
 
 }
+#[diverges]
 decision-value: DecisionHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> Expr -> Store -> (CoreTerm, Store)
 decision-value hooks classes kinds families env locals carrier syntax st = case syntax of
   ELitInt sp text -> checked-literal sp carrier text st
@@ -81,6 +82,7 @@ decision-value hooks classes kinds families env locals carrier syntax st = case 
       (case (hooks.hook-infer) classes kinds families env locals syntax st of
         (value, checked) -> let projected = project-comparison sp value checked in (projected, unify sp carrier (core-type projected) checked)))
   other -> term-error (expr-span syntax) "decision operands need checked pure total reification" st
+#[diverges]
 decision-predicate: DecisionHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (UType, CoreTerm, Store)
 decision-predicate hooks classes kinds families env locals syntax st = case syntax of
   ECon sp name (EArgsEnd end) -> if name == "True" || name == "False" then (UPropLit (name == "True"), decision-boolean sp (name == "True"), st) else decision-failure sp "predicate needs an executable checked decision procedure" st
@@ -113,6 +115,7 @@ decision-predicate hooks classes kinds families env locals syntax st = case synt
       else decision-failure sp "predicate operator has no checked decision semantics" st
     None -> decision-failure sp "predicate operator has no checked decision semantics" st)
   other -> decision-failure (expr-span syntax) "predicate needs an executable checked decision procedure" st
+#[diverges]
 decision-unary: DecisionHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> String -> Expr -> Store -> (UType, CoreTerm, Store)
 decision-unary hooks classes kinds families env locals sp name input st =
   if name == "Not" then (case decision-predicate hooks classes kinds families env locals input st of

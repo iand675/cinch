@@ -1,6 +1,6 @@
 
 import cinch/index
-import cinch/type/syntax (KEffect, KFun, KProp, KRegion, KType, KValue, Kind, Quant, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, borrow-constructor-kind, cell, index-of-type, integer-carrier, later-kind, map-uquals, mapped, quants-list, quants-of, type-all-ids, value-carrier, value-kind)
+import cinch/type/syntax (KEffect, KFun, KProp, KRegion, KType, KValue, Kind, QCons, QEnd, Quant, Quants, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, borrow-constructor-kind, cell, index-of-type, integer-carrier, later-kind, mapped, quants-list, quants-of, type-all-ids, value-carrier, value-kind)
 import cinch/type/pretty (thunk-kind)
 import cinch/type/subst (borrow-type-parts, kind-equal, normalize, refinement-view, same-shape, type-kind, typed-index-admissible, union-effects, valid-type)
 import cinch/type (Requirement, Scheme, abstract-metas, lazy-kind, lazy-parts, map-kind-types, map-quant-kinds, map-scheme-types, pi-dependent, scheme-body, scheme-params, scheme-requirements, with-families-and-promoted)
@@ -288,12 +288,14 @@ rewrite-local-equal first second binders = case binders of
   (left, right) : rest ->
     if first == left || second == right then first == left && second == right
     else rewrite-local-equal first second rest
+#[diverges]
 rewrite-equal: List (Nat, CoreTerm) -> List (Nat, Nat) -> CoreTerm -> CoreTerm -> Bool
 rewrite-equal arguments binders first second = case second of
   CLocal sp ty id name [] -> (case rewrite-argument id arguments of
     Some actual -> rewrite-type-equal ty (core-type actual) && rewrite-structure [] [] first actual
     None -> rewrite-structure arguments binders first second)
   other -> rewrite-structure arguments binders first second
+#[diverges]
 rewrite-structure: List (Nat, CoreTerm) -> List (Nat, Nat) -> CoreTerm -> CoreTerm -> Bool
 rewrite-structure arguments binders first second =
   let equal = rewrite-equal arguments binders in
@@ -394,7 +396,7 @@ scoped-branch-writes term positive = case term of
       other -> core-mutable-writes term
   other -> core-mutable-writes term
 guard-fallthrough-writes: CoreTerm -> List (Span, Option UType)
-guard-fallthrough-writes body = fallthrough-writes-(\ty -> ty) (\term -> term) False body
+guard-fallthrough-writes body = fallthrough-writes-using (\ty -> ty) (\term -> term) False body
 normalized-fallthrough-writes: (UType -> UType) -> CoreTerm -> List (Span, Option UType)
 normalized-fallthrough-writes normalize body = fallthrough-writes-using normalize (map-term-types normalize) False body
 -- A successful branch's result cannot contribute writes to a later row.
@@ -410,6 +412,7 @@ fallthrough-writes-using normalize ready can-fall-through body = case body of
   CRecursiveValues sp ty region members inner -> recursive-value-writes (ready members) <> fallthrough-writes-using normalize ready can-fall-through inner
   CRequire sp ty inner -> fallthrough-writes-using normalize ready can-fall-through inner
   other -> []
+#[diverges]
 child-writes: List CoreTerm -> List (Span, Option UType)
 child-writes children = case children of [] -> []; first : rest -> core-mutable-writes first <> child-writes rest
 call-operand-writes: CoreTerm -> List (Span, Option UType)
@@ -592,12 +595,14 @@ core-type-map-reversed-path (ActualCoreTypeMapPath id parent slot path) = path
 map-term-types-with-origin: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> a -> CoreTerm -> (CoreTerm, a)
 map-term-types-with-origin f observe state term = case map-term-types-origin-at f observe 0 None 0 [] state term of
   (output, after, next) -> (output, after)
+#[diverges]
 map-term-types-origin-at: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> Nat -> Option Nat -> Nat -> List Nat -> a -> CoreTerm -> (CoreTerm, a, Nat)
 map-term-types-origin-at f observe id parent slot reversed-path state term =
   case map-term-types-origin-children f observe id reversed-path 0 (id + 1) state (mapped-term-children term) of
     (children, after, next) ->
       let output = map-term-type-node f (MappedTypeChildren children) term in
       (output, observe (ActualCoreTypeMapPath id parent slot reversed-path) term output after, next)
+#[diverges]
 map-term-types-origin-children: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> Nat -> List Nat -> Nat -> Nat -> a -> List CoreTerm -> (List CoreTerm, a, Nat)
 map-term-types-origin-children f observe parent reversed-path slot next state children = case children of
   [] -> ([], state, next)
@@ -765,10 +770,10 @@ freeze ty = case ty of
   UIndex carrier value -> case index-free-metas value of [] -> UIndex (freeze carrier) value; other -> UError
   -- A private type name needs no runtime payload. An unsolved value
   -- index does: inventing a rigid name would fabricate its witness.
-  UMeta id k -> case k of KValue carrier -> UError; other -> URigid id (string-concat "#core" (nat-to-string id)) 0 (map-kind-types freeze k)
-  UCon name k -> UCon name (map-kind-types freeze k)
-  UBound id name k -> UBound id name (map-kind-types freeze k)
-  URigid id name level k -> URigid id name level (map-kind-types freeze k)
+  UMeta id k -> case k of KValue carrier -> UError; other -> URigid id (string-concat "#core" (nat-to-string id)) 0 (freeze-kind k)
+  UCon name k -> UCon name (freeze-kind k)
+  UBound id name k -> UBound id name (freeze-kind k)
+  URigid id name level k -> URigid id name level (freeze-kind k)
   UApp f x -> UApp (freeze f) (freeze x)
   UFun a b -> UFun (freeze a) (freeze b)
   UFunEff a row b -> UFunEff (freeze a) (freeze row) (freeze b)
@@ -778,11 +783,24 @@ freeze ty = case ty of
   URowJoin a b -> union-effects (freeze a) (freeze b)
   UTuple fields -> UTuple (freeze fields)
   USigma id name domain body -> USigma id name (freeze domain) (freeze body)
-  UForall qs body -> UForall (quants-of (map-quant-kinds freeze (quants-list qs))) (freeze body)
-  UQual qs body -> UQual (map-uquals freeze qs) (freeze body)
+  UForall qs body -> UForall (freeze-quants qs) (freeze body)
+  UQual qs body -> UQual (freeze-uquals qs) (freeze body)
   UVia inner inst -> UVia (freeze inner) inst
   UArg x rest -> UArg (freeze x) (freeze rest)
   other -> ty
+freeze-kind: Kind -> Kind
+freeze-kind k = case k of
+  KValue carrier -> KValue (freeze carrier)
+  KFun a b -> KFun (freeze-kind a) (freeze-kind b)
+  other -> k
+freeze-quants: Quants -> Quants
+freeze-quants qs = case qs of
+  QEnd -> QEnd
+  QCons (Quant id name kind only) rest -> QCons (Quant id name (freeze-kind kind) only) (freeze-quants rest)
+freeze-uquals: UQuals -> UQuals
+freeze-uquals qs = case qs of
+  UQEnd -> UQEnd
+  UQCons name ty rest -> UQCons name (freeze ty) (freeze-uquals rest)
 
 -- The private type declarations are collected before freezing, in first
 -- occurrence order. Their numeric ids share the checker's fresh supply.
@@ -1368,12 +1386,14 @@ core-proof-definition-scope gamma definition = case gamma of
   ProofScope types values proofs bodies guards effects sources (CBFrame locals world pending equalities) ->
     core-proof-opening-scope (opening-value-types (definition.openings))
       (ProofScope [] [] [] bodies guards effects sources (CBFrame [] world pending []))
+#[diverges]
 core-proof-references: HashMap String CoreDefinition -> CoreTerm -> List String
 core-proof-references definitions term = case term of
   CUse sp ty name role actuals -> case hash-map-lookup name definitions of
     Some definition -> if scheme-concludes-prop (definition.scheme) then [name] else []
     None -> []
   other -> core-proof-references-in definitions (term-children term)
+#[diverges]
 core-proof-references-in: HashMap String CoreDefinition -> List CoreTerm -> List String
 core-proof-references-in definitions terms = case terms of
   [] -> []
@@ -1382,10 +1402,12 @@ core-proof-clause-references: HashMap String CoreDefinition -> List CoreClause -
 core-proof-clause-references definitions clauses = case clauses of
   [] -> []
   CoreClause sp patterns body : rest -> core-proof-references definitions body <> core-proof-clause-references definitions rest
+#[diverges]
 core-proof-acyclic: HashMap String CoreDefinition -> List String -> String -> Bool
 core-proof-acyclic definitions visiting name = if total-core-has name visiting then False else case hash-map-lookup name definitions of
   Some definition -> core-proof-dependencies-acyclic definitions (name : visiting) name (core-proof-clause-references definitions (definition.clauses))
   None -> False
+#[diverges]
 core-proof-dependencies-acyclic: HashMap String CoreDefinition -> List String -> String -> List String -> Bool
 core-proof-dependencies-acyclic definitions visiting self names = case names of
   [] -> True

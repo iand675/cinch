@@ -262,14 +262,10 @@ object-spine es = case es of
   e : rest -> case e of
     (k, v) -> JObj k v (object-spine rest)
 
-reverse-entries: List (String, Json) -> List (String, Json)
-reverse-entries es = reverse-entries-into es []
-
-reverse-entries-into: List (String, Json) -> List (String, Json) -> List (String, Json)
-reverse-entries-into es acc = case es of
-  [] -> acc
-  e : rest -> case e of
-    (k, v) -> reverse-entries-into rest ((k, manifest-reorder v) : acc)
+reverse-obj-entries: Json -> List (String, Json) -> List (String, Json)
+reverse-obj-entries spine acc = case spine of
+  JObj k x t -> reverse-obj-entries t ((k, manifest-reorder x) : acc)
+  other -> acc
 
 -- Every object in the document with its entries in reverse order, member
 -- values visited too. The canonical form sorts entries, so this changes
@@ -277,7 +273,7 @@ reverse-entries-into es acc = case es of
 manifest-reorder: Json -> Json
 manifest-reorder v = case v of
   JArr h t -> JArr (manifest-reorder h) (manifest-reorder t)
-  JObj k x t -> object-spine (reverse-entries ((k, manifest-reorder x) : (entries-of-spine t)))
+  JObj k x t -> object-spine (reverse-obj-entries t [(k, manifest-reorder x)])
   JObjEnd -> JObjEnd
   JArrEnd -> JArrEnd
   JNull -> JNull
@@ -423,14 +419,25 @@ toml-skip-comment cs = case cs of
   [] -> []
   c : rest -> if char-code c == 10 then rest else toml-skip-comment rest
 
+toml-char-len: List Char -> Nat
+toml-char-len cs = case cs of
+  [] -> 0
+  _ : rest -> 1 + toml-char-len rest
+
+#[decreases(fuel)]
+toml-skip-ws-nl-f: Nat -> List Char -> List Char
+toml-skip-ws-nl-f fuel cs =
+  if fuel == 0 then cs
+  else case cs of
+    [] -> []
+    c : rest ->
+      let n = char-code c in
+      if toml-is-ws n || toml-is-nl n then toml-skip-ws-nl-f (fuel - 1) rest
+      else if n == 35 then toml-skip-ws-nl-f (fuel - 1) (toml-skip-comment rest)
+      else cs
+
 toml-skip-ws-nl: List Char -> List Char
-toml-skip-ws-nl cs = case cs of
-  [] -> []
-  c : rest ->
-    let n = char-code c in
-    if toml-is-ws n || toml-is-nl n then toml-skip-ws-nl rest
-    else if n == 35 then toml-skip-ws-nl (toml-skip-comment rest)
-    else cs
+toml-skip-ws-nl cs = toml-skip-ws-nl-f (toml-char-len cs + 1) cs
 
 toml-expect-eol: List Char -> Option (List Char)
 toml-expect-eol cs =
@@ -498,21 +505,27 @@ toml-parse-simple-key cs = case toml-skip-ws cs of
     else if toml-is-bare-char n then Some (toml-parse-bare-loop cs [])
     else None
 
+#[decreases(fuel)]
+toml-parse-key-path-tail-f: Nat -> List Char -> Option (List String, List Char)
+toml-parse-key-path-tail-f fuel cs =
+  if fuel == 0 then None
+  else
+    let s = toml-skip-ws cs in
+    case s of
+      c : rest ->
+        if char-code c == 46 then
+          case toml-parse-simple-key rest of
+            Some pair -> case pair of
+              (k, rest2) -> case toml-parse-key-path-tail-f (fuel - 1) rest2 of
+                Some tail -> case tail of
+                  (ks, rest3) -> Some (k : ks, rest3)
+                None -> None
+            None -> None
+        else Some ([], s)
+      [] -> Some ([], [])
+
 toml-parse-key-path-tail: List Char -> Option (List String, List Char)
-toml-parse-key-path-tail cs =
-  let s = toml-skip-ws cs in
-  case s of
-    c : rest ->
-      if char-code c == 46 then
-        case toml-parse-simple-key rest of
-          Some pair -> case pair of
-            (k, rest2) -> case toml-parse-key-path-tail rest2 of
-              Some tail -> case tail of
-                (ks, rest3) -> Some (k : ks, rest3)
-              None -> None
-          None -> None
-      else Some ([], s)
-    [] -> Some ([], [])
+toml-parse-key-path-tail cs = toml-parse-key-path-tail-f (toml-char-len cs + 1) cs
 
 toml-parse-key-path: List Char -> Option (List String, List Char)
 toml-parse-key-path cs = case toml-parse-simple-key cs of
@@ -670,141 +683,165 @@ toml-insert-kv sec ks v root = case sec of
   SecRoot -> toml-set-path ks v root
   SecTable path -> toml-set-path (toml-append-strings path ks) v root
   SecAot path -> toml-insert-in-aot path ks v root
+#[decreases(fuel)]
+toml-parse-array-items-f: Nat -> List Char -> Option (Json, List Char)
+toml-parse-array-items-f fuel cs =
+  if fuel == 0 then None
+  else
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> None
+      c : rest ->
+        if char-code c == 93 then Some (JArrEnd, rest)
+        else case toml-parse-value-f (fuel - 1) s of
+          Some pair -> case pair of
+            (val, rest2) ->
+              let s2 = toml-skip-ws-nl rest2 in
+              case s2 of
+                [] -> None
+                d : rest3 ->
+                  let dn = char-code d in
+                  if dn == 93 then Some (JArr val JArrEnd, rest3)
+                  else if dn == 44 then
+                    case toml-parse-array-items-f (fuel - 1) rest3 of
+                      Some tail -> case tail of
+                        (arr, rest4) -> Some (JArr val arr, rest4)
+                      None -> None
+                  else None
+          None -> None
+
 toml-parse-array-items: List Char -> Option (Json, List Char)
-toml-parse-array-items cs =
-  let s = toml-skip-ws-nl cs in
-  case s of
-    [] -> None
-    c : rest ->
-      if char-code c == 93 then Some (JArrEnd, rest)
-      else case toml-parse-value s of
-        Some pair -> case pair of
-          (val, rest2) ->
-            let s2 = toml-skip-ws-nl rest2 in
-            case s2 of
-              [] -> None
-              d : rest3 ->
-                let dn = char-code d in
-                if dn == 93 then Some (JArr val JArrEnd, rest3)
-                else if dn == 44 then
-                  case toml-parse-array-items rest3 of
-                    Some tail -> case tail of
-                      (arr, rest4) -> Some (JArr val arr, rest4)
-                    None -> None
-                else None
-        None -> None
+toml-parse-array-items cs = toml-parse-array-items-f (toml-char-len cs * 2 + 16) cs
+
+#[decreases(fuel)]
+toml-parse-inline-table-items-f: Nat -> List Char -> Json -> Option (Json, List Char)
+toml-parse-inline-table-items-f fuel cs obj =
+  if fuel == 0 then None
+  else
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> None
+      c : rest ->
+        if char-code c == 125 then Some (obj, rest)
+        else case toml-parse-key-path s of
+          Some kpair -> case kpair of
+            (ks, rest2) ->
+              case toml-skip-ws rest2 of
+                [] -> None
+                eq : rest3 ->
+                  if char-code eq == 61 then
+                    case toml-parse-value-f (fuel - 1) (toml-skip-ws rest3) of
+                      Some vpair -> case vpair of
+                        (val, rest4) -> case toml-set-path ks val obj of
+                          Some obj2 ->
+                            let s2 = toml-skip-ws-nl rest4 in
+                            case s2 of
+                              [] -> None
+                              d : rest5 ->
+                                let dn = char-code d in
+                                if dn == 125 then Some (obj2, rest5)
+                                else if dn == 44 then toml-parse-inline-table-items-f (fuel - 1) rest5 obj2
+                                else None
+                          None -> None
+                      None -> None
+                  else None
+          None -> None
 
 toml-parse-inline-table-items: List Char -> Json -> Option (Json, List Char)
-toml-parse-inline-table-items cs obj =
-  let s = toml-skip-ws-nl cs in
-  case s of
+toml-parse-inline-table-items cs obj = toml-parse-inline-table-items-f (toml-char-len cs * 2 + 16) cs obj
+
+#[decreases(fuel)]
+toml-parse-value-f: Nat -> List Char -> Option (Json, List Char)
+toml-parse-value-f fuel cs =
+  if fuel == 0 then None
+  else case toml-skip-ws cs of
     [] -> None
     c : rest ->
-      if char-code c == 125 then Some (obj, rest)
-      else case toml-parse-key-path s of
-        Some kpair -> case kpair of
-          (ks, rest2) ->
-            case toml-skip-ws rest2 of
-              [] -> None
-              eq : rest3 ->
-                if char-code eq == 61 then
-                  case toml-parse-value (toml-skip-ws rest3) of
-                    Some vpair -> case vpair of
-                      (val, rest4) -> case toml-set-path ks val obj of
-                        Some obj2 ->
-                          let s2 = toml-skip-ws-nl rest4 in
-                          case s2 of
-                            [] -> None
-                            d : rest5 ->
-                              let dn = char-code d in
-                              if dn == 125 then Some (obj2, rest5)
-                              else if dn == 44 then toml-parse-inline-table-items rest5 obj2
-                              else None
-                        None -> None
-                    None -> None
-                else None
-        None -> None
+      let n = char-code c in
+      if n == 34 then
+        case toml-parse-basic-str-loop rest [] of
+          Some pair -> case pair of
+            (s, rest2) -> Some (JStr s, rest2)
+          None -> None
+      else if n == 39 then
+        case toml-parse-lit-str-loop rest [] of
+          Some pair -> case pair of
+            (s, rest2) -> Some (JStr s, rest2)
+          None -> None
+      else if n == 91 then toml-parse-array-items-f (fuel - 1) rest
+      else if n == 123 then toml-parse-inline-table-items-f (fuel - 1) rest JObjEnd
+      else if toml-is-digit n || (n == 45) || (n == 43) then toml-parse-int (c : rest)
+      else toml-parse-word-value (c : rest)
 
 toml-parse-value: List Char -> Option (Json, List Char)
-toml-parse-value cs = case toml-skip-ws cs of
-  [] -> None
-  c : rest ->
-    let n = char-code c in
-    if n == 34 then
-      case toml-parse-basic-str-loop rest [] of
-        Some pair -> case pair of
-          (s, rest2) -> Some (JStr s, rest2)
-        None -> None
-    else if n == 39 then
-      case toml-parse-lit-str-loop rest [] of
-        Some pair -> case pair of
-          (s, rest2) -> Some (JStr s, rest2)
-        None -> None
-    else if n == 91 then toml-parse-array-items rest
-    else if n == 123 then toml-parse-inline-table-items rest JObjEnd
-    else if toml-is-digit n || (n == 45) || (n == 43) then toml-parse-int (c : rest)
-    else toml-parse-word-value (c : rest)
+toml-parse-value cs = toml-parse-value-f (toml-char-len cs * 2 + 16) cs
 
-toml-parse-doc: List Char -> TomlSection -> Json -> Option Json
-toml-parse-doc cs sec root =
-  let s = toml-skip-ws-nl cs in
-  case s of
-    [] -> Some root
-    c : rest ->
-      if char-code c == 91 then
-        case rest of
-          c2 : rest2 ->
-            if char-code c2 == 91 then
-              case toml-parse-key-path rest2 of
-                Some kpair -> case kpair of
-                  (ks, after-k) -> case toml-skip-ws after-k of
-                    r1 : rrest1 ->
-                      if char-code r1 == 93 then
-                        case rrest1 of
-                          r2 : rrest2 ->
-                            if char-code r2 == 93 then
-                              case toml-expect-eol rrest2 of
-                                Some next -> case toml-open-aot ks root of
-                                  Some root2 -> toml-parse-doc next (SecAot ks) root2
+#[decreases(fuel)]
+toml-parse-doc-f: Nat -> List Char -> TomlSection -> Json -> Option Json
+toml-parse-doc-f fuel cs sec root =
+  if fuel == 0 then None
+  else
+    let s = toml-skip-ws-nl cs in
+    case s of
+      [] -> Some root
+      c : rest ->
+        if char-code c == 91 then
+          case rest of
+            c2 : rest2 ->
+              if char-code c2 == 91 then
+                case toml-parse-key-path rest2 of
+                  Some kpair -> case kpair of
+                    (ks, after-k) -> case toml-skip-ws after-k of
+                      r1 : rrest1 ->
+                        if char-code r1 == 93 then
+                          case rrest1 of
+                            r2 : rrest2 ->
+                              if char-code r2 == 93 then
+                                case toml-expect-eol rrest2 of
+                                  Some next -> case toml-open-aot ks root of
+                                    Some root2 -> toml-parse-doc-f (fuel - 1) next (SecAot ks) root2
+                                    None -> None
                                   None -> None
-                                None -> None
-                            else None
-                          [] -> None
-                      else None
-                    [] -> None
-                None -> None
-            else
-              case toml-parse-key-path rest of
-                Some kpair -> case kpair of
-                  (ks, after-k) -> case toml-skip-ws after-k of
-                    r1 : rrest1 ->
-                      if char-code r1 == 93 then
-                        case toml-expect-eol rrest1 of
-                          Some next -> case toml-ensure-table ks root of
-                            Some root2 -> toml-parse-doc next (SecTable ks) root2
+                              else None
+                            [] -> None
+                        else None
+                      [] -> None
+                  None -> None
+              else
+                case toml-parse-key-path rest of
+                  Some kpair -> case kpair of
+                    (ks, after-k) -> case toml-skip-ws after-k of
+                      r1 : rrest1 ->
+                        if char-code r1 == 93 then
+                          case toml-expect-eol rrest1 of
+                            Some next -> case toml-ensure-table ks root of
+                              Some root2 -> toml-parse-doc-f (fuel - 1) next (SecTable ks) root2
+                              None -> None
+                            None -> None
+                        else None
+                      [] -> None
+                  None -> None
+            [] -> None
+        else
+          case toml-parse-key-path s of
+            Some kpair -> case kpair of
+              (ks, rest2) -> case toml-skip-ws rest2 of
+                eq : rest3 ->
+                  if char-code eq == 61 then
+                    case toml-parse-value (toml-skip-ws rest3) of
+                      Some vpair -> case vpair of
+                        (val, rest4) -> case toml-expect-eol rest4 of
+                          Some next -> case toml-insert-kv sec ks val root of
+                            Some root2 -> toml-parse-doc-f (fuel - 1) next sec root2
                             None -> None
                           None -> None
-                      else None
-                    [] -> None
-                None -> None
-          [] -> None
-      else
-        case toml-parse-key-path s of
-          Some kpair -> case kpair of
-            (ks, rest2) -> case toml-skip-ws rest2 of
-              eq : rest3 ->
-                if char-code eq == 61 then
-                  case toml-parse-value (toml-skip-ws rest3) of
-                    Some vpair -> case vpair of
-                      (val, rest4) -> case toml-expect-eol rest4 of
-                        Some next -> case toml-insert-kv sec ks val root of
-                          Some root2 -> toml-parse-doc next sec root2
-                          None -> None
-                        None -> None
-                    None -> None
-                else None
-              [] -> None
-          None -> None
+                      None -> None
+                  else None
+                [] -> None
+            None -> None
+
+toml-parse-doc: List Char -> TomlSection -> Json -> Option Json
+toml-parse-doc cs sec root = toml-parse-doc-f (toml-char-len cs + 1) cs sec root
 
 parse-toml-manifest: Bytes -> Option Json
 parse-toml-manifest src = case string-from-bytes src of

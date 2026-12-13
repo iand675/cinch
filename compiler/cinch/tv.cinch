@@ -203,6 +203,7 @@ tv-replace-reg line old-reg new-reg =
   if flen == 0 || flen > llen then line
   else tv-replace-reg-at line old-reg new-reg flen llen 0
 
+#[diverges]
 tv-replace-reg-at: String -> String -> String -> Nat -> Nat -> Nat -> String
 tv-replace-reg-at line old-reg new-reg flen llen pos =
   if pos + flen > llen then string-slice line pos llen
@@ -426,6 +427,7 @@ tv-try-inline-same-module word-bits all-lines idx dst raw-callee args =
           let mapped-rv = tv-apply-renames all-ren rv in
           Some (rewritten, mapped-rv)
 
+#[diverges]
 tv-expand-lines-aliased: Nat -> List String -> List String -> Nat -> List (String, String) -> List String
 tv-expand-lines-aliased word-bits all-lines body idx aliases = case body of
   Nil -> Nil
@@ -850,6 +852,7 @@ tv-bind-inline-params word-bits pats args g = case (pats, args) of
               Ok (more, g2) -> Ok (Cons (lid, ac, pty) more, g2))))
   other -> Err "inlined callee arity mismatch"
 
+#[diverges]
 tv-lower-core-args-defs: Nat -> Nat -> List CoreDefinition -> List (Nat, Nat, SemType) -> List CoreTerm -> SemGraph -> Result String (List (Nat, SemType), SemGraph)
 tv-lower-core-args-defs word-bits depth all-defs env args g = case args of
   Nil -> Ok (Nil, g)
@@ -861,6 +864,7 @@ tv-lower-core-args-defs word-bits depth all-defs env args g = case args of
           Err e -> Err e
           Ok (more, g2) -> Ok (Cons (av, aty) more, g2)
 
+#[diverges]
 tv-lower-core-term-defs: Nat -> Nat -> List CoreDefinition -> List (Nat, Nat, SemType) -> CoreTerm -> SemGraph -> Result String (Nat, SemType, SemGraph)
 tv-lower-core-term-defs word-bits depth all-defs env tm g = case tm of
   CProved sp ty pf inner -> tv-lower-core-term-defs word-bits depth all-defs env inner g

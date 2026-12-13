@@ -107,6 +107,7 @@ lss-rw-list ctx st env gdicts excluded known-envs can-rw nid sid xs = case xs of
         case lss-rw-list ctx st env gdicts excluded known-envs can-rw nid1 sid1 rest of
           (ts, vs, nid2, sid2, rw2) -> (t1 : ts, v1 : vs, nid2, sid2, lss-join-rw rw1 rw2)
 
+#[diverges]
 lss-rw-term: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap Nat (List (String, Option String)) -> HashMap Nat (String, List CoreTerm) -> Bool -> Nat -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Nat, LssRwTally)
 lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid term = case term of
   CLocal _ _ id _ [] ->
@@ -594,6 +595,7 @@ lss-sigs-sharpen site callee = case (site, callee) of
   (s : ss, c : cs) -> (s /= "_" && s /= c) || lss-sigs-sharpen ss cs
   other -> False
 
+#[diverges]
 lss-tie-self-term: String -> String -> Nat -> CoreTerm -> CoreTerm
 lss-tie-self-term from dst arity term = case term of
   CApply _ _ _ _ ->
@@ -631,6 +633,7 @@ lss-tie-self-term from dst arity term = case term of
   CDischarge sp ty ev fl b -> CDischarge sp ty ev fl (lss-tie-self-term from dst arity b)
   other -> term
 
+#[diverges]
 lss-tie-self-list: String -> String -> Nat -> List CoreTerm -> List CoreTerm
 lss-tie-self-list from dst arity xs = case xs of
   [] -> []
@@ -677,6 +680,7 @@ lss-poly-lookup-memo sigs entries = case entries of
   [] -> None
   (ks, cname) : rest -> if lss-strs-eq sigs ks then Some cname else lss-poly-lookup-memo sigs rest
 
+#[diverges]
 lss-fresh-poly-name: String -> Nat -> HashMap String LssDefInfo -> List (List String, String) -> (String, Nat)
 lss-fresh-poly-name base k defs-info entries =
   let cand = string-concat base (string-concat "$lss" (nat-to-string k)) in
@@ -841,6 +845,7 @@ lss-poly-app ctx st caller env gdicts sid pst term = case pe-spine term [] of
               let res = lss-apply-indirect-ro ctx st hval avals in
               (rebuilt, res, sid2, pst2, rw1 || rw2)
 
+#[diverges]
 lss-poly-term: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Nat -> LssPolyState -> CoreTerm -> (CoreTerm, LssVal, Nat, LssPolyState, Bool)
 lss-poly-term ctx st caller env gdicts sid pst term = case term of
   CLocal _ _ id _ [] ->
@@ -968,6 +973,7 @@ lss-poly-clauses ctx st caller pvals sid pst clauses = case clauses of
         case lss-poly-clauses ctx st caller pvals sid1 pst1 rest of
           (more, sid2, pst2, rw2) -> ((CoreClause sp pats b1) : more, sid2, pst2, rw1 || rw2)
 
+#[diverges]
 lss-is-escaped-lam-go: String -> Nat -> Nat -> HashMap String Bool -> Bool
 lss-is-escaped-lam-go fname i ar escaped =
   if i > ar then False

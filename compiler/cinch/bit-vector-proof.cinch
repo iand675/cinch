@@ -236,35 +236,41 @@ remember-compiled key roots (DiagramState fuel next count nodes unique memo comp
 -- Shannon cofactors always advance in rank; unique-table reduction gives
 -- canonical roots without enumerating assignments to source variables.
 boolean: Nat -> Nat -> Nat -> Diagram -> Option (Nat, Diagram)
-boolean operation left right state = case spend state of
-  None -> None
-  Some next ->
-    if operation == 0 && (left == 0 || right == 0) then Some (0, next)
-    else if operation == 0 && left == 1 then Some (right, next)
-    else if operation == 0 && right == 1 then Some (left, next)
-    else if operation == 1 && (left == 1 || right == 1) then Some (1, next)
-    else if operation == 1 && left == 0 then Some (right, next)
-    else if operation == 1 && right == 0 then Some (left, next)
-    else if operation == 2 && left == 0 then Some (right, next)
-    else if operation == 2 && right == 0 then Some (left, next)
-    else if left == right then Some (if operation == 2 then 0 else left, next)
-    else if operation > 2 then None else
-    let key = memo-key operation left right in
-    case memo-result key next of
-      Some result -> Some (result, next)
-      None -> case (top left next, top right next) of
-        (Some first, Some second) ->
-          let rank = if first < second then first else second in
-          case (children left rank next, children right rank next) of
-            (Some (ll, lh), Some (rl, rh)) -> case boolean operation ll rl next of
-              Some (low, after-low) -> case boolean operation lh rh after-low of
-                Some (high, after-high) -> case make-node rank low high after-high of
-                  Some (result, done) -> Some (result, remember key result done)
+boolean operation left right state = boolean-f (diagram-fuel state + 1) operation left right state
+
+#[decreases(fuel)]
+boolean-f: Nat -> Nat -> Nat -> Nat -> Diagram -> Option (Nat, Diagram)
+boolean-f fuel operation left right state =
+  if fuel == 0 then None
+  else case spend state of
+    None -> None
+    Some next ->
+      if operation == 0 && (left == 0 || right == 0) then Some (0, next)
+      else if operation == 0 && left == 1 then Some (right, next)
+      else if operation == 0 && right == 1 then Some (left, next)
+      else if operation == 1 && (left == 1 || right == 1) then Some (1, next)
+      else if operation == 1 && left == 0 then Some (right, next)
+      else if operation == 1 && right == 0 then Some (left, next)
+      else if operation == 2 && left == 0 then Some (right, next)
+      else if operation == 2 && right == 0 then Some (left, next)
+      else if left == right then Some (if operation == 2 then 0 else left, next)
+      else if operation > 2 then None else
+      let key = memo-key operation left right in
+      case memo-result key next of
+        Some result -> Some (result, next)
+        None -> case (top left next, top right next) of
+          (Some first, Some second) ->
+            let rank = if first < second then first else second in
+            case (children left rank next, children right rank next) of
+              (Some (ll, lh), Some (rl, rh)) -> case boolean-f (fuel - 1) operation ll rl next of
+                Some (low, after-low) -> case boolean-f (fuel - 1) operation lh rh after-low of
+                  Some (high, after-high) -> case make-node rank low high after-high of
+                    Some (result, done) -> Some (result, remember key result done)
+                    None -> None
                   None -> None
                 None -> None
-              None -> None
-            other -> None
-        other -> None
+              other -> None
+          other -> None
 complement: List Nat -> Diagram -> Option (List Nat, Diagram)
 complement bits state = case bits of
   [] -> Some ([], state)

@@ -197,6 +197,7 @@ object-specialized-method-unit owner factory factory-codes slot own-codes contex
 object-closed-method-unit: String -> String -> Nat -> RuntimeObject -> Option RuntimeUnit
 object-closed-method-unit owner factory slot value =
   object-specialized-method-unit owner factory [] slot [] 0 value
+#[diverges]
 own-classes: String -> Nat -> Option (List Nat)
 own-classes text index = let bytes = string-to-bytes text in if index < bytes-len bytes then
   (let byte = bytes-get bytes index in if byte /= 82 && byte /= 79 && byte /= 84 && byte /= 87 then None else
@@ -401,6 +402,7 @@ data LentAccum = {
   seen: List Bool,
 
 }
+#[diverges]
 find-at-byte: Bytes -> Nat -> Option Nat
 find-at-byte bs index =
   if index < bytes-len bs then
@@ -432,6 +434,7 @@ unit-mode-at lent-opt idx = case lent-opt of
 is-counted-class: Nat -> Bool
 is-counted-class code = code == 1 || code == 2
 
+#[diverges]
 repeat-false: Nat -> List Bool
 repeat-false n = if n == 0 then [] else False : (repeat-false (n - 1))
 
@@ -954,6 +957,7 @@ data Carved = {
 -- The byte at an offset, or 256 past the end.
 byte-at: Bytes -> Nat -> Nat
 byte-at src i = if i < bytes-len src then bytes-get src i else 256
+#[diverges]
 spells: Bytes -> Nat -> Bytes -> Nat -> Bool
 spells src at word i = if i < bytes-len word then byte-at src (at + i) == bytes-get word i && spells src at word (i + 1) else True
 -- Whether the quoted key at `at`, ending before `end`, is `word`.
@@ -963,6 +967,7 @@ key-spells src at end word = end == at + bytes-len word && spells src at word 0
 contract-table: Bytes -> Nat
 contract-table src = let open = json-space-end src 0 in
   if byte-at src open == 123 then contract-table-from src (json-space-end src (open + 1)) (string-to-bytes "\"interfaces\"") else 0
+#[diverges]
 contract-table-from: Bytes -> Nat -> Bytes -> Nat
 contract-table-from src at word =
   if byte-at src at == 34 then
@@ -977,6 +982,7 @@ contract-table-from src at word =
   else 0
 -- From an element's first byte to the offset after the table's closing
 -- bracket, or 0.
+#[diverges]
 carve-rows: Bytes -> Nat -> Nat -> Bytes -> (String -> Bytes -> Nat -> Option Nat) -> Carved -> (Nat, Carved)
 carve-rows src at ordinal word known carved =
   case (if byte-at src at == 123 then carve-row src (json-space-end src (at + 1)) ordinal word known "" carved else (json-value-end src at, carved)) of
@@ -987,6 +993,7 @@ carve-rows src at ordinal word known carved =
       else (0, next)
 -- From a member's opening quotation mark to the offset after the row's
 -- closing brace, or 0.
+#[diverges]
 carve-row: Bytes -> Nat -> Nat -> Bytes -> (String -> Bytes -> Nat -> Option Nat) -> String -> Carved -> (Nat, Carved)
 carve-row src at ordinal word known hint carved =
   if byte-at src at == 125 then (at + 1, carved)
@@ -1208,6 +1215,7 @@ admit-carved reclaim expected-triple validated code metadata-file metadata = cas
 hex-digit: Nat -> InRange 0 255 Nat
 hex-digit n = if n < 10 then 48 + n else if n < 16 then 55 + n else 48
 
+#[diverges]
 write-llvm-bytes: Bytes -> Nat -> Bytes -> Nat -> Unit
 write-llvm-bytes input index output pos =
   if index < bytes-len input && pos + 2 < bytes-len output then
@@ -1228,6 +1236,7 @@ llvm-object-symbol name = "@\"" <> llvm-bytes (string-to-bytes name) <> "\""
 llvm-data-bytes: String -> String
 llvm-data-bytes text = let bytes = string-to-bytes text in
   if plain-llvm-bytes bytes 0 then text else llvm-bytes bytes
+#[diverges]
 plain-llvm-bytes: Bytes -> Nat -> Bool
 plain-llvm-bytes bytes offset = if offset < bytes-len bytes then
   let byte = bytes-get bytes offset in

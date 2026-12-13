@@ -202,6 +202,7 @@ quotation-roles scope declarations = case declarations of
       Err errors -> found) (quotation-roles scope rest) clauses
   other : rest -> quotation-roles scope rest
 
+#[diverges]
 quotation-term-roles: MacroSite -> Expr -> List (String, List String) -> Result (List Diagnostic) (Expr, List (String, List String))
 quotation-term-roles scope term roles = case term of
   EMacroCall at path tokens -> Ok (term, case macro-call-roles scope path of Some sorts -> (path, sorts) : roles; None -> roles)
@@ -260,6 +261,7 @@ template-clause-probes clauses = case clauses of
       Ok (checked, probes) -> Ok probes
       Err errors -> Err errors)
 
+#[diverges]
 stage-splice-probes: Expr -> List Decl -> Result (List Diagnostic) (Expr, List Decl)
 stage-splice-probes term probes = case term of
   ESplice site expression -> (case quotation site expression of
@@ -369,6 +371,7 @@ helper-definitions owner declarations = case declarations of
   (DFun site name clauses) : rest -> hash-map-insert name clauses (hash-map-insert (cat [owner, ".", name]) clauses (helper-definitions owner rest))
   other : rest -> helper-definitions owner rest
 
+#[diverges]
 helper-closure: HashMap String (List (List Pat, Expr)) -> List String -> HashMap String Unit -> HashMap String Unit
 helper-closure nodes pending seen = case pending of
   [] -> seen
@@ -561,6 +564,7 @@ defining-scope home scope = case scope.site of
 scope-with-template: List Decl -> ExpandScope -> ExpandScope
 scope-with-template declarations scope = ExpandScope (scope.site) declarations
 
+#[diverges]
 expand-clause: CheckedStage -> String -> ExpandScope -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
 expand-clause checked owner scope body fuel = case body of
   ESplice site expression -> expand-code checked owner scope site expression fuel
@@ -569,6 +573,7 @@ expand-clause checked owner scope body fuel = case body of
 expand-code: CheckedStage -> String -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
 expand-code checked owner scope site expression fuel = code-application checked owner scope site expression expression [] fuel
 
+#[diverges]
 code-application: CheckedStage -> String -> ExpandScope -> Span -> Expr -> Expr -> List Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
 code-application checked owner scope site original expression args fuel = if fuel == 0 || fuel > macro-budget then stage-error site "compile-time quotation exhausted its work budget" else case expression of
   EApp at function argument -> code-application checked owner scope site original function (argument : args) (fuel - 1)
@@ -623,11 +628,13 @@ quoted-reference value = case value of
   EAnn site body ty -> quoted-reference body
   other -> False
 
+#[diverges]
 inline-code-reference: String -> Expr -> Expr -> Bool -> Result (List Diagnostic) (Expr, Bool)
 inline-code-reference key operand term used = case term of
   EApp site (EVar at name) (EUnit arg) | (key == name) -> Ok (operand, True)
   other -> walk-children (inline-code-reference key operand) term used
 
+#[diverges]
 template-holes: CheckedStage -> String -> ExpandScope -> List (String, String) -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
 template-holes checked home scope names term fuel = case term of
   ESplice site (EVar at name) -> (case code-operand name names of
@@ -674,6 +681,7 @@ expand-template-declaration checked owner scope declaration fuel = case declarat
       (value, remaining) -> Ok (DFun site name value, remaining)
   other -> Ok (declaration, fuel)
 
+#[diverges]
 expand-template: (seq: ResultSequencing (List Diagnostic)) => CheckedStage -> String -> ExpandScope -> Nat -> Result (List Diagnostic) (List Decl, Nat)
 expand-template checked owner scope fuel = case scope.template of
   [] -> Ok ([], fuel)
@@ -686,6 +694,7 @@ expand-template checked owner scope fuel = case scope.template of
           (more, done) -> Ok (value : more, done)
 
 
+#[diverges]
 emit-stage-value: (seq: ResultSequencing (List Diagnostic)) => CheckedStage -> ExpandScope -> Span -> Expr -> Nat -> Result (List Diagnostic) (List Decl, Nat)
 emit-stage-value checked scope site value fuel = case scope.site of
   MacroSite owner fix modules names parent -> do
@@ -704,6 +713,7 @@ emit-stage-value checked scope site value fuel = case scope.site of
         other -> stage-error site "emit requires an authenticated declaration quotation"
       other -> stage-error site "emit requires a stage value of type Declarations"
 
+#[diverges]
 expand-action: (seq: ResultSequencing (List Diagnostic)) => MacroSite -> CheckedStage -> String -> ExpandScope -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
 expand-action context checked owner scope action fuel = case action of
   DStageLet site group -> do
@@ -745,6 +755,7 @@ expand-actions context checked owner scope actions fuel = case actions of
 -- signature would name a value that never exists, so the signature goes with
 -- it. The template is read from the checked surface at each splice that
 -- names it, which is why nothing has to survive here.
+#[diverges]
 expand-declaration: Option CheckedStage -> MacroSite -> String -> List Decl -> Decl -> Nat -> Result (List Diagnostic) (List Decl, Nat)
 expand-declaration evaluator site-context owner module-decls declaration fuel = case declaration of
   DDeclarationMacro site name patterns template -> Ok ([DMacroBinding site name], fuel)
@@ -787,6 +798,7 @@ macro-expand-clauses site-context clauses fuel = case clauses of
 -- One term, with every macro call in it replaced by its expansion. The
 -- walk visits every expression position, because a call can stand
 -- anywhere a term can.
+#[diverges]
 expand-term: MacroSite -> Expr -> Nat -> Result (List Diagnostic) (Expr, Nat)
 expand-term site-context e fuel = case e of
   ESyntaxCaptureUnder at key name argument -> (case site-context of
@@ -855,6 +867,7 @@ name-operand param locals = case locals of
   [] -> None
   (name, spelling) : rest -> if name == param then Some (NameValue spelling) else name-operand param rest
 
+#[diverges]
 reify-name: MacroSite -> MacroOperands -> Expr -> Nat -> Result (List Diagnostic) (Option ReifiedName)
 reify-name scope operands expr fuel = if fuel == 0 then expand-error (expr-span expr) "macro expansion exhausted its work budget" else
   case (scope, operands) of
@@ -916,6 +929,7 @@ expand-declaration-call caller site path tokens fuel = if fuel == 0 || fuel > ma
 
 -- Token-tree syntax keeps the module where the tokens were written.
 -- A Syntax-valued helper may forward an operand without parsing it as a term.
+#[diverges]
 field-syntax: MacroSite -> MacroOperands -> String -> Expr -> Nat -> Result (List Diagnostic) (String, List LToken, Nat)
 field-syntax scope operands argument-home expression fuel = if fuel == 0 then expand-error (expr-span expression) "macro expansion exhausted its work budget" else
   case (scope, operands, expression) of
@@ -958,6 +972,7 @@ fill-declarations scope fix operands declarations fuel = case declarations of
       Err errors -> Err errors
       Ok (tail, done) -> Ok (declared : tail, done))
 
+#[diverges]
 fill-declaration: MacroSite -> List (String, Fix) -> MacroOperands -> Decl -> Nat -> Result (List Diagnostic) (Decl, Nat)
 fill-declaration scope fix operands declaration fuel = case declaration of
   DNamedDeclaration site hole body -> (case reify-declaration-name scope operands fix fuel site hole of
@@ -1025,6 +1040,7 @@ expand-declarations evaluator site-context owner module-decls declarations fuel 
             other -> []) in Ok (local <> more, emitted <> names, done)
 
 -- Only declarations actually emitted by an action enter the driver report.
+#[diverges]
 generated-binding-names: List Decl -> List String
 generated-binding-names ds = case ds of
   [] -> []
@@ -1051,6 +1067,7 @@ generated-binding-names ds = case ds of
 -- declarations that produce its missing names. Only a path returning
 -- to a stage definition or generator is a staging cycle. An ordinary
 -- recursive component along the path can still refer to a generated value.
+#[diverges]
 dependency-terms: Bool -> Expr -> List String -> Result (List Diagnostic) (Expr, List String)
 dependency-terms active term names = case term of
   EVar site name | active -> Ok (term, name : names)
@@ -1075,6 +1092,7 @@ template-equations declarations = case declarations of
   (DFun site name clauses) : rest -> map (\entry -> case entry of (ps, body) -> EQuote site (ELam site ps body)) clauses <> template-equations rest
   other : rest -> template-equations rest
 
+#[diverges]
 generator-expression: Span -> List Decl -> Expr
 generator-expression site actions = case actions of
   [] -> EUnit site
@@ -1098,6 +1116,7 @@ dependency-node owner key label dependencies graph = case graph of
   StageDependencies nodes roots -> let row = (label, dependencies) in
     StageDependencies (hash-map-insert (cat [owner, ".", key]) row (hash-map-insert key row nodes)) roots
 
+#[diverges]
 generator-outputs: String -> String -> List Decl -> StageDependencies -> StageDependencies
 generator-outputs owner key actions graph = case actions of
   [] -> graph
@@ -1134,6 +1153,7 @@ stage-dependency-graph owner declarations = case declarations of
         StageDependencies nodes roots -> StageDependencies nodes ((key, site) : roots))
     other -> more)
 
+#[diverges]
 cycle-edges: HashMap String (String, List String) -> String -> List String -> List String -> HashMap String Unit -> (Option (List String), HashMap String Unit)
 cycle-edges nodes start path edges seen = case edges of
   [] -> (None, seen)
@@ -1146,6 +1166,7 @@ cycle-edges nodes start path edges seen = case edges of
           (Some chain, done) -> (Some chain, done)
           (None, done) -> cycle-edges nodes start path rest done)))
 
+#[diverges]
 staged-cycle: StageDependencies -> List Diagnostic
 staged-cycle graph = case graph of
   StageDependencies nodes [] -> []
@@ -1259,6 +1280,7 @@ stage-import-operation declarations spelling = case declarations of
         None -> stage-import-operation rest spelling
   other : rest -> stage-import-operation rest spelling
 
+#[diverges]
 lower-stage-term: (String -> Bool) -> List Decl -> List String -> Expr -> Expr
 lower-stage-term available declarations bound term = case term of
   EVar at name | not (runtime-value-name name bound) && available name -> (case stage-operation declarations name of

@@ -508,6 +508,7 @@ lss-is-indirect-head ctors defs-info head nargs = case head of
   CLambda _ _ _ _ -> False
   other -> True
 
+#[diverges]
 lss-term-has-indirect: HashMap String Nat -> HashMap String LssDefInfo -> CoreTerm -> Bool
 lss-term-has-indirect ctors defs-info term = case term of
   CApply _ _ _ _ ->
@@ -546,6 +547,7 @@ lss-term-has-indirect ctors defs-info term = case term of
   CErasedApply _ _ _ f w -> lss-term-has-indirect ctors defs-info f || lss-term-has-indirect ctors defs-info w
   other -> False
 
+#[diverges]
 lss-list-has-indirect: HashMap String Nat -> HashMap String LssDefInfo -> List CoreTerm -> Bool
 lss-list-has-indirect ctors defs-info xs = case xs of
   [] -> False
@@ -648,6 +650,7 @@ lss-mark-escape ctx val st =
       LssCtorTop -> st2
       LssCtorKnown sites -> lss-escape-sites ctx sites st2
 
+#[diverges]
 lss-escape-lams: LssCtx -> List LssLam -> LssState -> LssState
 lss-escape-lams ctx lams st = case lams of
   [] -> st
@@ -706,6 +709,7 @@ lss-join-matching-sites tag sites st acc = case sites of
           other -> acc in
     lss-join-matching-sites tag rest st next
 
+#[diverges]
 lss-bind-pat-list: List CorePattern -> List LssVal -> LssState -> HashMap Nat LssVal -> HashMap Nat LssVal
 lss-bind-pat-list pats vals st env = case pats of
   [] -> env
@@ -713,6 +717,7 @@ lss-bind-pat-list pats vals st env = case pats of
     [] -> lss-bind-pat-list ps [] st (lss-bind-pat p lss-bot st env)
     v : vs -> lss-bind-pat-list ps vs st (lss-bind-pat p v st env)
 
+#[diverges]
 lss-bind-pat: CorePattern -> LssVal -> LssState -> HashMap Nat LssVal -> HashMap Nat LssVal
 lss-bind-pat pat scrut st env = case pat of
   CPWild _ _ -> env
@@ -955,6 +960,7 @@ lss-narrow-closure-is env cid fname elen-opt =
   let no-env = hash-map-insert cid (LssVal no-lams (cur.ctors) (cur.dicts)) env in
   (yes-env, no-env)
 
+#[diverges]
 lss-eval: LssCtx -> HashMap Nat LssVal -> HashMap String LssDictSet -> LssState -> Nat -> CoreTerm -> (LssState, Nat, LssVal)
 lss-eval ctx env gdicts st sid term = case term of
   CLocal _ _ id _ [] ->
@@ -1240,6 +1246,7 @@ lss-eval-defs ctx defs st sid = case defs of
     case lss-eval-clauses ctx (d.name) pvals (d.clauses) st sid of
       (st1, sid1) -> lss-eval-defs ctx rest st1 sid1
 
+#[diverges]
 lss-fixpoint: LssCtx -> List CoreDefinition -> LssState -> Nat -> LssState
 lss-fixpoint ctx defs st fuel =
   if fuel == 0 then st
@@ -1304,6 +1311,7 @@ lss-targets-valid ctx targets nargs ntargets exhaustive = case targets of
       None -> False)
     && lss-targets-valid ctx rest nargs ntargets exhaustive
 
+#[diverges]
 lss-env-reads: Span -> CoreTerm -> List UType -> Nat -> Nat -> Option (List CoreTerm)
 lss-env-reads sp clo-var param-tys idx env-len =
   if idx >= env-len then Some []

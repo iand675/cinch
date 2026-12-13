@@ -449,6 +449,7 @@ class-signature-types declarations = case declarations of
 
 -- | Group only source-owned declaration signatures by their canonical defining module.
 -- Imported interface schemes never rewrite a source datatype's parameter kinds.
+#[diverges]
 phantom-signature-groups: List Decl -> HashMap String (List TypeExpr) -> HashMap String (List TypeExpr)
 phantom-signature-groups declarations groups = case declarations of
   [] -> groups
@@ -507,6 +508,7 @@ phantom-region-argument index regions arguments = case arguments of
   other -> False
 
 -- | Follow a nominal identity through one lexical annotation, respecting nested forall shadowing.
+#[diverges]
 phantom-region-use: TypeContext -> String -> Nat -> List String -> List String -> TypeExpr -> Bool
 phantom-region-use kinds owner index bound regions syntax = case syntax of
   TForall sp binders body ->
@@ -578,6 +580,7 @@ phantom-data-declarations kinds groups declarations = case declarations of
 -- | Propagate checked nominal Region positions to a fixed point before any constructor or scheme converts.
 -- Each round can only refine an unannotated phantom parameter once. Imported
 -- kinds remain fixed, and recollection starts from the original contract store.
+#[diverges]
 refine-phantom-data-kinds: HashMap String (List TypeExpr) -> List Decl -> TypeContext -> TypeContext -> Store -> Store -> (List Decl, TypeContext, Store)
 refine-phantom-data-kinds groups declarations base-kinds kinds seed checked = case phantom-data-declarations kinds groups declarations of
   (refined, False) -> (declarations, kinds, checked)
@@ -824,12 +827,14 @@ read-type-family-rules-json doc = case doc of
       (Some lhs, Some rhs) -> (TypeFamilyRule pvars (remap-imported-type lhs) (remap-imported-type rhs)) : (read-type-family-rules-json rest)
       other -> read-type-family-rules-json rest
   other -> []
+#[diverges]
 read-pdk-spine-json: Json -> PromotedDataKind
 read-pdk-spine-json doc = case doc of
   JArr item rest -> case read-pdk-json item of
     Some k -> PDKArg k (read-pdk-spine-json rest)
     None -> read-pdk-spine-json rest
   other -> PDKEnd
+#[diverges]
 read-pdk-json: Json -> Option PromotedDataKind
 read-pdk-json doc = case doc of
   JStr tag ->
@@ -898,6 +903,7 @@ import-data-families-json rows kinds = case rows of
       import-data-families-json rest (context-set-data-families (upsert-data-family df (context-data-families kinds)) kinds)
     other -> import-data-families-json rest kinds
   other -> kinds
+#[diverges]
 dummy-quants: Nat -> Nat -> List Quant
 dummy-quants idx rem = if rem == 0 then [] else (Quant idx ("p" <> nat-to-string idx) KType False) : (dummy-quants (idx + 1) (rem - 1))
 import-promoted-ctors-json: Json -> TypeContext -> TypeContext
@@ -942,6 +948,7 @@ add-native-kind contracts sp name kind kinds st = case hash-map-lookup name cont
     Some prior -> if kind-equal prior kind then (kinds, st)
       else (kinds, add-error sp "native data kind conflicts with its admitted nominal contract" st)
     None -> add-kind sp name kind kinds st
+#[diverges]
 collect-kinds-in: HashMap String Json -> List Decl -> TypeContext -> Store -> (TypeContext, Store)
 collect-kinds-in contracts ds kinds st = case ds of
   [] -> (kinds, st)
@@ -1096,6 +1103,7 @@ collect-pat-var-names-list kinds xs seen = case xs of
   first : rest -> collect-pat-var-names-list kinds rest (collect-pat-var-names kinds first seen)
 kind-domains: Kind -> List Kind
 kind-domains k = case k of KFun a b -> a : (kind-domains b); other -> []
+#[diverges]
 infer-nat-vars-in-arg: TypeContext -> Option Kind -> Option PromotedDataKind -> TypeExpr -> List String -> List String
 infer-nat-vars-in-arg kinds mk mpdk ty acc = case ty of
   TName _ name ->
@@ -1123,10 +1131,12 @@ infer-nat-vars-in-arg kinds mk mpdk ty acc = case ty of
           None -> acc
     other -> acc
   other -> acc
+#[diverges]
 infer-nat-vars-in-list: TypeContext -> Option PromotedDataKind -> List TypeExpr -> List String -> List String
 infer-nat-vars-in-list kinds epdk xs acc = case xs of
   [] -> acc
   first : rest -> infer-nat-vars-in-list kinds epdk rest (infer-nat-vars-in-arg kinds None epdk first acc)
+#[diverges]
 infer-nat-vars-in-tuple: TypeContext -> Option PromotedDataKind -> TypeExpr -> List String -> List String
 infer-nat-vars-in-tuple kinds spdk args acc = case args of
   TArgsEnd _ -> acc
@@ -1134,12 +1144,14 @@ infer-nat-vars-in-tuple kinds spdk args acc = case args of
     let (k1, more) = case spdk of Some (PDKArg a b) -> (Some a, Some b); other -> (None, None) in
     infer-nat-vars-in-tuple kinds more rest (infer-nat-vars-in-arg kinds None k1 first acc)
   other -> acc
+#[diverges]
 infer-nat-vars-in-pdk-args: TypeContext -> PromotedDataKind -> TypeExpr -> List String -> List String
 infer-nat-vars-in-pdk-args kinds spine args acc = case spine of
   PDKArg k more -> (case args of
     TArg _ first rest -> infer-nat-vars-in-pdk-args kinds more rest (infer-nat-vars-in-arg kinds None (Some k) first acc)
     other -> acc)
   other -> acc
+#[diverges]
 infer-nat-vars-in-kind-args: TypeContext -> List Kind -> List (Option PromotedDataKind) -> TypeExpr -> List String -> List String
 infer-nat-vars-in-kind-args kinds ks pdks args acc = case args of
   TArgsEnd _ -> acc
@@ -1306,6 +1318,7 @@ bind-requirements sp requirements env st = case requirements of
       let ty = requirement.ty in
       case bind-requirements sp rest ((MkGivenBinding (requirement.name) ty symbol) : env) fresh of
         (bound, more, done) -> (bound, (CoreGiven sp symbol ty) : more, done)
+#[diverges]
 law-operands: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> LawSyntax -> Store -> (List CorePattern, Option (CoreTerm, CoreTerm), Store)
 law-operands classes kinds families env locals inputs syntax st = case syntax of
   LawForall parameters body -> law-operands classes kinds families env locals inputs body st

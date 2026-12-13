@@ -33,6 +33,7 @@ import cinch/core/bytes (core-definition-refusal-in-scope, core-index-primitives
 
 export CoreSourceEvent, checked-core-source-event, checked-core-source-events, checked-native-runtime-primitive, checked-native-scalar-call, checked-native-scalar-reference, contract-erased-witness, core-definition-typed-contracts-closed, core-event-arguments, core-event-clause, core-event-data, core-event-definition, core-event-implementation, core-event-node, core-event-path, core-event-profile, core-event-result-type, core-event-runtime-abi, core-event-scheme, core-quotation-closed, match-proof-fact, match-proof-lemma, rewrite-proof-refusal, structural-core-definitions-authorized, total-core-sources-with-declarations
 
+#[diverges]
 proof-lemma-find-projected: List Quant -> List Quant -> List Quant -> UType -> UType -> List UType -> Option (List UType, List UType)
 proof-lemma-find-projected all types values carrier pattern pending = case pending of
   [] -> None
@@ -201,6 +202,7 @@ core-event-at: Nat -> List CoreTerm -> Option CoreTerm
 core-event-at index terms = case terms of [] -> None; first : rest -> if index == 0 then Some first else core-event-at (index - 1) rest
 core-event-body: Nat -> List CoreClause -> Option CoreTerm
 core-event-body index clauses = case clauses of [] -> None; CoreClause sp patterns body : rest -> if index == 0 then Some body else core-event-body (index - 1) rest
+#[diverges]
 core-event-descend: List Nat -> CoreTerm -> Option CoreTerm
 core-event-descend path term = case path of
   [] -> Some term
@@ -233,12 +235,14 @@ core-event-clauses: TotalCoreSources -> CoreDefinition -> Nat -> List CoreClause
 core-event-clauses sources definition clause clauses tail = case clauses of
   [] -> tail
   CoreClause sp patterns body : rest -> core-event-nodes sources definition clause [] body (core-event-clauses sources definition (clause + 1) rest tail)
+#[diverges]
 core-event-nodes: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> CoreTerm -> List CoreSourceEvent -> List CoreSourceEvent
 core-event-nodes sources definition clause reversed-path node tail =
   let descendants = core-event-children sources definition clause reversed-path 0 (runtime-term-children node) tail in
   case core-event-seal-node True sources definition clause reversed-path node of
     Some event -> event : descendants
     None -> descendants
+#[diverges]
 core-event-children: TotalCoreSources -> CoreDefinition -> Nat -> List Nat -> Nat -> List CoreTerm -> List CoreSourceEvent -> List CoreSourceEvent
 core-event-children sources definition clause reversed-path index children tail = case children of
   [] -> tail
@@ -263,6 +267,7 @@ checked-core-source-event sources definition clause path = case hash-map-lookup 
 
 -- This observes a typed, explicitly assumed contract, not a proof. Every
 -- other witness still uses the strict kernel with the same live context.
+#[diverges]
 contract-erased-witness: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
 contract-erased-witness proms gamma facts expected witness = case witness of
   CProofTodo sp predicate reason ->
@@ -273,6 +278,7 @@ contract-erased-witness proms gamma facts expected witness = case witness of
       && scoped-contract-equal-in gamma facts expected predicate
   other -> scoped-erased-witness-lemmas proms [] gamma facts expected witness
     || contract-assumed-theorem-application gamma facts expected witness
+#[diverges]
 contract-application-chain: ProofScope -> List Proposition -> CoreTerm -> Bool
 contract-application-chain gamma facts term = case term of
   CApply sp ty function argument -> contract-application-chain gamma facts function
@@ -283,6 +289,7 @@ contract-application-chain gamma facts term = case term of
   CDischarge sp ty evidence scope body -> discharged gamma facts ty evidence body && contract-application-chain gamma facts body
   CUse sp ty name role actuals -> role == "value" && closed-types actuals
   other -> False
+#[diverges]
 contract-assumed-theorem-application: ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
 contract-assumed-theorem-application gamma facts expected term =
   valid-type expected && kind-equal (type-kind expected) KProp
@@ -303,6 +310,7 @@ contract-assumed-theorem-application gamma facts expected term =
 
 -- Keep assumption detection allocation-free, including erased witnesses.
 -- Runtime child traversal intentionally omits those witnesses.
+#[diverges]
 contract-term: ProofScope -> List Proposition -> CoreTerm -> Bool
 contract-term gamma facts term = if is-refinement (core-type term) then proof-refined-term gamma facts term else case term of
   CProofTodo sp predicate reason -> contract-erased-witness [] gamma facts predicate term
@@ -371,14 +379,17 @@ contract-term gamma facts term = if is-refinement (core-type term) then proof-re
   CArgument sp value rest -> contract-term gamma facts value && contract-after-term gamma facts value rest
   CAlternative sp pattern body rest -> contract-term (proof-pattern pattern gamma) facts body && contract-term gamma facts rest
   other -> proof-term gamma facts term
+#[diverges]
 contract-after-term: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Bool
 contract-after-term gamma facts first rest = case term-scope gamma facts first of
   (scope, live) -> contract-term scope live rest
+#[diverges]
 contract-recursive-terms: ProofScope -> List Proposition -> CoreTerm -> Bool
 contract-recursive-terms gamma facts members = case members of
   CRecursiveBindingsEnd -> True
   CRecursiveBinding id name value rest -> contract-term gamma facts value && contract-recursive-terms gamma facts rest
   other -> False
+#[diverges]
 contract-case-alternatives: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> Bool
 contract-case-alternatives gamma facts value priors alternatives = case alternatives of
   CAlternativesEnd sp -> True
@@ -389,6 +400,7 @@ contract-case-alternatives gamma facts value priors alternatives = case alternat
       && contract-case-alternatives (proof-after-writes gamma (guard-fallthrough-writes body)) (case-rest-facts gamma facts value pattern body)
         value (if core-term-has-proof-todo body then priors else extend-case-guards bound branch-facts pattern body priors) rest
   other -> False
+#[diverges]
 contract-expected-in: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
 contract-expected-in fams proms gamma facts expected term = case reduce-types fams [] expected of
   URequire predicates result -> case term of
@@ -402,6 +414,7 @@ contract-expected-in fams proms gamma facts expected term = case reduce-types fa
     else case refinement-view reduced of
       URefine id name carrier predicate -> proof-expected-in fams proms gamma facts expected term
       other -> contract-term gamma facts term
+#[diverges]
 contract-proof-equations: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> UType -> List PriorClause -> List CoreClause -> Bool
 contract-proof-equations fams proms scope expected earlier clauses = case clauses of
   [] -> True
@@ -413,6 +426,7 @@ contract-proof-equations fams proms scope expected earlier clauses = case clause
       None -> False)
       && contract-proof-equations fams proms scope expected
         (if core-term-has-proof-todo body then earlier else extend-equation-prefix-with gamma facts patterns body earlier) rest
+#[diverges]
 core-definition-typed-contracts-closed: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> CoreDefinition -> Bool
 core-definition-typed-contracts-closed fams proms checked guards effects sources definition =
   let base = with-proof-effects effects (with-guarded-bindings guards (with-checked-body-bindings checked (make-proof-scope (opening-value-types (definition.openings)) []))) in

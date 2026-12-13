@@ -196,6 +196,7 @@ native-interface-mentioned names = case names of
 
 -- A source with a large reference list is cheaper to handle by scanning
 -- the already ordered declarations. Stop probing at a fraction of that cost.
+#[diverges]
 collect-externals: List String -> List (List String) -> Nat -> HashMap String (List (Nat, Decl)) -> HashMap String Bool -> List (Nat, Decl) -> Option (List (Nat, Decl))
 collect-externals requests pending budget index seen found = case requests of
   [] -> case pending of
@@ -208,6 +209,7 @@ collect-externals requests pending budget index seen found = case requests of
         None -> collect-externals rest pending remaining index seen found
         Some declarations -> collect-externals rest pending remaining index (hash-map-insert name True seen) (declarations <> found))
 
+#[diverges]
 merge-external-positions: List (Nat, Decl) -> List (Nat, Decl) -> List Decl
 merge-external-positions kept selected = case (kept, selected) of
   ((a, first) : other, (b, second) : rest) ->
@@ -707,6 +709,7 @@ rewrite-proof-references evidence = case evidence of
   RewriteTerm expression -> expr-references expression
   RewriteLaw at owner member args -> owner : (expr-references (expr-spine at args))
 
+#[diverges]
 declaration-reference: Decl -> List String
 declaration-reference d = case d of
   DProof sp body -> declaration-reference body
@@ -793,6 +796,7 @@ prim-body-references bodies = case bodies of
   (PrimBody sp family fragment unverified condition selected justification uses immediates) : rest ->
     ctor-references uses <> (case justification of Some evidence -> prim-justification-references evidence; None -> []) <> prim-body-references rest
 
+#[diverges]
 declaration-references: List Decl -> List String
 declaration-references ds = case ds of
   [] -> []

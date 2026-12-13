@@ -33,9 +33,11 @@ quotation-handle: String -> Nat
 quotation-handle key = 1 + 2 * hash key
 same-quotation-span: Span -> Span -> Bool
 same-quotation-span a b = eq-u64 (span-start a) (span-start b) && eq-u64 (span-end a) (span-end b)
+#[diverges]
 quotation-sites: (String -> Bool) -> Expr -> List (Span, Expr)
 quotation-sites intrinsic expression = (case expression of EApp sp (EVar at name) operand -> if intrinsic name then [(sp, operand)] else []; other -> [])
   <> quotation-children intrinsic (source-expression-children expression)
+#[diverges]
 quotation-children: (String -> Bool) -> List Expr -> List (Span, Expr)
 quotation-children intrinsic expressions = case expressions of [] -> []; expression : rest -> quotation-sites intrinsic expression <> quotation-children intrinsic rest
 quotation-source-present: (String -> Bool) -> String -> Span -> Expr -> List Decl -> Bool

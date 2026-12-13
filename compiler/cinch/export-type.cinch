@@ -42,6 +42,7 @@ split-owner input prefix = case input of
       (Err error, other) -> Err error
       (other, Err error) -> Err error)
     else split-owner rest (c : prefix)
+#[diverges]
 export-global: String -> Result String String
 -- Resolve reserves the unencoded runtime entry spelling for Main.main.
 -- Interfaces still record its defining source identity, like every value.
@@ -73,6 +74,7 @@ scope-name-used: String -> List (Nat, String) -> Bool
 scope-name-used wanted scope = case scope of
   [] -> False
   (id, name) : rest -> wanted == name || scope-name-used wanted rest
+#[diverges]
 fresh-scoped-name: String -> List (Nat, String) -> String
 fresh-scoped-name name scope = if scope-name-used name scope then fresh-scoped-name (string-concat name "-r") scope else name
 forall-binder-names: List Quant -> List (Nat, String) -> (String, List (Nat, String))
@@ -290,6 +292,7 @@ usage-arrow-prefix display positions scope position usage arrow =
     other -> None
 type-in: List (Nat, String) -> UType -> Result String String
 type-in scope ty = type-in-style False scope ty
+#[diverges]
 type-in-style: Bool -> List (Nat, String) -> UType -> Result String String
 type-in-style display scope ty = case ty of
   URefineFormer name ids body -> export-global name
@@ -409,6 +412,7 @@ scheme-result scope ty = result-in False False scope 0 ty
 -- Display argument positions follow checked identities. The same scope is
 -- used for domains, effects and obligations, so renaming cannot capture a
 -- quantified parameter or change which argument a predicate describes.
+#[diverges]
 result-in: Bool -> Bool -> List (Nat, String) -> Nat -> UType -> Result String (String, List String)
 result-in display positions scope position ty = case ty of
   UPi id name domain row result -> let binder = if positions then fresh-scoped-name (fresh-name "arg" position) scope else argument-name name scope in let bound = (id, binder) : scope in

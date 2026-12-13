@@ -10,6 +10,7 @@ import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import algebra/semigroup
 export check-eager-values
 
+#[diverges]
 references: Bool -> CoreTerm -> List String -> List String
 references immediate term rest = case term of
   CUse sp ty symbol role actuals -> symbol : rest
@@ -19,6 +20,7 @@ references immediate term rest = case term of
   CQualIntro sp ty givens body -> if immediate then rest else references False body rest
   CPrimitive sp ty op args | immediate && op == "thunk-delay" -> rest
   other -> children immediate (term-children term) rest
+#[diverges]
 children: Bool -> List CoreTerm -> List String -> List String
 children immediate terms rest = case terms of
   [] -> rest
@@ -55,6 +57,7 @@ caller-graph definitions graph = case definitions of
   [] -> graph
   (CoreDefinition sp owner scheme bindings givens rigids clauses) : rest ->
     caller-graph rest (add-edges owner (clause-references False clauses) graph)
+#[diverges]
 ancestors: HashMap String (List String) -> List String -> HashMap String Bool -> HashMap String Bool
 ancestors graph pending seen = case pending of
   [] -> seen

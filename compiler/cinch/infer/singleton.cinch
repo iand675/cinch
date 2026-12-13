@@ -65,6 +65,7 @@ codata-proj-field-name body = case body of
 
 -- Extended pure/codata reification used ONLY for Bisim proof arguments and
 -- Bisim-bearing dependent calls, never for ordinary `let` bindings or arithmetic Core.
+#[diverges]
 reify-bisim-argument: Span -> List CheckedBinding -> CoreTerm -> Store -> (UType, Store)
 reify-bisim-argument sp env term st = case term of
   CPrimitive source ty op (CArgument a input (CArgumentsEnd end)) | op == "thunk-force" ->
@@ -103,6 +104,7 @@ reify-bisim-argument sp env term st = case term of
     reify-pure-apply sp env (normalize st ty) fun arg st
   other -> reify-argument sp env term st
 
+#[diverges]
 reify-pure-apply: Span -> List CheckedBinding -> UType -> CoreTerm -> CoreTerm -> Store -> (UType, Store)
 reify-pure-apply sp env res-ty fun arg st =
   if is-pure-core-app (normalize st (core-type fun)) then
@@ -324,6 +326,7 @@ decision-syntax-head env expression = case expression of
 -- the first strict operand, with the decision and both arms in scope.
 -- Leave already reifiable subjects alone so their witnesses retain the
 -- original index. No value moves ahead of a short-circuiting test.
+#[diverges]
 emit-sing-eq-bool: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-bool sp kinds families env raw-carrier x1 x2 st =
   let carrier = normalize st raw-carrier in
@@ -342,6 +345,7 @@ emit-sing-eq-bool sp kinds families env raw-carrier x1 x2 st =
         None -> term-error sp ("sing-eq does not support carrier `" <> type-text carrier <> "`") st
       None -> term-error sp ("sing-eq does not support carrier `" <> type-text carrier <> "`") st
 
+#[diverges]
 emit-sing-eq-tuple: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> UType -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-tuple sp kinds families env carrier fields x1 x2 st =
   case fresh-tuple-pat-vars sp fields "a" st of
@@ -361,6 +365,7 @@ fresh-tuple-pat-vars sp fields prefix st = case fields of
         (more-p, more-vs, s2) -> (CPField sp (CPVar sp ty id vname) more-p, (id, vname, ty) : more-vs, s2)
   other -> (CPDone sp, [], st)
 
+#[diverges]
 emit-sing-eq-pair-list: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (Nat, String, UType) -> List (Nat, String, UType) -> Store -> (CoreTerm, Store)
 emit-sing-eq-pair-list sp kinds families env vs1 vs2 st =
   let bool-ty = primitive-type "Bool" in
@@ -374,6 +379,7 @@ emit-sing-eq-pair-list sp kinds families env vs1 vs2 st =
             (eq-rest, s2) -> (CIf sp bool-ty eq1 eq-rest (CUse sp bool-ty "False" "constructor" []), s2)
     other -> (CUse sp bool-ty "False" "constructor" [], st)
 
+#[diverges]
 emit-sing-eq-list: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> UType -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-list sp kinds families env list-ty elem-ty x1 x2 st =
   let bool-ty = primitive-type "Bool" in
@@ -406,6 +412,7 @@ emit-sing-eq-list sp kinds families env list-ty elem-ty x1 x2 st =
                       let call-top = CApply sp bool-ty (CApply sp (UFun list-ty bool-ty) (CLocal sp go-ty go-id "$sing_eq_list" []) x1) x2 in
                       (CRecursiveFunctions sp bool-ty (CRecursiveBinding go-id "$sing_eq_list" go-lam CRecursiveBindingsEnd) call-top, s8)
 
+#[diverges]
 emit-sing-eq-adt: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> List String -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-adt sp kinds families env carrier ctors x1 x2 st =
   case fresh-id st of
@@ -416,6 +423,7 @@ emit-sing-eq-adt sp kinds families env carrier ctors x1 x2 st =
           let body = CCase sp (primitive-type "Bool") x1 alts in
           (CLet sp (primitive-type "Bool") y-id "$sing_eq_y" (mono carrier) x2 body, s2)
 
+#[diverges]
 emit-sing-eq-adt-alts: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> List String -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-adt-alts sp kinds families env carrier ctors y-ref st = case ctors of
   [] -> (CAlternativesEnd sp, st)
@@ -499,6 +507,7 @@ hint-floating-result expected actual =
   if body-types-equal expected (primitive-type "F32") || body-types-equal expected (primitive-type "F64") then
     case actual of URequire predicates result -> hint-floating-result expected result; other -> actual
   else actual
+#[diverges]
 hint-independent-result: List Nat -> Span -> UType -> List Expr -> UType -> Store -> Store
 hint-independent-result binders sp ty args expected st = case args of
   [] -> let wanted = normalize st expected in
@@ -567,6 +576,7 @@ wrong-named-evidence remaining env wanted st = case remaining of
 -- level changes that binding's inference depth, not its identity. Retarget
 -- only references to that witnessed local; unrelated indices and all type
 -- skolems keep their original escape boundaries.
+#[diverges]
 relocate-local-index: Nat -> Nat -> UType -> UType
 relocate-local-index binding new-level ty = case ty of
   UCompare relation left right -> UCompare relation (relocate-local-index binding new-level left) (relocate-local-index binding new-level right)
@@ -609,14 +619,14 @@ relocate-local-index binding new-level ty = case ty of
   UTuple fields -> UTuple (relocate-local-index binding new-level fields)
   USigma id name domain body -> USigma id name (relocate-local-index binding new-level domain) (relocate-local-index binding new-level body)
   UForall qs body -> UForall qs (relocate-local-index binding new-level body)
-  UQual qs body -> UQual (map-uquals (relocate-local-index binding new-level) qs) (relocate-local-index binding new-level body)
+  UQual qs body -> UQual (map-uquals (\t -> relocate-local-index binding new-level t) qs) (relocate-local-index binding new-level body)
   UVia inner inst -> UVia (relocate-local-index binding new-level inner) inst
   UArg x rest -> UArg (relocate-local-index binding new-level x) (relocate-local-index binding new-level rest)
   UIndex carrier value -> UIndex (relocate-local-index binding new-level carrier) (relocate-local-index-term binding new-level value)
-  UCon name k -> UCon name (map-kind-types (relocate-local-index binding new-level) k)
-  UBound id name k -> UBound id name (map-kind-types (relocate-local-index binding new-level) k)
-  URigid id name level k -> URigid id name level (map-kind-types (relocate-local-index binding new-level) k)
-  UMeta id k -> UMeta id (map-kind-types (relocate-local-index binding new-level) k)
+  UCon name k -> UCon name (map-kind-types (\t -> relocate-local-index binding new-level t) k)
+  UBound id name k -> UBound id name (map-kind-types (\t -> relocate-local-index binding new-level t) k)
+  URigid id name level k -> URigid id name level (map-kind-types (\t -> relocate-local-index binding new-level t) k)
+  UMeta id k -> UMeta id (map-kind-types (\t -> relocate-local-index binding new-level t) k)
   other -> ty
 let-result-escapes: CoreTerm -> Bool
 let-result-escapes term = let-chain-mentions (type-all-ids (core-type term)) term
@@ -676,6 +686,7 @@ contains-meta id ids = case ids of [] -> False; first : rest -> id == first || c
 memo-demand-term: Span -> UType -> CoreTerm -> CoreTerm
 memo-demand-term sp cell value =
   CPrimitive sp (memo-demand-type cell) "memo-demand" (CArgument sp value (CArgumentsEnd sp))
+#[diverges]
 bind-group-values: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Pat -> Nat -> Bool -> CoreTerm -> Store -> (List CheckedBinding, List LocalStep, Store)
 bind-group-values classes kinds families env locals sp pattern level eligible value st =
   if let-result-escapes value then (case value of
@@ -701,6 +712,7 @@ tuple-value-patterns patterns fields = case (patterns, fields) of
     (PTuple at nested, CTuple s ty values) -> tuple-value-patterns nested values
     other -> False) && tuple-value-patterns rest more
   other -> False
+#[diverges]
 bind-tuple-values: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Nat -> Pat -> CoreTerm -> Store -> (List CheckedBinding, List LocalStep, Store)
 bind-tuple-values classes kinds families env locals level patterns fields st = case (patterns, fields) of
   (PArg sp p rest, CArgument site value more) -> case bind-group-values classes kinds families env locals sp p level True value st of
@@ -785,6 +797,7 @@ par-method-last: String -> String
 par-method-last text = par-method-last-bytes text (string-to-bytes text) 0 0 0 False
 -- The segment after the last dot, with the dot itself dropped: `b.both`
 -- gives `both`, not `.both`.
+#[diverges]
 par-method-last-bytes: String -> Bytes -> Nat -> Nat -> Nat -> Bool -> String
 par-method-last-bytes text bs idx char-idx after-dot found =
   if idx < bytes-len bs then
@@ -846,6 +859,7 @@ expr-at index items = case items of
 -- Run `parallel-callback` on each callback position against its declared
 -- arrow. Positions and arrows are already paired by `method-arrow-at`, so
 -- each step takes the argument at that position and the arrow beside it.
+#[diverges]
 has-kernel-evidence: List CoreGiven -> UType -> Store -> Bool
 has-kernel-evidence givens ty st = case givens of
   [] -> False
@@ -897,6 +911,7 @@ par-spelling-of op = if op == "parBoth" then "parBoth" else if op == "parTabulat
 -- participant, or let a branch hold a resource whose operations are
 -- single-threaded. An effect handled inside the branch never appears in
 -- its row, so a branch may install its own handler.
+#[diverges]
 parallel-safe-row: UType -> Expr -> String -> Store -> (Store, Bool)
 parallel-safe-row row arg op st = case normalize st row of
   URow UEnd -> (st, True)
@@ -968,6 +983,7 @@ coverage-family-shape ty st = case ty of
       (parameter, ready) -> (UApp family parameter, ready))
   UCon name kind -> (ty, st)
   other -> (UError, st)
+#[diverges]
 coverage-pattern-head: List CheckedBinding -> UType -> List (List Pat) -> Store -> (UType, Store)
 coverage-pattern-head env ty rows st = case rows of
   (pattern : tail) : rest -> (case constructor-pattern "" pattern of
@@ -994,6 +1010,7 @@ coverage-result covered = if covered then MatrixComplete else MatrixIncomplete
 covers: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> Store -> Bool
 covers families env tys rows st = case matrix-coverage families env tys rows st of MatrixComplete -> True; other -> False
 
+#[diverges]
 matrix-coverage: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> Store -> PatternCoverage
 matrix-coverage families env tys rows st = case tys of
   [] -> coverage-result (has-empty-row rows)
@@ -1001,6 +1018,7 @@ matrix-coverage families env tys rows st = case tys of
     UMeta id KType -> coverage-pattern-head env ty rows st
     actual -> (shared-pattern-carrier actual, st)) of
       (head, shaped) -> covers-head families env head rest rows shaped)
+#[diverges]
 covers-head: ConstructorFamilies -> List CheckedBinding -> UType -> List UType -> List (List Pat) -> Store -> PatternCoverage
 covers-head families env ty rest rows st = if empty-family (normalize st ty) families then MatrixComplete else case rows of
     [] -> coverage-result (coverage-index-empty families env ty st)
@@ -1037,6 +1055,7 @@ coverage-index-empty families env ty st = case root-name (normalize st ty) of
   None -> False
 -- Only a binder mentioned by a later field needs a common substitution
 -- across rows of this constructor in this decision column.
+#[diverges]
 later-field-mentions: Nat -> UType -> Bool
 later-field-mentions id ty = case arrow-shape ty of
   UPi binder name field row rest -> contains-meta id (type-free-bound field) || later-field-mentions id rest
@@ -1060,6 +1079,7 @@ column-field-variables ctor ordinal rows previous = case rows of
       None -> column-field-variables ctor ordinal rest previous)
     other -> column-field-variables ctor ordinal rest previous)
   [] : rest -> column-field-variables ctor ordinal rest previous
+#[diverges]
 constructor-field-names: String -> UType -> Nat -> List (List Pat) -> PatternCoverage
 constructor-field-names ctor ty ordinal rows = case arrow-shape ty of
   UPi id name field row rest -> (case (if later-field-mentions id rest then column-field-variables ctor ordinal rows None else MatrixComplete) of
@@ -1070,6 +1090,7 @@ constructor-field-names ctor ty ordinal rows = case arrow-shape ty of
   UProofFun field row rest -> constructor-field-names ctor rest (ordinal + 1) rows
   other -> MatrixComplete
 
+#[diverges]
 cover-constructors: ConstructorFamilies -> List CheckedBinding -> UType -> List UType -> List (List Pat) -> List String -> Store -> PatternCoverage
 cover-constructors families env ty tail rows cs st = case cs of
   [] -> MatrixComplete
@@ -1110,6 +1131,7 @@ coverage-literals rows seen = case rows of
 -- Keep the outer constructor when specializing the matrix to its fields.
 -- See Maranget's witness reconstruction:
 -- https://cambium.inria.fr/~maranget/papers/warn/warn007.html
+#[diverges]
 uncovered-coverage: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> List String -> Store -> List String
 uncovered-coverage families env tys covered original decisions st = case tys of
   [] -> decisions
@@ -1126,12 +1148,14 @@ uncovered-coverage families env tys covered original decisions st = case tys of
             Some constructors -> uncovered-constructor families env head tail covered original decisions constructors shaped
             None -> uncovered-default families env tail covered original decisions shaped)
           None -> uncovered-default families env tail covered original decisions shaped))
+#[diverges]
 uncovered-default: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> List String -> Store -> List String
 uncovered-default families env tail covered original decisions st =
   let witness = (case coverage-literals original [] of
     [] -> decisions
     literals -> (string-concat "a value other than " (string-join ", " literals)) : decisions) in
   uncovered-coverage families env tail (defaults covered) (defaults original) witness st
+#[diverges]
 uncovered-constructor: ConstructorFamilies -> List CheckedBinding -> UType -> List UType -> List (List Pat) -> List (List Pat) -> List String -> List String -> Store -> List String
 uncovered-constructor families env ty tail covered original decisions constructors st = case constructors of
   [] -> decisions
@@ -1243,6 +1267,7 @@ diagnostic-intrinsic symbol env = case env of
     (case export-global name of Ok identity -> Some identity; Err message -> None)
   other : rest -> diagnostic-intrinsic symbol rest
 
+#[diverges]
 diagnostic-argument: Nat -> List CheckedBinding -> CoreTerm -> Option String
 diagnostic-argument depth env term = if depth == 0 then None else case term of
   CInt at ty text -> Some text

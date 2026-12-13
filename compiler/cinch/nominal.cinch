@@ -82,21 +82,30 @@ digit-char n = if n == 0 then '0' else if n == 1 then '1' else if n == 2 then '2
 -- `0x10FFFF` are all refused rather than guessed. An encoded run ends at
 -- the first character outside the grammar, which is how a name embedded in
 -- a longer spelling keeps its suffix.
+decode-char-len: List Char -> Nat
+decode-char-len cs = case cs of [] -> 0; _ : rest -> 1 + decode-char-len rest
+
 decode-identity: List Char -> Option (String, List Char)
 decode-identity chars = case decode-run chars [] of
   Some (reversed, rest) -> Some (pack (reverse reversed), rest)
   None -> None
 decode-run: List Char -> List Char -> Option (List Char, List Char)
-decode-run chars reversed = case chars of
-  [] -> Some (reversed, [])
-  c : rest -> let code = char-code c in
-    if plain-code code then decode-run rest (c : reversed)
-    else if code == 36 then (case hex-byte rest of
-      Some (lead, more) -> (case decode-scalar lead more of
-        Some (scalar, after) -> decode-run after (scalar : reversed)
+decode-run chars reversed = decode-run-f (decode-char-len chars + 1) chars reversed
+
+#[decreases(fuel)]
+decode-run-f: Nat -> List Char -> List Char -> Option (List Char, List Char)
+decode-run-f fuel chars reversed =
+  if fuel == 0 then None
+  else case chars of
+    [] -> Some (reversed, [])
+    c : rest -> let code = char-code c in
+      if plain-code code then decode-run-f (fuel - 1) rest (c : reversed)
+      else if code == 36 then (case hex-byte rest of
+        Some (lead, more) -> (case decode-scalar lead more of
+          Some (scalar, after) -> decode-run-f (fuel - 1) after (scalar : reversed)
+          None -> None)
         None -> None)
-      None -> None)
-    else Some (reversed, chars)
+      else Some (reversed, chars)
 -- Each admitted lead and continuation byte's payload is taken modulo its
 -- field width, which is the same number for every value its width admits:
 -- `lead >= 194` for two bytes is `lead mod 32 = lead - 192`, and a
@@ -165,21 +174,41 @@ prim classify-identity-byte: I64 -> I64 -> I64
     %marked = select i1 %plain, i64 %byte, i64 %escaped
     ret i64 %marked
   }
-identity-escaped-size: I64 -> I64 -> I64 -> I64 -> I64
-identity-escaped-size input length at size = if lt-i64 at length then
-  let code = classify-identity-byte input at in
-  let next = if lt-i64 code 256 then wrapping-add-i64 size 1 else wrapping-add-i64 size 3 in
-  identity-escaped-size input length (wrapping-add-i64 at 1) next
+#[decreases(fuel)]
+identity-escaped-size-f: Nat -> I64 -> I64 -> I64 -> I64 -> I64
+identity-escaped-size-f fuel input length at size =
+  if fuel == 0 then size
+  else if lt-i64 at length then
+    let code = classify-identity-byte input at in
+    let next = if lt-i64 code 256 then wrapping-add-i64 size 1 else wrapping-add-i64 size 3 in
+    identity-escaped-size-f (fuel - 1) input length (wrapping-add-i64 at 1) next
   else size
+
+identity-escaped-size: I64 -> I64 -> I64 -> I64 -> I64
+identity-escaped-size input length at size =
+  case checked-nat-from-i64 length of
+    Some n -> identity-escaped-size-f (n + 1) input length at size
+    None -> size
+
+#[decreases(fuel)]
+plain-identity-end-f: Nat -> I64 -> I64 -> I64 -> I64
+plain-identity-end-f fuel input length at =
+  if fuel == 0 then at
+  else if lt-i64 at length && lt-i64 (classify-identity-byte input at) 256 then
+    plain-identity-end-f (fuel - 1) input length (wrapping-add-i64 at 1)
+  else at
+
 plain-identity-end: I64 -> I64 -> I64 -> I64
 plain-identity-end input length at =
-  if lt-i64 at length && lt-i64 (classify-identity-byte input at) 256 then
-    plain-identity-end input length (wrapping-add-i64 at 1)
-  else at
+  case checked-nat-from-i64 length of
+    Some n -> plain-identity-end-f (n + 1) input length at
+    None -> at
+
 identity-hex-byte: InRange 0 15 Nat -> InRange 48 102 Nat
 identity-hex-byte code = if code < 10 then 48 + code else 87 + code
 -- Copy complete runs of literal bytes. Punctuation and non-ASCII
 -- characters still use the same lowercase escape at each byte.
+#[decreases(bytes-len input - at)]
 write-identity-bytes: Bytes -> I64 -> I64 -> Nat -> Bytes -> Nat -> Bool
 write-identity-bytes input address length at output pos =
   if at < bytes-len input then
@@ -234,6 +263,7 @@ valid-raw-interface-global name =
   let input = string-to-bytes name in
   1 < bytes-len input && bytes-get input 0 == 105 && bytes-get input 1 == 46
     && valid-raw-identity-scan name input 2 True
+#[decreases(bytes-len input - at)]
 valid-raw-identity-scan: String -> Bytes -> Nat -> Bool -> Bool
 valid-raw-identity-scan name input at all-ascii =
   if at < bytes-len input then
@@ -250,13 +280,18 @@ valid-raw-identity-scan name input at all-ascii =
     else False
   else if all-ascii then True
   else case raw-interface-global name of Some _ -> True; None -> False
+
+#[decreases(bytes-len input - at)]
 raw-identity-size: Bytes -> Nat -> Nat -> Nat
 raw-identity-size input at size = if at < bytes-len input then
-  raw-identity-size input (at + (if bytes-get input at == 36 then 3 else 1)) (size + 1)
+  (if bytes-get input at == 36 then raw-identity-size input (at + 3) (size + 1)
+   else raw-identity-size input (at + 1) (size + 1))
   else size
 raw-identity-hex: Nat -> InRange 0 16 Nat
 raw-identity-hex code = if code >= 48 && code <= 57 then code - 48
   else if code >= 97 && code <= 102 then code - 87 else 16
+
+#[decreases(bytes-len input - at)]
 write-raw-identity: Bytes -> Nat -> Bytes -> Nat -> Bool
 write-raw-identity input at output pos =
   if at < bytes-len input then

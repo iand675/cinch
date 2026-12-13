@@ -242,6 +242,7 @@ lss-wg-taint-site-fields st fvals wg = case fvals of
         LssCtorKnown ss -> (ss <> more-sids, wg2)
         other -> (more-sids, wg2)
 
+#[diverges]
 lss-wg-taint-site-list: LssState -> List Nat -> LssWebGraph -> LssWebGraph
 lss-wg-taint-site-list st sids wg = case sids of
   [] -> wg
@@ -530,6 +531,7 @@ lss-taint-args-list ctx st env gdicts xs wg = case xs of
   [] -> wg
   first : rest -> lss-taint-args-list ctx st env gdicts rest (lss-wg-taint-val st (lss-eval-ro ctx st env gdicts first) wg)
 
+#[diverges]
 lss-scan-web-term: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> CoreTerm -> LssWebGraph -> LssWebGraph
 lss-scan-web-term ctx st caller env gdicts in-tail skip-env term wg =
   let val = lss-eval-ro ctx st env gdicts term in
@@ -785,6 +787,7 @@ lss-wg-taint-ineligible opaque-set inst-method-set ctx st keys wg = case keys of
     let next = if ok then wg else lss-wg-mark-taint k wg in
     lss-wg-taint-ineligible opaque-set inst-method-set ctx st rest next
 
+#[diverges]
 lss-dfs-comp: LssWebGraph -> List String -> HashMap String Bool -> List String -> (List String, HashMap String Bool)
 lss-dfs-comp wg queue visited acc = case queue of
   [] -> (acc, visited)
@@ -1168,6 +1171,7 @@ lss-has-nat-utype idx xs = case lss-assoc-nat-utype idx xs of
   Some _ -> True
   None -> False
 
+#[diverges]
 lss-replace-type-args: Nat -> List UType -> List (Nat, UType) -> LssContainerPlan -> UType -> List UType
 lss-replace-type-args idx args reps cplan adt-ty = case args of
   [] -> []
@@ -1177,6 +1181,7 @@ lss-replace-type-args idx args reps cplan adt-ty = case args of
           None -> lss-rewrite-container-ty cplan adt-ty a in
     a1 : lss-replace-type-args (idx + 1) rest reps cplan adt-ty
 
+#[diverges]
 lss-rewrite-container-ty: LssContainerPlan -> UType -> UType -> UType
 lss-rewrite-container-ty cplan adt-ty ty = case ty of
   UApp _ _ ->
@@ -1418,6 +1423,7 @@ lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map
           None -> lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots rest sids sid-dnames changed)
       LssCtorTop -> lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots rest sids sid-dnames changed
 
+#[diverges]
 lss-collect-all-state-vals: LssState -> List CoreDefinition -> Nat -> Nat -> List LssVal -> List LssVal
 lss-collect-all-state-vals st defs sid limit acc =
   if sid >= limit then
@@ -1431,6 +1437,7 @@ lss-collect-all-state-vals st defs sid limit acc =
     let acc1 = case hash-map-lookup sid (st.ctor-fields) of Some fvals -> fvals <> acc; None -> acc in
     lss-collect-all-state-vals st defs (sid + 1) limit acc1
 
+#[diverges]
 lss-init-sid-dnames: LssState -> HashMap String LssCtorOwner -> Nat -> Nat -> HashMap Nat Nat -> HashMap Nat String -> Option (HashMap Nat String)
 lss-init-sid-dnames st ctor-owners idx limit sids acc =
   if idx >= limit then Some acc
@@ -1442,6 +1449,7 @@ lss-init-sid-dnames st ctor-owners idx limit sids acc =
         Some (LssCtorOwner dd _ _) -> lss-init-sid-dnames st ctor-owners (idx + 1) limit sids (hash-map-insert idx (core-data-name dd) acc)
   else lss-init-sid-dnames st ctor-owners (idx + 1) limit sids acc
 
+#[diverges]
 lss-close-container-loop: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap Nat Nat -> HashMap String Bool -> HashMap String (List (Nat, UType)) -> HashMap String (HashMap Nat Nat) -> List LssVal -> HashMap Nat Nat -> HashMap Nat String -> Option (HashMap Nat Nat, HashMap Nat String)
 lss-close-container-loop st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids sid-dnames =
   case lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids sid-dnames False of
@@ -1450,6 +1458,7 @@ lss-close-container-loop st ctor-owners comp-map claimed-sids flattened-ctors po
       if not ch then Some (sids1, sd1)
       else lss-close-container-loop st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids1 sd1
 
+#[diverges]
 lss-fresh-unbox-dname: HashMap String CoreData -> HashMap String String -> Nat -> (String, Nat)
 lss-fresh-unbox-dname data-map mono-data idx =
   let cand = string-concat "#Defunc$u" (nat-to-string idx) in

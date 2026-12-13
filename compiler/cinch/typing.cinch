@@ -41,6 +41,7 @@ import cinch/typing/context (use-count-after, wf, with-copy-givens, with-typing-
 export checked-definition-error, mutation-copyable, par-definition-error, task-definition-error
 export task-definition-safe, typing-definition-closed
 
+#[diverges]
 checked-application: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 checked-application context scope gamma facts ty row f x =
   let invalidate = not (writes-move-nothing gamma facts) in
@@ -54,6 +55,7 @@ checked-application context scope gamma facts ty row f x =
       case application-result context scope call-gamma (facts-after-writes gamma facts before-call) (reduce-in-scope context call-gamma (core-type f)) x of
         Some (result, effects) -> equal-type-scoped context call-gamma result ty && equal-type-in context effects row
         None -> False)
+#[diverges]
 tuple-terms: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
 tuple-terms context scope gamma facts types terms = case (types, terms) of
   (UEnd, CArgumentsEnd sp) -> True
@@ -61,15 +63,18 @@ tuple-terms context scope gamma facts types terms = case (types, terms) of
     && checked-term context scope gamma facts first
     && (let (next, live) = term-scope gamma facts first in tuple-terms context scope next live rest more)
   other -> False
+#[diverges]
 argument-terms: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
 argument-terms context scope gamma facts terms = case terms of
   CArgumentsEnd sp -> True
   CArgument sp first rest -> checked-term context scope gamma facts first
     && (let (next, live) = term-scope gamma facts first in argument-terms context scope next live rest)
   other -> False
+#[diverges]
 alternatives-typed: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> UType -> CoreTerm -> Bool
 alternatives-typed context scope gamma facts scrutinee expected alternatives =
   alternatives-typed-with context scope gamma facts scrutinee expected [] alternatives
+#[diverges]
 alternatives-typed-with: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> UType -> List PriorCaseGuard -> CoreTerm -> Bool
 alternatives-typed-with context scope gamma facts scrutinee expected priors alternatives = case alternatives of
   CAlternativesEnd sp -> True
@@ -89,6 +94,7 @@ alternatives-typed-with context scope gamma facts scrutinee expected priors alte
 -- right for a runtime value and wrong for a proof former's body: `same v =
 -- refl` has a `Prop` carrier, and demanding `KType` here refused every proof
 -- former after the definition closure had already accepted it.
+#[diverges]
 checked-term: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
 checked-term context scope gamma facts term = checked-term-carrier (core-type term) && wf context scope (core-type term) && (case term of
   CUse sp ty name role actuals -> actual-types context scope actuals
@@ -236,6 +242,7 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
   other -> False)
 task-data: String -> List CoreData -> Option CoreData
 task-data name datas = case datas of [] -> None; d : rest -> if name == core-data-name d then Some d else task-data name rest
+#[diverges]
 checked-memo-scope: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> Bool
 checked-memo-scope context scope gamma facts result region body = case region of
   URigid id name level KRegion -> equal-type result (core-type body) && scope-region-closed region result
@@ -250,6 +257,7 @@ task-signature-decl owner decl = case decl of
   GlobalBody d body -> task-signature-decl owner d
   GlobalGuardedBody d body -> task-signature-decl owner d
   other -> False
+#[diverges]
 checked-value-primitive: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> String -> CoreTerm -> Bool
 checked-value-primitive context scope gamma facts result op args =
   if op == "val-local-scope" then
@@ -402,6 +410,7 @@ transferred-alias: List TaskLocal -> CoreTerm -> Bool
 transferred-alias env term = case term of
   CLocal sp ty id name [] -> transferable-local env id
   other -> False
+#[diverges]
 task-regions: UType -> List UType
 task-regions ty = case task-base ty of
   URigid id name level KRegion -> [ty]
@@ -419,6 +428,7 @@ task-regions ty = case task-base ty of
   URow labels -> task-regions labels
   URowJoin a b -> task-regions a <> task-regions b
   other -> []
+#[diverges]
 uquals-task-regions: UQuals -> List UType
 uquals-task-regions qs = case qs of
   UQEnd -> []
@@ -441,6 +451,7 @@ task-evidence-regions evidence = case evidence of
   other -> []
 task-evidences-regions: List CoreEvidence -> List UType
 task-evidences-regions evidence = case evidence of [] -> []; first : rest -> task-evidence-regions first <> task-evidences-regions rest
+#[diverges]
 task-scoped-type: UType -> Bool
 task-scoped-type ty = case (scope-parameters (task-base ty), task-parts (task-base ty)) of (None, None) -> False; other -> True
 task-free-regions: List TaskLocal -> List (Nat, UType) -> List UType
@@ -529,6 +540,7 @@ usage-equations-error context function clauses = case clauses of
     case usage-parameter-error context sp fallthrough function patterns body of
       Some error -> Some error
       None -> usage-equations-error context function rest
+#[diverges]
 affine-thunk: UType -> Bool
 affine-thunk ty = case clocked-later-parts (task-base ty) of
   Some _ -> False
@@ -557,6 +569,7 @@ task-pattern-use-error p body = case p of
   other -> None
 task-traces-merge: TaskTrace -> TaskTrace -> TaskTrace
 task-traces-merge a b = TaskTrace (first-task-error (a.trace-error) (b.trace-error)) (a.trace-regions <> b.trace-regions) (a.trace-shared && b.trace-shared)
+#[diverges]
 task-trace-list: TypingContext -> List TaskLocal -> List UType -> Bool -> List CoreTerm -> TaskTrace
 task-trace-list context env scopes consuming terms = case terms of [] -> TaskTrace None [] True; first : rest -> task-traces-merge (task-trace context env scopes consuming first) (task-trace-list context env scopes consuming rest)
 task-result-trace: TypingContext -> UType -> TaskTrace -> TaskTrace
@@ -565,6 +578,7 @@ task-result-trace context ty trace = case trace.trace-regions of
   regions -> TaskTrace (trace.trace-error) (if task-region-free-type context [] 64 ty then [] else task-hidden-regions ty regions) (trace.trace-shared)
 task-hidden-regions: UType -> List UType -> List UType
 task-hidden-regions ty regions = case regions of [] -> []; region : rest -> if task-region-present region (task-regions ty) then task-hidden-regions ty rest else region : (task-hidden-regions ty rest)
+#[diverges]
 task-free-evidence: List String -> CoreTerm -> List UType
 task-free-evidence bound term = case term of
   CQualifiedUse sp ty name role actuals evidence -> task-free-evidences bound evidence
@@ -584,6 +598,7 @@ task-evidence-types bound evidence = case evidence of
   other -> []
 task-free-evidences: List String -> List CoreEvidence -> List UType
 task-free-evidences bound evidence = case evidence of [] -> []; first : rest -> task-evidence-types bound first <> task-free-evidences bound rest
+#[diverges]
 task-free-evidence-list: List String -> List CoreTerm -> List UType
 task-free-evidence-list bound terms = case terms of [] -> []; first : rest -> task-free-evidence bound first <> task-free-evidence-list bound rest
 task-capture-types: List UType -> List UType
@@ -646,11 +661,13 @@ arena-escape-error context sp term = case term of
   CUse at ty name role actuals -> arena-escape-error-for context sp name actuals
   CQualifiedUse at ty name role actuals evidence -> arena-escape-error-for context sp name actuals
   other -> None
+#[diverges]
 task-global-trace: TypingContext -> List TaskLocal -> List UType -> Span -> UType -> CoreTerm -> List CoreEvidence -> TaskTrace
 task-global-trace context env scopes sp ty term evidence =
   let required = first-task-error (arena-escape-error context sp term)
         (require-task (not (task-reference-forwarder context term)) sp "a task forwarding helper must be fully applied in its source compilation") in
   task-result-trace context ty (task-traces-merge (TaskTrace required (task-evidences-regions evidence) True) (task-trace-list context env scopes False (term-children term)))
+#[diverges]
 task-type-holds-mut: UType -> Bool
 task-type-holds-mut ty = let base = task-base ty in case mutable-borrow base of
   Some borrow -> True
@@ -667,14 +684,17 @@ task-type-holds-mut ty = let base = task-base ty in case mutable-borrow base of
     UVia inner _ -> task-type-holds-mut inner
     UArg first rest -> task-type-holds-mut first || task-type-holds-mut rest
     other -> False)
+#[diverges]
 uquals-hold-mut: UQuals -> Bool
 uquals-hold-mut qs = case qs of UQEnd -> False; UQCons name ty rest -> task-type-holds-mut ty || uquals-hold-mut rest
+#[diverges]
 uquals-hold-memo: UQuals -> Bool
 uquals-hold-memo qs = case qs of UQEnd -> False; UQCons name ty rest -> task-type-holds-memo ty || uquals-hold-memo rest
 task-types-hold-mut: List UType -> Bool
 task-types-hold-mut types = case types of [] -> False; ty : rest -> task-type-holds-mut ty || task-types-hold-mut rest
 task-free-holds-mut: List (Nat, UType) -> Bool
 task-free-holds-mut free = case free of [] -> False; (id, ty) : rest -> task-type-holds-mut ty || task-free-holds-mut rest
+#[diverges]
 task-type-holds-memo: UType -> Bool
 task-type-holds-memo ty = let base = task-base ty in case lazy-parts base of
   Some cell -> True
@@ -710,6 +730,7 @@ task-free-transfer context env body free = case free of
       task-transfer-safe context [] 64 ty &&
       (case use-count Uninterrupted id body of Some (low, high) -> high == 1; None -> False)))
     && task-free-transfer context env body rest
+#[diverges]
 task-callable: TypingContext -> List TaskLocal -> List UType -> Bool -> Span -> CoreTerm -> TaskTrace
 task-callable context env scopes spawning site callback = case callback of
   CLambda sp ty p body -> let free = task-free (task-pattern-ids p) body in
@@ -765,6 +786,7 @@ knot-taint-pass members tainted = case members of
     let next = if not (task-id-present id tainted) && recursive-captures tainted value then id : tainted else tainted in
     knot-taint-pass rest next
   other -> tainted
+#[diverges]
 knot-taints: CoreTerm -> List Nat -> List Nat
 knot-taints members tainted =
   let next = knot-taint-pass members tainted in
@@ -790,6 +812,7 @@ knot-binding-usage sp members term = case members of
   CRecursiveBinding id name value rest -> first-task-error (task-bound-error sp id (core-type value) term) (knot-binding-usage sp rest term)
   other -> Some (sp, "malformed recursive value bindings")
 
+#[diverges]
 task-trace: TypingContext -> List TaskLocal -> List UType -> Bool -> CoreTerm -> TaskTrace
 task-trace context env scopes consuming term =
   if task-handle-type (core-type term) && not consuming then
@@ -882,6 +905,7 @@ task-recursive-locals members regions shareable env = case members of
   CRecursiveBinding id name value rest ->
     task-recursive-locals rest regions shareable ((TaskLocal id (core-type value) regions shareable False) : env)
   other -> env
+#[diverges]
 task-spawn-trace: TypingContext -> List TaskLocal -> List UType -> Span -> CoreTerm -> CoreTerm -> TaskTrace
 task-spawn-trace context env scopes sp token callback = let scope-value = task-trace context env scopes False token in
   let inside = task-callable context env scopes True sp callback in
@@ -891,6 +915,7 @@ task-spawn-trace context env scopes sp token callback = let scope-value = task-t
   let crossing = first-task-error (knot-escape sp regions) escape in
   let failure = first-task-error (scope-value.trace-error) (first-task-error crossing (inside.trace-error)) in
   TaskTrace failure (inside.trace-regions) True
+#[diverges]
 task-call-trace: TypingContext -> List TaskLocal -> List UType -> Span -> UType -> CoreTerm -> CoreTerm -> TaskTrace
 task-call-trace context env scopes sp result f x = case task-forwarded-scope context f of
   Some token -> task-spawn-trace context env scopes sp token x
@@ -911,6 +936,7 @@ task-constructor-call term = case term of
   other -> False
 task-argument-values: CoreTerm -> List CoreTerm
 task-argument-values terms = case terms of CArgumentsEnd sp -> []; CArgument sp first rest -> first : (task-argument-values rest); other -> []
+#[diverges]
 task-alternatives-trace: TypingContext -> List TaskLocal -> List UType -> Bool -> TaskTrace -> CoreTerm -> TaskTrace
 task-alternatives-trace context env scopes consuming input alts = case alts of
   CAlternativesEnd sp -> TaskTrace None [] True
@@ -919,6 +945,7 @@ task-alternatives-trace context env scopes consuming input alts = case alts of
     let failure = first-task-error (task-pattern-use-error p body) (inside.trace-error) in
     task-traces-merge (TaskTrace failure (inside.trace-regions) (inside.trace-shared)) (task-alternatives-trace context env scopes consuming input rest)
   other -> TaskTrace (Some (Span 0 0 1 1, "malformed task case alternatives")) [] False
+#[diverges]
 task-code-present: TypingContext -> CoreTerm -> Bool
 task-code-present context term = annotated-arrow (core-type term) || task-scoped-type (core-type term) || affine-thunk (core-type term) || (case term of
   CScope sp ty region evidence callback -> True
@@ -930,6 +957,7 @@ task-code-present context term = annotated-arrow (core-type term) || task-scoped
   CUse sp ty name role actuals -> arena-escape-primitive name || task-reference-forwarder context term || task-code-list context (term-children term)
   CQualifiedUse sp ty name role actuals evidence -> arena-escape-primitive name || task-reference-forwarder context term || task-code-list context (term-children term)
   other -> task-code-list context (term-children term))
+#[diverges]
 task-code-list: TypingContext -> List CoreTerm -> Bool
 task-code-list context terms = case terms of [] -> False; first : rest -> task-code-present context first || task-code-list context rest
 task-transfer-patterns: UType -> List CorePattern -> List Nat
@@ -1009,6 +1037,7 @@ data CaptureUsage = {
   ids: List Nat,
   ids2: List Nat,
 }
+#[diverges]
 capture-usage: UType -> List CorePattern -> CaptureUsage -> CaptureUsage
 capture-usage declared patterns prior = case patterns of
   [] -> prior
@@ -1039,6 +1068,7 @@ mut-binding-ids: List (Nat, String, UType) -> List Nat
 mut-binding-ids bound = case bound of
   [] -> []
   (id, name, ty) : rest -> if task-type-holds-mut ty then id : (mut-binding-ids rest) else mut-binding-ids rest
+#[diverges]
 type-holds-borrow: UType -> Bool
 type-holds-borrow ty = let base = task-base ty in case borrowed-carrier base of
   Some _ -> True
@@ -1059,6 +1089,7 @@ escaping-k-captures-region free = case free of
   (id, ty) : rest -> type-holds-borrow ty || task-type-holds-memo ty || task-scoped-type ty || escaping-k-captures-region rest
 par-term-error: TypingContext -> CaptureUsage -> List (Nat, String, UType) -> CoreTerm -> Option (Span, String)
 par-term-error context owned bound term = par-term-error-in context False False owned bound term
+#[diverges]
 par-term-error-in: TypingContext -> Bool -> Bool -> CaptureUsage -> List (Nat, String, UType) -> CoreTerm -> Option (Span, String)
 par-term-error-in context in-scope in-memo owned bound term = case term of
   CPrimitive sp ty op (CArgument at f (CArgument bt g (CArgumentsEnd end))) | (op == "par-both") ->
@@ -1145,6 +1176,7 @@ par-term-error-in context in-scope in-memo owned bound term = case term of
   CWith sp ty given value body -> first-task-error (par-term-error-in context in-scope in-memo owned bound value) (par-term-error-in (with-copy-givens context [given]) in-scope in-memo owned bound body)
   CQualIntro sp ty givens body -> par-term-error-in (with-copy-givens context givens) in-scope in-memo owned bound body
   other -> par-children-error-in context in-scope in-memo owned bound (runtime-term-children term)
+#[diverges]
 par-children-error-in: TypingContext -> Bool -> Bool -> CaptureUsage -> List (Nat, String, UType) -> List CoreTerm -> Option (Span, String)
 par-children-error-in context in-scope in-memo owned bound terms = case terms of
   [] -> None
@@ -1171,6 +1203,7 @@ intersects-linear: List Nat -> List (Nat, UType) -> Bool
 intersects-linear ids free = case free of
   [] -> False
   (id, ty) : rest -> task-id-present id ids || intersects-linear ids rest
+#[diverges]
 linear-continuation: UType -> List Nat -> Bool -> CoreTerm -> Bool
 linear-continuation label ids after term = case term of
   CApplyEff sp ty row f x -> (after && handler-performs label row) || linear-sequence label ids after [f, x]
@@ -1186,12 +1219,14 @@ linear-continuation label ids after term = case term of
   CQualIntro sp ty givens body -> False
   CPrimitive sp ty op args | (op == "thunk-delay") -> False
   other -> linear-sequence label ids after (runtime-term-children term)
+#[diverges]
 linear-sequence: UType -> List Nat -> Bool -> List CoreTerm -> Bool
 linear-sequence label ids after terms = case terms of
   [] -> False
   first : rest -> linear-continuation label ids (after || linear-suffix ids rest) first || linear-sequence label ids after rest
 linear-suffix: List Nat -> List CoreTerm -> Bool
 linear-suffix ids terms = case terms of [] -> False; first : rest -> linear-reference ids first || linear-suffix ids rest
+#[diverges]
 linear-arm: UType -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
 linear-arm label ids after arm rest = case arm of
   CGuard sp ty guard body -> linear-continuation label ids (after || linear-reference ids body || linear-reference ids rest) guard
@@ -1203,6 +1238,7 @@ handler-is-exact context term = case term of
     None -> True
     Some _ -> False
   other -> False
+#[diverges]
 linear-across-abort: TypingContext -> List UType -> List Nat -> Bool -> CoreTerm -> Bool
 linear-across-abort context exact-labels ids after term = case term of
   CApplyEff sp ty row f x -> (after && row-has-unhandled-abort-effect (context.effects) exact-labels row) || linear-abort-sequence context exact-labels ids after [f, x]
@@ -1221,15 +1257,18 @@ linear-across-abort context exact-labels ids after term = case term of
   CQualIntro sp ty givens body -> False
   CPrimitive sp ty op args | (op == "thunk-delay") -> False
   other -> linear-abort-sequence context exact-labels ids after (runtime-term-children term)
+#[diverges]
 linear-abort-sequence: TypingContext -> List UType -> List Nat -> Bool -> List CoreTerm -> Bool
 linear-abort-sequence context exact-labels ids after terms = case terms of
   [] -> False
   first : rest -> linear-across-abort context exact-labels ids (after || linear-suffix ids rest) first || linear-abort-sequence context exact-labels ids after rest
+#[diverges]
 linear-abort-arm: TypingContext -> List UType -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
 linear-abort-arm context exact-labels ids after arm rest = case arm of
   CGuard sp ty guard body -> linear-across-abort context exact-labels ids (after || linear-reference ids body || linear-reference ids rest) guard
     || linear-across-abort context exact-labels ids after body
   other -> linear-across-abort context exact-labels ids after arm
+#[diverges]
 resource-across-multishot: List CoreEffect -> List Nat -> Bool -> CoreTerm -> Bool
 resource-across-multishot effects ids after term = case term of
   CApplyEff sp ty row f x -> (after && row-has-multishot-effect effects row) || resource-multishot-sequence effects ids after [f, x]
@@ -1247,10 +1286,12 @@ resource-across-multishot effects ids after term = case term of
   CQualIntro sp ty givens body -> False
   CPrimitive sp ty op args | (op == "thunk-delay") -> False
   other -> resource-multishot-sequence effects ids after (runtime-term-children term)
+#[diverges]
 resource-multishot-sequence: List CoreEffect -> List Nat -> Bool -> List CoreTerm -> Bool
 resource-multishot-sequence effects ids after terms = case terms of
   [] -> False
   first : rest -> resource-across-multishot effects ids (after || linear-suffix ids rest) first || resource-multishot-sequence effects ids after rest
+#[diverges]
 resource-multishot-arm: List CoreEffect -> List Nat -> Bool -> CoreTerm -> CoreTerm -> Bool
 resource-multishot-arm effects ids after arm rest = case arm of
   CGuard sp ty guard body -> resource-across-multishot effects ids (after || linear-reference ids body || linear-reference ids rest) guard
@@ -1305,6 +1346,7 @@ par-blocker-clause: TypingContext -> UType -> String
 par-blocker-clause context ty = case task-blocker context [] 64 ty of
   None -> ""
   Some message -> string-concat "; " message
+#[diverges]
 task-blocker: TypingContext -> List UType -> Nat -> UType -> Option String
 task-blocker context seen fuel ty = if fuel == 0 then None else if task-seen-type ty seen || task-shareable context seen fuel ty then None else
   case task-type-spine ty [] of
@@ -1320,12 +1362,14 @@ task-blocker context seen fuel ty = if fuel == 0 then None else if task-seen-typ
 -- because of a type the module never declared, so naming the outer type
 -- alone ("Store") would still leave a reader guessing which field is at
 -- fault; this reports the field's own type.
+#[diverges]
 task-blocker-constructors: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Option String
 task-blocker-constructors context seen fuel pairs constructors = case constructors of
   [] -> None
   constructor : rest -> case task-blocker-fields context seen fuel pairs (core-constructor-fields constructor) of
     Some message -> Some message
     None -> task-blocker-constructors context seen fuel pairs rest
+#[diverges]
 task-blocker-fields: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List UType -> Option String
 task-blocker-fields context seen fuel pairs fields = case fields of
   [] -> None
@@ -1354,6 +1398,7 @@ task-clauses-error context prefix declared clauses = case clauses of
     case failure of Some error -> failure; None -> task-clauses-error context prefix declared rest
 task-patterns-present: List CorePattern -> Bool
 task-patterns-present patterns = case patterns of [] -> False; p : rest -> task-scoped-type (pattern-type p) || affine-thunk (pattern-type p) || task-patterns-present rest
+#[diverges]
 checked-scope: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreEvidence -> CoreTerm -> Bool
 checked-scope context scope gamma facts expected region evidence callback = case (region, scope-callback-parts (core-type callback)) of
   (URigid id name level KRegion, Some (owner, bound, row, result)) -> equal-type region bound && equal-type expected result
@@ -1361,6 +1406,7 @@ checked-scope context scope gamma facts expected region evidence callback = case
     && evidence-types context scope evidence && equal-type (evidence-type evidence) (UApp (UCon "b.Io" (KFun KRegion KType)) owner)
     && (case add-rigid-kind id KRegion scope of Some opened -> checked-term context opened gamma facts callback; None -> False)
   other -> False
+#[diverges]
 handler-operations-typed: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreEffect -> UType -> UType -> List CoreOperation -> CoreTerm -> Bool
 handler-operations-typed context scope gamma facts declaration label output expected operations = case (expected, operations) of
   ([], CHandlerEnd sp) -> True
@@ -1375,6 +1421,7 @@ handler-operations-typed context scope gamma facts declaration label output expe
       None -> False)
     && handler-operations-typed context scope gamma facts declaration label output more rest
   other -> False
+#[diverges]
 checked-handler: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> CoreTerm -> CoreTerm -> Bool
 checked-handler context scope gamma facts ty returned operations = case (handler-parts ty, handler-return-row (core-type returned)) of
   (Some (label, input, output, row), Some returned-row) ->
@@ -1386,6 +1433,7 @@ checked-handler context scope gamma facts ty returned operations = case (handler
       Some declaration -> handler-operations-typed context scope gamma facts declaration label output (declaration.effect-operations) operations
       None -> False)
   other -> False
+#[diverges]
 checked-handle: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
 checked-handle context scope gamma facts ty label residual body handled-by = wf context scope label && wf context scope residual
   && checked-term context scope gamma facts body && checked-term context scope gamma facts handled-by
@@ -1394,6 +1442,7 @@ checked-handle context scope gamma facts ty label residual body handled-by = wf 
     Some (declared, input, output, row) -> equal-type label declared && equal-type input (core-type body) && equal-type output ty
       && (case handler-residual label (core-effects body) of Some actual -> equal-type actual residual; None -> False)
     None -> False)
+#[diverges]
 checked-let: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> Nat -> Scheme -> CoreTerm -> CoreTerm -> Bool
 checked-let context scope gamma facts ty id sc rhs body =
   if kind-equal (type-kind (scheme-body sc)) KProp then
@@ -1425,12 +1474,14 @@ checked-let context scope gamma facts ty id sc rhs body =
         other -> base) in
       checked-term context bound next (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) body
     None -> False)
+#[diverges]
 checked-recursive-functions: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
 checked-recursive-functions context scope gamma facts members = case members of
   CRecursiveBindingsEnd -> True
   CRecursiveBinding id name (CLambda sp ty pattern body) rest ->
     checked-term context scope gamma facts (CLambda sp ty pattern body) && checked-recursive-functions context scope gamma facts rest
   other -> False
+#[diverges]
 checked-recursive-values: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
 checked-recursive-values context scope gamma facts members = case members of
   CRecursiveBindingsEnd -> True

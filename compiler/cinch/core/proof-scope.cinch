@@ -143,6 +143,7 @@ gbs-of-terms ts = gbs-of-terms-acc ts gbs-empty
 grind-mix-u64: U64 -> U64 -> U64
 grind-mix-u64 h x = wrapping-mul-u64 (bit-xor-u64 h x) 1099511628211
 
+#[decreases(bytes-len bs - i)]
 grind-bytes-hash-loop: Bytes -> Nat -> U64 -> U64
 grind-bytes-hash-loop bs i h =
   if i < bytes-len bs then
@@ -348,6 +349,7 @@ grind-lookup-term gg term = case term of
     None -> None
   other -> None
 
+#[decreases(fuel)]
 grind-ancestors: Int -> Int -> GMap (Int, GrindJust) -> GBitSet -> GBitSet
 grind-ancestors fuel cur edges acc =
   if fuel <= 0 then gbs-set cur acc
@@ -357,6 +359,7 @@ grind-ancestors fuel cur edges acc =
       None -> acc1
       Some (parent, _) -> grind-ancestors (fuel - 1) parent edges acc1
 
+#[decreases(fuel)]
 grind-walk-to-lca: Int -> Int -> GBitSet -> GMap (Int, GrindJust) -> List GrindJust -> (Int, List GrindJust)
 grind-walk-to-lca fuel cur ancs edges acc =
   if fuel <= 0 || gbs-has cur ancs then (cur, acc)
@@ -364,6 +367,7 @@ grind-walk-to-lca fuel cur ancs edges acc =
     None -> (cur, acc)
     Some (parent, just) -> grind-walk-to-lca (fuel - 1) parent ancs edges (just : acc)
 
+#[decreases(fuel)]
 grind-walk-until: Int -> Int -> Int -> GMap (Int, GrindJust) -> List GrindJust -> List GrindJust
 grind-walk-until fuel cur stop edges acc =
   if fuel <= 0 || cur == stop then acc
@@ -1072,6 +1076,7 @@ grind-strip-var-terms v terms acc = case terms of
           None -> None
           Some nt -> grind-strip-var-terms v rest (GPoly (acc.gp-const) nt (gbs-of-mono-acc rem (acc.gp-vars)) (acc.gp-witness)))
 
+#[decreases(steps)]
 grind-cancel-nz-loop: Int -> GrindGraph -> List GrindFact -> Option GBitSet -> GPoly -> (Bool, GPoly, Option GBitSet)
 grind-cancel-nz-loop steps gg facts nz-cache diff =
   let is-single-lin = case diff.gp-terms of
@@ -1206,6 +1211,7 @@ grind-unwind-cycle-stack gg dst prev-ctor stack acc = case stack of
     if sr == dst then next-acc
     else grind-unwind-cycle-stack gg dst sc rest next-acc
 
+#[diverges]
 grind-cycle-dfs-edges: GrindGraph -> Int -> List (Int, (Int, Int, Int)) -> List (Int, (Int, Int, Int)) -> List (Int, Int, Int) -> List (Int, Int) -> (Option (List Int), List (Int, Int))
 grind-cycle-dfs-edges gg u scan all-edges stack marks = case scan of
   [] -> (None, marks)
@@ -1222,6 +1228,7 @@ grind-cycle-dfs-edges gg u scan all-edges stack marks = case scan of
         (Some hyps, m1) -> (Some hyps, m1)
         (None, m1) -> grind-cycle-dfs-edges gg u rest all-edges stack m1
 
+#[diverges]
 grind-cycle-dfs-node: GrindGraph -> Int -> List (Int, (Int, Int, Int)) -> List (Int, Int, Int) -> List (Int, Int) -> (Option (List Int), List (Int, Int))
 grind-cycle-dfs-node gg u all-edges stack marks = case grind-lookup-int u marks of
   Some _ -> (None, marks)

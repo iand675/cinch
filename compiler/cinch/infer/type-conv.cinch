@@ -147,6 +147,7 @@ later-head-for-args head arguments = case head of
   other -> head
 unqualified-name: String -> Bool
 unqualified-name name = no-dot-bytes (string-to-bytes name) 0
+#[diverges]
 no-dot-bytes: Bytes -> Nat -> Bool
 no-dot-bytes bs idx =
   if idx < bytes-len bs then
@@ -210,6 +211,7 @@ layout-is-erased-field ty = case ty of
   TEvidenceField _ _ _ -> True
   other -> False
 
+#[diverges]
 layout-head-name: UType -> Option String
 layout-head-name ty = case refinement-view ty of
   URefine _ _ base _ -> layout-head-name base
@@ -246,6 +248,7 @@ ty-contains-erased-universe ty = case ty of
   UArg a rest -> ty-contains-erased-universe a || ty-contains-erased-universe rest
   other -> False
 
+#[diverges]
 infer-sing-carrier: TypeContext -> List (String, UType) -> UType -> Store -> (UType, Store)
 infer-sing-carrier kinds locals val st =
   let z = normalize st val in
@@ -298,6 +301,7 @@ infer-sing-carrier kinds locals val st =
       other -> fresh-meta KType st
     other -> fresh-meta KType st
 
+#[diverges]
 infer-promoted-fn-ret-carrier: TypeContext -> List (String, UType) -> String -> List UType -> Store -> (UType, Store)
 infer-promoted-fn-ret-carrier kinds locals fn-id args st =
   if fn-id == "Data.String.string-concat" || fn-id == "string-concat" then (literal-type kinds "String", st)
@@ -312,6 +316,7 @@ infer-promoted-fn-ret-carrier kinds locals fn-id args st =
     a : _ -> infer-sing-carrier kinds locals a st
     [] -> fresh-meta KType st
 
+#[diverges]
 infer-sing-tuple-carriers: TypeContext -> List (String, UType) -> UType -> Store -> (UType, Store)
 infer-sing-tuple-carriers kinds locals fields st = case fields of
   UEnd -> (UEnd, st)
@@ -323,10 +328,13 @@ infer-sing-tuple-carriers kinds locals fields st = case fields of
 builtins: List CheckedBinding
 builtins = [MkCheckedBinding "True" (mono (primitive-type "Bool")) "constructor", MkCheckedBinding "False" (mono (primitive-type "Bool")) "constructor", MkCheckedBinding "Refl" (MkScheme [Quant 0 "a" KType False] (make-same-type (UBound 0 "a" KType) (UBound 0 "a" KType))) "constructor"]
 
+#[diverges]
 result-type: UType -> UType
 result-type ty = case arrow-shape ty of UPi id name a row b -> result-type b; UFun a b -> result-type b; UFunEff a row b -> result-type b; UProofFun predicate row result -> result-type result; other -> ty
+#[diverges]
 domains: UType -> List UType
 domains ty = case arrow-shape ty of UPi id name a row b -> a : (domains b); UFun a b -> a : (domains b); UFunEff a row b -> a : (domains b); UProofFun predicate row result -> predicate : (domains result); other -> []
+#[diverges]
 prelim-mod-nat: Nat -> Nat -> Nat
 prelim-mod-nat n a = if a <= 1 then 0 else if a <= n then prelim-mod-nat (n - a) a else n
 

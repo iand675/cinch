@@ -52,27 +52,43 @@ link-word chars reversed = case chars of
   [] -> (pack (reverse reversed), [])
   c : rest -> if link-space c || link-punctuation c || c == ';' || c == '"' then (pack (reverse reversed), chars) else link-word rest (c : reversed)
 
-link-lex: List Char -> Result String (List String)
-link-lex chars = case chars of
-  [] -> Ok []
-  c : rest -> if c == ';' then link-lex (link-comment rest) else
-    if c == '@' then (case rest of
-      quote : more -> if quote == '"' then (case link-quoted more [] of
-        Err error -> Err error
-        Ok (name, remaining) -> link-lex-cons (string-concat "@" name) remaining) else link-lex-word chars
-      [] -> link-lex-word chars)
-    else if c == '"' then (case link-literal rest [] of
-      Err error -> Err error
-      Ok (text, remaining) -> link-lex-cons (string-concat "\"" (string-concat text "\"")) remaining)
-    else if link-space c then link-lex rest else
-      if link-punctuation c then link-lex-cons (pack [c]) rest else link-lex-word chars
-link-lex-word: List Char -> Result String (List String)
-link-lex-word chars = let (word, remaining) = link-word chars [] in link-lex-cons word remaining
+link-char-len: List Char -> Nat
+link-char-len cs = case cs of [] -> 0; _ : rest -> 1 + link-char-len rest
 
-link-lex-cons: String -> List Char -> Result String (List String)
-link-lex-cons token remaining = case link-lex remaining of
-  Err error -> Err error
-  Ok tokens -> Ok (token : tokens)
+#[decreases(fuel)]
+link-lex-f: Nat -> List Char -> Result String (List String)
+link-lex-f fuel chars =
+  if fuel == 0 then Err "Source runtime link: LLVM token stream limit exceeded"
+  else case chars of
+    [] -> Ok []
+    c : rest -> if c == ';' then link-lex-f (fuel - 1) (link-comment rest) else
+      if c == '@' then (case rest of
+        quote : more -> if quote == '"' then (case link-quoted more [] of
+          Err error -> Err error
+          Ok (name, remaining) -> link-lex-cons-f (fuel - 1) (string-concat "@" name) remaining) else link-lex-word-f (fuel - 1) chars
+        [] -> link-lex-word-f (fuel - 1) chars)
+      else if c == '"' then (case link-literal rest [] of
+        Err error -> Err error
+        Ok (text, remaining) -> link-lex-cons-f (fuel - 1) (string-concat "\"" (string-concat text "\"")) remaining)
+      else if link-space c then link-lex-f (fuel - 1) rest else
+        if link-punctuation c then link-lex-cons-f (fuel - 1) (pack [c]) rest else link-lex-word-f (fuel - 1) chars
+
+#[decreases(fuel)]
+link-lex-word-f: Nat -> List Char -> Result String (List String)
+link-lex-word-f fuel chars =
+  if fuel == 0 then Err "Source runtime link: LLVM token stream limit exceeded"
+  else let (word, remaining) = link-word chars [] in link-lex-cons-f (fuel - 1) word remaining
+
+#[decreases(fuel)]
+link-lex-cons-f: Nat -> String -> List Char -> Result String (List String)
+link-lex-cons-f fuel token remaining =
+  if fuel == 0 then Err "Source runtime link: LLVM token stream limit exceeded"
+  else case link-lex-f (fuel - 1) remaining of
+    Err error -> Err error
+    Ok tokens -> Ok (token : tokens)
+
+link-lex: List Char -> Result String (List String)
+link-lex chars = link-lex-f (link-char-len chars + 1) chars
 
 link-tokens-equal: List String -> List String -> Bool
 link-tokens-equal first second = case (first, second) of
@@ -135,48 +151,63 @@ link-empty-assembly tokens = case tokens of
   keyword : rest | keyword == "sideeffect" || keyword == "alignstack" || keyword == "inteldialect" || keyword == "unwind" -> link-empty-assembly rest
   "\"\"" : rest -> Ok rest
   other -> Err "Source runtime link: nonempty inline assembly leaves runtime symbol resolution unknown"
+link-tok-len: List String -> Nat
+link-tok-len xs = case xs of [] -> 0; _ : rest -> 1 + link-tok-len rest
+
 -- A declaration is external only at module scope. In particular, tokens in
 -- an actual function body can neither supply nor duplicate such evidence.
+#[decreases(fuel)]
+link-skip-function-f: Nat -> List String -> Nat -> Result String (List String)
+link-skip-function-f fuel tokens depth =
+  if fuel == 0 then Err "Source runtime link: LLVM function body token limit exceeded"
+  else case tokens of
+    [] -> Err "Source runtime link: unterminated actual LLVM function body"
+    "declare" : rest -> Err "Source runtime link: declaration inside an actual LLVM function body"
+    "define" : rest -> Err "Source runtime link: nested actual LLVM function definition"
+    "asm" : rest -> case link-empty-assembly rest of
+      Err error -> Err error
+      Ok remaining -> link-skip-function-f (fuel - 1) remaining depth
+    "{" : rest -> link-skip-function-f (fuel - 1) rest (depth + 1)
+    "}" : rest -> if depth == 1 then Ok rest else
+      if depth == 0 then Err "Source runtime link: unexpected LLVM function terminator" else link-skip-function-f (fuel - 1) rest (depth - 1)
+    token : rest -> link-skip-function-f (fuel - 1) rest depth
+
 link-skip-function: List String -> Nat -> Result String (List String)
-link-skip-function tokens depth = case tokens of
-  [] -> Err "Source runtime link: unterminated actual LLVM function body"
-  "declare" : rest -> Err "Source runtime link: declaration inside an actual LLVM function body"
-  "define" : rest -> Err "Source runtime link: nested actual LLVM function definition"
-  "asm" : rest -> case link-empty-assembly rest of
-    Err error -> Err error
-    Ok remaining -> link-skip-function remaining depth
-  "{" : rest -> link-skip-function rest (depth + 1)
-  "}" : rest -> if depth == 1 then Ok rest else
-    if depth == 0 then Err "Source runtime link: unexpected LLVM function terminator" else link-skip-function rest (depth - 1)
-  token : rest -> link-skip-function rest depth
+link-skip-function tokens depth = link-skip-function-f (link-tok-len tokens + 1) tokens depth
+
+#[decreases(fuel)]
+link-scan-f: Nat -> String -> List String -> List String -> Nat -> Result String Nat
+link-scan-f fuel symbol expected tokens count =
+  if fuel == 0 then Err "Source runtime link: LLVM module token limit exceeded"
+  else case tokens of
+    [] -> Ok count
+    "module" : "asm" : rest -> Err "Source runtime link: module assembly leaves runtime symbol resolution unknown"
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (declaration, remaining) ->
+        if link-contains symbol declaration then
+          if link-tokens-equal ("declare" : declaration) expected then link-scan-f (fuel - 1) symbol expected remaining (count + 1)
+          else Err "Source runtime link: noncanonical runtime declaration or attributes"
+        else link-scan-f (fuel - 1) symbol expected remaining count
+    "define" : rest -> case link-definition-header symbol rest of
+      Err error -> Err error
+      Ok body -> case link-skip-function body 1 of
+        Err error -> Err error
+        Ok remaining -> link-scan-f (fuel - 1) symbol expected remaining count
+    token : "=" : rest ->
+      if token == symbol then Err "Source runtime link: runtime symbol is shadowed or aliased" else
+      case link-declaration rest [] of
+        Err error -> Err error
+        Ok (definition, remaining) ->
+          if (link-contains "alias" definition || link-contains "ifunc" definition) && link-contains symbol definition then
+            Err "Source runtime link: runtime symbol participates in an alias or ifunc"
+          else link-scan-f (fuel - 1) symbol expected remaining count
+    "}" : rest -> Err "Source runtime link: unexpected module-scope function terminator"
+    "{" : rest -> Err "Source runtime link: unsupported module-scope braced form"
+    token : rest -> link-scan-f (fuel - 1) symbol expected rest count
 
 link-scan: String -> List String -> List String -> Nat -> Result String Nat
-link-scan symbol expected tokens count = case tokens of
-  [] -> Ok count
-  "module" : "asm" : rest -> Err "Source runtime link: module assembly leaves runtime symbol resolution unknown"
-  "declare" : rest -> case link-declaration rest [] of
-    Err error -> Err error
-    Ok (declaration, remaining) ->
-      if link-contains symbol declaration then
-        if link-tokens-equal ("declare" : declaration) expected then link-scan symbol expected remaining (count + 1)
-        else Err "Source runtime link: noncanonical runtime declaration or attributes"
-      else link-scan symbol expected remaining count
-  "define" : rest -> case link-definition-header symbol rest of
-    Err error -> Err error
-    Ok body -> case link-skip-function body 1 of
-      Err error -> Err error
-      Ok remaining -> link-scan symbol expected remaining count
-  token : "=" : rest ->
-    if token == symbol then Err "Source runtime link: runtime symbol is shadowed or aliased" else
-    case link-declaration rest [] of
-      Err error -> Err error
-      Ok (definition, remaining) ->
-        if (link-contains "alias" definition || link-contains "ifunc" definition) && link-contains symbol definition then
-          Err "Source runtime link: runtime symbol participates in an alias or ifunc"
-        else link-scan symbol expected remaining count
-  "}" : rest -> Err "Source runtime link: unexpected module-scope function terminator"
-  "{" : rest -> Err "Source runtime link: unsupported module-scope braced form"
-  token : rest -> link-scan symbol expected rest count
+link-scan symbol expected tokens count = link-scan-f (link-tok-len tokens + 1) symbol expected tokens count
 
 link-type-digits: List Char -> Bool
 link-type-digits digits = case digits of
@@ -187,23 +218,37 @@ link-scalar-type token =
   token == "void" || token == "ptr" || token == "half" || token == "bfloat" || token == "float" || token == "double" || token == "fp128" || token == "x86_fp80" || token == "ppc_fp128" || string-starts-with "%" token || (case unpack token of
     first : digit : rest -> first == 'i' && is-ascii-digit digit && link-type-digits rest
     other -> False)
+#[decreases(fuel)]
+link-type-f: Nat -> List String -> Result String (String, List String)
+link-type-f fuel tokens =
+  if fuel == 0 then Err "Source LLVM: type nesting limit exceeded"
+  else case tokens of
+    "{" : rest -> link-struct-type-f (fuel - 1) rest []
+    token : rest -> if link-scalar-type token then Ok (token, rest) else Err "Source LLVM: unsupported or incomplete actual LLVM type"
+    [] -> Err "Source LLVM: missing actual LLVM type"
+
 link-type: List String -> Result String (String, List String)
-link-type tokens = case tokens of
-  "{" : rest -> link-struct-type rest []
-  token : rest -> if link-scalar-type token then Ok (token, rest) else Err "Source LLVM: unsupported or incomplete actual LLVM type"
-  [] -> Err "Source LLVM: missing actual LLVM type"
+link-type tokens = link-type-f (link-tok-len tokens * 2 + 4) tokens
+
 link-type-list: List String -> String
 link-type-list types = case types of [] -> ""; [ty] -> ty; ty : rest -> string-concat ty (string-concat ", " (link-type-list rest))
+
+#[decreases(fuel)]
+link-struct-type-f: Nat -> List String -> List String -> Result String (String, List String)
+link-struct-type-f fuel tokens reversed =
+  if fuel == 0 then Err "Source LLVM: aggregate type limit exceeded"
+  else case tokens of
+    "}" : rest -> Ok (string-concat "{ " (string-concat (link-type-list (reverse reversed)) " }"), rest)
+    other -> case link-type-f (fuel - 1) tokens of
+      Err error -> Err error
+      Ok (ty, "," : rest) -> (case rest of
+        "}" : more -> Err "Source LLVM: trailing comma in aggregate type"
+        other -> link-struct-type-f (fuel - 1) rest (ty : reversed))
+      Ok (ty, "}" : rest) -> Ok (string-concat "{ " (string-concat (link-type-list (reverse (ty : reversed))) " }"), rest)
+      Ok other -> Err "Source LLVM: malformed actual aggregate type"
+
 link-struct-type: List String -> List String -> Result String (String, List String)
-link-struct-type tokens reversed = case tokens of
-  "}" : rest -> Ok (string-concat "{ " (string-concat (link-type-list (reverse reversed)) " }"), rest)
-  other -> case link-type tokens of
-    Err error -> Err error
-    Ok (ty, "," : rest) -> (case rest of
-      "}" : more -> Err "Source LLVM: trailing comma in aggregate type"
-      other -> link-struct-type rest (ty : reversed))
-    Ok (ty, "}" : rest) -> Ok (string-concat "{ " (string-concat (link-type-list (reverse (ty : reversed))) " }"), rest)
-    Ok other -> Err "Source LLVM: malformed actual aggregate type"
+link-struct-type tokens reversed = link-struct-type-f (link-tok-len tokens * 2 + 4) tokens reversed
 source-llvm-return-type: String -> Result String String
 source-llvm-return-type instruction = case link-lex (unpack instruction) of
   Err error -> Err error
@@ -212,18 +257,24 @@ source-llvm-return-type instruction = case link-lex (unpack instruction) of
     Ok (ty, remaining) -> Ok ty
   Ok other -> Err "Source LLVM: actual instruction is not a return"
 
+#[decreases(fuel)]
+link-raw-symbol-f: Nat -> List Char -> Result String String
+link-raw-symbol-f fuel chars =
+  if fuel == 0 then Err "Source LLVM: function header symbol limit exceeded"
+  else case chars of
+    [] -> Err "Source LLVM: actual function header has no raw global operand"
+    first : rest -> if first == '@' then (case rest of
+      quote : more | quote == '"' -> case link-quoted more [] of
+        Err error -> Err error
+        Ok (name, remaining) -> Ok (string-concat "@\"" (string-concat name "\""))
+      other -> let (word, remaining) = link-word chars [] in Ok word) else
+      if first == '"' then (case link-literal rest [] of
+        Err error -> Err error
+        Ok (_, remaining) -> link-raw-symbol-f (fuel - 1) remaining) else
+      if first == ';' then link-raw-symbol-f (fuel - 1) (link-comment rest) else link-raw-symbol-f (fuel - 1) rest
+
 link-raw-symbol: List Char -> Result String String
-link-raw-symbol chars = case chars of
-  [] -> Err "Source LLVM: actual function header has no raw global operand"
-  first : rest -> if first == '@' then (case rest of
-    quote : more | quote == '"' -> case link-quoted more [] of
-      Err error -> Err error
-      Ok (name, remaining) -> Ok (string-concat "@\"" (string-concat name "\""))
-    other -> let (word, remaining) = link-word chars [] in Ok word) else
-    if first == '"' then (case link-literal rest [] of
-      Err error -> Err error
-      Ok (_, remaining) -> link-raw-symbol remaining) else
-    if first == ';' then link-raw-symbol (link-comment rest) else link-raw-symbol rest
+link-raw-symbol chars = link-raw-symbol-f (link-char-len chars + 1) chars
 source-llvm-function-coordinate: String -> Result String String
 source-llvm-function-coordinate header = case source-llvm-function-symbol header of
   Err error -> Err error
@@ -249,19 +300,25 @@ checked-source-runtime-link artifact profile actual-ir actual-symbol actual-para
 -- Calls are parsed independently of their declarations. In particular a
 -- canonical declaration cannot license fastcc, varargs, operand attributes,
 -- bundles or a bitcast at the actual call site.
+#[decreases(fuel)]
+link-call-arguments-f: Nat -> List String -> Result String (List String, List String)
+link-call-arguments-f fuel tokens =
+  if fuel == 0 then Err "Source runtime link: call argument limit exceeded"
+  else case tokens of
+    [")"] -> Ok ([], [])
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok ("void", _) -> Err "Source LLVM: void actual call parameter"
+      Ok (ty, [value, ")"]) -> Ok ([ty], [value])
+      Ok (ty, value : "," : rest) ->
+        if link-tokens-equal rest [")"] then Err "Source runtime link: trailing comma in actual call" else
+        case link-call-arguments-f (fuel - 1) rest of
+          Err error -> Err error
+          Ok (types, values) -> Ok (ty : types, value : values)
+      Ok other -> Err "Source runtime link: unsupported or incomplete actual call operands/attributes"
+
 link-call-arguments: List String -> Result String (List String, List String)
-link-call-arguments tokens = case tokens of
-  [")"] -> Ok ([], [])
-  other -> case link-type tokens of
-    Err error -> Err error
-    Ok ("void", _) -> Err "Source LLVM: void actual call parameter"
-    Ok (ty, [value, ")"]) -> Ok ([ty], [value])
-    Ok (ty, value : "," : rest) ->
-      if link-tokens-equal rest [")"] then Err "Source runtime link: trailing comma in actual call" else
-      case link-call-arguments rest of
-        Err error -> Err error
-        Ok (types, values) -> Ok (ty : types, value : values)
-    Ok other -> Err "Source runtime link: unsupported or incomplete actual call operands/attributes"
+link-call-arguments tokens = link-call-arguments-f (link-tok-len tokens + 1) tokens
 
 link-call-body: List String -> Result String (String, String, List String, List String)
 link-call-body tokens = case tokens of
@@ -314,26 +371,32 @@ source-llvm-function-symbol line = case link-lex (unpack line) of
     Ok (symbol, remaining) -> Ok (Some symbol)
   Ok other -> Ok None
 
-link-defined-count: String -> List String -> Nat -> Result String Nat
-link-defined-count symbol tokens count = case tokens of
-  [] -> Ok count
-  "define" : rest -> case link-function-symbol rest of
-    Err error -> Err error
-    Ok (actual, remaining) -> case link-definition-body remaining 0 of
+#[decreases(fuel)]
+link-defined-count-f: Nat -> String -> List String -> Nat -> Result String Nat
+link-defined-count-f fuel symbol tokens count =
+  if fuel == 0 then Err "Source LLVM: module token limit exceeded"
+  else case tokens of
+    [] -> Ok count
+    "define" : rest -> case link-function-symbol rest of
       Err error -> Err error
-      Ok body -> case link-skip-function body 1 of
+      Ok (actual, remaining) -> case link-definition-body remaining 0 of
         Err error -> Err error
-        Ok remaining -> link-defined-count symbol remaining (if symbol == actual then count + 1 else count)
-  "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves function symbol resolution unknown"
-  "declare" : rest -> case link-declaration rest [] of
-    Err error -> Err error
-    Ok (_, remaining) -> link-defined-count symbol remaining count
-  actual : "=" : rest -> if actual == symbol then Err "Source LLVM: function address is shadowed or aliased" else (case link-declaration rest [] of
-    Err error -> Err error
-    Ok (_, remaining) -> link-defined-count symbol remaining count)
-  "{" : rest -> Err "Source LLVM: unsupported module-scope aggregate form"
-  "}" : rest -> Err "Source LLVM: unexpected module-scope aggregate terminator"
-  other : rest -> link-defined-count symbol rest count
+        Ok body -> case link-skip-function body 1 of
+          Err error -> Err error
+          Ok remaining -> link-defined-count-f (fuel - 1) symbol remaining (if symbol == actual then count + 1 else count)
+    "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves function symbol resolution unknown"
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (_, remaining) -> link-defined-count-f (fuel - 1) symbol remaining count
+    actual : "=" : rest -> if actual == symbol then Err "Source LLVM: function address is shadowed or aliased" else (case link-declaration rest [] of
+      Err error -> Err error
+      Ok (_, remaining) -> link-defined-count-f (fuel - 1) symbol remaining count)
+    "{" : rest -> Err "Source LLVM: unsupported module-scope aggregate form"
+    "}" : rest -> Err "Source LLVM: unexpected module-scope aggregate terminator"
+    other : rest -> link-defined-count-f (fuel - 1) symbol rest count
+
+link-defined-count: String -> List String -> Nat -> Result String Nat
+link-defined-count symbol tokens count = link-defined-count-f (link-tok-len tokens + 1) symbol tokens count
 source-llvm-defined-symbol: String -> String -> Result String (Option String)
 source-llvm-defined-symbol actual-ir operand = case link-lex (unpack operand) of
   Err error -> Err error
@@ -359,17 +422,23 @@ link-function-prefix tokens = case tokens of
     Err error -> Err error
     Ok (result, symbol : "(" : rest) -> if string-starts-with "@" symbol then Ok (symbol, result, rest) else Err "Source LLVM: function has no actual default-ccc symbol"
     Ok other -> Err "Source LLVM: unsupported actual function convention/result attributes"
+#[decreases(fuel)]
+link-function-parameters-f: Nat -> List String -> List (String, String) -> Result String (List (String, String))
+link-function-parameters-f fuel tokens reversed =
+  if fuel == 0 then Err "Source LLVM: function parameter limit exceeded"
+  else case tokens of
+    ")" : rest -> Ok (reverse reversed)
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok ("void", _) -> Err "Source LLVM: void actual function parameter"
+      Ok (ty, name : ")" : rest) -> if string-starts-with "%" name then Ok (reverse ((ty, name) : reversed)) else Err "Source LLVM: unnamed/unsupported function parameter"
+      Ok (ty, name : "," : rest) -> if string-starts-with "%" name then (case rest of
+        ")" : more -> Err "Source LLVM: trailing function parameter comma"
+        other -> link-function-parameters-f (fuel - 1) rest ((ty, name) : reversed)) else Err "Source LLVM: unsupported function parameter attributes/varargs"
+      Ok other -> Err "Source LLVM: unsupported function parameter attributes/varargs"
+
 link-function-parameters: List String -> List (String, String) -> Result String (List (String, String))
-link-function-parameters tokens reversed = case tokens of
-  ")" : rest -> Ok (reverse reversed)
-  other -> case link-type tokens of
-    Err error -> Err error
-    Ok ("void", _) -> Err "Source LLVM: void actual function parameter"
-    Ok (ty, name : ")" : rest) -> if string-starts-with "%" name then Ok (reverse ((ty, name) : reversed)) else Err "Source LLVM: unnamed/unsupported function parameter"
-    Ok (ty, name : "," : rest) -> if string-starts-with "%" name then (case rest of
-      ")" : more -> Err "Source LLVM: trailing function parameter comma"
-      other -> link-function-parameters rest ((ty, name) : reversed)) else Err "Source LLVM: unsupported function parameter attributes/varargs"
-    Ok other -> Err "Source LLVM: unsupported function parameter attributes/varargs"
+link-function-parameters tokens reversed = link-function-parameters-f (link-tok-len tokens + 1) tokens reversed
 source-llvm-function-abi: String -> Result String (String, String, List (String, String))
 source-llvm-function-abi line = case link-lex (unpack line) of
   Err error -> Err error
@@ -393,9 +462,15 @@ link-alignment-number digits accumulated = case digits of
       None -> None
       Some next -> let total = accumulated * 10 + next in
         if total > 4294967296 then None else link-alignment-number rest total
+#[decreases(fuel)]
+link-power-of-two-f: Nat -> Nat -> Bool
+link-power-of-two-f fuel value =
+  if fuel == 0 then False
+  else if value == 0 then False else if value == 1 then True else
+    nat-rem value 2 == 0 && link-power-of-two-f (fuel - 1) (nat-div value 2)
+
 link-power-of-two: Nat -> Bool
-link-power-of-two value = if value == 0 then False else if value == 1 then True else
-  nat-rem value 2 == 0 && link-power-of-two (nat-div value 2)
+link-power-of-two value = link-power-of-two-f (value + 1) value
 link-valid-alignment: String -> Bool
 link-valid-alignment text = case unpack text of
   [] -> False
@@ -421,29 +496,35 @@ link-constant-row tokens = case tokens of
       if nat-to-string (link-word-count words) /= count || not (link-valid-alignment alignment) then Err "Source LLVM: readonly word array extent/alignment is incomplete or invalid" else Ok (words, alignment)
     Ok other -> Err "Source LLVM: readonly word array requires its exact explicit alignment"
   other -> Err "Source LLVM: operand is not an actual initialized readonly word array"
-link-find-constant: String -> List String -> Option (List String, String) -> Result String (List String, String)
-link-find-constant symbol tokens found = case tokens of
-  [] -> case found of None -> Err "Source LLVM: no actual readonly word definition"; Some actual -> Ok actual
-  "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves readonly symbol resolution unknown"
-  "define" : rest -> case link-definition-header symbol rest of
-    Err error -> Err error
-    Ok body -> case link-skip-function body 1 of
+#[decreases(fuel)]
+link-find-constant-f: Nat -> String -> List String -> Option (List String, String) -> Result String (List String, String)
+link-find-constant-f fuel symbol tokens found =
+  if fuel == 0 then Err "Source LLVM: module readonly search limit exceeded"
+  else case tokens of
+    [] -> case found of None -> Err "Source LLVM: no actual readonly word definition"; Some actual -> Ok actual
+    "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves readonly symbol resolution unknown"
+    "define" : rest -> case link-definition-header symbol rest of
       Err error -> Err error
-      Ok remaining -> link-find-constant symbol remaining found
-  "declare" : rest -> case link-declaration rest [] of
-    Err error -> Err error
-    Ok (declaration, remaining) ->
-      if link-contains symbol declaration then Err "Source LLVM: readonly data operand is a declared function" else link-find-constant symbol remaining found
-  actual : "=" : rest -> case link-declaration rest [] of
-    Err error -> Err error
-    Ok (row, remaining) ->
-      if actual == symbol then (case found of
-        Some _ -> Err "Source LLVM: ambiguous readonly word definition"
-        None -> case link-constant-row row of
-          Err error -> Err error
-          Ok value -> link-find-constant symbol remaining (Some value)) else
-      if (link-contains "alias" row || link-contains "ifunc" row) && link-contains symbol row then Err "Source LLVM: readonly operand participates in an unsupported alias" else link-find-constant symbol remaining found
-  other : rest -> link-find-constant symbol rest found
+      Ok body -> case link-skip-function body 1 of
+        Err error -> Err error
+        Ok remaining -> link-find-constant-f (fuel - 1) symbol remaining found
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (declaration, remaining) ->
+        if link-contains symbol declaration then Err "Source LLVM: readonly data operand is a declared function" else link-find-constant-f (fuel - 1) symbol remaining found
+    actual : "=" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (row, remaining) ->
+        if actual == symbol then (case found of
+          Some _ -> Err "Source LLVM: ambiguous readonly word definition"
+          None -> case link-constant-row row of
+            Err error -> Err error
+            Ok value -> link-find-constant-f (fuel - 1) symbol remaining (Some value)) else
+        if (link-contains "alias" row || link-contains "ifunc" row) && link-contains symbol row then Err "Source LLVM: readonly operand participates in an unsupported alias" else link-find-constant-f (fuel - 1) symbol remaining found
+    other : rest -> link-find-constant-f (fuel - 1) symbol rest found
+
+link-find-constant: String -> List String -> Option (List String, String) -> Result String (List String, String)
+link-find-constant symbol tokens found = link-find-constant-f (link-tok-len tokens + 1) symbol tokens found
 source-llvm-readonly-words: String -> String -> Result String (String, List String, String)
 source-llvm-readonly-words actual-ir operand = case link-lex (unpack operand) of
   Err error -> Err error

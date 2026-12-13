@@ -269,6 +269,7 @@ data PeLiftState = {
   dedup: HashMap String String,
 
 }
+#[diverges]
 pe-lift-term: HashMap String Bool -> String -> List (Nat, String, UType) -> Bool -> PeLiftState -> CoreTerm -> (PeLiftState, CoreTerm)
 pe-lift-term non-words caller scope in-call-head st term = case term of
   CLambda sp ty p body ->
@@ -374,6 +375,7 @@ pe-rewrap-lambdas sp ty pats inner = case pats of
           other -> ty in
     CLambda sp ty p (pe-rewrap-lambdas sp next-ty rest inner)
 
+#[diverges]
 pe-lift-args: HashMap String Bool -> String -> List (Nat, String, UType) -> PeLiftState -> CoreTerm -> (PeLiftState, CoreTerm)
 pe-lift-args non-words caller scope st args = case args of
   CArgument sp first rest ->
@@ -382,6 +384,7 @@ pe-lift-args non-words caller scope st args = case args of
         (st2, r1) -> (st2, CArgument sp a1 r1)
   other -> (st, args)
 
+#[diverges]
 pe-lift-alts: HashMap String Bool -> String -> List (Nat, String, UType) -> PeLiftState -> CoreTerm -> (PeLiftState, CoreTerm)
 pe-lift-alts non-words caller scope st alts = case alts of
   CAlternative sp pat body rest ->

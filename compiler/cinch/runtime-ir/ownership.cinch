@@ -473,6 +473,7 @@ builtin-arguments: String -> List String -> List (String, String)
 builtin-arguments name values = builtin-arguments-by-class (builtin-classes name) values
 bytes-borrowable-builtin: String -> Bool
 bytes-borrowable-builtin name = fast-bytes-builtin name || name == "cinch.runtime.bytesLen" || name == "cinch.runtime.bytesGet"
+#[diverges]
 false-flags: Nat -> List Bool
 false-flags n = if n == 0 then [] else False : (false-flags (n - 1))
 builtin-borrow-mask: String -> Nat -> Option (List Bool)
@@ -564,6 +565,7 @@ foreign-marshal-one w parameter value =
   else let (next, result) = fresh w "%foreign" in (insn6 next "  " result " = trunc i64 " value " to " ty, result)
 foreign-null-message: String
 foreign-null-message = "a foreign boundary contract was violated: null pointer where the binding requires non-null"
+#[diverges]
 isa-mask-covers: Nat -> Nat -> Bool
 isa-mask-covers avail req =
   if req == 0 then True
@@ -603,6 +605,7 @@ immediate-operand index args = case args of
   [] -> False
   first : rest -> if index == 0 then (case first of CInt sp ty text -> True; other -> False)
     else immediate-operand (index - 1) rest
+#[diverges]
 repeat-zeros: Nat -> List String
 repeat-zeros n = if n == 0 then [] else "0" : (repeat-zeros (n - 1))
 pad-word-args: Nat -> List String -> List String
@@ -1326,6 +1329,7 @@ trivial-term term = case term of
 -- Exactly one use of the binder, and that use is a case scrutinee.
 case-scrutinee-only: Nat -> CoreTerm -> Bool
 case-scrutinee-only id body = not (other-local-use id body) && case-scrutinee-count id body == 1
+#[diverges]
 other-local-use: Nat -> CoreTerm -> Bool
 other-local-use id term = case term of
   CLocal sp ty key name actuals -> key == id
@@ -1338,18 +1342,22 @@ other-local-use id term = case term of
   CRecursiveFunctions sp ty members body -> term-uses id term
   CRecursiveValues sp ty region members body -> term-uses id term
   other -> other-local-use-any id (runtime-term-children term)
+#[diverges]
 case-local-use: Nat -> CoreTerm -> Bool
 case-local-use id value = case value of
   CLocal sp ty key name [] -> False
   other -> other-local-use id other
+#[diverges]
 other-local-use-any: Nat -> List CoreTerm -> Bool
 other-local-use-any id terms = case terms of
   [] -> False
   first : rest -> other-local-use id first || other-local-use-any id rest
+#[diverges]
 case-scrutinee-count: Nat -> CoreTerm -> Nat
 case-scrutinee-count id term = case term of
   CCase sp ty value alternatives -> case-scrutinee-value id value + case-scrutinee-count-any id (runtime-term-children term)
   other -> case-scrutinee-count-any id (runtime-term-children term)
+#[diverges]
 case-scrutinee-count-any: Nat -> List CoreTerm -> Nat
 case-scrutinee-count-any id terms = case terms of
   [] -> 0

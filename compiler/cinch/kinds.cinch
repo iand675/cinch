@@ -184,10 +184,12 @@ uquals-level: UQuals -> Nat
 uquals-level qs = case qs of
   UQEnd -> 0
   UQCons name ty rest -> highest (type-level ty) (uquals-level rest)
+#[diverges]
 uquals-authorized: KindIndex -> TypeScope -> UQuals -> Bool
 uquals-authorized kinds scope qs = case qs of
   UQEnd -> True
   UQCons name ty rest -> type-authorized kinds scope ty && uquals-authorized kinds scope rest
+#[diverges]
 local-carrier: UType -> Nat -> TypeScope -> Bool
 local-carrier carrier id scope = case lookup-local id (scope.locals) of
   Some sc -> (case scheme-requirements sc of
@@ -200,13 +202,16 @@ local-carrier carrier id scope = case lookup-local id (scope.locals) of
             other2 -> False))
     other -> False)
   None -> False
+#[diverges]
 index-arithmetic-carrier: UType -> UType
 index-arithmetic-carrier carrier = case refinement-view carrier of
   URefine _ _ base _ -> index-arithmetic-carrier base
   other -> carrier
+#[diverges]
 kind-well-formed-in: KindIndex -> TypeScope -> Kind -> Bool
 kind-well-formed-in kinds scope kind = valid-kind kind && kind-authorized kinds scope kind
 
+#[diverges]
 kind-authorized: KindIndex -> TypeScope -> Kind -> Bool
 kind-authorized kinds scope kind = case kind of
   KFun domain result -> kind-authorized kinds scope domain && kind-authorized kinds scope result
@@ -227,6 +232,7 @@ index-well-formed kinds scope carrier value = case value of
   IMultiply a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
   IApply f x -> True
   other -> False
+#[diverges]
 binder-body: KindIndex -> TypeScope -> Nat -> UType -> UType -> Bool
 binder-body kinds scope id carrier body = type-authorized kinds scope carrier && (case add-bound-kind id (value-kind carrier) scope of
   Some bound -> type-authorized kinds bound body
@@ -273,11 +279,13 @@ constructor-index-key name = string-concat "@constructor:" name
 type-well-formed-in: KindIndex -> TypeScope -> UType -> Bool
 type-well-formed-in kinds scope ty = valid-type ty && type-authorized kinds scope ty
 
+#[diverges]
 bisim-operand-authorized: KindIndex -> TypeScope -> UType -> Bool
 bisim-operand-authorized kinds scope ty = case ty of
   UIndex carrier value -> type-authorized kinds scope carrier && (case index-free-metas value of [] -> True; other -> False)
   other -> type-authorized kinds scope ty
 
+#[diverges]
 type-authorized: KindIndex -> TypeScope -> UType -> Bool
 type-authorized kinds scope ty = case ty of
   UCon name actual ->
@@ -295,7 +303,7 @@ type-authorized kinds scope ty = case ty of
   URefineFormer name ids body -> (case (kind-at name kinds, scheme-type-scope-in kinds empty-type-scope (refinement-formals ids)) of
     (Some declared, Some bound) -> kind-equal declared (type-kind ty) && type-authorized kinds bound body
     other -> False)
-  UPi id name domain row result -> binder-body kinds scope id domain (UArg row (UArg result UEnd))
+  UPi id name domain row result -> type-authorized kinds scope domain && (case add-bound-kind id (value-kind domain) scope of Some bound -> type-authorized kinds bound row && type-authorized kinds bound result; None -> False)
   UApp f x -> type-authorized kinds scope f && type-authorized kinds scope x
   UFun a b -> type-authorized kinds scope a && type-authorized kinds scope b
   UFunEff a row b -> type-authorized kinds scope a && type-authorized kinds scope row && type-authorized kinds scope b
@@ -352,6 +360,7 @@ type-authorized kinds scope ty = case ty of
   UEnd -> True
 
 -- | Check every closed row label without giving effect-only constructor kinds ordinary nominal authority.
+#[diverges]
 row-labels-well-formed: KindIndex -> TypeScope -> UType -> Bool
 row-labels-well-formed kinds scope labels = case labels of
   UEnd -> True
@@ -370,6 +379,7 @@ symbolic-effect-tail chars = case chars of
   [] -> True
   ch : rest -> (is-ascii-alpha-numeric ch || char-code ch == 95 || char-code ch == 45 || char-code ch == 39) && symbolic-effect-tail rest
 
+#[diverges]
 row-label-well-formed: KindIndex -> TypeScope -> UType -> Bool
 row-label-well-formed kinds scope label = case label of
   UApp (UCon name actual) region -> if name == "Mut" then
@@ -384,6 +394,7 @@ row-label-well-formed kinds scope label = case label of
     Some declared -> kind-equal declared KEffect
     None -> symbolic-effect-spelling name)
   other -> type-authorized kinds scope label
+#[diverges]
 scheme-type-scope-in: KindIndex -> TypeScope -> List Quant -> Option TypeScope
 scheme-type-scope-in kinds scope qs = case qs of
   [] -> Some scope

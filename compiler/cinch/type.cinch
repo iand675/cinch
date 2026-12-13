@@ -386,14 +386,21 @@ generalizable-any current level ids st = case ids of
 -- Generalize kind dependencies first. A value parameter's carrier may
 -- itself contain type or value inference variables; no raw meta is
 -- smuggled into a supposedly generalized binder's annotation.
-ordered-metas: List Nat -> Store -> Option (List Nat)
-ordered-metas pending st = case pending of
+nat-len: List Nat -> Nat
+nat-len xs = case xs of [] -> 0; x : rest -> 1 + nat-len rest
+
+#[decreases(fuel)]
+ordered-metas-b: Nat -> List Nat -> Store -> Option (List Nat)
+ordered-metas-b fuel pending st = if fuel == 0 then None else case pending of
   [] -> Some []
   other -> case ready-meta pending pending st of
     None -> None
-    Some id -> case ordered-metas (remove-id id pending) st of
+    Some id -> case ordered-metas-b (fuel - 1) (remove-id id pending) st of
       Some rest -> Some (id : rest)
       None -> None
+
+ordered-metas: List Nat -> Store -> Option (List Nat)
+ordered-metas pending st = ordered-metas-b (nat-len pending + 1) pending st
 ready-meta: List Nat -> List Nat -> Store -> Option Nat
 ready-meta candidates pending st = case candidates of
   [] -> None
@@ -504,18 +511,22 @@ number-literal-error carrier value fallback = case float-literal-format carrier 
   None -> if natural-carrier carrier || (case integer-bounds carrier of Some bounds -> True; None -> False) then
     string-concat-all ["integer literal ", int-to-string value, " is out of range for ", type-text carrier]
     else fallback
+#[diverges]
 int-pow2: Int -> Int
 int-pow2 e = if e <= 0 then 1
   else let h = int-pow2 (int-div e 2) in
     if int-rem e 2 == 0 then h * h else h * h * 2
+#[diverges]
 int-pow10: Int -> Int
 int-pow10 e = if e <= 0 then 1
   else let h = int-pow10 (int-div e 2) in
     if int-rem e 2 == 0 then h * h else h * h * 10
+#[diverges]
 int-bit-length: Int -> Int
 int-bit-length n = if n <= 0 then 0
   else if n >= 1073741824 then 30 + int-bit-length (int-div n 1073741824)
   else 1 + int-bit-length (int-div n 2)
+#[diverges]
 int-dec-digits: Int -> Int
 int-dec-digits n = if n < 10 then 1 else 1 + int-dec-digits (int-div n 10)
 parse-dec-run: List Char -> Int -> Int -> Bool -> (Int, Int, Bool, List Char)
@@ -559,6 +570,7 @@ parse-float-string text = case unpack text of
             else case parse-exp-part after-frac of
               None -> None
               Some exp-val -> Some (neg, sig, exp-val - frac-cnt)
+#[diverges]
 adjust-bin-exp: Int -> Int -> Int -> Int
 adjust-bin-exp num den e =
   let (lhs, rhs) = if e >= 0 then (num, den * int-pow2 e) else (num * int-pow2 (0 - e), den) in
@@ -622,6 +634,7 @@ borrowed-constructor-fields ref constructor = case constructor of
     else UPi id name (UApp ref domain) row (borrowed-constructor-fields ref result)
   other -> UApp ref constructor
 
+#[diverges]
 borrow-regions: UType -> List (Bool, UType)
 borrow-regions ty = case borrow-type-parts ty of
   Some (mutable, region, carrier) -> (mutable, region) : (borrow-regions carrier)
@@ -846,7 +859,7 @@ without-index-levels ty = case ty of
   UTuple fields -> UTuple (without-index-levels fields)
   USigma id name domain body -> USigma id name (without-index-levels domain) (without-index-levels body)
   UForall qs body -> UForall qs (without-index-levels body)
-  UQual qs body -> UQual (map-uquals without-index-levels qs) (without-index-levels body)
+  UQual qs body -> UQual (without-index-levels-uquals qs) (without-index-levels body)
   UVia inner inst -> UVia (without-index-levels inner) inst
   UArg x rest -> UArg (without-index-levels x) (without-index-levels rest)
   UIndex carrier value -> UIndex (without-index-levels carrier) (index-without-levels value)
@@ -858,6 +871,10 @@ without-index-levels ty = case ty of
       kind -> URigid id name level kind
   UMeta id k -> if kind-is-ground k then ty else UMeta id (without-index-levels-kind k)
   other -> ty
+without-index-levels-uquals: UQuals -> UQuals
+without-index-levels-uquals qs = case qs of
+  UQEnd -> UQEnd
+  UQCons name ty rest -> UQCons name (without-index-levels ty) (without-index-levels-uquals rest)
 index-without-levels: IndexTerm -> IndexTerm
 index-without-levels term = case term of
   IRigid id name level -> IRigid id name 0
@@ -904,6 +921,7 @@ default-number-checks wanted floats checks st = case checks of
 default-numbers-for: UType -> Store -> Store
 default-numbers-for wanted st = let checks = st.numbers in
   default-number-checks (free-metas st wanted) (float-meta-ids checks st) checks st
+#[diverges]
 number-carrier: UType -> UType
 number-carrier ty = case refinement-view ty of URefine id name carrier predicate -> number-carrier carrier; other -> ty
 check-number-checks: List Nat -> List PendingNumber -> Store -> Store
@@ -953,8 +971,10 @@ structural-type-spine: List Json -> Option UType
 structural-type-spine types = case types of
   [] -> Some UEnd
   first : rest -> case (read-carrier-tree first, structural-type-spine rest) of (Some ty, Some more) -> Some (UArg ty more); other -> None
+#[diverges]
 structural-find-dependency: String -> StructuralFunction Json -> Option (StructuralFunction Json)
 structural-find-dependency name function = if name == structural-identity function then Some function else structural-find-dependencies name (structural-dependencies function)
+#[diverges]
 structural-find-dependencies: String -> List (StructuralFunction Json) -> Option (StructuralFunction Json)
 structural-find-dependencies name functions = case functions of
   [] -> None
@@ -1018,6 +1038,7 @@ structural-scheme-matches sc function = if not (structural-function-valid functi
     (Some pairs, Some template) -> same-shape (structural-arrow (scheme-body sc)) (substitute-rigid-types pairs template)
     other -> False
   other -> False
+#[diverges]
 reduce-structural-type: (StructuralFunction Json -> Bool) -> UType -> UType
 reduce-structural-type authorized ty = case map-type-immediate (reduce-structural-type authorized) ty of
   UIndexStructural function actuals arguments -> if authorized function then normalize-structural-call 256 function actuals arguments else UIndexStructural function actuals arguments

@@ -443,6 +443,7 @@ serve-object-client-tuned requested-tuning inlining debug reclaim profile manife
       case ioWrite (string-to-bytes "ready\n") of
         _ -> serve-object-builds (string-to-bytes "\n") (path-from-string source) ir tuning env None empty-incremental-session
 
+#[diverges]
 serve-object-builds: forall r. Bytes -> Path -> Path -> CompileTuning -> ServeEnv -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r] Int
 serve-object-builds newline source ir tuning env previous session = case ioRead 1 of
   None -> pipeline-ok
@@ -466,6 +467,7 @@ serve-object-builds newline source ir tuning env previous session = case ioRead 
               status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
                 _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
 
+#[diverges]
 read-stdin-line: forall r. Bytes -> Bytes -> List String -> [IO r] Option String
 read-stdin-line newline cr acc = case ioRead 1 of
   None -> case acc of
@@ -510,6 +512,7 @@ serve-stream-client-tuned requested-tuning inlining debug reclaim profile manife
       case ioWrite (string-to-bytes (render-ready-event tuning)) of
         _ -> serve-stream-loop (string-to-bytes "\n") (string-to-bytes "\r") (path-from-string source) ir env inlining tuning None empty-incremental-session
 
+#[diverges]
 serve-stream-loop: forall r. Bytes -> Bytes -> Path -> Path -> ServeEnv -> Bool -> CompileTuning -> Option (Bytes, RuntimeOutput) -> IncrementalSession -> [IO r] Int
 serve-stream-loop newline cr source ir env inlining tuning previous session =
   case read-stdin-line newline cr [] of
@@ -754,6 +757,7 @@ overlay-interface-index: List LoadedInterface -> HashMap String LoadedInterface 
 overlay-interface-index interfaces indexed = case interfaces of
   [] -> indexed
   entry : rest -> overlay-interface-index rest (hash-map-insert (entry.name) entry indexed)
+#[diverges]
 overlay-dependencies: List (String, String) -> HashMap String LoadedInterface -> HashMap String Unit -> List LoadedInterface -> Result String (List LoadedInterface)
 overlay-dependencies pending all seen found = case pending of
   [] -> Ok found

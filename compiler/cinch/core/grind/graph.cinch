@@ -98,9 +98,10 @@ grind-gpoly-mul a b =
           None -> None
           Some p2 -> grind-gpoly-mul-terms (a.gp-terms) (b.gp-terms) p2
 
+#[decreases(count)]
 grind-gpoly-pow-mul: Int -> GPoly -> GPoly -> Option GPoly
 grind-gpoly-pow-mul count rhs acc =
-  if count == 0 then Some acc
+  if count <= 0 then Some acc
   else case grind-gpoly-mul acc rhs of
     None -> None
     Some next -> grind-gpoly-pow-mul (count - 1) rhs next
@@ -224,6 +225,7 @@ grind-has-active-mono pvars rules = case rules of
   [] -> False
   (_, lmask, _, _) : rest -> gbs-is-superset pvars lmask || grind-has-active-mono pvars rest
 
+#[decreases(steps)]
 grind-reduce-mono-rules: Int -> List (GMono, GBitSet, Int, GPoly) -> GPoly -> Option GPoly
 grind-reduce-mono-rules steps mono-rules p = case mono-rules of
   [] -> Some p
@@ -430,6 +432,7 @@ grind-spoly-pick-outer monos seen = case monos of
 grind-scale-opt: Int -> GPoly -> Option GPoly
 grind-scale-opt s p = if s == 1 then Some p else grind-gpoly-scale s p
 
+#[decreases(pairs-left)]
 grind-spoly-loop: Int -> GrindGraph -> List GrindFact -> List (GMono, GMono) -> GPolyState -> GPolyState
 grind-spoly-loop pairs-left gg facts seen st =
   if pairs-left <= 0 || list-length (st.gps-monos) < (2: Nat) then st
@@ -692,6 +695,7 @@ grind-rewrite-node gg id = case grind-term-of gg id of
   Some t -> Some (grind-rewrite-arith gg t)
   None -> None
 
+#[decreases(depth)]
 grind-peel-scalar: GrindGraph -> Int -> Int -> (Int, Int)
 grind-peel-scalar gg id depth =
   if depth <= 0 then (1, id)
@@ -941,6 +945,7 @@ grind-trans-ords-outer scan all-ords any =
       let (next-ords, a1) = grind-trans-ords-inner x y d1 all-ords all-ords any in
       grind-trans-ords-outer rest next-ords a1
 
+#[decreases(passes)]
 grind-close-signs-ords: Int -> GrindSigns -> List (Int, Int, Int) -> (GrindSigns, List (Int, Int, Int))
 grind-close-signs-ords passes s ords =
   if passes <= 0 then (s, ords)
@@ -1256,6 +1261,7 @@ grind-is-const-or-ctor gg id = case grind-node-of gg id of
 
 -- === Exact-Rational Arithmetic, Zero-Weight SCCs & Simplex MBTC ===
 
+#[diverges]
 grind-gcd-pos: Int -> Int -> Int
 grind-gcd-pos a b = if b == 0 then a else grind-gcd-pos b (int-rem a b)
 
@@ -1419,6 +1425,7 @@ grind-bf-relax edges changed dist = case edges of
       Some cand | cand < dd -> grind-bf-relax rest True (gm-set dst cand dist)
       other -> grind-bf-relax rest changed dist
 
+#[decreases(rounds)]
 grind-bf-loop: Int -> List (Int, Int, Int) -> GMap Int -> Option (GMap Int)
 grind-bf-loop rounds edges dist =
   let (changed, d1) = grind-bf-relax edges False dist in

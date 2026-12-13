@@ -239,6 +239,7 @@ default-task-failure-clauses: List CoreClause -> Store -> Store
 default-task-failure-clauses clauses st = case clauses of
   [] -> st
   (CoreClause sp patterns body) : rest -> default-task-failure-clauses rest (default-task-failure-term body st)
+#[diverges]
 default-task-failure-term: CoreTerm -> Store -> Store
 default-task-failure-term term st = let checked = default-task-failure-terms (term-children term) st in
   case term of
@@ -248,6 +249,7 @@ default-task-failure-term term st = let checked = default-task-failure-terms (te
         other -> checked)
       None -> checked)
     other -> checked
+#[diverges]
 default-task-failure-terms: List CoreTerm -> Store -> Store
 default-task-failure-terms terms st = case terms of [] -> st; first : rest -> default-task-failure-terms rest (default-task-failure-term first st)
 -- Each completed group extends this one checker lineage. No source body is
@@ -291,6 +293,7 @@ source-group-failed outcomes = case outcomes of [] -> False; BodyErr errors goal
 -- A cheap filter on the actual successful scheme avoids serializing large
 -- nonnumeric compiler bodies. The existing graph checker still seals every
 -- admitted body; this filter supplies no semantic authority.
+#[diverges]
 source-checked-total-type: UType -> Bool
 source-checked-total-type ty = case refinement-view ty of
   URefine id name carrier predicate -> source-checked-total-type carrier
@@ -299,6 +302,7 @@ source-checked-total-type ty = case refinement-view ty of
   UPi id name domain (URow UEnd) result -> source-checked-total-atom domain && source-checked-total-type result
   UCon name kind -> has name ["Nat", "Int", "Bool", "Bytes", "I64"]
   other -> False
+#[diverges]
 source-checked-total-atom: UType -> Bool
 source-checked-total-atom ty = case refinement-view ty of
   URefine id name carrier predicate -> source-checked-total-atom carrier
@@ -736,10 +740,12 @@ proof-signatures declarations index = case declarations of
   [] -> index
   (DProof sp (DSig at name syntax)) : rest -> proof-signatures rest (hash-map-insert name syntax index)
   other : rest -> proof-signatures rest index
+#[diverges]
 collect-term-proof-todos: String -> CoreTerm -> List (String, Span, UType, String)
 collect-term-proof-todos owner term = case term of
   CProofTodo sp pred reason -> [(owner, sp, pred, reason)]
   other -> collect-terms-proof-todos owner (term-children term)
+#[diverges]
 collect-terms-proof-todos: String -> List CoreTerm -> List (String, Span, UType, String)
 collect-terms-proof-todos owner terms = case terms of
   [] -> []
@@ -763,12 +769,14 @@ proof-syntax-concludes-bisim syntax = case syntax of
   TApp _ (TName _ head) _ -> head == "Bisim"
   other -> False
 
+#[diverges]
 proof-syntax-mentions-bisim: TypeExpr -> Bool
 proof-syntax-mentions-bisim syntax = case syntax of
   TName _ name -> name == "Bisim"
   TProj _ _ _ -> True
   other -> proof-syntaxes-mention-bisim (source-native-proof-type-children syntax)
 
+#[diverges]
 proof-syntaxes-mention-bisim: List TypeExpr -> Bool
 proof-syntaxes-mention-bisim xs = case xs of
   [] -> False
@@ -809,6 +817,7 @@ strip-obs-lambdas expr = case expr of
   EForget _ _ body -> strip-obs-lambdas body
   other -> expr
 
+#[diverges]
 walk-bisim-guard-list: HashMap String Bool -> (String -> Bool) -> Bool -> List Expr -> Option (Span, String)
 walk-bisim-guard-list later-obs scc guarded exprs = case exprs of
   [] -> None
@@ -816,6 +825,7 @@ walk-bisim-guard-list later-obs scc guarded exprs = case exprs of
     (walk-bisim-guard later-obs scc guarded first)
     (walk-bisim-guard-list later-obs scc guarded rest)
 
+#[diverges]
 walk-bisim-guard-fields: HashMap String Bool -> (String -> Bool) -> Expr -> Option (Span, String)
 walk-bisim-guard-fields later-obs scc fields = case fields of
   EArgsEnd _ -> None
@@ -829,6 +839,7 @@ walk-bisim-guard-fields later-obs scc fields = case fields of
     first-guard-error err1 (walk-bisim-guard-fields later-obs scc rest)
   other -> None
 
+#[diverges]
 walk-bisim-guard-alts: HashMap String Bool -> (String -> Bool) -> Bool -> Expr -> Option (Span, String)
 walk-bisim-guard-alts later-obs scc guarded alts = case alts of
   EAltsEnd _ -> None
@@ -837,6 +848,7 @@ walk-bisim-guard-alts later-obs scc guarded alts = case alts of
     (walk-bisim-guard-alts later-obs scc guarded rest)
   other -> None
 
+#[diverges]
 walk-bisim-guard-binds: HashMap String Bool -> (String -> Bool) -> Expr -> Option (Span, String)
 walk-bisim-guard-binds later-obs scc binds = case binds of
   EArgsEnd _ -> None
@@ -852,6 +864,7 @@ walk-bisim-guard-binds later-obs scc binds = case binds of
   ELocalSignature _ _ _ rest -> walk-bisim-guard-binds later-obs scc rest
   other -> walk-bisim-guard later-obs scc False other
 
+#[diverges]
 walk-bisim-guard: HashMap String Bool -> (String -> Bool) -> Bool -> Expr -> Option (Span, String)
 walk-bisim-guard later-obs scc guarded expr = case expr of
   ERecord _ name fields | name == "Bisim" ->
@@ -897,6 +910,7 @@ walk-bisim-guard later-obs scc guarded expr = case expr of
       None -> None
 
 -- Single-argument structural decrease for recursive inductive proofs (e.g. `bisim-nth`).
+#[diverges]
 pat-var-names: Pat -> List String
 pat-var-names pat = case pat of
   PVar _ name -> [name]
@@ -907,6 +921,7 @@ pat-var-names pat = case pat of
   PCons _ h t -> pat-var-names h <> pat-var-names t
   other -> []
 
+#[diverges]
 pats-var-names: List Pat -> List String
 pats-var-names pats = case pats of
   [] -> []
@@ -925,6 +940,7 @@ nth-expr idx items = case items of
   [] -> None
   first : rest -> if idx == 0 then Some first else nth-expr (idx - 1) rest
 
+#[diverges]
 all-rec-calls-decrease: String -> Nat -> String -> List String -> Expr -> Bool
 all-rec-calls-decrease fn param-idx param-name smaller expr = case expr of
   EVar _ sym -> sym /= fn
@@ -952,12 +968,14 @@ all-rec-calls-decrease fn param-idx param-name smaller expr = case expr of
       && all-rec-calls-decrease-list fn param-idx param-name smaller args
   other -> not (has fn (expr-references expr))
 
+#[diverges]
 all-rec-calls-decrease-list: String -> Nat -> String -> List String -> List Expr -> Bool
 all-rec-calls-decrease-list fn param-idx param-name smaller exprs = case exprs of
   [] -> True
   first : rest -> all-rec-calls-decrease fn param-idx param-name smaller first
     && all-rec-calls-decrease-list fn param-idx param-name smaller rest
 
+#[diverges]
 all-rec-calls-decrease-alts: String -> Nat -> String -> List String -> Bool -> Expr -> Bool
 all-rec-calls-decrease-alts fn param-idx param-name smaller matches-param alts = case alts of
   EAltsEnd _ -> True
@@ -1038,6 +1056,7 @@ bind-proof-params classes kinds families env locals pats expected st = case pats
   p : rest -> case bind-arrow-pattern classes kinds families env locals p expected st of
     (bound, pattern, row, result, checked) -> bind-proof-params classes kinds families bound locals rest result checked
 
+#[diverges]
 check-bisim-closed-proof: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
 check-bisim-closed-proof classes kinds families declarations signatures path env name at syntax st0 =
   let previous = store-current-decl st0 in
@@ -1107,6 +1126,7 @@ check-bisim-closed-proof classes kinds families declarations signatures path env
     clauses -> (None, [], add-error at "a closed proof needs exactly one proof equation" st)) in
   (res, found-todos, with-current-decl previous done-st)
 
+#[diverges]
 known-bisim-closed-proof: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
 known-bisim-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
   Some (MkCheckedBinding _ sc "closed-proof") -> (Some sc, [], st)
@@ -1117,6 +1137,7 @@ known-bisim-closed-proof classes kinds families declarations signatures path env
 
 -- Preserve the actual checked theorem definitions, not merely their types.
 -- The final global checker rechecks every retained body and recursion edge.
+#[diverges]
 check-closed-proof: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
 check-closed-proof classes kinds families declarations signatures path env name at syntax st0 =
   let previous = store-current-decl st0 in
@@ -1169,6 +1190,7 @@ check-source-proof-definition classes kinds families env name at scheme clauses 
           if store-error-count total == before then (Some checked-definition, dependencies, total)
             else (None, dependencies, total)
         (None, checked) -> (None, dependencies, checked)
+#[diverges]
 known-closed-proof: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
 known-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
   Some (MkProofDefinition definition) -> (Some definition, [], st)

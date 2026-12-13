@@ -4,7 +4,7 @@
 -- an index can enter a proof context or be reified for runtime execution.
 
 import cinch/document
-import data/hash-map (HashMap, hash-map-lookup, hash-map-insert)
+import data/hash-map (HashMap, hash-map-lookup, hash-map-insert, hash-map-values)
 import data/nat (nat-from-int, nat-to-int)
 import relation/eq (Eq)
 import text/scan (string-starts-with)
@@ -177,30 +177,65 @@ maximum-id term = case term of
 maximum-pairs: List (Nat, IndexTerm) -> Nat
 maximum-pairs pairs = case pairs of [] -> 0; (key, value) : rest -> greater key (greater (maximum-id value) (maximum-pairs rest))
 
+index-height: IndexTerm -> Nat
+index-height term = case term of
+  ILambda id name body -> 1 + index-height body
+  IApply f x -> 1 + greater (index-height f) (index-height x)
+  IAdd a b -> 1 + greater (index-height a) (index-height b)
+  ISubtract a b -> 1 + greater (index-height a) (index-height b)
+  IMultiply a b -> 1 + greater (index-height a) (index-height b)
+  IProj base field -> 1 + index-height base
+  IForce inner -> 1 + index-height inner
+  IDelay inner -> 1 + index-height inner
+  ICodata name fields -> 1 + index-height fields
+  ICodataField field value rest -> 1 + greater (index-height value) (index-height rest)
+  other -> 1
+
+rename-bound: Nat -> Nat -> String -> IndexTerm -> IndexTerm
+rename-bound id fresh fresh-name term = case term of
+  IBound cur name -> if cur == id then IBound fresh fresh-name else term
+  IApply f x -> IApply (rename-bound id fresh fresh-name f) (rename-bound id fresh fresh-name x)
+  IAdd a b -> IAdd (rename-bound id fresh fresh-name a) (rename-bound id fresh fresh-name b)
+  ISubtract a b -> ISubtract (rename-bound id fresh fresh-name a) (rename-bound id fresh fresh-name b)
+  IMultiply a b -> IMultiply (rename-bound id fresh fresh-name a) (rename-bound id fresh fresh-name b)
+  IProj base field -> IProj (rename-bound id fresh fresh-name base) field
+  IForce inner -> IForce (rename-bound id fresh fresh-name inner)
+  IDelay inner -> IDelay (rename-bound id fresh fresh-name inner)
+  ICodata name fields -> ICodata name (rename-bound id fresh fresh-name fields)
+  ICodataField field value rest -> ICodataField field (rename-bound id fresh fresh-name value) (rename-bound id fresh fresh-name rest)
+  ILambda lid name body -> if lid == id then term else ILambda lid name (rename-bound id fresh fresh-name body)
+  other -> term
+
 -- Substitutions are simultaneous. Inserted replacements are not
 -- recursively substituted, so even a cyclic supplied map terminates.
 -- An inference store must separately reject cyclic solutions by occurs.
+#[decreases(fuel)]
+substitute-worker-f: Nat -> Bool -> List (Nat, IndexTerm) -> IndexTerm -> IndexTerm
+substitute-worker-f fuel metas pairs term =
+  if fuel == 0 then term
+  else case term of
+    IBound id name -> if metas then term else (case replacement id pairs of Some value -> value; None -> term)
+    IMeta id -> if metas then (case replacement id pairs of Some value -> value; None -> term) else term
+    IApply f x -> IApply (substitute-worker-f (fuel - 1) metas pairs f) (substitute-worker-f (fuel - 1) metas pairs x)
+    IAdd a b -> IAdd (substitute-worker-f (fuel - 1) metas pairs a) (substitute-worker-f (fuel - 1) metas pairs b)
+    ISubtract a b -> ISubtract (substitute-worker-f (fuel - 1) metas pairs a) (substitute-worker-f (fuel - 1) metas pairs b)
+    IMultiply a b -> IMultiply (substitute-worker-f (fuel - 1) metas pairs a) (substitute-worker-f (fuel - 1) metas pairs b)
+    IProj base field -> IProj (substitute-worker-f (fuel - 1) metas pairs base) field
+    IForce inner -> IForce (substitute-worker-f (fuel - 1) metas pairs inner)
+    IDelay inner -> IDelay (substitute-worker-f (fuel - 1) metas pairs inner)
+    ICodata name fields -> ICodata name (substitute-worker-f (fuel - 1) metas pairs fields)
+    ICodataField field value rest -> ICodataField field (substitute-worker-f (fuel - 1) metas pairs value) (substitute-worker-f (fuel - 1) metas pairs rest)
+    ILambda id name body ->
+      let kept = if metas then pairs else mask id pairs in
+      if captures id kept then
+        let fresh = greater (maximum-id term) (maximum-pairs kept) + 1 in
+        let renamed = rename-bound id fresh name body in
+        ILambda fresh name (substitute-worker-f (fuel - 1) metas kept renamed)
+      else ILambda id name (substitute-worker-f (fuel - 1) metas kept body)
+    other -> term
+
 substitute-worker: Bool -> List (Nat, IndexTerm) -> IndexTerm -> IndexTerm
-substitute-worker metas pairs term = case term of
-  IBound id name -> if metas then term else (case replacement id pairs of Some value -> value; None -> term)
-  IMeta id -> if metas then (case replacement id pairs of Some value -> value; None -> term) else term
-  IApply f x -> IApply (substitute-worker metas pairs f) (substitute-worker metas pairs x)
-  IAdd a b -> IAdd (substitute-worker metas pairs a) (substitute-worker metas pairs b)
-  ISubtract a b -> ISubtract (substitute-worker metas pairs a) (substitute-worker metas pairs b)
-  IMultiply a b -> IMultiply (substitute-worker metas pairs a) (substitute-worker metas pairs b)
-  IProj base field -> IProj (substitute-worker metas pairs base) field
-  IForce inner -> IForce (substitute-worker metas pairs inner)
-  IDelay inner -> IDelay (substitute-worker metas pairs inner)
-  ICodata name fields -> ICodata name (substitute-worker metas pairs fields)
-  ICodataField field value rest -> ICodataField field (substitute-worker metas pairs value) (substitute-worker metas pairs rest)
-  ILambda id name body ->
-    let kept = if metas then pairs else mask id pairs in
-    if captures id kept then
-      let fresh = greater (maximum-id term) (maximum-pairs kept) + 1 in
-      let renamed = substitute-worker False [(id, IBound fresh name)] body in
-      ILambda fresh name (substitute-worker metas kept renamed)
-    else ILambda id name (substitute-worker metas kept body)
-  other -> term
+substitute-worker metas pairs term = substitute-worker-f (index-height term + 1) metas pairs term
 substitute-index: List (Nat, IndexTerm) -> IndexTerm -> IndexTerm
 substitute-index pairs term = substitute-worker False pairs term
 substitute-index-metas: List (Nat, IndexTerm) -> IndexTerm -> IndexTerm
@@ -274,12 +309,29 @@ reverse-graph-edges name edges reversed = case edges of
   [] -> reversed
   callee : rest -> reverse-graph-edges name rest (hash-map-insert callee (name : (graph-neighbors reversed callee)) reversed)
 
+str-list-len: List String -> Nat
+str-list-len xs = case xs of
+  [] -> 0
+  _ : rest -> 1 + str-list-len rest
+
+edges-budget: List (List String) -> Nat
+edges-budget ess = case ess of
+  [] -> 0
+  es : rest -> 1 + str-list-len es + edges-budget rest
+
 -- Visit the transpose in decreasing forward finish order. Each walk
 -- then reaches exactly the members of one strongly connected component.
+#[decreases(fuel)]
+graph-finish-order-f: Nat -> HashMap String (List String) -> List String -> HashMap String (List String) -> List String -> (HashMap String (List String), List String)
+graph-finish-order-f fuel graph vertices seen order =
+  if fuel == 0 then (seen, order)
+  else case vertices of
+    [] -> (seen, order)
+    name : rest -> case hash-map-lookup name seen of
+      Some ignored -> graph-finish-order-f (fuel - 1) graph rest seen order
+      None -> case graph-finish-order-f (fuel - 1) graph (graph-neighbors graph name) (hash-map-insert name [] seen) order of
+        (visited, children) -> graph-finish-order-f (fuel - 1) graph rest visited (name : children)
+
 graph-finish-order: HashMap String (List String) -> List String -> HashMap String (List String) -> List String -> (HashMap String (List String), List String)
-graph-finish-order graph vertices seen order = case vertices of
-  [] -> (seen, order)
-  name : rest -> case hash-map-lookup name seen of
-    Some ignored -> graph-finish-order graph rest seen order
-    None -> case graph-finish-order graph (graph-neighbors graph name) (hash-map-insert name [] seen) order of
-      (visited, children) -> graph-finish-order graph rest visited (name : children)
+graph-finish-order graph vertices seen order =
+  graph-finish-order-f (edges-budget (hash-map-values graph) + str-list-len vertices + 1) graph vertices seen order

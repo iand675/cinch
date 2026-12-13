@@ -1,7 +1,7 @@
 -- Checked association between one actual global declaration and a total body.
 -- The final global environment supplies these declarations; term annotations
 -- cannot replace them. No source names or private callees are introduced here.
-import cinch/type/syntax (KFun, KProp, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, carrier-tree, integer-literal-valid, quants-list, quants-of)
+import cinch/type/syntax (KFun, KProp, KType, KValue, Kind, QCons, QEnd, Quant, Quants, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, carrier-tree, integer-literal-valid, quants-list, quants-of)
 import cinch/type/pretty (empty-store)
 import cinch/type/subst (kind-equal, refinement-view, same-shape, store-errors, structural-function-equal, type-kind, typed-index-admissible, unify, valid-type)
 import cinch/type (Requirement, Scheme, map-type-immediate, mono, open-qualified, pi-dependent, reduce-structural-type, scheme-body, scheme-params, scheme-requirements, structural-scheme-matches, uquals-of, without-index-levels)
@@ -496,12 +496,14 @@ structural-type-authorized context ty = case ty of
   URowJoin a b -> structural-type-authorized context a && structural-type-authorized context b
   UTuple fields -> structural-type-authorized context fields
   USigma id name domain body -> structural-type-authorized context domain && structural-type-authorized context body
-  UForall quants body -> structural-quants-authorized context (quants-list quants) && structural-type-authorized context body
+  UForall quants body -> structural-quants-spine-authorized context quants && structural-type-authorized context body
   UQual requirements body -> structural-quals-authorized context requirements && structural-type-authorized context body
   UArg a b -> structural-type-authorized context a && structural-type-authorized context b
   other -> True
 structural-kind-authorized: BodyBindings -> Kind -> Bool
 structural-kind-authorized context kind = case kind of KValue carrier -> structural-type-authorized context carrier; KFun a b -> structural-kind-authorized context a && structural-kind-authorized context b; other -> True
+structural-quants-spine-authorized: BodyBindings -> Quants -> Bool
+structural-quants-spine-authorized context quants = case quants of QEnd -> True; QCons first rest -> structural-kind-authorized context (first.kind) && structural-quants-spine-authorized context rest
 structural-quants-authorized: BodyBindings -> List Quant -> Bool
 structural-quants-authorized context quants = case quants of [] -> True; first : rest -> structural-kind-authorized context (first.kind) && structural-quants-authorized context rest
 structural-quals-authorized: BodyBindings -> UQuals -> Bool
@@ -614,6 +616,7 @@ body-opened-kinds-equal first second = case (first, second) of
   ([], []) -> True
   ((first-id, a) : rest, (second-id, b) : more) -> kind-equal (type-kind a) (type-kind b) && body-opened-kinds-equal rest more
   other -> False
+#[diverges]
 body-contract-shape: UType -> UType
 body-contract-shape ty = case map-type-immediate body-contract-shape ty of
   UPi id name domain row result -> if pi-dependent (UPi id name domain row result) then UPi id name domain row result else

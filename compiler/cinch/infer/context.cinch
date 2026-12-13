@@ -220,6 +220,7 @@ is-promoted-data-type kinds name =
     None -> case context-kind name kinds of
       Some _ -> not (is-type-family-in name (context-type-families kinds))
       None -> False
+#[diverges]
 parse-pdk-args: TypeContext -> TypeExpr -> Option PromotedDataKind
 parse-pdk-args kinds args = case args of
   TArgsEnd _ -> Some PDKEnd
@@ -227,6 +228,7 @@ parse-pdk-args kinds args = case args of
     Some k -> (case parse-pdk-args kinds rest of Some more -> Some (PDKArg k more); None -> None)
     None -> None
   other -> None
+#[diverges]
 parse-pdk-inner: TypeContext -> TypeExpr -> Option PromotedDataKind
 parse-pdk-inner kinds ty = case ty of
   TName _ name ->
@@ -405,6 +407,7 @@ byte-digit b =
   if b >= 48 && b <= 57 then Some (nat-to-int b - 48)
   else if b >= 65 && b <= 70 then Some (nat-to-int b - 55)
   else if b >= 97 && b <= 102 then Some (nat-to-int b - 87) else None
+#[diverges]
 number-digits-bytes: Int -> Bytes -> Nat -> Int -> Bool -> Bool -> Option Int
 number-digits-bytes radix bs idx value seen separator =
   if idx < bytes-len bs then
@@ -693,6 +696,7 @@ known-head-kind kinds locals params syntax = case syntax of
     Some value -> Some (type-kind value)
     None -> case annotated-parameter-kind name params of Some kind -> Some kind; None -> context-kind name kinds
   other -> None
+#[diverges]
 constructor-arity-in: TypeContext -> List (String, UType) -> List TypeParam -> String -> Nat -> TypeExpr -> Nat
 constructor-arity-in kinds locals params sought expected syntax = case syntax of
   TName sp name -> if name == sought then expected else 0
@@ -712,6 +716,7 @@ constructor-arity-in kinds locals params sought expected syntax = case syntax of
   TRefined sp predicate carrier -> constructor-arity-in kinds locals params sought 0 carrier
   TForall sp binders body -> if has sought (parameter-names-for-check (forall-params-of binders)) then 0 else constructor-arity-in kinds locals params sought expected body
   other -> 0
+#[diverges]
 constructor-arity-arguments: TypeContext -> List (String, UType) -> List TypeParam -> String -> Option Kind -> List TypeExpr -> Nat
 constructor-arity-arguments kinds locals params sought head arguments = case arguments of
   [] -> 0
@@ -944,6 +949,7 @@ parse-decimal-int s =
     else parse-decimal-bytes bs 0 0
   else None
 
+#[diverges]
 parse-decimal-bytes: Bytes -> Nat -> Int -> Option Int
 parse-decimal-bytes bs idx acc =
   if idx < bytes-len bs then
@@ -984,6 +990,7 @@ compile-promoted-binop op =
   "<>" -> Some PBConcat
   _ -> None
 
+#[diverges]
 compile-type-expr-to-pexpr: List String -> TypeExpr -> Option PExpr
 compile-type-expr-to-pexpr locals ty = case ty of
   TName _ name ->
@@ -1012,6 +1019,7 @@ compile-type-expr-to-pexpr locals ty = case ty of
     None -> None
   other -> None
 
+#[diverges]
 compile-type-exprs-to-pexprs: List String -> List TypeExpr -> Option PExprList
 compile-type-exprs-to-pexprs locals ts = case ts of
   [] -> Some PEEnd
@@ -1019,6 +1027,7 @@ compile-type-exprs-to-pexprs locals ts = case ts of
     Some pe -> (case compile-type-exprs-to-pexprs locals rest of Some more -> Some (PEArg pe more); None -> None)
     None -> None
 
+#[diverges]
 compile-type-list-to-pexpr: List String -> List TypeExpr -> Option PExpr
 compile-type-list-to-pexpr locals ts = case ts of
   [] -> Some (PECon promoted-nil-name PEEnd)
@@ -1306,6 +1315,7 @@ predicate-carrier kinds locals syntax = case syntax of
   TInfix s op a b -> merge-predicate-carriers (predicate-carrier kinds locals a) (predicate-carrier kinds locals b)
   TNegate s a -> predicate-carrier kinds locals a
   other -> None
+#[diverges]
 predicate-base-carrier: UType -> UType
 predicate-base-carrier carrier = case refinement-view carrier of URefine id name base predicate -> predicate-base-carrier base; other -> carrier
 -- | Read checked scalar values mathematically inside predicates without changing their runtime carrier.
@@ -1337,6 +1347,7 @@ predicate-arithmetic-input kinds locals syntax = case syntax of
   TNegate sp body -> predicate-arithmetic-input kinds locals body
   TIndex sp text -> True
   other -> False
+#[diverges]
 predicate-index-value: Span -> UType -> UType -> Store -> (UType, Store)
 predicate-index-value sp carrier value st = case value-carrier (type-kind (normalize st value)) of
   Some actual -> (case refinement-view actual of

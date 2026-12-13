@@ -117,14 +117,14 @@ collect-member key item state =
       JNum 1 -> collect-definitions (field "definitions" item) state
       other -> Err "unsupported packed body version")
 
-collect-bodies: (seq: ResultSequencing String) => Json -> Definitions -> Result String Definitions
+collect-bodies: Json -> Definitions -> Result String Definitions
 collect-bodies value state = case value of
-  JArr first rest -> do
-    next <- collect-bodies first state
-    collect-bodies rest next
-  JObj key item rest -> do
-    next <- collect-member key item state
-    collect-bodies rest next
+  JArr first rest -> case collect-bodies first state of
+    Err e -> Err e
+    Ok next -> collect-bodies rest next
+  JObj key item rest -> case collect-member key item state of
+    Err e -> Err e
+    Ok next -> collect-bodies rest next
   other -> Ok state
 
 index-bodies: List (String, Json) -> Nat -> HashMap String Nat -> HashMap String Nat
@@ -184,15 +184,16 @@ argument-head args = case args of
     NoPackedArguments -> None
     NextPackedArgument first rest -> Some (JTerm first, SpanArguments rest))
 
-emit-arguments: (seq: ResultSequencing String) => HashMap String Nat -> Nat -> Arguments -> List Nat -> Nat -> Nodes -> Result String (Nat, Nat, Nodes)
-emit-arguments index depth args backwards count state = case argument-head args of
-  None -> (case state of
-    Nodes pool nodes operands targets ->
-      Ok (operands.count, count, Nodes pool nodes (append-words (reverse backwards) operands) targets))
-  Some (item, rest) -> do
-    emitted <- emit-expression index depth item state
-    case emitted of
-      (id, next) -> emit-arguments index depth rest (id : backwards) (count + 1) next
+emit-arguments: Nat -> HashMap String Nat -> Nat -> Arguments -> List Nat -> Nat -> Nodes -> Result String (Nat, Nat, Nodes)
+emit-arguments fuel index depth args backwards count state =
+  if fuel == 0 then Err "packed call argument limit exceeded"
+  else case argument-head args of
+    None -> (case state of
+      Nodes pool nodes operands targets ->
+        Ok (operands.count, count, Nodes pool nodes (append-words (reverse backwards) operands) targets))
+    Some (item, rest) -> case emit-expression index depth item state of
+      Err e -> Err e
+      Ok (id, next) -> emit-arguments (fuel - 1) index depth rest (id : backwards) (count + 1) next
 
 emit-application: HashMap String Nat -> Bool -> String -> Nat -> Nat -> Nodes -> Result String (Nat, Nodes)
 emit-application index call name start count (Nodes pool nodes operands targets) =
@@ -201,7 +202,7 @@ emit-application index call name start count (Nodes pool nodes operands targets)
     Some id -> Ok (add-node 4 id start count (Nodes pool nodes operands (id : targets))))
   else let (id, next) = intern-id name pool in Ok (add-node 3 id start count (Nodes next nodes operands targets))
 
-emit-expression: (seq: ResultSequencing String) => HashMap String Nat -> Nat -> Json -> Nodes -> Result String (Nat, Nodes)
+emit-expression: HashMap String Nat -> Nat -> Json -> Nodes -> Result String (Nat, Nodes)
 emit-expression index depth expression state =
   if depth == 0 then Err "over-nested packed body" else
   let next = depth - 1 in
@@ -212,27 +213,21 @@ emit-expression index depth expression state =
         let (sort-id, first) = intern-id sort pool in let (decimal-id, second) = intern-id decimal first in
         Ok (add-node 1 sort-id decimal-id 0 (Nodes second nodes operands targets)))
     BoolNode yes -> Ok (add-node 2 (if yes then 1 else 0) 0 0 state)
-    ApplicationNode call name args -> do
-      emitted <- emit-arguments index next args [] 0 state
-      case emitted of
-        (start, count, following) -> emit-application index call name start count following
-    LetNode bound body -> do
-      first <- emit-expression index next bound state
-      case first of
-        (left, following) -> do
-          second <- emit-expression index next body following
-          case second of
-            (right, final) -> Ok (add-node 5 left right 0 final)
-    IfNode condition yes no -> do
-      c-res <- emit-expression index next condition state
-      case c-res of
-        (test, following) -> do
-          y-res <- emit-expression index next yes following
-          case y-res of
-            (left, middle) -> do
-              n-res <- emit-expression index next no middle
-              case n-res of
-                (right, final) -> Ok (add-node 6 test left right final)
+    ApplicationNode call name args -> case emit-arguments 1000000 index next args [] 0 state of
+      Err e -> Err e
+      Ok (start, count, following) -> emit-application index call name start count following
+    LetNode bound body -> case emit-expression index next bound state of
+      Err e -> Err e
+      Ok (left, following) -> case emit-expression index next body following of
+        Err e -> Err e
+        Ok (right, final) -> Ok (add-node 5 left right 0 final)
+    IfNode condition yes no -> case emit-expression index next condition state of
+      Err e -> Err e
+      Ok (test, following) -> case emit-expression index next yes following of
+        Err e -> Err e
+        Ok (left, middle) -> case emit-expression index next no middle of
+          Err e -> Err e
+          Ok (right, final) -> Ok (add-node 6 test left right final)
     BadNode -> Err "invalid packed body node"
 
 emit-parameters: Json -> Tape -> Strings -> Result String (Tape, Strings)
@@ -292,25 +287,25 @@ emit-number number tape pool =
     Ok (append-words [if number < 0 then 8 else 3, value % 4294967296, value / 4294967296] tape, pool)
   else Err "integer exceeds packed format width"
 
-emit-items: (seq: ResultSequencing String) => Option (HashMap String Nat) -> Nat -> List Json -> Tape -> Strings -> Result String (Tape, Strings)
+emit-items: Option (HashMap String Nat) -> Nat -> List Json -> Tape -> Strings -> Result String (Tape, Strings)
 emit-items index depth items tape pool = case items of
   [] -> Ok (tape, pool)
-  item : rest -> do
-    emitted <- emit-value index depth item tape pool
-    case emitted of
-      (next, strings) -> emit-items index depth rest next strings
+  item : rest -> case emit-value index depth item tape pool of
+    Err e -> Err e
+    Ok (next, strings) -> emit-items index depth rest next strings
 
-emit-fields: (seq: ResultSequencing String) => Option (HashMap String Nat) -> Nat -> Json -> List (String, Json) -> Tape -> Strings -> Result String (Tape, Strings)
+emit-fields: Option (HashMap String Nat) -> Nat -> Json -> List (String, Json) -> Tape -> Strings -> Result String (Tape, Strings)
 emit-fields index depth parent fields tape pool = case fields of
   [] -> Ok (tape, pool)
-  (name, value) : rest -> do
-    let (id, strings) = intern-id name pool
-    let start = append-words [id] tape
-    emitted <- case (index, value) of
-      (Some bodies, JObj key item tail) | name == "total_body" -> emit-body-root bodies parent start strings
-      other -> emit-value index depth value start strings
+  (name, value) : rest ->
+    let (id, strings) = intern-id name pool in
+    let start = append-words [id] tape in
+    let emitted = case (index, value) of
+          (Some bodies, JObj key item tail) | name == "total_body" -> emit-body-root bodies parent start strings
+          other -> emit-value index depth value start strings in
     case emitted of
-      (next, following) -> emit-fields index depth parent rest next following
+      Err e -> Err e
+      Ok (next, following) -> emit-fields index depth parent rest next following
 
 emit-value: Option (HashMap String Nat) -> Nat -> Json -> Tape -> Strings -> Result String (Tape, Strings)
 emit-value index depth value tape pool =
@@ -329,7 +324,7 @@ emit-value index depth value tape pool =
     JObj key item rest ->
       let fields = sort-by compare-fields (object-fields value) in
       emit-fields index next value fields (append-words [6, list-length fields] tape) pool
-    JTerm term -> emit-value index depth (term-document term) tape pool
+    JTerm term -> emit-value index next (term-document term) tape pool
     JFloat number -> Err "floating-point number in packed document"
 
 compare-values: Json -> Json -> Ordering
@@ -357,12 +352,12 @@ emit-value-rows index rows tape pool = case rows of
 compare-modules: (String, String, Json) -> (String, String, Json) -> Ordering
 compare-modules (left, digest, doc) (right, hash, other) = compare-text left right
 
-collect-modules: (seq: ResultSequencing String) => List (String, String, Json) -> Definitions -> Result String Definitions
+collect-modules: List (String, String, Json) -> Definitions -> Result String Definitions
 collect-modules rows state = case rows of
   [] -> Ok state
-  (name, hash, doc) : rest -> do
-    next <- collect-bodies (field "exports" doc) state
-    collect-modules rest next
+  (name, hash, doc) : rest -> case collect-bodies (field "exports" doc) state of
+    Err e -> Err e
+    Ok next -> collect-modules rest next
 
 module-indices: List (String, String, Json) -> Nat -> HashMap String Nat -> Result String (HashMap String Nat)
 module-indices rows position index = case rows of
@@ -429,12 +424,12 @@ describe-sections start sections header = case sections of
     let width = 4 * tape.count in
     describe-sections (start + width) rest (append-words [start, width] header)
 
-write-sections: (seq: ResultSequencing String) => Bytes -> Nat -> List Tape -> Result String Unit
+write-sections: Bytes -> Nat -> List Tape -> Result String Unit
 write-sections out start sections = case sections of
   [] -> Ok ()
-  tape : rest -> do
-    _ <- write-tape out start tape
-    write-sections out (start + 4 * tape.count) rest
+  tape : rest -> case write-tape out start tape of
+    Err e -> Err e
+    Ok _ -> write-sections out (start + 4 * tape.count) rest
 
 assemble: (seq: ResultSequencing String) => Strings -> List Tape -> Result String Bytes
 assemble (Strings index count size spans chunks) sections =

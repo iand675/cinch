@@ -251,6 +251,7 @@ description-field: Nat -> Nat
 description-field description = if description-escaped description then 255 else description
 descriptor-symbol: Nat -> String
 descriptor-symbol description = if 16777216 <= description then cat ["@cinch.desc.", nat-to-string (description - 16777216)] else "@cinch.desc.inline"
+#[diverges]
 descriptor-mask-words: Nat -> Nat -> String
 descriptor-mask-words mask count = if count == 0 then "" else
   cat [", i64 ", nat-to-string (mask % 18446744073709551616), descriptor-mask-words (mask / 18446744073709551616) (count - 1)]
@@ -295,6 +296,7 @@ static-prefix-words description = if description-escaped description then 1 else
 -- A payload's per-word codes from its per-field classes: a wide field
 -- is two raw words, so it adds two uncounted codes. Only an object
 -- payload expands; a word position refuses code 3 instead (wide-refusal).
+#[diverges]
 repeat-zero: Nat -> List Nat -> List Nat
 repeat-zero n acc = if n == 0 then acc else 0 : (repeat-zero (n - 1) acc)
 word-codes: List Nat -> List Nat
@@ -475,6 +477,7 @@ scoped-partial-name term = case term of
   other -> None
 
 -- | Exclude dependent and erased arrows from the strict partial-call fusion.
+#[diverges]
 ordinary-call-type: UType -> Bool
 ordinary-call-type ty = case base ty of
   UFun domain result -> ordinary-call-type result
@@ -516,6 +519,7 @@ scoped-argument-uses: Nat -> List CoreTerm -> Bool
 scoped-argument-uses id args = case args of [] -> False; first : rest -> term-uses id first || scoped-argument-uses id rest
 
 -- | Choose fresh runtime-local keys above every occurrence and binder in the rewritten subtree.
+#[diverges]
 scoped-next-local: CoreTerm -> Nat
 scoped-next-local term =
   let here = case term of
@@ -546,6 +550,7 @@ scoped-ids-next: List Nat -> Nat
 scoped-ids-next ids = case ids of [] -> 0; id : rest -> let more = scoped-ids-next rest in if id + 1 > more then id + 1 else more
 
 -- | Fold child local-key bounds without confusing runtime keys with LLVM temporary numbering.
+#[diverges]
 scoped-children-next: List CoreTerm -> Nat -> Nat
 scoped-children-next terms next = case terms of
   [] -> next
@@ -653,6 +658,7 @@ method-term-arity w rhs = case head rhs of
         other -> None
   other -> None
 
+#[diverges]
 foreign-call-type: UType -> Bool
 foreign-call-type ty = case base ty of
   UFun domain result -> foreign-call-type result
@@ -736,6 +742,7 @@ handler-pattern-id pattern = case pattern of
   CPTuple sp ty fields -> handler-pattern-id fields
   CPField sp field rest -> handler-largest (handler-pattern-id field) (handler-pattern-id rest)
   other -> 0
+#[diverges]
 handler-term-id: CoreTerm -> Nat
 handler-term-id term = let inside = handler-terms-id (term-children term) in case term of
   CLocal sp ty id name actuals -> id
@@ -743,6 +750,7 @@ handler-term-id term = let inside = handler-terms-id (term-children term) in cas
   CLambda sp ty pattern body -> handler-largest (handler-pattern-id pattern) inside
   CAlternative sp pattern body rest -> handler-largest (handler-pattern-id pattern) inside
   other -> inside
+#[diverges]
 handler-terms-id: List CoreTerm -> Nat
 handler-terms-id terms = case terms of
   [] -> 0
@@ -861,6 +869,7 @@ platform-classes codes = case codes of [] -> []; code : rest -> (if code == 3 th
 external-binding: String -> ProgramInfo -> Option CheckedBinding
 external-binding name info = case program-callable-bindings info of
   CallableBindings methods externals instances bodies natives -> hash-map-lookup name externals
+#[diverges]
 external-shape: Nat -> UType -> List UType -> Option (List UType, UType)
 external-shape count ty backwards = if count == 0 then Some (reverse backwards, ty) else case arrow-shape (base ty) of
   UFun domain result -> external-shape (count - 1) result (domain : backwards)
@@ -878,6 +887,7 @@ concrete-scheme sc actuals = let pairs = actual-pairs (scheme-params sc) actuals
   qualified [] (map-requirements (substitute-bound pairs) (scheme-requirements sc)) (substitute-bound pairs (scheme-body sc))
 runtime-type-equal: UType -> UType -> Bool
 runtime-type-equal first second = valid-type first && valid-type second && (case store-errors (unify (Span 0 0 1 1) (without-index-levels first) (without-index-levels second) (empty-store "runtime index carrier")) of [] -> True; other -> False)
+#[diverges]
 final-result: UType -> UType
 final-result ty = case arrow-shape (base ty) of
   UFun domain result -> final-result result
@@ -954,6 +964,7 @@ pattern-binds id pattern = case pattern of
   CPConstructor sp ty name actuals sc fields -> pattern-binds id fields
   CPField sp first rest -> pattern-binds id first || pattern-binds id rest
   other -> False
+#[diverges]
 term-uses: Nat -> CoreTerm -> Bool
 term-uses id term = case term of
   CLocal sp ty key name actuals -> id == key
@@ -993,6 +1004,7 @@ local-in-recursive-functions id members = case members of
   CRecursiveBindingsEnd -> False
   CRecursiveBinding key name value rest -> id == key || local-in-recursive-functions id rest
   other -> False
+#[diverges]
 index-term-uses: Nat -> List CoreTerm -> Bool
 index-term-uses id terms = case terms of [] -> False; first : rest -> term-uses id first || index-term-uses id rest
 gep-i64-slot: Writer -> String -> Nat -> (Writer, String)
@@ -1251,6 +1263,7 @@ check-niche-range unsigned lo hi excluded value failed w =
   let w2 = (if hi < max-bound then continue-if-cmp w1 "i64" le-pred value (niche-word-literal unsigned hi) failed else w1) in
   check-not-sentinels excluded value failed w2
 
+#[diverges]
 niche-pow2: Nat -> Int
 niche-pow2 n = if n == 0 then 1 else 2 * niche-pow2 (n - 1)
 
@@ -1335,6 +1348,7 @@ group-strings-by-byte pos items acc = case items of
     let byte-val = if pos < bytes-len bs then bytes-get bs pos else 0 in
     group-strings-by-byte pos rest (add-byte-bucket byte-val (text, body) acc)
 
+#[diverges]
 best-discriminating-pos: Nat -> Nat -> Nat -> Nat -> List (String, CoreTerm) -> (Nat, Nat)
 best-discriminating-pos pos limit best-pos best-distinct items =
   if pos >= limit then (best-pos, best-distinct)

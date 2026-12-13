@@ -82,6 +82,7 @@ rewrite-resource-count: Nat -> List (Nat, UType) -> Nat
 rewrite-resource-count id free = case free of
   [] -> 0
   (key, ty) : rest -> (if id == key then 1 else 0) + rewrite-resource-count id rest
+#[diverges]
 rewrite-mentions-task: UType -> Bool
 rewrite-mentions-task ty = case refinement-view ty of
   UCon name kind -> name == "b.Task"
@@ -98,6 +99,7 @@ rewrite-mentions-task ty = case refinement-view ty of
   UQual qs body -> uquals-mention-task qs || rewrite-mentions-task body
   UArg first rest -> rewrite-mentions-task first || rewrite-mentions-task rest
   other -> False
+#[diverges]
 uquals-mention-task: UQuals -> Bool
 uquals-mention-task qs = case qs of UQEnd -> False; UQCons name ty rest -> rewrite-mentions-task ty || uquals-mention-task rest
 rewrite-restricted-type: UType -> Bool
@@ -362,6 +364,7 @@ take-law-values count values = if count == 0 then [] else case values of
   [] -> []
   first : rest -> first : (take-law-values (count - 1) rest)
 
+#[diverges]
 finite-law-domain: ConstructorFamilies -> List CheckedBinding -> UType -> Nat -> Store -> List LawValue
 finite-law-domain families env ty depth st = case ty of
   UCon carrier KType -> if carrier == "Bool" then [LawConstructor "False" LawFieldsEnd, LawConstructor "True" LawFieldsEnd]
@@ -372,6 +375,7 @@ finite-law-domain families env ty depth st = case ty of
   URigid id name level KType -> [LawOpaque 0, LawOpaque 1]
   other -> law-family-samples families env ty depth st
 
+#[diverges]
 law-family-samples: ConstructorFamilies -> List CheckedBinding -> UType -> Nat -> Store -> List LawValue
 law-family-samples families env ty depth st = if depth == 0 then [] else case root-name ty of
   Some carrier -> (case family-ctors carrier families of
@@ -379,6 +383,7 @@ law-family-samples families env ty depth st = if depth == 0 then [] else case ro
     None -> [])
   None -> []
 
+#[diverges]
 law-constructor-samples: ConstructorFamilies -> List CheckedBinding -> UType -> List String -> Nat -> Nat -> Store -> List LawValue
 law-constructor-samples families env ty constructors depth limit st = if limit == 0 then [] else case constructors of
   [] -> []
@@ -388,6 +393,7 @@ law-constructor-samples families env ty constructors depth limit st = if limit =
     if consumed < limit then current <> law-constructor-samples families env ty rest depth (limit - consumed) st
     else current
 
+#[diverges]
 law-constructor-domain: ConstructorFamilies -> List CheckedBinding -> UType -> String -> Nat -> Store -> List LawValue
 law-constructor-domain families env ty name depth st = case lookup-binding name env of
   Some binding -> if checked-role binding == "constructor" then
@@ -407,6 +413,7 @@ wrap-law-constructor name spines = case spines of
   [] -> []
   fields : rest -> (LawConstructor name fields) : (wrap-law-constructor name rest)
 
+#[diverges]
 law-constructor-fields: ConstructorFamilies -> List CheckedBinding -> UType -> Nat -> Store -> List LawValue
 law-constructor-fields families env constructor depth st = case constructor of
   UFun field result ->
@@ -753,10 +760,12 @@ source-native-proof-kind kind = case kind of
   KFun (KValue carrier) result -> True
   KFun argument result -> source-native-proof-kind result
   other -> False
+#[diverges]
 source-native-proof-types: TypeContext -> List TypeExpr -> Bool
 source-native-proof-types kinds types = case types of
   [] -> False
   first : rest -> source-native-proof-type kinds first || source-native-proof-types kinds rest
+#[diverges]
 source-native-proof-type: TypeContext -> TypeExpr -> Bool
 source-native-proof-type kinds syntax = if predicate-syntax syntax then True else case syntax of
   TName sp name -> (case find-refinement name kinds of Some declaration -> True; None -> case context-kind name kinds of Some kind -> source-native-proof-kind kind; None -> False)
@@ -765,6 +774,7 @@ source-native-proof-type kinds syntax = if predicate-syntax syntax then True els
   TRefined sp predicate carrier -> True
   TUsing sp bounds body -> source-native-proof-bounds kinds bounds || source-native-proof-type kinds body
   other -> source-native-proof-types kinds (source-native-proof-type-children syntax)
+#[diverges]
 source-native-proof-bounds: TypeContext -> TypeExpr -> Bool
 source-native-proof-bounds kinds bounds = case bounds of
   TBound sp name predicate rest -> source-native-proof-type kinds predicate || source-native-proof-bounds kinds rest
@@ -780,12 +790,14 @@ source-native-proof-result-prop kinds syntax = case syntax of
     TApp sp (TName at name) args -> (case context-kind name kinds of Some kind -> kind-equal (kind-result kind) KProp; None -> False)
     TName sp name -> (case context-kind name kinds of Some kind -> kind-equal kind KProp; None -> False)
     other -> False)
+#[diverges]
 source-native-proof-prop-signatures: TypeContext -> List Decl -> HashMap String Bool -> HashMap String Bool
 source-native-proof-prop-signatures kinds declarations index = case declarations of
   [] -> index
   DSig sp name syntax : rest -> source-native-proof-prop-signatures kinds rest (hash-map-insert name (source-native-proof-result-prop kinds syntax) index)
   DProof sp declaration : rest -> source-native-proof-prop-signatures kinds (declaration : rest) index
   other : rest -> source-native-proof-prop-signatures kinds rest index
+#[diverges]
 source-native-proof-type-predicate-refs: TypeContext -> TypeExpr -> List String
 source-native-proof-type-predicate-refs kinds syntax =
   if predicate-syntax syntax then declaration-references [DSig zero "#native-proof-predicate" syntax]
@@ -799,6 +811,7 @@ source-native-proof-bounds-refs kinds bounds = case bounds of
     (if source-native-proof-type kinds predicate then declaration-references [DSig sp "#native-proof-predicate" predicate] else [])
     <> source-native-proof-bounds-refs kinds rest
   other -> []
+#[diverges]
 source-native-proof-type-children-refs: TypeContext -> List TypeExpr -> List String
 source-native-proof-type-children-refs kinds types = case types of
   [] -> []
@@ -818,6 +831,7 @@ source-native-proof-declarations kinds prop-signatures declarations = case decla
     (if (case hash-map-lookup name prop-signatures of Some True -> True; other -> False) then declaration-references [DFun sp name clauses] else [])
     <> source-native-proof-declarations kinds prop-signatures rest
   other : rest -> source-native-proof-declarations kinds prop-signatures rest
+#[diverges]
 source-native-proof-refinements: TypeContext -> List String -> HashMap String Bool -> List String
 source-native-proof-refinements kinds pending seen = case pending of
   [] -> []
@@ -848,6 +862,7 @@ source-native-proof-functions declarations index = case declarations of
     let prior = case hash-map-lookup name index of Some references -> references; None -> [] in
     source-native-proof-functions rest (hash-map-insert name (prior <> declaration-references [DFun sp name clauses]) index)
   other : rest -> source-native-proof-functions rest index
+#[diverges]
 source-native-proof-reference-closure: List String -> HashMap String (List String) -> HashMap String Bool -> List String
 source-native-proof-reference-closure pending functions seen = case pending of
   [] -> []
@@ -885,6 +900,7 @@ source-native-proof-kind-imports imports materialized added checked = case impor
           TypeContext handling declarations aliases active observations effects classes payloads fams ->
             source-native-proof-data-kinds claimed added checked (declarations.kind-index) base) in
     ElaborationImports admitted signatures syntax ordered families nominals reader planned (Some carried, instances)
+#[diverges]
 has-native-proof-type-predicate: TypeContext -> TypeExpr -> Bool
 has-native-proof-type-predicate kinds syntax =
   if predicate-syntax syntax then True
@@ -897,6 +913,7 @@ has-native-proof-bounds-predicate kinds bounds = case bounds of
   TBound sp name predicate rest ->
     source-native-proof-type kinds predicate || has-native-proof-bounds-predicate kinds rest
   other -> False
+#[diverges]
 has-native-proof-type-children-predicate: TypeContext -> List TypeExpr -> Bool
 has-native-proof-type-children-predicate kinds types = case types of
   [] -> False
@@ -914,6 +931,7 @@ has-native-proof-trigger kinds declarations = case declarations of
     || has-native-proof-type-predicate kinds syntax
     || has-native-proof-trigger kinds rest
   other : rest -> has-native-proof-trigger kinds rest
+#[diverges]
 prepare-native-proof-module: Bool -> ElaborationImports -> String -> PreparedModule -> PreparedModule
 prepare-native-proof-module collect-goals imports label current = case current of
   PreparedModule unkinded declarations specifications clauses classes kinds st refinements repr-specs ->
@@ -953,6 +971,7 @@ prepare-module-with-goals: Bool -> ElaborationImports -> String -> List Decl -> 
 prepare-module-with-goals collect-goals imports label original =
   prepare-module-with-goals-mode True collect-goals imports label original
 
+#[diverges]
 prepare-module-with-goals-mode: Bool -> Bool -> ElaborationImports -> String -> List Decl -> PreparedModule
 prepare-module-with-goals-mode allow-native-proof collect-goals imports label original =
   let (interfaces, rows, parsed, foreign-rows, ordered-classes, nominals, plans, headers, total-instances) = (case imports of

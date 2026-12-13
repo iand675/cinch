@@ -79,6 +79,7 @@ decode-result result = case result of
         other -> Err "native PropFailure omitted its original/shrunk witnesses or replay choices"
     other -> Err "native prop-check returned an unsupported failure"
   other -> Err "native prop-check did not return Result (PropFailure product) Nat"
+#[diverges]
 render-value: McValue -> String
 render-value value = case value of
   McInt n -> int-to-string n
@@ -89,6 +90,7 @@ render-value value = case value of
   McTuple fields -> "(" <> render-fields (mc-fields-to-list fields) <> ")"
   McNominal name fields -> name <> "(" <> render-fields (mc-fields-to-list fields) <> ")"
   other -> "<non-data native value>"
+#[diverges]
 render-fields: List McValue -> String
 render-fields values = case values of
   [] -> ""

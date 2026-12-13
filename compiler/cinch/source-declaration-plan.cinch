@@ -299,6 +299,7 @@ plan-depends references owners deferred = case references of
       Some present -> True
       None -> plan-depends rest owners deferred
 
+#[diverges]
 plan-deferred: List String -> HashMap String SourceBodyUnit -> HashMap String String -> HashMap String () -> HashMap String ()
 plan-deferred names units owners deferred = case plan-propagate names units owners deferred False of
   (next, changed) -> if changed then plan-deferred names units owners next else next

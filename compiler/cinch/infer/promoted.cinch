@@ -34,6 +34,7 @@ import cinch/infer/type-conv (abstract-predicate-carrier, apply-index-spine, ato
 
 export carrier-kind, constructor-scheme, convert, convert-args-pdk, convert-effect, convert-index, convert-predicate, convert-promoted, imported-scheme, instantiate-refinement, kind-of, make-scheme, parameters, scheme-body-from, unfold-refinement
 
+#[diverges]
 kind-of: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Kind, Store)
 kind-of external kinds locals ty st = case ty of
   TName s name -> case atomic-kind name of
@@ -47,10 +48,12 @@ kind-of external kinds locals ty st = case ty of
   other -> case parse-promoted-data-kind kinds ty of
     Some pdk -> (KType, st)
     None -> carrier-kind external kinds locals ty st
+#[diverges]
 carrier-kind: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Kind, Store)
 carrier-kind external kinds locals ty st = case convert external kinds locals ty st of
   (carrier, checked) -> if valid-type carrier && kind-equal (type-kind carrier) KType then (value-kind carrier, checked)
     else (KType, add-error (type-expr-span ty) "quantifier carrier must be a proper type" checked)
+#[diverges]
 parameters: Bool -> TypeContext -> List (String, UType) -> List TypeParam -> Nat -> List String -> Store -> (List Quant, Store)
 parameters external kinds locals ps next seen st = case ps of
   [] -> ([], st)
@@ -61,6 +64,7 @@ parameters external kinds locals ps next seen st = case ps of
     let bound = UBound next name k in
     case parameters external kinds ((name, bound) : locals) rest (next + 1) (name : seen) sk of
       (qs, sr) -> ((Quant next name k (p.is-implicit)) : qs, sr)
+#[diverges]
 convert-type-head: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-type-head external kinds locals syntax st = case syntax of
   -- `Code` is the source spelling of the one stage code identity the
@@ -73,6 +77,7 @@ convert-type-head external kinds locals syntax st = case syntax of
       Some definition -> (case context-kind name kinds of Some kind -> (UCon name kind, st); None -> convert external kinds locals syntax st)
       None -> convert external kinds locals syntax st
   other -> convert external kinds locals syntax st
+#[diverges]
 unfold-refinement: Span -> TypeContext -> UType -> Store -> (UType, Store)
 unfold-refinement sp kinds value st = case refinement-application value [] of
   (UCon name kind, actuals) -> case find-refinement name kinds of
@@ -91,6 +96,7 @@ unfold-refinement sp kinds value st = case refinement-application value [] of
               (locals, prepared) -> instantiate-refinement sp scoped locals binder predicate prepared
     other -> (value, st)
   other -> (value, st)
+#[diverges]
 abstract-refinement: Span -> String -> TypeContext -> List TypeParam -> TypeParam -> TypeExpr -> Store -> (Option UType, Store)
 abstract-refinement sp name kinds params binder predicate st = case params of
   [] -> (None, st)
@@ -102,6 +108,7 @@ abstract-refinement sp name kinds params binder predicate st = case params of
             if store-error-count checked == store-error-count st && valid-type former then (Some former, checked)
             else (None, st)
         None -> (None, st)
+#[diverges]
 refinement-arguments: Span -> TypeContext -> List TypeParam -> List UType -> List (String, UType) -> List String -> Store -> (List (String, UType), Store)
 refinement-arguments sp kinds params actuals locals seen st = case params of
   [] -> (case actuals of [] -> (locals, st); other -> (locals, add-error sp "refinement alias arity mismatch" st))
@@ -112,6 +119,7 @@ refinement-arguments sp kinds params actuals locals seen st = case params of
       let (kind, sk) = case parameter.kind of None -> (KType, distinct); Some annotation -> kind-of False kinds locals annotation distinct in
       refinement-arguments sp kinds rest more ((name, value) : locals) (name : seen) (unify-kind sp kind (type-kind value) sk)
     [] -> (locals, add-error sp "refinement alias arity mismatch" st))
+#[diverges]
 instantiate-refinement: Span -> TypeContext -> List (String, UType) -> TypeParam -> TypeExpr -> Store -> (UType, Store)
 instantiate-refinement sp kinds locals binder predicate st = case binder.kind of
   None -> bad sp "a named refinement needs its declared carrier" st
@@ -120,6 +128,7 @@ instantiate-refinement sp kinds locals binder predicate st = case binder.kind of
       (carrier, checked) -> case fresh-for-types (carrier : (local-types locals)) (expect-type sp carrier checked) of
         (id, prepared) -> finish-refinement False kinds ((binder.name, UBound id (binder.name) (value-kind carrier)) : locals)
           sp id (binder.name) carrier predicate prepared
+#[diverges]
 convert-promoted-list: Bool -> TypeContext -> List (String, UType) -> Span -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
 convert-promoted-list external kinds locals sp elem-pdk elems st = case elems of
   TArgsEnd _ -> (UCon promoted-nil-name KType, st)
@@ -127,6 +136,7 @@ convert-promoted-list external kinds locals sp elem-pdk elems st = case elems of
     (head-ty, s1) -> case convert-promoted-list external kinds locals sp elem-pdk rest s1 of
       (tail-ty, s2) -> (UApp (UApp (UCon promoted-cons-name (KFun KType (KFun KType KType))) head-ty) tail-ty, s2)
   other -> (UCon promoted-nil-name KType, st)
+#[diverges]
 convert-promoted-tuple: Bool -> TypeContext -> List (String, UType) -> Span -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
 convert-promoted-tuple external kinds locals sp expected-spine args st = case expected-spine of
   None -> (case args of
@@ -142,6 +152,7 @@ convert-promoted-tuple external kinds locals sp expected-spine args st = case ex
         (more, s2) -> (UArg ty more, s2)
     other -> bad sp "promoted tuple arity mismatch with expected kind" st)
   other -> bad sp "promoted tuple arity mismatch with expected kind" st
+#[diverges]
 convert-promoted-ctor-args: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
 convert-promoted-ctor-args external kinds locals sp head field-pdks args st = case field-pdks of
   PDKEnd -> (case args of TArgsEnd _ -> (head, st); other -> bad sp "promoted constructor applied to wrong number of arguments" st)
@@ -150,6 +161,7 @@ convert-promoted-ctor-args external kinds locals sp head field-pdks args st = ca
       (val, s1) -> convert-promoted-ctor-args external kinds locals sp (UApp head val) more-k rest s1
     other -> bad sp "promoted constructor applied to wrong number of arguments" st)
   other -> bad sp "promoted constructor applied to wrong number of arguments" st
+#[diverges]
 convert-promoted: Bool -> TypeContext -> List (String, UType) -> Option PromotedDataKind -> TypeExpr -> Store -> (UType, Store)
 convert-promoted external kinds locals expected ty st = case ty of
   TList s elems -> case expected of
@@ -257,6 +269,7 @@ convert-promoted external kinds locals expected ty st = case ty of
     Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
     None -> convert external kinds locals ty st
     Some exp-pdk -> bad (type-expr-span ty) (string-concat "type is not a promoted value of expected kind " (pdk-text exp-pdk)) st
+#[diverges]
 convert: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert external kinds locals ty st = case ty of
   TName s raw | (raw == "Code") -> (UCon global-stage-code (KFun KType KType), st)
@@ -342,6 +355,7 @@ convert external kinds locals ty st = case ty of
   TBound s name kind rest -> bad s "dependent argument binders need index elaboration" st
   TUnmodeled s message -> bad s message st
   other -> bad (type-expr-span ty) "dependent or unmodeled type needs kernel elaboration" st
+#[diverges]
 convert-nested-using: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-nested-using external kinds locals sp bounds body st =
   case convert-nested-bounds kinds locals bounds [] st of
@@ -349,6 +363,7 @@ convert-nested-using external kinds locals sp bounds body st =
       (inner, done) -> case reqs of
         [] -> (inner, done)
         more -> (UQual (uquals-of more) inner, done)
+#[diverges]
 convert-nested-bounds: TypeContext -> List (String, UType) -> TypeExpr -> List String -> Store -> (List Requirement, Store)
 convert-nested-bounds kinds locals bounds seen st = case bounds of
   TBoundsEnd s -> ([], st)
@@ -365,6 +380,7 @@ convert-nested-bounds kinds locals bounds seen st = case bounds of
 -- only types, type constructors, rows and regions. Their ids follow
 -- every bound variable in scope, so substitution of an outer binder can
 -- never meet one.
+#[diverges]
 convert-nested-forall: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-nested-forall external kinds locals sp binders body st =
   if not (quantifiers-ok binders) then bad sp "malformed quantified parameter spine" st else
@@ -381,11 +397,13 @@ convert-nested-forall external kinds locals sp binders body st =
                 bad sp (string-concat-all ["the nested forall binder `", name, "` is a value or proposition; a nested quantifier binds only types, effect rows and regions"]) checked
           None -> case convert external kinds (quant-locals qs <> locals) body checked of
             (converted, done) -> (nested-forall-type qs converted, done)
+#[diverges]
 convert-sigma: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-sigma external kinds locals sp name dom body st = case convert external kinds locals dom st of
   (domain, checked) -> case fresh-for-types (domain : (local-types locals)) (expect-type sp domain checked) of
     (id, prepared) -> case convert external kinds ((name, UBound id name (value-kind domain)) : locals) body prepared of
       (result, done) -> (USigma id name domain result, expect-type sp result done)
+#[diverges]
 convert-refined: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-refined external kinds locals sp predicate syntax st =
   -- A bare closed predicate applies to this refinement's own fresh value,
@@ -394,6 +412,7 @@ convert-refined external kinds locals sp predicate syntax st =
         TName at name -> if has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] then TApp at predicate (TArg at (TName at "#result") (TArgsEnd at)) else predicate
         other -> predicate in
   convert-refined-predicate external kinds locals sp applied syntax st
+#[diverges]
 convert-refined-predicate: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-refined-predicate external kinds locals sp predicate syntax st = case convert external kinds locals syntax st of
   (carrier, checked) -> case fresh-for-types (carrier : (local-types locals)) (expect-type sp carrier checked) of
@@ -401,6 +420,7 @@ convert-refined-predicate external kinds locals sp predicate syntax st = case co
       [] -> finish-refinement external kinds locals sp id "#result" carrier predicate prepared
       [name] -> finish-refinement external kinds ((name, UBound id name (value-kind carrier)) : locals) sp id name carrier predicate prepared
       other -> bad sp "refinement predicate has more than one unbound value name" prepared
+#[diverges]
 finish-refinement: Bool -> TypeContext -> List (String, UType) -> Span -> Nat -> String -> UType -> TypeExpr -> Store -> (UType, Store)
 finish-refinement external kinds locals sp id name carrier predicate st = case convert-predicate external kinds locals predicate st of
   (condition, checked) ->
@@ -410,6 +430,7 @@ finish-refinement external kinds locals sp id name carrier predicate st = case c
       if valid-type out then (out, checked) else bad sp "ill-formed source refinement" checked
 
 -- Mathematical literal decoding never narrows through a machine word.
+#[diverges]
 convert-byte-operand: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Store -> (UType, Store)
 convert-byte-operand external kinds locals sp argument st = case argument of
   TName at binding -> case lookup-local binding locals of
@@ -433,6 +454,7 @@ convert-byte-operand external kinds locals sp argument st = case argument of
         None -> reject-byte-application locals sp argument st))
     Some _ -> reject-byte-application locals sp argument st)
   other -> bad sp "byte observation input needs checked pure total reification" st
+#[diverges]
 convert-byte-length: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-byte-length external kinds locals sp name argument st =
   if not (byte-length-binding name kinds) then bad sp "index expression needs checked scope, purity and totality" st
@@ -440,6 +462,7 @@ convert-byte-length external kinds locals sp name argument st =
     (input, checked) -> checked-typed-source-index sp (UIndexByteLength input) checked
 -- The builtin toNat scheme takes a U32. Its mathematical reading is
 -- available only after checking the operand against that exact carrier.
+#[diverges]
 convert-length-operand: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Store -> (UType, Store)
 convert-length-operand external kinds locals sp input st = case known-observation-input-type locals input of
   Some ty -> let carrier = predicate-base-carrier ty in
@@ -448,6 +471,7 @@ convert-length-operand external kinds locals sp input st = case known-observatio
       Some element -> convert-predicate-index external kinds locals carrier input st
       None -> convert-byte-operand external kinds locals sp input st)
   None -> convert-byte-operand external kinds locals sp input st
+#[diverges]
 layout-record-fields-loop: Nat -> TypeContext -> List String -> Option Nat -> List (String, TypeExpr) -> Nat -> Nat -> List (String, Nat) -> Result String (Nat, Nat, List (String, Nat))
 layout-record-fields-loop ptr-bytes kinds seen packed-opt fields offset natural acc = case fields of
   [] -> Ok (offset, natural, reverse acc)
@@ -462,6 +486,7 @@ layout-record-fields-loop ptr-bytes kinds seen packed-opt fields offset natural 
           let off = prelim-align-up offset eff-al in
           layout-record-fields-loop ptr-bytes kinds seen packed-opt rest (off + fsz) (prelim-max-nat natural eff-al) ((fname, off) : acc)
 
+#[diverges]
 layout-query-record: Nat -> TypeContext -> List String -> String -> Result String (Nat, Nat, List (String, Nat))
 layout-query-record ptr-bytes kinds seen name =
   let aliases = context-aliases kinds in
@@ -488,6 +513,7 @@ layout-query-record ptr-bytes kinds seen name =
                   let total-sz = prelim-align-up raw-end type-al in
                   Ok (total-sz, type-al, offsets)
 
+#[diverges]
 layout-query-type: Nat -> TypeContext -> List String -> UType -> Result String (Nat, Nat)
 layout-query-type ptr-bytes kinds seen ty = case refinement-view ty of
   URefine id nm base pred -> layout-query-type ptr-bytes kinds seen base
@@ -514,6 +540,7 @@ layout-query-type ptr-bytes kinds seen ty = case refinement-view ty of
       UMeta _ _ -> Err "`SizeOf`/`AlignOf` requires a concrete type with a statically known layout"
       other2 -> Ok (8, 8)
 
+#[diverges]
 convert-layout-index: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-layout-index external kinds locals sp name args st =
   if name == "SizeOf" || name == "AlignOf" then
@@ -539,10 +566,12 @@ convert-layout-index external kinds locals sp name args st =
                 None -> bad fsp (string-concat-all ["`OffsetOf`: type `", tname, "` has no represented field `", fname, "`"]) st1)
       other -> bad sp "`OffsetOf` expects 2 arguments (Type and field name)" st
 
+#[diverges]
 convert-index-application: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-index-application external kinds locals sp name args st =
   convert-index-application-expected external kinds locals None sp name args st
 
+#[diverges]
 convert-index-application-expected: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-index-application-expected external kinds locals expected sp name args st =
   if (case structural-binding name (context-checked-bodies kinds) of Some body -> True; None -> False) then
@@ -570,6 +599,7 @@ convert-index-application-expected external kinds locals expected sp name args s
           None -> (case args of
             TArg arg input (TArgsEnd end) | byte-length-binding name kinds -> convert-byte-length external kinds locals sp name input st
             other -> convert-total-call-expected external kinds locals expected sp name args st)))
+#[diverges]
 convert-total-arguments: Bool -> TypeContext -> List (String, UType) -> List String -> TypeExpr -> Store -> (UType, Store)
 convert-total-arguments external kinds locals parameters arguments st = case parameters of
   [] -> (case arguments of TArgsEnd sp -> (UEnd, st); other -> bad (type-expr-span arguments) "defining total call arity mismatch" st)
@@ -579,6 +609,7 @@ convert-total-arguments external kinds locals parameters arguments st = case par
         (values, done) -> (UArg value values, done)))
     other -> bad (type-expr-span arguments) "defining total call arity mismatch" st)
 
+#[diverges]
 convert-structural-call: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-structural-call external kinds locals sp name syntax st = case structural-binding name (context-checked-bodies kinds) of
   None -> bad sp "structural index needs its actual checked definition" st
@@ -588,6 +619,7 @@ convert-structural-call external kinds locals sp name syntax st = case structura
         let value = UIndexStructural function (structural-type-actuals actuals checked) (normalize checked arguments) in
         checked-typed-source-index sp (source-index-view kinds checked value) checked
     other -> bad sp "structural source index cannot discard dictionary obligations" st
+#[diverges]
 convert-structural-arguments: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
 convert-structural-arguments external kinds locals arrow syntax st = case syntax of
   TArgsEnd sp -> case normalize st arrow of
@@ -602,6 +634,7 @@ convert-structural-arguments external kinds locals arrow syntax st = case syntax
     UPi id name domain (URow UEnd) result -> convert-structural-argument external kinds locals sp domain result (Some id) first rest st
     other -> bad sp "structural index needs an actual pure saturated arrow" st
   other -> bad (type-expr-span syntax) "invalid structural argument spine" st
+#[diverges]
 convert-structural-argument: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> UType -> Option Nat -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-structural-argument external kinds locals sp domain result binder first rest st =
   let inferred = (case predicate-carrier kinds locals first of
@@ -612,6 +645,7 @@ convert-structural-argument external kinds locals sp domain result binder first 
       let out = case binder of None -> result; Some id -> substitute-bound [(id, value)] result in
       case convert-structural-arguments external kinds locals out rest checked of
         (more, done) -> (UArg (normalize done value) more, done)
+#[diverges]
 local-ctor-arrow-from-list: TypeContext -> String -> List Quant -> List (String, TypeExpr) -> Store -> (Option UType, Store)
 local-ctor-arrow-from-list kinds name qs cs st = case cs of
   [] -> (None, st)
@@ -630,6 +664,7 @@ local-ctor-arrow-from-list kinds name qs cs st = case cs of
                 let clean = normalize s2 arrow in
                 if pure-constructor-arrow clean then (Some clean, s2) else (None, st)
 
+#[diverges]
 local-constructor-arrow-with-store: TypeContext -> String -> List Decl -> Store -> (Option UType, Store)
 local-constructor-arrow-with-store kinds name declarations st = case declarations of
   [] -> (None, st)
@@ -644,6 +679,7 @@ local-constructor-arrow-with-store kinds name declarations st = case declaration
     else local-constructor-arrow-with-store kinds name rest st
   other : rest -> local-constructor-arrow-with-store kinds name rest st
 
+#[diverges]
 imported-ctor-arrow-from-rows: TypeContext -> String -> Json -> Store -> (Option UType, Store)
 imported-ctor-arrow-from-rows kinds identity rows st = case rows of
   JArr ctor rest -> (case field "symbol" ctor of
@@ -658,6 +694,7 @@ imported-ctor-arrow-from-rows kinds identity rows st = case rows of
     other -> imported-ctor-arrow-from-rows kinds identity rest st)
   other -> (None, st)
 
+#[diverges]
 imported-ctor-arrow-from-types: TypeContext -> String -> Json -> Store -> (Option UType, Store)
 imported-ctor-arrow-from-types kinds identity types st = case types of
   JArr row more -> case (field "identity" row, field "ctors" row) of
@@ -671,6 +708,7 @@ imported-ctor-arrow-from-types kinds identity types st = case types of
     other -> imported-ctor-arrow-from-types kinds identity more st
   other -> (None, st)
 
+#[diverges]
 imported-constructor-arrow-with-store: TypeContext -> String -> String -> List Decl -> Store -> (Option UType, Store)
 imported-constructor-arrow-with-store kinds home identity declarations st = case declarations of
   (DInterface sp owner hash metadata) : rest | (owner == home) ->
@@ -678,6 +716,7 @@ imported-constructor-arrow-with-store kinds home identity declarations st = case
   other : rest -> imported-constructor-arrow-with-store kinds home identity rest st
   [] -> (None, st)
 
+#[diverges]
 source-constructor-arrow-with-store: TypeContext -> String -> Store -> (Option UType, Store)
 source-constructor-arrow-with-store kinds name st =
   if name == "True" || name == "False" then (Some (primitive-type "Bool"), st)
@@ -687,6 +726,7 @@ source-constructor-arrow-with-store kinds name st =
       Err message -> (None, st))
   else local-constructor-arrow-with-store kinds name (context-aliases kinds) st
 
+#[diverges]
 match-ctor-carrier-args: TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, Store)
 match-ctor-carrier-args kinds locals sp arrow args st = case (arrow, args) of
   (UFun domain rest, TArg _ input more) ->
@@ -701,6 +741,7 @@ match-ctor-carrier-args kinds locals sp arrow args st = case (arrow, args) of
   (other, TArg _ _ _) -> (False, st)
   other -> (False, st)
 
+#[diverges]
 constructor-operand-carrier-with-store: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (Option UType, Store)
 constructor-operand-carrier-with-store kinds locals syntax st = case predicate-carrier kinds locals syntax of
   Some known -> (Some known, st)
@@ -721,6 +762,7 @@ constructor-operand-carrier-with-store kinds locals syntax st = case predicate-c
         (None, _) -> (None, st))
     other -> (None, st)
 
+#[diverges]
 convert-ctor-index-args: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> TypeExpr -> Store -> (Bool, UType, Store)
 convert-ctor-index-args external kinds locals sp arrow args st = case (arrow, args) of
   (UFun domain rest, TArg _ input more) ->
@@ -747,10 +789,12 @@ convert-ctor-index-args external kinds locals sp arrow args st = case (arrow, ar
   (other, TArgsEnd _) -> (True, UEnd, st)
   other -> (False, UError, add-error sp "constructor index arity mismatch" st)
 
+#[diverges]
 convert-total-call: Bool -> TypeContext -> List (String, UType) -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-total-call external kinds locals sp name arguments st =
   convert-total-call-expected external kinds locals None sp name arguments st
 
+#[diverges]
 convert-total-call-expected: Bool -> TypeContext -> List (String, UType) -> Option UType -> Span -> String -> TypeExpr -> Store -> (UType, Store)
 convert-total-call-expected external kinds locals expected sp name arguments st = case context-total-observation name kinds of
   Some binding -> (case convert-total-arguments external kinds locals (total-parameters (binding-function binding)) arguments st of
@@ -777,6 +821,7 @@ convert-total-call-expected external kinds locals expected sp name arguments st 
 
 -- A value name is an index only when its defining checked total body
 -- takes no arguments. Locally bound indices take precedence at each use.
+#[diverges]
 constant-index-with-store: TypeContext -> String -> Store -> (Option UType, Store)
 constant-index-with-store kinds name st = case context-total-observation name kinds of
   Some binding -> let function = binding-function binding in
@@ -786,6 +831,7 @@ constant-index-with-store kinds name st = case context-total-observation name ki
       Some result | same-shape arrow result -> (Some (UIndexConstructor name arrow UEnd), s1)
       other -> (None, st))
     (None, _) -> (None, st))
+#[diverges]
 convert-index: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
 convert-index external kinds locals carrier syntax st = case syntax of
   TUnmodeled at message | message /= "" -> bad at message st
@@ -832,22 +878,26 @@ convert-index external kinds locals carrier syntax st = case syntax of
 
 -- Only real local bindings enter this context. A polymorphic local needs
 -- explicit instantiation before it can appear in a source type annotation.
+#[diverges]
 convert-domain: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-domain external kinds locals syntax st = case syntax of
   TEvidenceField sp name ty -> (case convert-domain external kinds locals ty st of
     (field-type, checked) -> if record-proposition-type field-type then (field-type, checked)
       else bad sp (string-concat-all ["an `erased` field is evidence: ", name, " needs a proposition"]) checked)
   other -> if proof-domain locals syntax then convert-predicate external kinds locals syntax st else convert external kinds locals syntax st
+#[diverges]
 convert-codomain: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-codomain external kinds locals syntax st = case syntax of
   TName sp name | (name == "True") || name == "False" -> (UPropLit (name == "True"), st)
   other -> convert external kinds locals syntax st
+#[diverges]
 convert-proof-arrow: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-proof-arrow external kinds locals sp predicate row result st =
   case (case row of None -> (URow UEnd, st); Some effects -> convert-row kinds locals effects st) of
     (effects, sr) -> case convert-codomain external kinds locals result sr of
       (out, done) -> let ty = UProofFun predicate effects out in
         (ty, if valid-type ty then done else add-error sp "ill-formed source erased arrow" done)
+#[diverges]
 convert-arrow: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-arrow external kinds locals sp argument row result st = case argument of
   TBound s name (TName _ "Prop") (TBoundsEnd end) ->
@@ -870,6 +920,7 @@ convert-arrow external kinds locals sp argument row result st = case argument of
         (effects, sr) -> case convert external kinds locals result sr of
           (out, done) -> (function-type domain effects out, expect-type sp out (expect-type sp domain done)))
 
+#[diverges]
 convert-row: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-row kinds locals row st = case row of
   TRow s labels tail -> case convert-effects kinds locals labels st of
@@ -880,6 +931,7 @@ convert-row kinds locals row st = case row of
           else bad s ("row parameter " <> name <> " has an incompatible kind or non-row use: effect row tail must have kind Row") checked
         None -> bad s "effect row tail is not bound by this scheme" checked
   other -> bad (type-expr-span row) "malformed effect row syntax" st
+#[diverges]
 convert-effects: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-effects kinds locals labels st = case labels of
   TArgsEnd s -> (UEnd, st)
@@ -888,6 +940,7 @@ convert-effects kinds locals labels st = case labels of
   other -> bad (type-expr-span labels) "malformed effect label spine" st
 -- A bare capability in a row may be symbolic, even when it has no
 -- operation table. Operations and qualified names still require a declaration.
+#[diverges]
 convert-effect: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-effect kinds locals label st = case label of
   TName s name -> if (name == "#kernel.MVar" && cell-effect-name "MVar") || (name == "#kernel.Channel" && cell-effect-name "Channel") || (name == "#kernel.STM" && cell-effect-name "STM") then (UCon name KEffect, st)
@@ -903,10 +956,12 @@ convert-effect kinds locals label st = case label of
       None -> bad r "unbound effect region" st)
     else convert-declared-effect kinds locals label st
   other -> convert-declared-effect kinds locals label st
+#[diverges]
 convert-declared-effect: TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-declared-effect kinds locals label st = case convert False kinds locals label st of
   (ty, checked) -> if valid-type ty && kind-equal (type-kind ty) KEffect then (ty, checked)
     else bad (type-expr-span label) "effect label must be a saturated checked effect constructor" checked
+#[diverges]
 convert-args-pdk: Bool -> TypeContext -> List (String, UType) -> Span -> UType -> List (Option PromotedDataKind) -> TypeExpr -> Store -> (UType, Store)
 convert-args-pdk external kinds locals sp head pdks args st = case args of
   TArgsEnd end -> unfold-refinement sp kinds head st
@@ -925,6 +980,7 @@ convert-args-pdk external kinds locals sp head pdks args st = case args of
           convert-args-pdk external kinds locals sp (type-application head x) more-pdks rest checked
     other -> bad sp "type constructor is applied to too many arguments" st
   other -> bad sp "malformed type argument spine" st
+#[diverges]
 convert-spine: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-spine external kinds locals xs st = case xs of
   TArgsEnd s -> (UEnd, st)
@@ -934,6 +990,7 @@ convert-spine external kinds locals xs st = case xs of
 -- Infer the ordinary Type -> ... -> Type constructor arity of an
 -- unannotated forall parameter. Explicit kinds remain authoritative;
 -- conversion below still checks every use against the inferred kind.
+#[diverges]
 make-scheme: Bool -> List (String, Kind) -> TypeContext -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
 make-scheme external classes kinds inherited ty st = case ty of
   TForall s binders body ->
@@ -945,8 +1002,10 @@ make-scheme external classes kinds inherited ty st = case ty of
         (local, checked) -> scheme-body-from-with external classes kinds clocals (implicit-row-regions (inherited <> local) (latent-regions body)) body checked
   other -> scheme-body-from external classes kinds (case inherited of [] -> implicit-row-regions [] (latent-regions ty); more -> inherited) ty st
 
+#[diverges]
 scheme-body-from: Bool -> List (String, Kind) -> TypeContext -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
 scheme-body-from external classes kinds qs ty st = scheme-body-from-with external classes kinds [] qs ty st
+#[diverges]
 scheme-body-from-with: Bool -> List (String, Kind) -> TypeContext -> List (String, UType) -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
 -- An imported scheme keeps its defining module's dictionary order: the
 -- requirements are read in declaration order from the recorded source
@@ -958,6 +1017,7 @@ scheme-body-from-with external classes kinds clocals qs ty st =
       (requirements, sr) -> case convert-contracted external kinds q-locals bounds body sr of
         (out, so) -> (qualified qs requirements out, expect-declared s out so)
     other -> case convert external kinds q-locals ty st of (out, so) -> (MkScheme qs out, expect-declared (type-expr-span ty) out so)
+#[diverges]
 convert-requirements: List (String, Kind) -> TypeContext -> List (String, UType) -> TypeExpr -> List String -> Store -> (List Requirement, Store)
 convert-requirements classes kinds locals bounds seen st = case bounds of
   TBoundsEnd s -> ([], st)
@@ -968,6 +1028,7 @@ convert-requirements classes kinds locals bounds seen st = case bounds of
       case convert-requirements classes kinds locals rest (name : seen) checked of
         (more, done) -> ((Requirement name ty) : more, done)
   other -> ([], add-error (type-expr-span bounds) "using predicate needs dependent proof elaboration" st)
+#[diverges]
 convert-promoted-fn-args: Bool -> TypeContext -> List (String, UType) -> List TypeExpr -> Store -> (List UType, Store)
 convert-promoted-fn-args external kinds locals args st = case args of
   [] -> ([], st)
@@ -975,6 +1036,7 @@ convert-promoted-fn-args external kinds locals args st = case args of
     (v, s1) -> case convert-promoted-fn-args external kinds locals rest s1 of
       (more, s2) -> (v : more, s2)
 
+#[diverges]
 convert-promoted-fn-app: Bool -> TypeContext -> List (String, UType) -> Span -> String -> Nat -> Bool -> TypeExpr -> Store -> (UType, Store)
 convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st =
   case convert-promoted-fn-args external kinds locals (type-args-of args) st of
@@ -983,6 +1045,7 @@ convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st =
       let app = apply-app-spine head arg-tys in
       (normalize s1 app, s1)
 
+#[diverges]
 imported-cell-effect-in-kind: Kind -> Bool
 imported-cell-effect-in-kind kind = case kind of
   KFun domain result -> imported-cell-effect-in-kind domain || imported-cell-effect-in-kind result
@@ -990,12 +1053,14 @@ imported-cell-effect-in-kind kind = case kind of
   other -> False
 
 -- | Retain effects nested in the actual quantified kind carriers.
+#[diverges]
 imported-cell-effect-in-quants: List Quant -> Bool
 imported-cell-effect-in-quants parameters = case parameters of
   [] -> False
   parameter : rest -> imported-cell-effect-in-kind (parameter.kind) || imported-cell-effect-in-quants rest
 
 -- | Require portable authority for every actual kernel MVar row, including latent callbacks.
+#[diverges]
 imported-cell-effect-in-type: UType -> Bool
 imported-cell-effect-in-type ty = case ty of
   UCon name kind -> (has name ["#kernel.MVar", "#kernel.Channel", "#kernel.STM"] && kind-equal kind KEffect) || imported-cell-effect-in-kind kind
@@ -1047,12 +1112,14 @@ imported-cell-effect-in-type ty = case ty of
   other -> False
 
 -- | Include latent class evidence when deciding whether a fallback scheme would create authority.
+#[diverges]
 imported-cell-effect-in-requirements: List Requirement -> Bool
 imported-cell-effect-in-requirements requirements = case requirements of
   [] -> False
   requirement : rest -> imported-cell-effect-in-type (requirement.ty) || imported-cell-effect-in-requirements rest
 
 -- | Scan the complete checked fallback scheme without changing its types or effects.
+#[diverges]
 imported-cell-effect-in-scheme: Scheme -> Bool
 imported-cell-effect-in-scheme scheme = imported-cell-effect-in-type (scheme-body scheme)
   || imported-cell-effect-in-quants (scheme-params scheme)
@@ -1061,6 +1128,7 @@ imported-cell-effect-in-scheme scheme = imported-cell-effect-in-type (scheme-bod
 -- | Retain genuine resolved contracts and refuse new MVar authority from an unresolved display.
 -- Reading syntax is independent of the source kinds used to elaborate it.
 -- Verify the exact text for a symbol before reusing its parsed result.
+#[diverges]
 imported-scheme: Span -> List (String, Kind) -> TypeContext -> TypeExpr -> Json -> Store -> (Scheme, Store)
 imported-scheme sp classes kinds fallback metadata st = case resolved-text metadata of
   None -> (case make-scheme True classes kinds [] fallback st of
@@ -1079,18 +1147,23 @@ imported-scheme sp classes kinds fallback metadata st = case resolved-text metad
             (qualified, []) -> make-scheme False classes kinds [] qualified st
             errors -> (mono UError, add-error sp "invalid resolved imported scheme" st))
           None -> (mono UError, add-error sp "invalid resolved imported scheme syntax" st)))
+#[diverges]
 constructor-parameter-member: Nat -> List Quant -> Bool
 constructor-parameter-member id parameters = case parameters of [] -> False; first : rest -> id == first.id || constructor-parameter-member id rest
+#[diverges]
 constructor-kind-ids: List Quant -> List Nat
 constructor-kind-ids parameters = case parameters of [] -> []; first : rest -> kind-free-bound (first.kind) <> constructor-kind-ids rest
+#[diverges]
 constructor-used-parameters: List Quant -> List Nat -> List Quant -> List Quant
 constructor-used-parameters inherited used all = case all of
   [] -> []
   q : rest -> if constructor-parameter-member (q.id) inherited && not (constructor-id-member (q.id) used)
     then constructor-used-parameters inherited used rest
     else q : (constructor-used-parameters inherited used rest)
+#[diverges]
 constructor-scheme: List Quant -> Scheme -> Scheme
 constructor-scheme inherited sc = qualified (constructor-used-parameters inherited (type-free-bound (scheme-body sc) <> requirement-free-parameters (scheme-requirements sc) <> constructor-kind-ids (scheme-params sc)) (scheme-params sc)) (scheme-requirements sc) (scheme-body sc)
+#[diverges]
 convert-bv-predicate-args: Bool -> TypeContext -> List (String, UType) -> List UType -> List TypeExpr -> Store -> (List UType, Store)
 convert-bv-predicate-args external kinds locals ptys args st = case (ptys, args) of
   ([], []) -> ([], st)
@@ -1100,6 +1173,7 @@ convert-bv-predicate-args external kinds locals ptys args st = case (ptys, args)
         (vs, s2) -> (v : vs, s2)
   other -> ([], st)
 
+#[diverges]
 convert-bisim-args-pass: Bool -> TypeContext -> List (String, UType) -> Bool -> List (UType, TypeExpr) -> List (Option UType) -> Store -> (List (Option UType), Store)
 convert-bisim-args-pass external kinds locals want-lam pairs prev st = case (pairs, prev) of
   ([], []) -> ([], st)
@@ -1112,6 +1186,7 @@ convert-bisim-args-pass external kinds locals want-lam pairs prev st = case (pai
       (more, s2) -> (slot : more, s2)
   other -> (prev, st)
 
+#[diverges]
 convert-bisim-call: Bool -> TypeContext -> List (String, UType) -> Span -> IndexTerm -> UType -> List TypeExpr -> Option UType -> Store -> (UType, Store)
 convert-bisim-call external kinds locals sp head-idx head-ty arg-list expected st =
   case peel-n-pure-arrows (list-length arg-list) (normalize st head-ty) of
@@ -1128,6 +1203,7 @@ convert-bisim-call external kinds locals sp head-idx head-ty arg-list expected s
         Some applied -> (UIndex final-res applied, s2)
         None -> bad sp "index application operand has no checked index" s2
 
+#[diverges]
 convert-general-index: Bool -> TypeContext -> List (String, UType) -> Option UType -> TypeExpr -> Store -> (UType, Store)
 convert-general-index external kinds locals expected syntax st = case syntax of
   TProj sp base field ->
@@ -1232,6 +1308,7 @@ convert-general-index external kinds locals expected syntax st = case syntax of
     Some want -> convert-index external kinds locals want syntax st
     None -> bad (type-expr-span syntax) "index expression has no checked carrier" st
 
+#[diverges]
 convert-predicate-index: Bool -> TypeContext -> List (String, UType) -> UType -> TypeExpr -> Store -> (UType, Store)
 convert-predicate-index external kinds locals carrier syntax st = case syntax of
   TProj sp base field -> convert-general-index external kinds locals (Some carrier) syntax st
@@ -1295,6 +1372,7 @@ convert-predicate-index external kinds locals carrier syntax st = case syntax of
     else case convert-predicate-index external kinds locals carrier input st of
       (value, checked) -> checked-typed-source-index sp (UIndexMath "-" (UIndex carrier (IInteger 0)) value) checked
   other -> convert-index external kinds locals carrier syntax st
+#[diverges]
 named-predicate: Bool -> TypeContext -> List (String, UType) -> Span -> String -> List TypeExpr -> Store -> (UType, Store)
 named-predicate external kinds locals sp name arguments st = case find-refinement name kinds of
   Some (DRefine at owner parameters binder predicate) -> (case context-enter-alias owner kinds of
@@ -1305,6 +1383,7 @@ named-predicate external kinds locals sp name arguments st = case find-refinemen
     None -> bad sp "recursive proposition definition expansion" st)
   other -> bad sp "unsupported proof predicate former" st
 
+#[diverges]
 prop-def-parameters: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
 prop-def-parameters external kinds locals sp parameters body bound arguments st = case (parameters, arguments) of
   ([], []) -> convert-predicate False kinds bound body st
@@ -1315,6 +1394,7 @@ prop-def-parameters external kinds locals sp parameters body bound arguments st 
     case convert-predicate-index external kinds locals (normalize s1 dom) arg s1 of
       (val, s2) -> prop-def-parameters external kinds locals sp more-params body ((param.name, val) : bound) more-args s2
   other -> bad sp "wrong number of arguments to proposition definition" st
+#[diverges]
 predicate-parameters: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
 predicate-parameters external kinds locals sp parameters binder predicate bound arguments st = case parameters of
   [] -> (case (arguments, binder.kind) of
@@ -1337,6 +1417,7 @@ predicate-parameters external kinds locals sp parameters binder predicate bound 
         [] -> bad sp "missing refinement predicate index" prepared)
       None -> (case fresh-meta kind prepared of
         (actual, ready) -> predicate-parameters external kinds locals sp rest binder predicate ((parameter.name, actual) : bound) arguments ready))
+#[diverges]
 convert-predicate: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-predicate external kinds locals syntax st = case syntax of
   TExists s name dom body ->
@@ -1461,6 +1542,7 @@ convert-predicate external kinds locals syntax st = case syntax of
        else bad s (string-concat-all ["proof predicate needs checked mathematical carriers: numeric index comparison received `", display-type-text carrier, "`"]) st)
     else bad s "unsupported proof predicate operator" st
   other -> bad (type-expr-span syntax) "proof predicate needs checked arithmetic" st
+#[diverges]
 convert-proof-bounds: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
 convert-proof-bounds external kinds locals bounds st = case bounds of
   TBoundsEnd s -> (UEnd, st)
@@ -1472,6 +1554,7 @@ convert-proof-bounds external kinds locals bounds st = case bounds of
   other -> bad (type-expr-span bounds) "malformed proof context" st
 -- Sink a context under its computational binders. Predicates refer to
 -- those exact Pi IDs, not fresh globals with the same printed names.
+#[diverges]
 convert-contracted: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-contracted external kinds locals bounds syntax st = case syntax of
   TFun s domain result -> convert-contracted-arrow external kinds locals bounds s domain None result st
@@ -1483,12 +1566,14 @@ convert-contracted external kinds locals bounds syntax st = case syntax of
       (predicates, done) -> let out = URequire predicates body in (out, if valid-type out then done else add-error (type-expr-span syntax) "ill-formed function proof contract" done)
 -- Class/proof contexts retain erased domains just like ordinary
 -- source arrows. A proof binder supplies no computational index local.
+#[diverges]
 convert-contracted-proof-arrow: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Span -> UType -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-contracted-proof-arrow external kinds locals bounds sp predicate row result st =
   case (case row of None -> (URow UEnd, st); Some effects -> convert-row kinds locals effects st) of
     (effects, sr) -> case convert-contracted external kinds locals bounds result sr of
       (body, done) -> let ty = UProofFun predicate effects body in
         (ty, if valid-type ty then done else add-error sp "ill-formed contracted erased arrow" done)
+#[diverges]
 convert-contracted-arrow: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Span -> TypeExpr -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
 convert-contracted-arrow external kinds locals bounds sp argument row result st = case argument of
   TBound s name carrier (TBoundsEnd end) -> case convert-domain external kinds locals carrier st of

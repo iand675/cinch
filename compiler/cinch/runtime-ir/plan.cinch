@@ -319,6 +319,7 @@ refuse: Writer -> Span -> String -> Writer
 refuse w sp text = case w of Writer next globals code errors layouts datas blk -> Writer next globals code ((Diagnostic "bootstrap.runtime-ir" sp text) : errors) layouts datas blk
 symbol: String -> String
 symbol name = cat ["@\"cinch.typed.", name, "\""]
+#[diverges]
 base: UType -> UType
 base ty = case refinement-view ty of URefine id name carrier predicate -> base carrier; URequire predicates body -> base body; UVia inner _ -> base inner; other -> ty
 named: UType -> String -> Bool
@@ -358,6 +359,7 @@ worker-linkage w name = case writer-program w of
     Some names -> if exposed-worker name names then "" else "internal "
 data-declaration: String -> ProgramInfo -> Option CoreData
 data-declaration name info = case info.index-of of DataIndex datas types constructors unpacked vlayouts -> hash-map-lookup name types
+#[diverges]
 type-head: UType -> UType
 type-head ty = case base ty of UApp f x -> type-head f; other -> other
 representation: Nat -> List (Nat, Nat) -> Option Nat
@@ -412,6 +414,7 @@ type-value-size-align context raw-ty =
         other -> None
 is-value-type: RuntimeContext -> UType -> Bool
 is-value-type context ty = case type-value-size-align context ty of Some pair -> True; None -> False
+#[diverges]
 word-class: RuntimeContext -> UType -> Option Nat
 word-class context ty =
   let b = base ty in
@@ -504,6 +507,7 @@ refinement-bounds id pred = case pred of
 -- A refined `Nat` or `Int` whose predicate proves it strictly inside the
 -- target immediate range always carries low bit 1 (never a heap bignum), so
 -- its RC class is `0` (`Raw`) while keeping its exact tagged-immediate word.
+#[diverges]
 refinement-fits-immediate: Bool -> UType -> Bool
 refinement-fits-immediate wasm32 ty = case refinement-view ty of
   URefine id name carrier pred ->
@@ -524,6 +528,7 @@ refinement-fits-immediate wasm32 ty = case refinement-view ty of
   other -> False
 
 -- Symbol is an immortal runtime handle, classified Raw by the object ABI.
+#[diverges]
 value-word-class: RuntimeContext -> UType -> Option Nat
 value-word-class context raw-ty =
   let ty = reduce-types (context.info.type-families) (context.info.promoted-fns) raw-ty in
@@ -586,6 +591,7 @@ all-obj-at req classes = case req of
     Some 1 -> all-obj-at rest classes
     other -> False)
 
+#[diverges]
 arg-word-classes: RuntimeContext -> List UType -> Option (List Nat)
 arg-word-classes context args = case args of
   [] -> Some []
@@ -599,6 +605,7 @@ active-niche-layout d classes = case core-data-layout d of
   PolyNicheData req ctors -> if all-obj-at req classes then Some (2, ctors) else None
   other -> None
 
+#[diverges]
 data-applied-word-class: RuntimeContext -> CoreData -> UType -> Nat
 data-applied-word-class context d ty = case core-data-layout d of
   UnboxedData label word bytes align -> word
@@ -616,6 +623,7 @@ uniform-owner name w = case data-declaration name (writer-program w) of
   None -> False
 applied-former-class: UType -> Kind -> Option Nat -> Option Nat
 applied-former-class ty kind code = if former-kind kind && kind-equal (type-kind ty) KType then code else None
+#[diverges]
 word-type: RuntimeContext -> UType -> Bool
 word-type context ty = case word-class context ty of Some code -> True; None -> False
 -- A wide scalar (design/wide-scalars.md) is class 3, Wide: one LLVM
@@ -640,6 +648,7 @@ value-llvm context ty =
       None -> if wide-type context ty then "i128" else "i64"
 value-llvms: RuntimeContext -> List UType -> List String
 value-llvms context types = case types of [] -> []; ty : rest -> (value-llvm context ty) : (value-llvms context rest)
+#[diverges]
 field-types: RuntimeContext -> UType -> Nat -> Bool
 field-types context fields count = case fields of
   UEnd -> True
@@ -845,6 +854,7 @@ head: CoreTerm -> CoreTerm
 head term = case term of CApply sp ty f x -> head f; CApplyEff sp ty row f x -> head f; other -> term
 arguments: CoreTerm -> List CoreTerm -> List CoreTerm
 arguments term more = case term of CApply sp ty f x -> arguments f (x : more); CApplyEff sp ty row f x -> arguments f (x : more); other -> more
+#[diverges]
 function-type: RuntimeContext -> UType -> Bool
 function-type datas ty =
   let function = base ty in
@@ -855,6 +865,7 @@ function-type datas ty =
     UProofFun predicate row result -> kind-equal (type-kind predicate) KProp && valid-type predicate && function-type datas result
     UPi id name domain row result -> (erased-domain || word-type datas domain) && function-type datas result
     other -> word-type datas ty
+#[diverges]
 arity: UType -> Nat
 arity ty = case arrow-shape ty of UFun domain result -> 1 + arity result; other -> 0
 -- Word-level workers share code by representation class. Concrete numeric
@@ -884,6 +895,7 @@ ev-types-key tys = case tys of
     if kind-equal k KType || kind-equal k KEffect then
       cat [ev-label-key first, ";", ev-types-key rest]
     else ev-types-key rest
+#[diverges]
 ev-hash-bytes: Bytes -> Nat -> Nat -> Nat
 ev-hash-bytes bs idx acc =
   if idx < bytes-len bs then
@@ -925,10 +937,12 @@ row-can-yield row = case row of
   UError -> False
   other -> True
 
+#[diverges]
 terms-use-ev: List CoreTerm -> Bool
 terms-use-ev terms = case terms of
   [] -> False
   first : rest -> term-uses-ev first || terms-use-ev rest
+#[diverges]
 term-uses-ev: CoreTerm -> Bool
 term-uses-ev term = case term of
   CHandle sp ty label residual body handled-by ->
@@ -1055,15 +1069,18 @@ merge-value-fields first second = case first of
   field : rest -> if field-present (field.field-slot) second then merge-value-fields rest second else field : (merge-value-fields rest second)
 method-seen: String -> List String -> Bool
 method-seen name names = case names of [] -> False; first : rest -> name == first || method-seen name rest
+#[diverges]
 value-dependencies: Writer -> CoreInstance -> CoreDefinition -> List String -> List CoreDictionaryField
 value-dependencies w owner d seen = if method-seen (d.name) seen then [] else
   case drop-givens (list-length (scheme-requirements (owner.scheme))) (d.givens) of
     self : rest -> clause-value-dependencies w owner (self.symbol) ((d.name) : seen) (d.clauses)
     [] -> []
+#[diverges]
 clause-value-dependencies: Writer -> CoreInstance -> String -> List String -> List CoreClause -> List CoreDictionaryField
 clause-value-dependencies w owner key seen clauses = case clauses of
   [] -> []
   (CoreClause sp patterns body) : rest -> merge-value-fields (term-value-dependencies w owner key seen body) (clause-value-dependencies w owner key seen rest)
+#[diverges]
 term-value-dependencies: Writer -> CoreInstance -> String -> List String -> CoreTerm -> List CoreDictionaryField
 term-value-dependencies w owner key seen term = case term of
   CMethod sp ty name description slot actuals ((CEGiven at given-ty symbol) : extra) ->
@@ -1102,6 +1119,7 @@ term-value-dependencies w owner key seen term = case term of
   CArgument sp first rest -> merge-value-fields (term-value-dependencies w owner key seen first) (term-value-dependencies w owner key seen rest)
   CAlternative sp pattern body rest -> merge-value-fields (term-value-dependencies w owner key seen body) (term-value-dependencies w owner key seen rest)
   other -> []
+#[diverges]
 recursive-value-dependencies: Writer -> CoreInstance -> String -> List String -> List CoreTerm -> List CoreDictionaryField
 recursive-value-dependencies w owner key seen terms = case terms of
   [] -> []
@@ -1139,10 +1157,12 @@ row-guarded term = case term of
   CRequire sp ty body -> row-guarded body
   CGuard sp ty condition body -> True
   other -> False
+#[diverges]
 term-local-use: Nat -> CoreTerm -> Bool
 term-local-use id term = case term of
   CLocal sp ty key name actuals -> key == id
   other -> term-local-use-any id (runtime-term-children term)
+#[diverges]
 term-local-use-any: Nat -> List CoreTerm -> Bool
 term-local-use-any id terms = case terms of
   [] -> False
@@ -1618,6 +1638,7 @@ runtime-source-header text writer = case writer.globals.source-trace of
       Some name -> case writer of
         Writer next (GlobalOutput output defined shared actual) code errors layouts context block ->
           Writer next (GlobalOutput output defined shared (Some (source-emission-define name (not (string-contains " internal " text || string-contains " private " text)) trace))) code errors layouts context block
+#[diverges]
 runtime-source-header-symbol: String -> Bytes -> Nat -> Option String
 runtime-source-header-symbol text bytes index =
   if index >= bytes-len bytes then None
@@ -1625,6 +1646,7 @@ runtime-source-header-symbol text bytes index =
     let quoted = index + 1 < bytes-len bytes && bytes-get bytes (index + 1) == 34 in
     runtime-source-header-end text bytes index (index + (if quoted then 2 else 1)) quoted
   else runtime-source-header-symbol text bytes (index + 1)
+#[diverges]
 runtime-source-header-end: String -> Bytes -> Nat -> Nat -> Bool -> Option String
 runtime-source-header-end text bytes start index quoted =
   if index >= bytes-len bytes then None

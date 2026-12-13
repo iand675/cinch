@@ -41,6 +41,7 @@ bind-product sp id name slot patterns plan = case (slot, plan) of
         (ps, Plan end ((sp, id, name, apply-words sp fn args) : lets)))
   other -> ([], Invalid)
 
+#[diverges]
 product-pattern: (String -> Option (List RecordSlot)) -> RecordSlot -> CorePattern -> Plan -> (List CorePattern, Plan)
 product-pattern lookup slot pat plan = case slot of
   ProductSlot label ty ctor actuals fields -> (case pat of
@@ -53,6 +54,7 @@ product-pattern lookup slot pat plan = case slot of
       if list-length ps == list-length fields then lower-patterns lookup ps plan else ([], Invalid)
     other -> ([], Invalid))
   other -> ([], Invalid)
+#[diverges]
 record-patterns: (String -> Option (List RecordSlot)) -> List RecordSlot -> List CorePattern -> Plan -> (List CorePattern, Plan)
 record-patterns lookup slots patterns plan = case (slots, patterns) of
   ([], []) -> ([], plan)
@@ -73,6 +75,7 @@ needs-unpacked-pattern lookup pat = case pat of
   CPField sp first rest -> needs-unpacked-pattern lookup first || needs-unpacked-pattern lookup rest
   other -> False
 
+#[diverges]
 lower-pattern: (String -> Option (List RecordSlot)) -> CorePattern -> Plan -> (CorePattern, Plan)
 lower-pattern lookup pat plan = case pat of
   CPAs sp ty id name inner -> (case lower-pattern lookup inner plan of (p, next) -> (CPAs sp ty id name p, next))
@@ -82,6 +85,7 @@ lower-pattern lookup pat plan = case pat of
     None -> lower-patterns lookup (field-list fields) plan) of
       (ps, next) -> (CPConstructor sp ty name args sc (field-spine sp ps), next))
   other -> (pat, plan)
+#[diverges]
 lower-patterns: (String -> Option (List RecordSlot)) -> List CorePattern -> Plan -> (List CorePattern, Plan)
 lower-patterns lookup patterns plan = case patterns of
   [] -> ([], plan)

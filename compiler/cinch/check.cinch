@@ -72,21 +72,21 @@ check-and-retain program = check-and-retain-with-interfaces [] program
 check-and-retain-with-interfaces: List LoadedInterface -> Program -> Result (List Diagnostic) CheckedProgram
 check-and-retain-with-interfaces known program = check-and-retain-with-interfaces-tuned default-tuning known program
 check-and-retain-with-interfaces-tuned: CompileTuning -> List LoadedInterface -> Program -> Result (List Diagnostic) CheckedProgram
-check-and-retain-with-interfaces-tuned tuning known program = check-and-retain-(elaborate-with-interfaces-tuned tuning known rung) program
+check-and-retain-with-interfaces-tuned tuning known program = check-and-retain-using (elaborate-with-interfaces-tuned tuning known rung) program
 check-and-retain-with-admitted-interfaces: ValidatedInterfaces -> Program -> Result (List Diagnostic) CheckedProgram
 check-and-retain-with-admitted-interfaces admitted program = check-and-retain-with-admitted-interfaces-tuned default-tuning admitted program
 check-and-retain-with-admitted-interfaces-tuned: CompileTuning -> ValidatedInterfaces -> Program -> Result (List Diagnostic) CheckedProgram
-check-and-retain-with-admitted-interfaces-tuned tuning admitted program = check-and-retain-(elaborate-with-admitted-interfaces-tuned tuning admitted rung) program
+check-and-retain-with-admitted-interfaces-tuned tuning admitted program = check-and-retain-using (elaborate-with-admitted-interfaces-tuned tuning admitted rung) program
 prepare-admitted-check: ValidatedInterfaces -> (Bool -> Program -> Result (List Diagnostic) CheckedProgram)
 prepare-admitted-check admitted = prepare-admitted-check-tuned default-tuning admitted
 prepare-admitted-check-tuned: CompileTuning -> ValidatedInterfaces -> (Bool -> Program -> Result (List Diagnostic) CheckedProgram)
 prepare-admitted-check-tuned tuning admitted =
   let elaborate = prepare-admitted-elaboration-tuned tuning admitted rung in
-  \retained program -> check-and-retain-(elaborate retained) program
+  \retained program -> check-and-retain-using (elaborate retained) program
 prepare-admitted-check-dynamic: ValidatedInterfaces -> (CompileTuning -> Bool -> Program -> Result (List Diagnostic) CheckedProgram)
 prepare-admitted-check-dynamic admitted =
   let elaborate = prepare-admitted-elaboration-dynamic admitted rung in
-  \tuning retained program -> check-and-retain-(elaborate tuning retained) program
+  \tuning retained program -> check-and-retain-using (elaborate tuning retained) program
 check-and-retain-using: (Program -> Elaboration) -> Program -> Result (List Diagnostic) CheckedProgram
 check-and-retain-using elaborate program =
   let legacy = if needs-inference program then [] else case program of Program s modules -> check-modules modules in
@@ -420,6 +420,7 @@ lookup-local-or-global name locals globals = case locals of
 
 -- ------------------------------------------------------------- expressions
 
+#[diverges]
 check-expr: Environment -> Expr -> Ty -> List Diagnostic
 check-expr env e expected = case e of
   ELam s ps body -> check-lam env s ps body expected
@@ -432,6 +433,7 @@ check-expr env e expected = case e of
   other -> case infer-expr env other of
     (t, ds) -> ds <> (ty-compare (expr-span other) t expected)
 
+#[diverges]
 infer-expr: Environment -> Expr -> (Ty, List Diagnostic)
 infer-expr env e = case e of
   EVar s n -> case env-lookup n env of
@@ -441,6 +443,11 @@ infer-expr env e = case e of
   ECon s n args -> infer-con env s n args
   ERecord s name fields -> (TyHole, fail s "record construction requires typed record elaboration")
   ERecordField s name value rest -> (TyHole, fail s "record field spine is not an expression")
+  ERecordInit s path value rest -> (TyHole, fail s "record initializer spine is not an expression")
+  ERecordSpread s spread rest -> (TyHole, fail s "record spread spine is not an expression")
+  ETypeApp s expr ty -> (TyHole, fail s "explicit type application requires typed elaboration")
+  EOptic s seg rest -> (TyHole, fail s "optic path requires typed elaboration")
+  EOpticEnd s -> (TyHole, fail s "optic path requires typed elaboration")
   EProject s value name -> (TyHole, fail s "field projection requires typed record elaboration")
   ELitInt s text -> (TyInt, [])
   ELitStr s text -> (TyStr, [])
@@ -728,6 +735,7 @@ lam-result ps t = case ps of
 
 -- --------------------------------------------------------------- patterns
 
+#[diverges]
 check-pat: Environment -> Pat -> Ty -> (Environment, List Diagnostic)
 check-pat env p expected = case p of
   PWild s -> (env, [])
@@ -754,6 +762,7 @@ tuple-field-types fields = case fields of
   TyArg s x rest -> x : (tuple-field-types rest)
   other -> []
 
+#[diverges]
 check-tuple-pat: Environment -> Span -> Pat -> Ty -> (Environment, List Diagnostic)
 check-tuple-pat env s xs expected = case spine-ok-pats xs of
   False -> (env, fail s "malformed tuple pattern spine")
@@ -776,6 +785,7 @@ check-tuple-pat env s xs expected = case spine-ok-pats xs of
 
 -- The pattern's arguments are bound even when the count is wrong, so the
 -- arity failure does not drag an unbound variable along with it.
+#[diverges]
 check-con-pat: Environment -> Span -> String -> Pat -> Ty -> (Environment, List Diagnostic)
 check-con-pat env s n args expected = case env-lookup n env of
   None -> (env, fail s (string-concat "unknown constructor: " n))
@@ -796,6 +806,7 @@ con-pat-type-diag s ctor-ty-here expected = case ty-head-name ctor-ty-here of
     None -> []
     Some eo -> if owner == eo then [] else ty-compare s (TyCon owner (TyArgsEnd zero-span)) expected
 
+#[diverges]
 bind-pats: Environment -> List Ty -> List Pat -> (Environment, List Diagnostic)
 bind-pats env tys pats = case tys of
   [] -> bind-extra-pats env pats
@@ -807,6 +818,7 @@ bind-pats env tys pats = case tys of
 
 -- Patterns past the declared arity are still bound (against the error
 -- type), so the arity failure is the only report.
+#[diverges]
 bind-extra-pats: Environment -> List Pat -> (Environment, List Diagnostic)
 bind-extra-pats env pats = case pats of
   [] -> (env, [])
@@ -816,6 +828,7 @@ bind-extra-pats env pats = case pats of
 
 -- ----------------------------------------------------------- clause coverage
 
+#[diverges]
 pat-covers: Pat -> Pat -> Bool
 pat-covers a b = case a of
   PWild s -> True
@@ -835,6 +848,7 @@ pat-covers a b = case a of
     other -> False
   other -> False
 
+#[diverges]
 pat-spine-covers: List Pat -> List Pat -> Bool
 pat-spine-covers a b = case a of
   [] -> case b of
@@ -1064,6 +1078,9 @@ check-decl signatures env d = case d of
   DReprSpecialize s tgt pats rhs jopt -> fail s "representational instance clauses require typed elaboration"
   DCompileFailAttr s name cfspec -> (case cfspec of Ok value -> []; Err message -> fail s message)
   DMutateAttr s name mspec -> (case mspec of Ok value -> []; Err message -> fail s message)
+  DOpenData s name kind params ctors -> []
+  DExtend s name ctors -> []
+  DMeta s decl -> []
   DUnmodeled s text -> fail s (string-concat "unmodeled declaration: " text)
 
 check-decls: HashMap String Ty -> Environment -> List Decl -> List Diagnostic

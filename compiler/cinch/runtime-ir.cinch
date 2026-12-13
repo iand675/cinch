@@ -388,9 +388,11 @@ library-default-data-constructors d constructors w more = case constructors of
 
 -- The named layout cache is the authority for emitted nominal descriptors.
 -- Decode only the planner's own representation suffix, never source text.
+#[diverges]
 library-key-prefix: Bytes -> Bytes -> Nat -> Bool
 library-key-prefix prefix key index = if index >= bytes-len prefix then True else
   index < bytes-len key && bytes-get prefix index == bytes-get key index && library-key-prefix prefix key (index + 1)
+#[diverges]
 library-key-codes: Bytes -> Nat -> Option (List Nat)
 library-key-codes key index = if index < bytes-len key then
   (let byte = bytes-get key index in if byte < 48 || byte > 51 then None else case library-key-codes key (index + 1) of

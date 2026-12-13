@@ -278,7 +278,7 @@ carrier-tree ty = case ty of
   URowJoin a b -> tree "row-join" [carrier-tree a, carrier-tree b]
   UTuple fields -> tree "tuple" [carrier-tree fields]
   USigma id name domain body -> tree "sigma" [JNum (nat-to-int id), JStr name, carrier-tree domain, carrier-tree body]
-  UForall qs body -> tree "forall" [quant-trees (quants-list qs), carrier-tree body]
+  UForall qs body -> tree "forall" [quants-trees qs, carrier-tree body]
   UQual qs body -> tree "qual" [uqual-trees qs, carrier-tree body]
   UVia inner inst -> tree "via" [carrier-tree inner, JStr inst]
   UArg a rest -> tree "arg" [carrier-tree a, carrier-tree rest]
@@ -288,6 +288,10 @@ uqual-trees: UQuals -> Json
 uqual-trees qs = case qs of
   UQEnd -> JArrEnd
   UQCons name ty rest -> JArr (tree "qual-item" [JStr name, carrier-tree ty]) (uqual-trees rest)
+quants-trees: Quants -> Json
+quants-trees qs = case qs of
+  QEnd -> JArrEnd
+  QCons (Quant id name kind only) rest -> JArr (tree "quant" [JNum (nat-to-int id), JStr name, kind-tree kind, JBool only]) (quants-trees rest)
 quant-trees: List Quant -> Json
 quant-trees qs = case qs of
   [] -> JArrEnd
@@ -590,9 +594,12 @@ type-text ty = case ty of
   UIndexPromote value -> string-concat "integer-index " (type-text value)
   UIndexMath op left right -> string-concat-all ["(", type-text left, " ", op, " ", type-text right, ")"]
   UPi id name domain row result -> string-concat-all ["((", name, " :: ", type-text domain, ") ->", type-text row, " ", type-text result, ")"]
-  UApp f x -> case extract-promoted-list ty of
-    Some elems -> string-concat-all ["[", promoted-list-text elems, "]"]
-    None -> string-concat-all ["(", type-text f, " ", type-text x, ")"]
+  UApp f x -> case f of
+    UApp (UCon name k) h | same-tag name promoted-cons-name -> (case promoted-list-tail-text x of
+      Some "" -> string-concat-all ["[", type-text h, "]"]
+      Some tail -> string-concat-all ["[", type-text h, ", ", tail, "]"]
+      None -> string-concat-all ["(", type-text f, " ", type-text x, ")"])
+    other -> string-concat-all ["(", type-text f, " ", type-text x, ")"]
   UFun a b -> string-concat-all ["(", type-text a, " -> ", type-text b, ")"]
   UFunEff a row b -> string-concat-all ["(", type-text a, " ->", type-text row, " ", type-text b, ")"]
   UUsageArrow usage arrow -> let marker = arrow-usage-text usage in case arrow of
@@ -621,6 +628,15 @@ uquals-escapes: Nat -> UQuals -> Bool
 uquals-escapes level qs = case qs of
   UQEnd -> False
   UQCons name ty rest -> escapes level ty || uquals-escapes level rest
+promoted-list-tail-text: UType -> Option String
+promoted-list-tail-text ty = case ty of
+  UCon name k | same-tag name promoted-nil-name -> Some ""
+  UApp (UApp (UCon name k) h) t | same-tag name promoted-cons-name -> (case promoted-list-tail-text t of
+    None -> None
+    Some "" -> Some (type-text h)
+    Some rest -> Some (string-concat-all [type-text h, ", ", rest]))
+  other -> None
+
 promoted-list-text: List UType -> String
 promoted-list-text elems = case elems of
   [] -> ""
@@ -725,12 +741,21 @@ diagnostic-identity chars = case chars of
       other -> None)
     else None
   other -> None
-diagnostic-names: Bool -> List Char -> List (String, String)
-diagnostic-names boundary chars = case chars of
+list-nat-len: forall a. List a -> Nat
+list-nat-len items = case items of
+  [] -> 0
+  x : rest -> 1 + list-nat-len rest
+
+#[decreases(fuel)]
+diagnostic-names-b: Nat -> Bool -> List Char -> List (String, String)
+diagnostic-names-b fuel boundary chars = if fuel == 0 then [] else case chars of
   [] -> []
   c : rest -> case (if boundary then diagnostic-identity chars else None) of
-    Some (name, after) -> (pack (unqualified (unpack name) []), name) : (diagnostic-names False after)
-    None -> diagnostic-names (not (identifier-char c)) rest
+    Some (name, after) -> (pack (unqualified (unpack name) []), name) : (diagnostic-names-b (fuel - 1) False after)
+    None -> diagnostic-names-b (fuel - 1) (not (identifier-char c)) rest
+
+diagnostic-names: Bool -> List Char -> List (String, String)
+diagnostic-names boundary chars = diagnostic-names-b (list-nat-len chars) boundary chars
 diagnostic-ambiguous: String -> String -> List (String, String) -> Bool
 diagnostic-ambiguous label owner names = case names of
   [] -> False
@@ -739,13 +764,17 @@ readable-identities: String -> String
 readable-identities text = let chars = unpack text in case diagnostic-names True chars of
   [] -> text
   names -> pack (readable-chars names True chars)
-readable-chars: List (String, String) -> Bool -> List Char -> List Char
-readable-chars names boundary chars = case chars of
+#[decreases(fuel)]
+readable-chars-b: Nat -> List (String, String) -> Bool -> List Char -> List Char
+readable-chars-b fuel names boundary chars = if fuel == 0 then [] else case chars of
   [] -> []
   c : rest -> case (if boundary then diagnostic-identity chars else None) of
     Some (full, after) -> let bare = unqualified (unpack full) [] in
-      (if diagnostic-ambiguous (pack bare) full names then unpack full else bare) <> readable-chars names False after
-    None -> c : (readable-chars names (not (identifier-char c)) rest)
+      (if diagnostic-ambiguous (pack bare) full names then unpack full else bare) <> readable-chars-b (fuel - 1) names False after
+    None -> c : (readable-chars-b (fuel - 1) names (not (identifier-char c)) rest)
+
+readable-chars: List (String, String) -> Bool -> List Char -> List Char
+readable-chars names boundary chars = readable-chars-b (list-nat-len chars) names boundary chars
 identifier-char: Char -> Bool
 identifier-char c = let code = char-code c in
   (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code == 45 || code == 95 || code == 46
@@ -866,18 +895,32 @@ wide-carrier carrier = case carrier of UCon name KType -> same-tag name "I128" |
 number-literal-valid: UType -> Int -> Bool
 number-literal-valid carrier value = integer-literal-valid carrier value
   || (case float-literal-bits carrier value False of Some word -> True; None -> False)
-float-odd-part: Int -> Int -> Int -> Option (Int, Int)
-float-odd-part magnitude shift limit = if shift > limit then None
-  else if int-rem magnitude 2 == 0 then float-odd-part (int-div magnitude 2) (shift + 1) limit
+#[decreases(fuel)]
+float-odd-part-b: Nat -> Int -> Int -> Int -> Option (Int, Int)
+float-odd-part-b fuel magnitude shift limit = if fuel == 0 || shift > limit then None
+  else if int-rem magnitude 2 == 0 then float-odd-part-b (fuel - 1) (int-div magnitude 2) (shift + 1) limit
   else Some (magnitude, shift)
-float-bit-width: Int -> Int -> Option Int
-float-bit-width magnitude available = if magnitude == 0 then Some 0
-  else if available == 0 then None
-  else case float-bit-width (int-div magnitude 2) (available - 1) of
+
+float-odd-part: Int -> Int -> Int -> Option (Int, Int)
+float-odd-part magnitude shift limit = float-odd-part-b 4096 magnitude shift limit
+
+#[decreases(fuel)]
+float-bit-width-b: Nat -> Int -> Int -> Option Int
+float-bit-width-b fuel magnitude available = if magnitude == 0 then Some 0
+  else if fuel == 0 || available <= 0 then None
+  else case float-bit-width-b (fuel - 1) (int-div magnitude 2) (available - 1) of
     Some width -> Some (width + 1)
     None -> None
+
+float-bit-width: Int -> Int -> Option Int
+float-bit-width magnitude available = float-bit-width-b 4096 magnitude available
+
+#[decreases(fuel)]
+float-power-of-two-b: Nat -> Int -> Int
+float-power-of-two-b fuel exponent = if fuel == 0 || exponent <= 0 then 1 else 2 * float-power-of-two-b (fuel - 1) (exponent - 1)
+
 float-power-of-two: Int -> Int
-float-power-of-two exponent = if exponent <= 0 then 1 else 2 * float-power-of-two (exponent - 1)
+float-power-of-two exponent = float-power-of-two-b 4096 exponent
 -- The odd part must fit the significand exactly. Compute the IEEE word
 -- in mathematical integers so code generation needs no host conversion.
 float-literal-bits: UType -> Int -> Bool -> Option Int
@@ -900,35 +943,39 @@ lookup-codata-index-field: String -> IndexTerm -> Option IndexTerm
 lookup-codata-index-field wanted fields = case fields of
   ICodataField name value rest -> if name == wanted then Some value else lookup-codata-index-field wanted rest
   other -> None
-normalize-index: UType -> IndexTerm -> IndexTerm
-normalize-index carrier value = case value of
+#[decreases(fuel)]
+normalize-index-b: Nat -> UType -> IndexTerm -> IndexTerm
+normalize-index-b fuel carrier value = if fuel == 0 then value else case value of
   IAdd a b ->
-    let na = normalize-index carrier a in
-    let nb = normalize-index carrier b in
+    let na = normalize-index-b (fuel - 1) carrier a in
+    let nb = normalize-index-b (fuel - 1) carrier b in
     if mathematical-carrier carrier then fold-index carrier "add" na nb else IAdd na nb
   ISubtract a b ->
-    let na = normalize-index carrier a in
-    let nb = normalize-index carrier b in
+    let na = normalize-index-b (fuel - 1) carrier a in
+    let nb = normalize-index-b (fuel - 1) carrier b in
     if mathematical-carrier carrier then fold-index carrier "sub" na nb else ISubtract na nb
   IMultiply a b ->
-    let na = normalize-index carrier a in
-    let nb = normalize-index carrier b in
+    let na = normalize-index-b (fuel - 1) carrier a in
+    let nb = normalize-index-b (fuel - 1) carrier b in
     if mathematical-carrier carrier then fold-index carrier "mul" na nb else IMultiply na nb
-  IProj base field -> case normalize-index carrier base of
+  IProj base field -> case normalize-index-b (fuel - 1) carrier base of
     ICodata name fields -> (case lookup-codata-index-field field fields of
-      Some val -> normalize-index carrier val
+      Some val -> normalize-index-b (fuel - 1) carrier val
       None -> IProj (ICodata name fields) field)
     norm -> IProj norm field
-  IForce inner -> case normalize-index carrier inner of
-    IDelay body -> normalize-index carrier body
+  IForce inner -> case normalize-index-b (fuel - 1) carrier inner of
+    IDelay body -> normalize-index-b (fuel - 1) carrier body
     norm -> IForce norm
   IApply f x ->
-    let nf = normalize-index carrier f in
-    let nx = normalize-index carrier x in
+    let nf = normalize-index-b (fuel - 1) carrier f in
+    let nx = normalize-index-b (fuel - 1) carrier x in
     case nf of
-      ILambda id name body -> normalize-index carrier (substitute-index [(id, nx)] body)
+      ILambda id name body -> normalize-index-b (fuel - 1) carrier (substitute-index [(id, nx)] body)
       other -> IApply nf nx
   other -> value
+
+normalize-index: UType -> IndexTerm -> IndexTerm
+normalize-index carrier value = normalize-index-b 4096 carrier value
 fold-index: UType -> String -> IndexTerm -> IndexTerm -> IndexTerm
 fold-index carrier op a b = case a of
   IInteger x -> case b of

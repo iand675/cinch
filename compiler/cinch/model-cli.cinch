@@ -62,6 +62,7 @@ zero-span = Span 0 0 0 0
 write-stdout: forall r. String -> [IO r] Unit
 write-stdout text = case ioWrite (string-to-bytes text) of _ -> ()
 
+#[diverges]
 write-fd-loop: forall r. I64 -> Bytes -> I64 -> [IO r] Unit
 write-fd-loop fd buf i =
   let len = nat-to-i64 (bytes-len buf) in
@@ -75,7 +76,7 @@ write-fd-loop fd buf i =
 write-stderr: forall r. String -> [IO r] Unit
 write-stderr text = write-fd-loop 2 (string-to-bytes text) 0
 
-env-model-fail-on-capped: forall r. [IO r] Bool
+env-model-fail-on-capped: forall r. Unit -> [IO r] Bool
 env-model-fail-on-capped u =
   case process-run (command (path-from-string "printenv") ["CINCH_MODEL_FAIL_ON_CAPPED"]) "" of
     Ok (0, out-bytes) -> case string-from-bytes out-bytes of
@@ -116,6 +117,7 @@ replace-dots-with-slashes: String -> String
 replace-dots-with-slashes s =
   pack (replace-dot-chars (unpack s))
 
+#[diverges]
 find-pkg-root: forall r. String -> Nat -> [IO r] Option String
 find-pkg-root dir depth =
   if depth == 0 then None
@@ -143,6 +145,7 @@ try-load-first-interfaces candidates = case candidates of
     Ok loaded -> loaded
     Err _ -> try-load-first-interfaces rest
 
+#[diverges]
 ancestor-base-candidates: String -> Nat -> List String -> List String
 ancestor-base-candidates dir depth acc =
   if depth == 0 then reverse acc
@@ -225,6 +228,7 @@ resolve-imported-paths root pkg-root ifaces mods acc = case mods of
         Some (found, _) -> resolve-imported-paths root pkg-root ifaces rest (found : acc)
         None -> resolve-imported-paths root pkg-root ifaces rest acc
 
+#[diverges]
 load-file-closure: forall r. String -> Option String -> List LoadedInterface
   -> List String -> HashMap String Bool -> List (String, String) -> [IO r] Result String (List (String, String))
 load-file-closure root pkg-root ifaces queue visited ordered = case queue of
@@ -567,6 +571,7 @@ lookup-edge-diff r src lbl dst =
     (Some es, Some ds) -> find-edge-diff es ds lbl dst
     other -> None
 
+#[diverges]
 build-trace-chain: List (Option (Nat, String)) -> Nat -> List (Nat, String, Nat) -> List (Nat, String, Nat)
 build-trace-chain parents cur acc =
   if cur == 0 then acc

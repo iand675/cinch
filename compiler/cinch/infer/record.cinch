@@ -90,6 +90,7 @@ constrained-pure givens candidates = case givens of
         if not (has public sequencing-providers) && has method candidates then Some method else constrained-pure rest candidates
       Err error -> constrained-pure rest candidates)
     None -> constrained-pure rest candidates
+#[diverges]
 lookup-overload: Span -> String -> List String -> List CheckedBinding -> Store -> (CoreTerm, Store)
 lookup-overload sp name candidates env st =
   let givens = env-givens env in
@@ -108,6 +109,7 @@ lookup-overload sp name candidates env st =
               other -> term-error sp "the selected sequencing provider has no visible pure method" st))
   else term-error sp (string-concat "ambiguous imported value or method: " name) st
 
+#[diverges]
 lookup-value: Span -> String -> List CheckedBinding -> Store -> (CoreTerm, Store)
 lookup-value sp name env st = case lookup-binding name env of
   Some (MkOverloadBinding symbol candidates) -> lookup-overload sp symbol candidates env st
@@ -448,6 +450,7 @@ fold-index-apply head args = case args of
   [] -> head
   a : rest -> fold-index-apply (IApply head a) rest
 
+#[diverges]
 expr-to-index-list: List (String, IndexTerm) -> List Expr -> Store -> (Option (List IndexTerm), Store)
 expr-to-index-list subst exprs st = case exprs of
   [] -> (Some [], st)
@@ -457,6 +460,7 @@ expr-to-index-list subst exprs st = case exprs of
       (None, s2) -> (None, s2))
     (None, s1) -> (None, s1)
 
+#[diverges]
 expr-to-index-fields: List (String, IndexTerm) -> Expr -> Store -> (Option IndexTerm, Store)
 expr-to-index-fields subst fields st = case fields of
   EArgsEnd _ -> (Some ICodataEnd, st)
@@ -467,6 +471,7 @@ expr-to-index-fields subst fields st = case fields of
     (None, s1) -> (None, s1)
   other -> (None, st)
 
+#[diverges]
 expr-to-index-lam: List (String, IndexTerm) -> List Pat -> Expr -> Store -> (Option IndexTerm, Store)
 expr-to-index-lam subst pats body st = case pats of
   [] -> expr-to-index subst body st
@@ -490,6 +495,7 @@ index-arith-op op =
   else if short == "*" || op == "*" || op == "b.*" || short == "nat-mul" then Some "*"
   else None
 
+#[diverges]
 expr-to-index: List (String, IndexTerm) -> Expr -> Store -> (Option IndexTerm, Store)
 expr-to-index subst expr st = case expr of
   EVar _ name -> case lookup-index-subst name subst of
@@ -543,6 +549,7 @@ expr-to-index subst expr st = case expr of
     (None, s1) -> (None, s1)
   other -> (None, st)
 
+#[diverges]
 match-bisim-pat: Pat -> IndexTerm -> Option (List (String, IndexTerm))
 match-bisim-pat pat term = case pat of
   PWild _ -> Some []
@@ -562,6 +569,7 @@ match-bisim-pat pat term = case pat of
     other -> None
   other -> None
 
+#[diverges]
 match-bisim-pats: List Pat -> List IndexTerm -> Option (List (String, IndexTerm))
 match-bisim-pats pats args = case (pats, args) of
   ([], []) -> Some []
@@ -651,6 +659,7 @@ reduce-bisim-index-fuel fuel kinds term st =
       (case (a1, b1) of (IInteger x, IInteger y) -> (IInteger (x * y), s2); other -> (IMultiply a1 b1, s2))
     other -> (other, st)
 
+#[diverges]
 reduce-bisim-utype: TypeContext -> UType -> Store -> (UType, Store)
 reduce-bisim-utype kinds ty st = case normalize st ty of
   UIndex carrier idx ->
@@ -764,6 +773,7 @@ simp-citation-plan mode names = let tactic = if mode == "simp" then "simp" else 
   tactic <> "[" <> string-join "," (reverse names) <> "]"
 -- Every theorem citation becomes a scoped hypothesis backed by its actual
 -- checked Core application. The theorem table is search metadata only.
+#[diverges]
 proof-index-argument: Span -> List CheckedBinding -> Store -> UType -> Option CoreTerm
 proof-index-argument sp env st value = case normalize st value of
   UIndex carrier expression -> proof-plain-index-argument sp env st carrier expression
@@ -810,6 +820,7 @@ proof-index-argument sp env st value = case normalize st value of
         None -> None
     other -> None
   other -> None
+#[diverges]
 proof-index-call-arguments: Span -> List CheckedBinding -> Store -> CoreTerm -> List UType -> Option CoreTerm
 proof-index-call-arguments sp env st function arguments = case arguments of
   [] -> Some function
@@ -820,6 +831,7 @@ proof-index-call-arguments sp env st function arguments = case arguments of
         else None
       None -> None
     None -> None
+#[diverges]
 proof-index-tuple-fields: Span -> List CheckedBinding -> Store -> List UType -> UType -> Option CoreTerm
 proof-index-tuple-fields sp env st types fields = case (types, fields) of
   ([], UEnd) -> Some (CArgumentsEnd sp)
@@ -1193,6 +1205,7 @@ conditional-prefix classes sp env term st = case term of
 -- A handler captures the rest of an application when an operation runs
 -- inside an operand. An instance whose member needs positional proofs may
 -- only discharge them at a direct call, before passing a method to a continuation.
+#[diverges]
 performs-operation: CoreTerm -> Bool
 performs-operation term = case term of
   CUse sp ty name role actuals -> role == "operation"
@@ -1200,6 +1213,7 @@ performs-operation term = case term of
   CHandler sp ty returned operations -> False
   CHandle sp ty label residual body handler -> False
   other -> any-operation (term-children term)
+#[diverges]
 any-operation: List CoreTerm -> Bool
 any-operation terms = case terms of [] -> False; term : rest -> performs-operation term || any-operation rest
 conditional-callee: List CheckedBinding -> CoreTerm -> Option CheckedBinding
@@ -1208,6 +1222,7 @@ conditional-callee env fun = case fun of
   CApply sp ty function argument -> conditional-callee env function
   CApplyEff sp ty row function argument -> conditional-callee env function
   other -> None
+#[diverges]
 positional-obligation: Nat -> UType -> String
 positional-obligation position ty = case ty of
   UPi id name domain row result ->

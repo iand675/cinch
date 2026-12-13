@@ -108,6 +108,7 @@ bb-ctpop-pair layer st = case layer of
     let (more, st2) = bb-ctpop-pair rest st1 in
     (Cons sum more, st2)
 
+#[diverges]
 bb-ctpop-reduce: List (List Int) -> BlastState -> (List Int, BlastState)
 bb-ctpop-reduce layer st = case layer of
   Nil -> (Nil, st)
@@ -280,6 +281,7 @@ bb-crc32c dbits acc data-bits st =
   let (c-end, st2) = bb-crc32c-steps dbits c0 st1 in
   (take-bits 32 c-end, st2)
 
+#[diverges]
 bb-node: Nat -> SemGraph -> BlastState -> Result String (List Int, BlastState)
 bb-node id g st = case st of
   MkBlastState nv nc cs memo vbits ac xc ic aesc ->
@@ -293,6 +295,7 @@ bb-node id g st = case st of
             MkBlastState nv1 nc1 cs1 memo1 vbits1 ac1 xc1 ic1 aesc1 ->
               Ok (bits, MkBlastState nv1 nc1 cs1 (nm-insert id bits memo1) vbits1 ac1 xc1 ic1 aesc1)
 
+#[diverges]
 bb-node-uncached: SemNode -> SemGraph -> BlastState -> Result String (List Int, BlastState)
 bb-node-uncached node g st = case node of
   NBoolConst b -> Ok ([if b then lit-true else lit-false], st)
@@ -807,6 +810,7 @@ find-new-watch lits w0 w1 assign = case lits of
     if l /= w0 && l /= w1 && eval-lit l assign /= -1 then Some l
     else find-new-watch rest w0 w1 assign
 
+#[diverges]
 bcp-scan-watches: Int -> Nat -> List Nat -> List Nat -> List Int -> Nat -> NatMap (List Int) -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
 bcp-scan-watches fl fk wlist kept prop-q level cdb assign lmap rmap pmap trail tpos watches wmap = case wlist of
   Nil ->
@@ -837,6 +841,7 @@ bcp-scan-watches fl fk wlist kept prop-q level cdb assign lmap rmap pmap trail t
                 let (a1, l1, r1, p1, tr1, tp1) = sat-enqueue other level (Some cid) assign lmap rmap pmap trail tpos in
                 bcp-scan-watches fl fk rest-w (Cons cid kept) (Cons other prop-q) level cdb a1 l1 r1 p1 tr1 tp1 watches wmap
 
+#[diverges]
 run-bcp: List Int -> Nat -> NatMap (List Int) -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> List TrailEntry -> Nat -> NatMap (List Nat) -> NatMap (Int, Int) -> BcpResult
 run-bcp prop-q level cdb assign lmap rmap pmap trail tpos watches wmap = case prop-q of
   Nil -> BcpOk assign lmap rmap pmap trail tpos watches wmap
@@ -904,6 +909,7 @@ insert-pos-cid item xs = case item of
 
 -- Collect level-0 antecedent reason clause IDs needed for `seeds`,
 -- sorted in ascending trail-position order for single-pass RUP replay.
+#[diverges]
 collect-lvl0-dfs: List Nat -> NatMap (List Int) -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Bool -> List (Nat, Nat) -> List (Nat, Nat)
 collect-lvl0-dfs stack cdb lmap rmap pmap visited acc = case stack of
   Nil -> acc
@@ -987,6 +993,7 @@ max-clause-level lits lmap best = case lits of
 
 -- 1-UIP conflict resolution loop: resolves backward from `cur-cid` until a single
 -- current-level literal remains, yielding `(learned, bt-level, exact-rup-hints)`.
+#[diverges]
 analyze-uip-loop: Nat -> Nat -> Nat -> List TrailEntry -> NatMap (List Int) -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Bool -> Nat -> List Int -> List Nat -> List Nat -> (List Int, Nat, List Nat)
 analyze-uip-loop cur-cid skip-var cur-lvl trail cdb lmap rmap pmap seen counter learned-tail lvl0-vars resolved-fwd =
   let resolved1 = Cons cur-cid resolved-fwd in
@@ -1036,6 +1043,7 @@ backtrack-cdcl target-lvl trail tpos assign lmap rmap pmap saved = case trail of
 nat-pow2: Nat -> Nat
 nat-pow2 k = if k == 0 then 1 else 2 * nat-pow2 (saturating-sub k 1)
 
+#[diverges]
 luby-seq: Nat -> Nat -> Nat
 luby-seq i k =
   let size = saturating-sub (nat-pow2 k) 1 in
@@ -1070,6 +1078,7 @@ apply-saved-phase lit saved =
     Some p -> if p > 0 then nat-to-int v else (0 - nat-to-int v)
     None -> lit
 
+#[diverges]
 sat-loop: Nat -> Nat -> Nat -> NatMap (List Int) -> NatMap (List Nat) -> NatMap (Int, Int) -> List Int -> List Nat -> List Nat -> List Nat -> Nat -> NatMap Int -> NatMap Nat -> NatMap (Option Nat) -> NatMap Nat -> NatMap Int -> List TrailEntry -> Nat -> List LratStep -> Nat -> Nat -> Nat -> SatResult
 sat-loop max-var next-cid level cdb watches wmap prop-q active-all active-rem bump-vars budget assign lmap rmap pmap saved trail tpos lrat-acc conflicts since-rst rst-idx =
   if conflicts >= budget then SatUnknown "SAT conflict budget exhausted; plug an external solver"

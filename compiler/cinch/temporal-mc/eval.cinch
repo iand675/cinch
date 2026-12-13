@@ -95,6 +95,7 @@ mc-bind-givens givens values env = case (givens, values) of
   ([], McFieldsEnd) -> Ok env
   (first : rest, McField dictionary more) -> mc-bind-givens rest more (McGivenBind (first.symbol) dictionary env)
   other -> Err "checked dictionary argument count disagrees with the defining scheme"
+#[diverges]
 mc-call-definition: McNativeSession -> McContext -> McValue -> CoreDefinition -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-call-definition session ctx caller definition dictionaries args fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted definition fuel" else
@@ -111,6 +112,7 @@ mc-call-definition session ctx caller definition dictionaries args fuel =
             Ok (value, rem, after) -> mc-apply-list-in after ctx caller value extra rem
 mc-eval-clauses: McContext -> Option (String, CoreInstance) -> String -> List CoreClause -> List McValue -> Nat -> Result String (McValue, Nat)
 mc-eval-clauses ctx self name clauses args fuel = mc-finish-run (mc-eval-clauses-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) name clauses args fuel)
+#[diverges]
 mc-eval-clauses-in: McNativeSession -> McContext -> McValue -> String -> List CoreClause -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-clauses-in session ctx scope name clauses args fuel =
   if fuel == 0 then Err ("checked Core evaluator exhausted fuel in `" <> name <> "`") else case clauses of
@@ -119,10 +121,12 @@ mc-eval-clauses-in session ctx scope name clauses args fuel =
       McMatchOk env rem -> mc-run-term session ctx env body rem
       McMatchFail rem -> mc-eval-clauses-in session ctx scope name rest args rem
       McMatchErr error -> Err error
+#[diverges]
 mc-eval-list: McContext -> Option (String, CoreInstance) -> McValue -> List CoreTerm -> Nat -> Result String (List McValue, Nat)
 mc-eval-list ctx self env terms fuel = case mc-run-list mc-native-session ctx (mc-initial-scope (mc-native-mode env) self env) terms fuel of
   Err error -> Err error
   Ok (values, rem, after) -> Ok (values, rem)
+#[diverges]
 mc-run-list: McNativeSession -> McContext -> McValue -> List CoreTerm -> Nat -> Result String (List McValue, Nat, McNativeSession)
 mc-run-list session ctx env terms fuel = case terms of
   [] -> Ok ([], fuel, session)
@@ -131,6 +135,7 @@ mc-run-list session ctx env terms fuel = case terms of
     Ok (value, rem, after) -> case mc-run-list after ctx env rest rem of
       Err error -> Err error
       Ok (more, done, final) -> Ok (value : more, done, final)
+#[diverges]
 mc-eval-native-scalar: McNativeSession -> McContext -> McValue -> ProofScope -> CoreTerm -> UType -> String -> String -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-native-scalar session ctx scope certificate head ty name role dictionaries args fuel =
   if fuel == 0 then Err "checked native scalar evaluation exhausted fuel"
@@ -147,6 +152,7 @@ mc-eval-native-scalar session ctx scope certificate head ty name role dictionari
           Some value -> mc-apply-list-in session ctx scope value extra (fuel - 1)
 mc-eval-use: McContext -> Option (String, CoreInstance) -> UType -> String -> String -> List McValue -> Nat -> Result String (McValue, Nat)
 mc-eval-use ctx self ty name role args fuel = mc-finish-run (mc-eval-use-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) ty name role [] McFieldsEnd args fuel)
+#[diverges]
 mc-eval-use-in: McNativeSession -> McContext -> McValue -> UType -> String -> String -> List UType -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-use-in session ctx scope ty name role actuals dictionaries args fuel =
   if same role "constructor" then
@@ -181,6 +187,7 @@ mc-eval-use-in session ctx scope ty name role actuals dictionaries args fuel =
               (case mc-run-primitive session name direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
             else Err ("native evaluation requires the actual checked definition: " <> name)
         else (case mc-eval-external-use ctx None name role ty args fuel of Err error -> Err error; Ok (value, rem) -> Ok (value, rem, session))
+#[diverges]
 mc-finite-map: McContext -> Option (String, CoreInstance) -> McValue -> List McValue -> Nat -> Result String (List McValue, Nat)
 mc-finite-map ctx self f xs fuel = case xs of
   Nil -> Ok (Nil, fuel)
@@ -190,6 +197,7 @@ mc-finite-map ctx self f xs fuel = case xs of
       Err msg -> Err msg
       Ok (ys, rem2) -> Ok (Cons y ys, rem2)
 
+#[diverges]
 mc-finite-product: McContext -> Option (String, CoreInstance) -> McValue -> List McValue -> List McValue -> Nat -> Result String (List McValue, Nat)
 mc-finite-product ctx self f xs ys fuel = case xs of
   Nil -> Ok (Nil, fuel)
@@ -201,6 +209,7 @@ mc-finite-product ctx self f xs ys fuel = case xs of
         Err msg -> Err msg
         Ok (more, rem3) -> Ok (row <> more, rem3)
 
+#[diverges]
 mc-finite-product3: McContext -> Option (String, CoreInstance) -> McValue -> List McValue -> List McValue -> List McValue -> Nat -> Result String (List McValue, Nat)
 mc-finite-product3 ctx self f xs ys zs fuel = case xs of
   Nil -> Ok (Nil, fuel)
@@ -212,6 +221,7 @@ mc-finite-product3 ctx self f xs ys zs fuel = case xs of
         Err msg -> Err msg
         Ok (more, rem3) -> Ok (row <> more, rem3)
 
+#[diverges]
 mc-eval-external-use: McContext -> Option (String, CoreInstance) -> String -> String -> UType -> List McValue -> Nat -> Result String (McValue, Nat)
 mc-eval-external-use ctx self name role ty args fuel =
   let short = unmangle-dash (short-ident name) in
@@ -295,8 +305,10 @@ mc-eval-external-use ctx self name role ty args fuel =
         None -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
     other -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
 
+#[diverges]
 mc-apply-one: McContext -> Option (String, CoreInstance) -> McValue -> McValue -> Nat -> Result String (McValue, Nat)
 mc-apply-one ctx self function arg fuel = mc-finish-run (mc-apply-one-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) function arg fuel)
+#[diverges]
 mc-apply-one-in: McNativeSession -> McContext -> McValue -> McValue -> McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-apply-one-in session ctx caller function arg fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted application fuel" else case function of
@@ -320,6 +332,7 @@ mc-apply-one-in session ctx caller function arg fuel =
     other -> Err "attempted to apply a non-function checked value"
 mc-apply-list: McContext -> Option (String, CoreInstance) -> McValue -> List McValue -> Nat -> Result String (McValue, Nat)
 mc-apply-list ctx self function args fuel = mc-finish-run (mc-apply-list-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) function args fuel)
+#[diverges]
 mc-apply-list-in: McNativeSession -> McContext -> McValue -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-apply-list-in session ctx scope function args fuel = case args of
   [] -> Ok (function, fuel, session)
@@ -327,6 +340,7 @@ mc-apply-list-in session ctx scope function args fuel = case args of
     Err error -> Err error
     Ok (next, rem, after) -> mc-apply-list-in after ctx scope next rest rem
 
+#[diverges]
 mc-realize-instance: McNativeSession -> McContext -> McValue -> CoreInstance -> McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-realize-instance session ctx scope factory captures fuel =
   let cost = list-length (factory.fields) + 1 in
@@ -336,6 +350,7 @@ mc-realize-instance session ctx scope factory captures fuel =
     let object = McDictionaryObject factory captures hash-map-empty in
     let created = McNativeSession (session.next-buffer) (session.allocated + cost) (session.buffers) (id + 1) (hash-map-insert id object (session.dictionaries)) in
     mc-initialize-dictionary created ctx scope id factory captures (mc-strict-fields factory (factory.fields)) (fuel - cost)
+#[diverges]
 mc-initialize-dictionary: McNativeSession -> McContext -> McValue -> Nat -> CoreInstance -> McValue -> List CoreDictionaryField -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-initialize-dictionary session ctx scope id factory captures fields fuel = case fields of
   [] -> Ok (McDictionaryRef id, fuel, session)
@@ -352,6 +367,7 @@ mc-initialize-dictionary session ctx scope id factory captures fields fuel = cas
             Some latest ->
               let initialized = McDictionaryObject (latest.factory) (latest.captures) (hash-map-insert (field.field-slot) value (latest.strict-values)) in
               mc-initialize-dictionary (mc-store-dictionary after id initialized) ctx scope id factory captures pending rem
+#[diverges]
 mc-eval-evidence: McNativeSession -> McContext -> McValue -> CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-evidence session ctx scope evidence fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted dictionary fuel" else case evidence of
@@ -367,6 +383,7 @@ mc-eval-evidence session ctx scope evidence fuel =
     CEKernel sp carrier -> Ok (McEvidenceMarker evidence, fuel - 1, session)
     CEBoxed sp carrier -> Ok (McEvidenceMarker evidence, fuel - 1, session)
     other -> Err "unresolved evidence cannot be executed as a checked dictionary"
+#[diverges]
 mc-evidence-spine: McNativeSession -> McContext -> McValue -> CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-evidence-spine session ctx scope arguments fuel = case arguments of
   CEArgumentsEnd sp -> Ok (McFieldsEnd, fuel, session)
@@ -376,6 +393,7 @@ mc-evidence-spine session ctx scope arguments fuel = case arguments of
       Err error -> Err error
       Ok (more, done, final) -> Ok (McField dictionary more, done, final)
   other -> Err "malformed checked dictionary argument spine"
+#[diverges]
 mc-evidence-list: McNativeSession -> McContext -> McValue -> List CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-evidence-list session ctx scope arguments fuel = case arguments of
   [] -> Ok (McFieldsEnd, fuel, session)
@@ -384,6 +402,7 @@ mc-evidence-list session ctx scope arguments fuel = case arguments of
     Ok (dictionary, rem, after) -> case mc-evidence-list after ctx scope rest rem of
       Err error -> Err error
       Ok (more, done, final) -> Ok (McField dictionary more, done, final)
+#[diverges]
 mc-eval-method-in: McNativeSession -> McContext -> McValue -> CoreTerm -> String -> Nat -> List CoreEvidence -> List CoreTerm -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-method-in session ctx scope method mname slot evidence arg-terms values fuel =
   case mc-evidence-list session ctx scope evidence fuel of
@@ -439,6 +458,7 @@ mc-eval-builtin-method mname vals fuel =
       else Err (cat ["unsupported unary method `", short, "` in temporal model checker"])
     other -> Err (cat ["unsupported method `", short, "` in temporal model checker"])
 
+#[diverges]
 mc-eval-discharged: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
 mc-eval-discharged ctx self env body fuel = if mc-native-mode env then mc-eval-term ctx self env body fuel else case ctx of
   MkMcContext home defs datas instances scope _ -> case guarded-call-spine scope body Nil of
@@ -466,6 +486,7 @@ mc-prim-args term = case term of
   CArgument sp first rest -> Cons first (mc-prim-args rest)
   other -> Nil
 
+#[diverges]
 mc-run-alts: McNativeSession -> McContext -> McValue -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-run-alts session ctx env scrutinee alternatives fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted case fuel" else case alternatives of
@@ -474,6 +495,7 @@ mc-run-alts session ctx env scrutinee alternatives fuel =
       McMatchFail rem -> mc-run-alts session ctx env scrutinee rest rem
       McMatchErr error -> Err error
     other -> Err "no checked case branch matched"
+#[diverges]
 mc-eval-app: McNativeSession -> McContext -> McValue -> CoreTerm -> List CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-eval-app session ctx env function arguments fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted application fuel" else if mc-native-mode env then
@@ -501,6 +523,7 @@ mc-eval-app session ctx env function arguments fuel =
         Ok (values, done, final) -> mc-apply-list-in final ctx env value values done
 -- Native partial applications can initialize dictionaries or return closures
 -- over live bytes. Apply each argument before evaluating the next one.
+#[diverges]
 mc-run-application-arguments: McNativeSession -> McContext -> McValue -> McValue -> List CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-run-application-arguments session ctx scope function arguments fuel = case arguments of
   [] -> Ok (function, fuel, session)
@@ -518,8 +541,10 @@ mc-recursive-bindings pending group outer = case pending of
   CRecursiveBindingsEnd -> outer
   CRecursiveBinding id name value rest -> McEnvBind id (McRecursive value group outer) (mc-recursive-bindings rest group outer)
   other -> outer
+#[diverges]
 mc-eval-term: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
 mc-eval-term ctx self env term fuel = mc-finish-run (mc-run-term mc-native-session ctx (mc-initial-scope (mc-native-mode env) self env) term fuel)
+#[diverges]
 mc-run-term: McNativeSession -> McContext -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
 mc-run-term session ctx scope term fuel =
   if fuel == 0 then Err "checked Core evaluator exhausted evaluation fuel" else
@@ -1010,6 +1035,7 @@ fp-add-write slot fp = case fp of
   FootprintOpaque -> FootprintOpaque
   FootprintKnown rs ws -> FootprintKnown rs (add-nat-unique slot ws)
 
+#[diverges]
 walk-footprint: Nat -> String -> HashMap Nat Nat -> CoreTerm -> Footprint -> Footprint
 walk-footprint sid sctor pass term fp = case fp of
   FootprintOpaque -> FootprintOpaque
@@ -1054,6 +1080,7 @@ walk-footprint sid sctor pass term fp = case fp of
           CGuard _ _ c body -> walk-footprint sid sctor pass body (walk-footprint sid sctor pass c fp)
           other -> fp
 
+#[diverges]
 walk-record-ctor-fields: Nat -> String -> HashMap Nat Nat -> List CoreTerm -> Nat -> Footprint -> Footprint
 walk-record-ctor-fields sid sctor pass args slot fp = case args of
   Nil -> fp
@@ -1068,12 +1095,14 @@ walk-record-ctor-fields sid sctor pass args slot fp = case args of
       let fp1 = fp-add-write slot (walk-footprint sid sctor pass arg fp) in
       walk-record-ctor-fields sid sctor pass rest (slot + 1) fp1
 
+#[diverges]
 walk-footprint-alts: Nat -> String -> HashMap Nat Nat -> CoreTerm -> Footprint -> Footprint
 walk-footprint-alts sid sctor pass arms fp = case arms of
   CAlternative _ _ body rest ->
     walk-footprint-alts sid sctor pass rest (walk-footprint sid sctor pass body fp)
   other -> fp
 
+#[diverges]
 walk-footprint-args: Nat -> String -> HashMap Nat Nat -> CoreTerm -> Footprint -> Footprint
 walk-footprint-args sid sctor pass args fp = case args of
   CArgument _ first rest ->

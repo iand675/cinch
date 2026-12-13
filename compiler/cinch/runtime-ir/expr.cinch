@@ -376,6 +376,7 @@ fuse-scoped-source-call definitions w term = case scoped-partial-name term of
     None -> None
   None -> None
 
+#[diverges]
 specialize-local: Nat -> Scheme -> CoreTerm -> CoreTerm -> CoreTerm
 specialize-local id scheme value term = case term of
   CLocal sp ty key name actuals -> if id == key then map-term-types (substitute-bound (actual-pairs (scheme-params scheme) actuals)) value else term
@@ -417,6 +418,7 @@ specialize-local id scheme value term = case term of
   CAlternative sp pattern body rest -> CAlternative sp pattern (if pattern-binds id pattern then body else specialize-local id scheme value body) (specialize-local id scheme value rest)
   other -> term
 
+#[diverges]
 subst-given-term: String -> CoreEvidence -> CoreTerm -> CoreTerm -> CoreTerm
 subst-given-term sym replacement fallback term = case term of
   CUse sp ty name role actuals -> if role == "dictionary" && name == sym then fallback else term
@@ -807,6 +809,7 @@ ev-pack-args w sp tys words = case words of
       let desc = shape-description 1 0 codes in
       allocate-typed w desc (typed-words words)
     None -> unsupported w sp "effect operation arguments need checked runtime representations"
+#[diverges]
 ev-clause-arg-types: CoreTerm -> List UType
 ev-clause-arg-types closure = case closure of
   CLambda sp ty pat body -> case ty of
@@ -1881,6 +1884,7 @@ apply-terms-class definitions locals w function terms ret-class = case terms of
           else
             let (w4, result) = fresh w3 "%v" in
             (insn-parts w4 ["  ", result, " = call i64 @__apply(i64 ", function, ", i64 ", nat-to-string total-words, ", ptr ", argv, ")"], result)
+#[diverges]
 apply-terms: List CoreDefinition -> List Local -> Writer -> String -> List CoreTerm -> (Writer, String)
 apply-terms definitions locals w function terms = case terms of
   [] -> (w, function)
@@ -2989,6 +2993,7 @@ inline-known-binary w op ty-a ty-b left drop-a right drop-b = case op of
 -- short-circuits identical/interned strings in O(1); distinct pointers
 -- compare their backing `Bytes` via `@cinch_bytes_compare` and drop only
 -- non-borrowed, non-immortal operands.
+#[diverges]
 plan-imported-operations: TotalTerm -> List Nat -> Option (ImportedOperations, List Nat)
 plan-imported-operations term slots = case term-node term of
   LocalTerm slot -> Some (ImportedLocal slot, slot : slots)
@@ -2998,6 +3003,7 @@ plan-imported-operations term slots = case term-node term of
     None -> None)
   other -> None
 
+#[diverges]
 plan-imported-primitive: Nat -> String -> TotalArguments -> List Nat -> Option (ImportedOperations, List Nat)
 plan-imported-primitive arity operation arguments slots = case argument-node arguments of
   NextArgument first rest -> (case plan-imported-operations first slots of
@@ -3399,6 +3405,7 @@ self-values-used owner body locals = case locals of
   [] -> False
   (KnownSelf key name classes context) : rest -> (owner == name && given-uses key body) || self-values-used owner body rest
   other : rest -> self-values-used owner body rest
+#[diverges]
 initialize-values: List CoreDefinition -> CoreInstance -> List Nat -> List CoreGiven -> List Local -> String -> List CoreDictionaryField -> Writer -> (Writer, List Local)
 initialize-values definitions owner classes context locals pointer fields w = case fields of
   [] -> (w, locals)
@@ -3594,6 +3601,7 @@ static-dictionary-fields owner classes count plans w = case plans of
 -- context and no arguments, to a closure saving nothing: no self value
 -- dependencies, no implicit index values, and some given or parameter
 -- still to come.
+#[diverges]
 given-uses: String -> CoreTerm -> Bool
 given-uses name term = case term of
   CUse sp ty symbol role actuals -> role == "dictionary" && name == symbol
@@ -4753,6 +4761,7 @@ reuse-case definitions locals w is-uniq arity old-desc-opt old-fvals tok scrut a
           case reuse-case-rows hoisted definitions locals ready-w scrut-ty sval sowned joined is-uniq arity old-desc-opt old-fvals tok alts [] of
             (finished, incoming) -> emit-phi-join finished joined result-ty incoming
 
+#[diverges]
 expression-with-reuse: List CoreDefinition -> List Local -> Writer -> Bool -> Nat -> Option Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> (Writer, String)
 expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok term = case term of
   CProved sp ty ev body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
@@ -4882,6 +4891,7 @@ sink-reset-case-rows hoisted definitions locals borrowed-fvals w sty sval sowned
             else sink-reset-case-rows hoisted definitions locals borrowed-fvals (line-label jumped failed) sty sval sowned joined ty value pointer is-uniq old-desc-opt fvals arity rest next-in
   other -> (line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable", incoming)
 
+#[diverges]
 sink-reset-reuse-arm: List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> String -> Bool -> Option Nat -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
 sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity term = case term of
   CProved sp rty ev body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
@@ -5047,6 +5057,7 @@ branch-eval-pred definitions locals w test = case branch-direct-cmp test of
     let (tested, condition) = expression definitions locals w test in
     let (one, predicate) = fresh tested "%v" in
     (insn5 one "  " predicate " = icmp ne i64 " condition ", 0", predicate)
+#[diverges]
 branch: List CoreDefinition -> List Local -> Writer -> Span -> CoreTerm -> CoreTerm -> CoreTerm -> (Writer, String)
 branch definitions locals w sp test yes no = case branch-unwrap-not test of
   Some inner -> branch definitions locals w sp inner no yes
@@ -5630,6 +5641,7 @@ eval-place-ptr definitions locals w place = case place of
     (w1, val) -> if value-llvm (w1.context) (core-type place) == "ptr" then (w1, val)
       else let (w2, p) = fresh w1 "%ptr" in (insn5 w2 "  " p " = inttoptr i64 " val " to ptr", p)
 
+#[diverges]
 emit-fixed-fill: Writer -> String -> Nat -> Nat -> Nat -> UType -> String -> Writer
 emit-fixed-fill w buf idx count stride elem val =
   if idx >= count then w
@@ -6202,6 +6214,7 @@ csr-fold-csr-case definitions plan agg-ty locals roots w failed value alternativ
       other -> None
     None -> None
 
+#[diverges]
 csr-result: List CoreDefinition -> CsrPlan -> String -> List Local -> List Local -> Writer -> String -> CoreTerm -> Writer
 csr-result definitions plan agg-ty locals roots w failed term = case term of
   CIf sp ty test yes no -> case expression definitions locals w test of
@@ -6374,6 +6387,7 @@ cpr-clauses definitions ctor fllvms agg-ty prefix roots clauses w = case clauses
       (matched, bindings, rebuilt) ->
         let done = cpr-result definitions ctor fllvms agg-ty (bindings <> prefix) roots matched failed rebuilt in
         cpr-clauses definitions ctor fllvms agg-ty prefix roots rest (line-label done failed)
+#[diverges]
 cpr-result: List CoreDefinition -> String -> List String -> String -> List Local -> List Local -> Writer -> String -> CoreTerm -> Writer
 cpr-result definitions ctor fllvms agg-ty locals roots w failed term = case term of
   CIf sp ty test yes no -> case expression definitions locals w test of
@@ -6762,6 +6776,7 @@ try-unboxed-acc-tail-worker definitions d classes prefix w arity loop =
 -- Move owned locals that are passed directly as a single-use argument to a
 -- CCase scrutinee call and never referenced in the case alternatives (e.g.
 -- `case array-set arr idx val of ...` so `cinch_array_set_inplace` sees rc=1).
+#[diverges]
 tail-result: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> CoreTerm -> Writer
 tail-result definitions locals roots context w failed term = case term of
   CIf sp ty test yes no -> case expression definitions locals w test of
@@ -6924,6 +6939,7 @@ tail-sink-trmc-case-rows hoisted definitions locals flat roots context w sty sva
         tail-sink-trmc-case-rows hoisted definitions locals flat roots context (line-label done failed) sty sval sowned ty value pointer old-arity old-desc fvals missed rest
   other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable"
 
+#[diverges]
 tail-sink-trmc-arm: List CoreDefinition -> List Local -> List (Option Nat, UType, Nat) -> List Local -> TailContext -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
 tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed term = case term of
   CProved sp rty ev body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
@@ -7478,6 +7494,7 @@ global-tail-worker definitions d classes prefix roots w group width arity =
     line (global-tail-clauses definitions (LoopMarker : prefix) roots offset (GlobalTail group width loop []) (d.clauses) started) "}"
 
 -- | Build parameter roots omitting Discard entries for borrowed parameters (`True`).
+#[diverges]
 source-tail-edges: HashMap String Nat -> CoreTerm -> List String -> List String
 source-tail-edges arities term next = case term of
   CIf sp ty test yes no -> source-tail-edges arities yes (source-tail-edges arities no next)

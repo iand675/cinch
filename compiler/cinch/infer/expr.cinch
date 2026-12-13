@@ -907,6 +907,7 @@ apply-spine-at classes kinds families env locals fun args st = case args of
   [] -> (fun, st)
   (site, arg) : rest -> case apply-argument classes kinds families env locals site fun arg st of
     (applied, checked) -> apply-spine-at classes kinds families env locals applied rest checked
+#[diverges]
 infer-expected: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 infer-expected classes kinds families env locals expr expected st = case expr of
   ELetScope sp body -> scoped-let sp (infer-expected classes kinds families env locals body expected) st
@@ -992,6 +993,7 @@ check-refined-let classes kinds families env locals sp bindings body expected st
   other -> term-error sp "malformed let binding spine" st
 
 -- | Bind one strict RHS under its source value restriction while retaining dependent witness scopes.
+#[diverges]
 check-refined-binding: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Span -> String -> Expr -> Expr -> UType -> Nat -> Bool -> CoreTerm -> Store -> (CoreTerm, Store)
 check-refined-binding classes kinds families env locals sp at name rest body expected level eligible value st = case value of
   -- Strictly naming an erased witness preserves its scoped identity.
@@ -1042,6 +1044,7 @@ check-lambda owned classes kinds families env locals ps body expected st = case 
     other -> case bind-arrow-pattern classes kinds families (proof-env-after-writes env [(pat-span p, None)] st) locals p expected st of
       (bound, pattern, row, result, checked) -> case check-lambda owned classes kinds families bound locals rest body result checked of
         (rhs, sr) -> (CLambda (pat-span p) expected pattern rhs, inferred-lambda-effects owned (expr-span body) (core-effects rhs) row sr)
+#[diverges]
 apply-argument: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> CoreTerm -> Expr -> Store -> (CoreTerm, Store)
 apply-argument classes kinds families env locals sp fun arg st = case normalize st (core-type fun) of
   -- A call whose result is a polytype or qualified type is instantiated
@@ -1180,6 +1183,7 @@ apply-closed-proof-args classes kinds families env locals sp ty args acc st = ca
       else apply-closed-proof-args classes kinds families env locals sp cod rest acc s1
     other -> (None, st)
 
+#[diverges]
 infer-proof-elim: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> Option (ProofElim, Store)
 infer-proof-elim classes kinds families env locals sp expr st = case expr of
   EVar at name -> case lookup-binding name env of
@@ -1267,6 +1271,7 @@ infer-proof-elim classes kinds families env locals sp expr st = case expr of
   EAnn at body _ -> infer-proof-elim classes kinds families env locals at body st
   other -> None
 
+#[diverges]
 check-bisim-obs: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> String -> UType -> IndexTerm -> IndexTerm -> Expr -> Store -> (CoreTerm, Store)
 check-bisim-obs classes kinds families env locals sp obs-name obs-ty lhs-i rhs-i expr st =
   let norm-obs = normalize st obs-ty in
@@ -1455,6 +1460,7 @@ rewrite-proof-continuation classes kinds families env locals sp items closing go
             (CProofComb sp goal (if reversed then "rewrite-reverse" else "rewrite")
               (CArgument sp equality (CArgument sp witness (CArgumentsEnd sp))), done)
 
+#[diverges]
 erased-argument-checked: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
 erased-argument-checked classes kinds families env locals sp arg predicate st = case arg of
   EAnn at body annotation -> (case convert False kinds (value-locals env locals) annotation st of
@@ -2019,6 +2025,7 @@ infer-let-with-expected classes kinds families env locals sp bs body wanted st =
         (resolved, sd) -> infer-let-binding classes kinds families env locals sp s name rest body level wanted eligible resolved sd
   other -> term-error (expr-span bs) "malformed let binding spine" st
 -- | Keep an evaluated strict allocation monomorphic and retain its original mutation/effect identity.
+#[diverges]
 infer-let-binding: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Span -> String -> Expr -> Expr -> Nat -> Option UType -> Bool -> CoreTerm -> Store -> (CoreTerm, Store)
 infer-let-binding classes kinds families env locals sp at name rest body level wanted eligible value st = case value of
   -- Strictly naming an erased witness preserves its scoped identity.
@@ -2495,7 +2502,7 @@ check-alternatives-with classes kinds families env locals scrut result priors al
             EAltsEnd end -> (CAlternative s pattern rhs (CAlternativesEnd end), sr)
             other ->
               let next-priors =
-                    if alternative-covers-(normalize sr) rhs then priors
+                    if alternative-covers-using (normalize sr) rhs then priors
                     else extend-case-guards (proof-context branch-env sr) (proof-facts branch-env) (normalize-pattern-types sr pattern) (normalize-term-types sr rhs) (normalize-case-guards sr priors) in
               case check-alternatives-with classes kinds families (proof-case-rest-env s env scrut pattern rhs sr) locals scrut result next-priors rest sr of
                 (more, ss) -> (CAlternative s pattern rhs more, ss)
@@ -2574,6 +2581,7 @@ infer-record-projection classes kinds families env locals sp value label st = ca
 -- The declared contracts are already parsed, and each one's identity is
 -- the hash its own load derived: the set is admitted from the pair, so
 -- elaboration neither re-encodes nor re-parses an interface.
+#[diverges]
 check-required: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-required classes kinds families env locals body expected st = case normalize st expected of
   URequire predicates result -> case scoped-core-predicates (proof-context env st) predicates of

@@ -82,6 +82,7 @@ export tv-rich-equality-fields, tv-rich-fields-from-stack, tv-rich-init, tv-rich
 export tv-verify-core-assertion, verify-core-assertion-cached-with-context
 export verify-core-assertion-with-context, verify-core-memory-equivalence-with-context
 
+#[diverges]
 tv-source-loop-call: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> Nat -> CoreDefinition -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-source-loop-call cursor bits datas definitions reach definition values memory graph =
   if bits /= 64 || not (tv-source-loop-shape definition) then Err "Source recursion has no actual checked prefix ABI"
@@ -105,6 +106,7 @@ tv-source-loop-call cursor bits datas definitions reach definition values memory
               Err reason -> Err reason
               Ok receipts -> let (unit, graph2) = g-bv 64 0 graph1 in
                 Ok (TvScalar unit (SBv 64), tv-source-mask-effect reach base remaining key memory, graph2)
+#[diverges]
 tv-source-certify-loop: TvSourceCursor -> Nat -> List CoreData -> List CoreDefinition -> CoreDefinition -> Result String (List TrustReceipt)
 tv-source-certify-loop cursor bits datas definitions definition =
   case tv-source-induction cursor of
@@ -218,6 +220,7 @@ tv-source-context-document context = case context of
      (case artifact of None -> tv-assert-node "physical-unsupported" Nil; Some admitted -> JStr (selected-runtime-binding-hash admitted)),
      (case emission of None -> tv-assert-node "source-before-emission" Nil; Some (_, digest) -> tv-assert-node "actual-source-emitted-ir" [JStr digest]),
      tv-assert-node "ResourceModel" [JStr (source-resource-name model)]]
+#[diverges]
 tv-source-node-documents: TvSourceCursor -> CoreTerm -> Result String (List Json)
 tv-source-node-documents cursor term =
   let checked = case tv-source-event cursor of
@@ -233,6 +236,7 @@ tv-source-node-documents cursor term =
     Ok documents -> case tv-source-child-documents cursor 0 (runtime-term-children term) of
       Err reason -> Err reason
       Ok more -> Ok (documents <> more)
+#[diverges]
 tv-source-child-documents: TvSourceCursor -> Nat -> List CoreTerm -> Result String (List Json)
 tv-source-child-documents cursor index terms = case terms of
   Nil -> Ok Nil
@@ -249,6 +253,7 @@ tv-source-definition-documents context definition clause clauses = case clauses 
     Ok documents -> case tv-source-definition-documents context definition (clause + 1) rest of
       Err reason -> Err reason
       Ok more -> Ok (documents <> more)
+#[diverges]
 tv-source-closure: SourceExecutionContext -> List String -> HashMap String Bool -> List Json -> Result String (List Json)
 tv-source-closure context pending seen documents = case context of
   ActualSourceExecutionContext sources scope artifact emission model -> case pending of
@@ -286,6 +291,7 @@ tv-source-spine cursor term args = case term of
   CApplyEff _ _ _ function argument -> tv-source-spine (tv-source-child 0 cursor) function (Cons (tv-source-child 1 cursor, argument) args)
   CDischarge _ _ _ _ body -> tv-source-spine (tv-source-child 0 cursor) body args
   other -> (cursor, term, args)
+#[diverges]
 tv-rich-located-args: Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> List (TvSourceCursor, CoreTerm) -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
 tv-rich-located-args bits fuel datas defs env reach args memory graph = case args of
   Nil -> Ok (Nil, memory, graph)
@@ -294,6 +300,7 @@ tv-rich-located-args bits fuel datas defs env reach args memory graph = case arg
     Ok (value, memory1, graph1) -> case tv-rich-located-args bits fuel datas defs env reach rest memory1 graph1 of
       Err reason -> Err reason
       Ok (more, memory2, graph2) -> Ok (Cons value more, memory2, graph2)
+#[diverges]
 tv-rich-sequence: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
 tv-rich-sequence cursor bits fuel datas defs env reach spine memory graph = case spine of
   CArgumentsEnd _ -> Ok (Nil, memory, graph)
@@ -392,6 +399,7 @@ tv-source-total-call bits reach function values memory graph = case (total-term 
     Err reason -> Err reason
     Ok (bound, graph1) -> tv-rich-total bits reach actual (body-scope-from-list bound) body memory graph1
   other -> Err "Source selected total function has no actual checked executable graph"
+#[diverges]
 tv-rich-total-arguments: Nat -> Nat -> TotalGraph -> BodyScope TvValue -> TotalArguments -> TvMemory -> SemGraph -> Result String (List TvValue, TvMemory, SemGraph)
 tv-rich-total-arguments bits reach definitions env args memory graph = case argument-node args of
   NoArguments -> Ok (Nil, memory, graph)
@@ -401,6 +409,7 @@ tv-rich-total-arguments bits reach definitions env args memory graph = case argu
       Err reason -> Err reason
       Ok (more, memory2, graph2) -> Ok (Cons value more, memory2, graph2)
   other -> Err "Source checked total argument node is invalid"
+#[diverges]
 tv-rich-total: Nat -> Nat -> TotalGraph -> BodyScope TvValue -> TotalTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-total bits reach definitions env term memory graph = case term-node term of
   LocalTerm slot -> case body-slot slot env of Some value -> Ok (value, memory, graph); None -> Err "Source checked total local is absent"
@@ -544,6 +553,7 @@ tv-memory-runtime-mask-in effects = case effects of Nil -> None; Cons (TvRuntime
 
 tv-memory-natural-steps: List TvMemoryEffect -> List (NaturalWitnessStep, Option (Nat, Nat)) -> List (NaturalWitnessStep, Option (Nat, Nat))
 tv-memory-natural-steps effects acc = case effects of Nil -> acc; Cons (TvNaturalStep step safety) rest -> tv-memory-natural-steps rest (Cons (step, safety) acc); Cons _ rest -> tv-memory-natural-steps rest acc
+#[diverges]
 tv-rich-call: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> String -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-call cursor word-bits fuel datas defs reach name values mem g =
   let base = strip-module-prefix name in
@@ -585,6 +595,7 @@ tv-rich-call cursor word-bits fuel datas defs reach name values mem g =
             else tv-rich-call-clauses (tv-source-call-cursor cursor def 0) word-bits (if tv-source-is-context cursor then fuel else saturating-sub fuel 1) datas defs reach name values 0 (def.clauses) mem g
         None -> if tv-source-is-context cursor then Err (string-concat "Source call lacks its checked body/event: " name) else tv-rich-scalar-call word-bits base values mem g
 
+#[diverges]
 tv-rich-call-clauses: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> String -> List TvValue -> Nat -> List CoreClause -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-call-clauses cursor word-bits fuel datas defs reach name values clause-index clauses mem g = case clauses of
   Nil -> Err (string-concat "Core TV function has no matching checked clause: " name)
@@ -607,6 +618,7 @@ tv-rich-call-clauses cursor word-bits fuel datas defs reach name values clause-i
                   Err reason -> Err reason
                   Ok (fallback, mem2, g7) -> tv-rich-choice reach matches selected fallback mem2 g7
 
+#[diverges]
 tv-rich-apply-values: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> TvValue -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-apply-values cursor word-bits fuel datas defs reach callable arguments mem g =
   case tv-rich-argument-choices arguments of
@@ -621,6 +633,7 @@ tv-rich-apply-values cursor word-bits fuel datas defs reach callable arguments m
           Err reason -> Err reason
           Ok (b, mem2, g5) -> tv-rich-choice reach condition a b mem2 g5
 
+#[diverges]
 tv-rich-apply-direct-values: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> TvValue -> Nat -> List TvValue -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-apply-direct-values cursor word-bits fuel datas defs reach callable argument-count arguments mem g = case arguments of
   Nil -> Ok (callable, mem, g)
@@ -702,6 +715,7 @@ tv-rich-abi-domain datas pats items binds acc g = case (pats, items) of
       Ok (next, g1) -> tv-rich-abi-domain datas rest more binds next g1
   other -> Err "Core TV ABI domain parameter arity mismatch"
 
+#[diverges]
 tv-source-scalar-domain: Nat -> UType -> Nat -> SemGraph -> (Nat, SemGraph)
 tv-source-scalar-domain word-bits ty value g = case refinement-view ty of
   URefine _ _ base _ -> tv-source-scalar-domain word-bits base value g
@@ -750,6 +764,7 @@ tv-rich-domain word-bits datas pats env acc g = case pats of
     other -> tv-rich-domain word-bits datas rest env acc g
   Cons _ rest -> tv-rich-domain word-bits datas rest env acc g
 
+#[diverges]
 tv-rich-case: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> TvValue -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-case cursor word-bits fuel datas defs env reach value alts mem g = case value of
   TvChoice condition first second ->
@@ -762,6 +777,7 @@ tv-rich-case cursor word-bits fuel datas defs env reach value alts mem g = case 
         Err reason -> Err reason
         Ok (b, mem2, g5) -> tv-rich-choice reach condition a b mem2 g5
   other -> tv-rich-case-alternatives cursor word-bits fuel datas defs env reach value alts mem g
+#[diverges]
 tv-rich-case-alternatives: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> TvValue -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-case-alternatives cursor word-bits fuel datas defs env reach value alts mem g = case alts of
   CAlternative _ pat body rest -> case tv-rich-pattern-cond word-bits datas pat value g of
@@ -789,6 +805,7 @@ tv-rich-case-alternatives cursor word-bits fuel datas defs env reach value alts 
   CAlternativesEnd _ -> Err "Core TV non-exhaustive case (no default)"
   other -> Err "Core TV malformed case alternatives"
 
+#[diverges]
 tv-rich-term: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-term cursor word-bits fuel datas defs env reach tm mem graph =
   let (active, graph1) = tv-world-reach reach mem graph in
@@ -797,6 +814,7 @@ tv-rich-term cursor word-bits fuel datas defs env reach tm mem graph =
     Ok (value, after, final) ->
       let observed = if not (tv-source-is-context cursor) then after else case after of TvMemory reads effects next -> TvMemory reads (Cons (TvSourceObservation cursor active value) effects) next in
       Ok (value, observed, final)
+#[diverges]
 tv-rich-term-active: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-term-active cursor word-bits fuel datas defs env reach tm mem g = case tm of
   CInt _ ty decimal | tv-source-natural-type ty -> tv-source-natural-literal decimal mem g
@@ -857,6 +875,7 @@ tv-rich-term-active cursor word-bits fuel datas defs env reach tm mem g = case t
     Err reason -> Err reason
     Ok (n, ty, g1) -> Ok (TvScalar n ty, mem, g1)
 
+#[diverges]
 tv-rich-use: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> Nat -> UType -> String -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-use cursor word-bits fuel datas defs reach ty name mem g =
   let short = strip-module-prefix name in
@@ -869,6 +888,7 @@ tv-rich-use cursor word-bits fuel datas defs reach ty name mem g =
     UPi _ _ _ _ _ -> Ok (TvFunction name Nil, mem, g)
     other -> tv-rich-call cursor word-bits fuel datas defs reach name Nil mem g
 
+#[diverges]
 tv-rich-application: TvSourceCursor -> Nat -> Nat -> List CoreData -> List CoreDefinition -> List (Nat, TvValue) -> Nat -> CoreTerm -> TvMemory -> SemGraph -> Result String (TvValue, TvMemory, SemGraph)
 tv-rich-application cursor word-bits fuel datas defs env reach tm mem g =
   let (head-cursor, head, arguments) = tv-source-spine cursor tm Nil in
@@ -886,6 +906,7 @@ tv-rich-application cursor word-bits fuel datas defs env reach tm mem g =
           Some event | tv-value-count values == tv-arrow-count (scheme-body (core-event-scheme event)) -> tv-source-primitive cursor word-bits reach event values mem2 g2
           other -> tv-rich-apply-values cursor word-bits fuel datas defs reach callable values mem2 g2
 
+#[diverges]
 tv-rich-param-bytes: String -> Nat -> Nat -> Nat -> TvStack -> SemGraph -> Result String (TvStack, Nat, SemGraph)
 tv-rich-param-bytes name off size idx stack g =
   if off >= size then Ok (stack, idx, g)
@@ -919,6 +940,7 @@ tv-rich-external-memory binds ptrs cells mem g = case ptrs of
         let (mem1, g1) = tv-rich-seed-bytes (sv-val addr) base cells mem g in
         tv-rich-external-memory binds rest cells mem1 g1
 
+#[diverges]
 tv-rich-fields-from-stack: Nat -> List CoreData -> Nat -> String -> List ValueField -> TvStack -> SemGraph -> Result String (List (Nat, Nat, Nat), SemGraph)
 tv-rich-fields-from-stack word-bits datas off base fields stack g = case fields of
   Nil -> Ok (Nil, g)
@@ -1081,6 +1103,7 @@ tv-natural-producing-step identity effects = case effects of
 
 -- Structural equality of actual mathematical producer traces is exact even
 -- beyond 64 bits. Equal residues/big flags alone are never such a proof.
+#[diverges]
 tv-natural-same-meaning: Nat -> Nat -> List TvMemoryEffect -> Nat -> List TvMemoryEffect -> Bool
 tv-natural-same-meaning fuel first left second right =
   if first == second then True else if fuel == 0 then False else
@@ -1172,6 +1195,7 @@ tv-assert-data-document d = tv-assert-node "data"
    tv-assert-docs tv-assert-constructor-document (core-data-constructors d),
    tv-assert-layout-document (core-data-layout d)]
 
+#[diverges]
 tv-assert-refs: CoreTerm -> Result String (List String)
 tv-assert-refs term = case term of
   CMethod _ _ _ _ _ _ _ -> Err "Core assertion needs the actual resolved instance body, not a scalar method-name assumption"
@@ -1179,6 +1203,7 @@ tv-assert-refs term = case term of
     if same role "constructor" then Ok Nil else Ok [name]
   other -> tv-assert-refs-list (runtime-term-children term)
 
+#[diverges]
 tv-assert-refs-list: List CoreTerm -> Result String (List String)
 tv-assert-refs-list terms = case terms of
   Nil -> Ok Nil
@@ -1206,6 +1231,7 @@ tv-assert-entry name defs found = case defs of
       Some _ -> Err "Core assertion entry has ambiguous defining identities"
     else tv-assert-entry name rest found
 
+#[diverges]
 tv-assert-closure: List String -> List CoreDefinition -> HashMap String Bool -> List Json -> Result String (List Json)
 tv-assert-closure pending defs seen docs = case pending of
   Nil -> Ok (reverse docs)

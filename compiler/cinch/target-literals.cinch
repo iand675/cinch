@@ -41,8 +41,10 @@ pattern-errors p = case p of
   CPAs sp ty id label inner -> pattern-errors inner
   other -> []
 
+#[diverges]
 terms-errors: List CoreTerm -> List Diagnostic
 terms-errors terms = case terms of [] -> []; first : rest -> literal-errors first <> terms-errors rest
+#[diverges]
 literal-errors: CoreTerm -> List Diagnostic
 literal-errors term = case term of
   CInt sp ty text -> word-errors sp ty text

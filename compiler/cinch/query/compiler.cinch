@@ -65,8 +65,8 @@ compiler-db-new: Nat -> [MVar] CompilerDb
 compiler-db-new lru-cap =
   MkCompilerDb
     (query-db-new lru-cap)
-    (cmap-new ())
-    (cmap-new ())
+    cmap-new
+    cmap-new
     (atomic-new (0: U64))
     (atomic-new (0: U64))
     (atomic-new (0: U64))
@@ -148,7 +148,7 @@ ensure-projection (MkCompilerDb _ files projs reparses _ _) file-id =
 compiler-db-item-tree-hash: CompilerDb -> String -> [MVar] QueryOutcome String
 compiler-db-item-tree-hash (MkCompilerDb qdb files projs reparses _ _) file-id =
   let deps = [query-key-id (QSourceFile file-id)] in
-  query-db-eval qdb [] (QItemTree file-id) (\_ ->
+  query-db-eval qdb [] (QItemTree file-id) (
     case cmap-get projs file-id of
       Some proj ->
         let th = item-tree-hash (proj.proj-item-tree) in
@@ -185,7 +185,7 @@ compiler-db-body-map-hash db file-id =
         QueryCycle c -> QueryCycle c
         _ ->
           let deps = [query-key-id (QSourceFile file-id)] in
-          query-db-eval qdb [] (QItemBodyAst file-id "$all") (\_ ->
+          query-db-eval qdb [] (QItemBodyAst file-id "$all") (
             case ensure-projection db file-id of
               None -> ("<missing>", "<missing>", deps, DurLow)
               Some proj ->
@@ -280,7 +280,7 @@ compiler-db-check-module db file-id dep-files check-fn =
                 QueryCycle c -> QueryCycle c
                 QueryHitFast dep-keys ->
                   let deps = query-key-id (QItemTree file-id) : (query-key-id (QItemBodyAst file-id "$all") : dep-keys) in
-                  query-db-eval qdb [] (QItemBodyCore file-id "$module") (\_ ->
+                  query-db-eval qdb [] (QItemBodyCore file-id "$module") (
                     let _ = atomic-fetch-add rechecks (1: U64) SeqCst in
                     let src = case cmap-get files file-id of Some s -> s; None -> "" in
                     case check-fn src dep-files of
@@ -311,7 +311,7 @@ compiler-db-emit-ir db file-id dep-files scope emit-fn =
           let base-deps = query-key-id (QItemBodyCore file-id "$module") : dep-tree-keys in
           let deps = if lowering-scope-allows-cross-module scope then base-deps <> dep-file-keys dep-files else base-deps in
           let ir-key = QItemLlvmIr (lowering-scope-name scope <> ":" <> file-id) in
-          query-db-eval qdb [] ir-key (\_ ->
+          query-db-eval qdb [] ir-key (
             let _ = atomic-fetch-add reemits (1: U64) SeqCst in
             let src = case cmap-get files file-id of Some s -> s; None -> "" in
             case emit-fn scope src of
@@ -345,8 +345,8 @@ compiler-db-restore lru-cap snap =
   let qdb = query-db-restore lru-cap (snap.csnap-query) in
   MkCompilerDb
     qdb
-    (cmap-new ())
-    (cmap-new ())
+    cmap-new
+    cmap-new
     (atomic-new (0: U64))
     (atomic-new (0: U64))
     (atomic-new (0: U64))

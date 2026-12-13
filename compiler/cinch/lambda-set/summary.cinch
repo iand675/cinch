@@ -196,6 +196,7 @@ lss-sum-eval-alts defs-info ext-lss unit env sv states ch alts acc = case alts o
           (s2, bv, c2) -> lss-sum-eval-alts defs-info ext-lss unit env sv s2 c2 rest (lss-sum-join acc bv)
   other -> (states, acc, ch)
 
+#[diverges]
 lss-sum-eval: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> String -> HashMap Nat LssSumVal -> HashMap String LssFnSum -> Bool -> CoreTerm -> (HashMap String LssFnSum, LssSumVal, Bool)
 lss-sum-eval defs-info ext-lss unit env states ch term = case term of
   CLocal _ _ id _ [] ->
@@ -347,6 +348,7 @@ lss-sum-eval-defs defs-info ext-lss defs states ch = case defs of
           other -> (states, ch) in
     lss-sum-eval-defs defs-info ext-lss rest s2 c2
 
+#[diverges]
 lss-sum-fixpoint: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> List CoreDefinition -> HashMap String LssFnSum -> Nat -> HashMap String LssFnSum
 lss-sum-fixpoint defs-info ext-lss defs states fuel =
   if fuel == 0 then states

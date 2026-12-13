@@ -379,8 +379,10 @@ tv-source-mask-byte relative key before graph =
   g-bv-bin "xor" 8 before byte graph7
 tv-source-with-induction: Option (String, Nat) -> TvSourceCursor -> TvSourceCursor
 tv-source-with-induction induction cursor = case cursor of TvSourceCursor context owner calls old -> TvSourceCursor context owner calls induction
+#[diverges]
 tv-source-natural-type: UType -> Bool
 tv-source-natural-type ty = case refinement-view ty of URefine _ _ carrier _ -> tv-source-natural-type carrier; UCon "Nat" _ -> True; other -> False
+#[diverges]
 tv-source-bytes-type: UType -> Bool
 tv-source-bytes-type ty = case refinement-view ty of URefine _ _ carrier _ -> tv-source-bytes-type carrier; UCon "Bytes" _ -> True; other -> False
 tv-memory-natural-format: TvMemory -> Option RuntimeNatWordFormat
@@ -436,6 +438,7 @@ tv-world-normal memory graph = case memory of TvMemory _ effects _ -> let (yes, 
 tv-world-reach: Nat -> TvMemory -> SemGraph -> (Nat, SemGraph)
 tv-world-reach reach memory graph =
   let (normal, graph1) = tv-world-normal memory graph in g-and reach normal graph1
+#[diverges]
 tv-source-signature: UType -> (List UType, UType)
 tv-source-signature ty = case refinement-view ty of
   URequire _ body -> tv-source-signature body
@@ -492,6 +495,7 @@ tv-unescape-chars cs = case cs of
 tv-unescape-llvm-name: String -> String
 tv-unescape-llvm-name s = pack (tv-unescape-chars (unpack s))
 
+#[diverges]
 tv-word-ty-for: Nat -> UType -> Option (SemType, Bool)
 tv-word-ty-for word-bits ty = case refinement-view ty of
   URefine id nm base pred -> tv-word-ty-for word-bits base
@@ -595,6 +599,7 @@ tv-rich-quoted-local chars acc = case chars of
     tv-rich-quoted-local rest (Cons b (Cons a (Cons c acc)))
   Cons c rest -> tv-rich-quoted-local rest (Cons c acc)
 
+#[diverges]
 tv-rich-rename-chars: List (String, String) -> List Char -> Bool -> List Char -> List Char
 tv-rich-rename-chars names chars quoted acc = case chars of
   Nil -> acc
@@ -741,6 +746,7 @@ tv-rich-inline-origins names worker block destination origins = case origins of
     Cons (TvLlvmCallOrigin (tv-rich-name expanded names) original-worker original-block original-result actual-callers (tv-rich-compose-names names bindings))
       (tv-rich-inline-origins names worker block destination rest)
 
+#[diverges]
 tv-rich-expand-lines: Bool -> Nat -> List String -> String -> List String -> Nat -> Result String (List String, Nat, List TvLlvmCallOrigin)
 tv-rich-expand-lines legacy fuel all-lines worker body idx =
   if legacy then tv-rich-expand-loop legacy fuel all-lines worker body idx "entry" Nil Nil Nil Nil
@@ -751,6 +757,7 @@ tv-source-call-coordinates worker block lines = case lines of
   Cons line rest -> if string-ends-with ":" line then tv-source-call-coordinates worker (string-slice line 0 (saturating-sub (string-length line) 1)) rest else
     tv-rich-call-origin worker block Nil line <> tv-source-call-coordinates worker block rest
 
+#[diverges]
 tv-rich-expand-loop: Bool -> Nat -> List String -> String -> List String -> Nat -> String -> List (String, String) -> List (String, String) -> List String -> List TvLlvmCallOrigin -> Result String (List String, Nat, List TvLlvmCallOrigin)
 tv-rich-expand-loop legacy fuel all-lines worker body idx block aliases edges acc origins = case body of
   Nil -> Ok (tv-map-str (tv-rich-redirect-phis edges) (reverse acc), idx, origins)
@@ -897,6 +904,7 @@ tv-memory-address-equal a b g =
 -- Effects are newest first. Copy retains its exact preceding effect list:
 -- later writes cannot change a captured source or smear an overlapping copy.
 -- All reads still use this memory's one initial-byte function/congruence.
+#[diverges]
 tv-memory-effects-read: Nat -> Nat -> List TvMemoryEffect -> TvMemory -> SemGraph -> (Nat, TvMemory, SemGraph)
 tv-memory-effects-read addr initial effects mem g = case effects of
   Nil -> (initial, mem, g)
@@ -963,6 +971,7 @@ tv-memory-initial-read addr mem g = case mem of
       let (byte, g1) = g-var next (SBv 8) "tv-memory" g in
       (byte, TvMemory (Cons (addr, byte) reads) writes (next + 1), g1)
 
+#[diverges]
 tv-memory-read-from: List TvMemoryEffect -> Nat -> TvMemory -> SemGraph -> (Nat, TvMemory, SemGraph)
 tv-memory-read-from effects addr mem g =
   let (initial, mem1, g1) = tv-memory-initial-read addr mem g in
@@ -986,6 +995,7 @@ tv-memory-address addr off g =
   if off == 0 then (addr, g)
   else let (delta, g1) = g-bv 64 (nat-u64 off) g in g-bv-bin "add" 64 addr delta g1
 
+#[diverges]
 tv-memory-load-more: Nat -> Nat -> Nat -> Nat -> TvMemory -> SemGraph -> (Nat, TvMemory, SemGraph)
 tv-memory-load-more addr i count acc mem g =
   if i >= count then (acc, mem, g)
@@ -1030,6 +1040,7 @@ data TvValue
   | TvNatural: Nat -> Nat -> Nat -> TvValue
   | TvBytes: Nat -> Nat -> Nat -> TvValue
 
+#[diverges]
 tv-field-width: Nat -> UType -> Nat
 tv-field-width word-bits ty = case refinement-view ty of
   URefine _ _ base _ -> tv-field-width word-bits base
@@ -1237,6 +1248,7 @@ tv-unquote-name chars = case chars of
   Nil -> Nil
   Cons ch rest -> if char-code ch == 34 || char-code ch == 64 then tv-unquote-name rest else Cons ch (tv-unquote-name rest)
 
+#[diverges]
 tv-switch-lines: List String -> List String
 tv-switch-lines lines = case lines of
   Nil -> Nil
@@ -1280,6 +1292,7 @@ tv-static-initial-byte address word byte memory graph =
   let (initial, after, graph3) = tv-memory-initial-read at memory graph2 in
   let (equal, graph4) = g-bv-cmp "eq" 8 initial expected graph3 in
   let (yes, graph5) = g-bool True graph4 in (tv-memory-fact yes equal after, graph5)
+#[diverges]
 tv-static-initial-word: Nat -> Nat -> Nat -> TvMemory -> SemGraph -> (TvMemory, SemGraph)
 tv-static-initial-word address word byte memory graph =
   if byte == 8 then (memory, graph) else

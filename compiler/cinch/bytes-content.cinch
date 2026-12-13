@@ -218,17 +218,23 @@ segment-equal ops (BSegment l p n) (BSegment r q m) = same ops n m && (case (l, 
   (other, BVLiteral ys) -> finite-segment-equal ops (list-size ys) (BSegment l p n) (BSegment r q m)
   other -> False)
 segments-equal: forall a. BytesArithmetic a -> List (BytesSegment a) -> List (BytesSegment a) -> Bool
-segments-equal ops left right = case (left, right) of
-  ([], []) -> True
-  (BSegment l p n : ls, BSegment r q m : rs) ->
-    if before ops n m then case (segment-range ops (BSegment r q m) (zero-of ops) n, minus ops m n) of
-      (Some prefix, Some remaining) -> segment-equal ops (BSegment l p n) prefix && (if same ops remaining (zero-of ops) then segments-equal ops ls rs else case segment-range ops (BSegment r q m) n remaining of Some suffix -> segments-equal ops ls (suffix : rs); None -> False)
-      other -> False
-    else if before ops m n then case (segment-range ops (BSegment l p n) (zero-of ops) m, minus ops n m) of
-      (Some prefix, Some remaining) -> segment-equal ops prefix (BSegment r q m) && (case segment-range ops (BSegment l p n) m remaining of Some suffix -> segments-equal ops (suffix : ls) rs; None -> False)
-      other -> False
-    else False
-  other -> False
+segments-equal ops left right = segments-equal-f (list-size left + list-size right + 1) ops left right
+
+#[decreases(fuel)]
+segments-equal-f: forall a. Nat -> BytesArithmetic a -> List (BytesSegment a) -> List (BytesSegment a) -> Bool
+segments-equal-f fuel ops left right =
+  if fuel == 0 then False
+  else case (left, right) of
+    ([], []) -> True
+    (BSegment l p n : ls, BSegment r q m : rs) ->
+      if before ops n m then case (segment-range ops (BSegment r q m) (zero-of ops) n, minus ops m n) of
+        (Some prefix, Some remaining) -> segment-equal ops (BSegment l p n) prefix && (if same ops remaining (zero-of ops) then segments-equal-f (fuel - 1) ops ls rs else case segment-range ops (BSegment r q m) n remaining of Some suffix -> segments-equal-f (fuel - 1) ops ls (suffix : rs); None -> False)
+        other -> False
+      else if before ops m n then case (segment-range ops (BSegment l p n) (zero-of ops) m, minus ops n m) of
+        (Some prefix, Some remaining) -> segment-equal ops prefix (BSegment r q m) && (case segment-range ops (BSegment l p n) m remaining of Some suffix -> segments-equal-f (fuel - 1) ops (suffix : ls) rs; None -> False)
+        other -> False
+      else False
+    other -> False
 bytes-equal: forall a. BytesArithmetic a -> BytesView a -> BytesView a -> Bool
 bytes-equal ops left right = case (bytes-length ops left, bytes-length ops right) of
   (Some n, Some m) -> same ops n m && (case (normalize-bytes ops left, normalize-bytes ops right) of (Some l, Some r) -> segments-equal ops l r; other -> False)

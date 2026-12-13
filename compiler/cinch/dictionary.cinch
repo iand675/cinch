@@ -90,6 +90,7 @@ resolve-inventory-definition kinds inventory definition st =
 -- caller's substitution untouched. Only symbols present in the current
 -- definition's scope can be used, and their actual types come from that
 -- scope rather than from a copied annotation on a request.
+#[diverges]
 choose-given: Resolution -> List CoreGiven -> Span -> UType -> List CoreGiven -> Store -> (CoreEvidence, Store)
 choose-given context allowed sp wanted candidates st = case candidates of
   [] -> if st.law-scope then
@@ -137,6 +138,7 @@ checked-boxed-marker: Span -> UType -> Store -> (CoreEvidence, Store)
 checked-boxed-marker sp carrier st = if boxed-marker-carrier carrier then (CEBoxed sp carrier, st)
   else fail-evidence sp (UApp (UCon "Boxed" (KFun KType KType)) carrier)
     (string-concat-all ["no Boxed evidence for ", type-text carrier, " (wrap in Box)"]) st
+#[diverges]
 resolve-evidence: Resolution -> List CoreGiven -> CoreEvidence -> Store -> (CoreEvidence, Store)
 resolve-evidence context allowed evidence st = case evidence of
   CENeeded sp ty candidates -> if valid-goal (context.classes) (normalize st ty) then
@@ -290,6 +292,7 @@ find-instance: String -> List (String, Scheme) -> Option Scheme
 find-instance name instances = case instances of [] -> None; (symbol, sc) : rest -> if name == symbol then Some sc else find-instance name rest
 instance-types: List (Nat, UType) -> Store -> List UType
 instance-types pairs st = case pairs of [] -> []; (id, ty) : rest -> (normalize st ty) : (instance-types rest st)
+#[diverges]
 instance-arguments: Resolution -> List CoreGiven -> Span -> List Requirement -> Store -> (CoreEvidence, Store)
 instance-arguments context allowed sp requirements st = case requirements of
   [] -> (CEArgumentsEnd sp, st)
@@ -322,6 +325,7 @@ default-instance-literals parameters st = case parameters of
 -- Every candidate is tried from the same immutable caller store. Only
 -- one successful factory can commit its substitution; unresolved factory
 -- parameters must already occur in the wanted head.
+#[diverges]
 instance-matches: Resolution -> List CoreGiven -> Span -> UType -> List (String, Scheme) -> Store -> List (CoreEvidence, Store)
 instance-matches context allowed sp wanted instances st = case instances of
   [] -> []
@@ -384,6 +388,7 @@ missing-instance wanted heads = case heads of
     string-concat-all ["instance `", diagnostic-member-name name, "` serves ", diagnostic-dictionary wanted,
       " only when its method is applied directly to arguments that establish its obligations"]
     else missing-instance wanted rest
+#[diverges]
 select-instance-head: Resolution -> List CoreGiven -> Span -> UType -> List (String, Scheme) -> Store -> (CoreEvidence, Store)
 select-instance-head context allowed sp wanted heads st = case heads of
   [first] -> case instance-matches context allowed sp wanted heads st of
@@ -391,6 +396,7 @@ select-instance-head context allowed sp wanted heads st = case heads of
     other -> fail-evidence sp wanted (string-concat "dictionary instance resolution failed: no applicable instance for " (diagnostic-dictionary (normalize st wanted))) st
   [] -> (case context of Resolution kinds (InstanceInventory factories guarded caps) deferred fuel -> fail-evidence sp wanted (missing-instance (normalize st wanted) guarded) st)
   other -> fail-evidence sp wanted "ambiguous implicit dictionary instances" st
+#[diverges]
 choose-instance: Resolution -> List CoreGiven -> Span -> UType -> Store -> (CoreEvidence, Store)
 choose-instance context allowed sp wanted st =
   if context.fuel == 0 then fail-evidence sp wanted "dictionary instance resolution cycle or search depth exceeded" st
@@ -411,6 +417,7 @@ instance-actuals sp parameters actuals earlier st = case (parameters, actuals) o
      instance-actuals sp rest more ((q.id, actual) : earlier) (unify-kind sp expected (type-kind actual) st))
     else (earlier, add-error sp "invalid instance type argument" st)
   other -> (earlier, add-error sp "instance type argument arity mismatch" st)
+#[diverges]
 check-instance-arguments: Resolution -> List CoreGiven -> Span -> List Requirement -> CoreEvidence -> Store -> (CoreEvidence, Store)
 check-instance-arguments context allowed sp requirements arguments st = case (requirements, arguments) of
   ([], CEArgumentsEnd end) -> (arguments, st)
@@ -419,6 +426,7 @@ check-instance-arguments context allowed sp requirements arguments st = case (re
       (checked, sf) -> case check-instance-arguments context allowed sp rest more sf of
         (others, done) -> (CEArgument at checked others, done)
   other -> (arguments, add-error sp "instance dictionary argument arity mismatch" st)
+#[diverges]
 check-instance: Resolution -> List CoreGiven -> Span -> UType -> String -> List UType -> CoreEvidence -> Store -> (CoreEvidence, Store)
 check-instance context allowed sp wanted name actuals args st = case find-instance name (resolution-instances context) of
   None -> fail-evidence sp wanted "instance evidence requires a checked instance environment" st
@@ -495,6 +503,7 @@ merge-coherence-candidates definite flexible = case (definite, flexible) of
     if first.position > second.position then first : (merge-coherence-candidates rest flexible)
     else second : (merge-coherence-candidates definite more)
 
+#[diverges]
 index-coherence-class: CoherenceCandidate -> Scheme -> CoherenceClass -> (List CoherenceCandidate, List CoherenceCandidate, CoherenceClass)
 index-coherence-class entry sc group = case group of
   SingleClassInstance prior -> case prior of
@@ -539,6 +548,7 @@ check-instance-pair name sc (CoherenceCandidate position other candidate) st =
 
 -- Preserve list order for diagnostics, including when a duplicate
 -- symbol is also in the class bucket.
+#[diverges]
 check-instance-pairs: String -> Scheme -> List CoherenceCandidate -> List CoherenceCandidate -> Store -> Store
 -- Once the store has an error, unification cannot yield a clean store.
 -- Duplicated symbols still report independently of unification.

@@ -22,59 +22,66 @@ formals sorts index scope = case sorts of
   [] -> scope
   first : rest -> formals rest (index + 1) (push-body-slot scope (ExpandedLocal index))
 
-expand-call-arguments: TotalGraph -> BodyScope ExpandedTerm -> TotalArguments -> Nat -> BodyScope ExpandedTerm -> (Option (BodyScope ExpandedTerm), Nat)
-expand-call-arguments graph caller arguments fuel callee = case argument-node arguments of
-  NoArguments -> (Some callee, fuel)
-  NextArgument first rest -> (case expand graph caller first fuel of
-    (Some value, left) -> expand-call-arguments graph caller rest left (push-body-slot callee value)
-    (None, left) -> (None, left))
-  InvalidArguments -> (None, fuel)
+#[decreases(budget)]
+expand-call-arguments-b: Nat -> TotalGraph -> BodyScope ExpandedTerm -> TotalArguments -> Nat -> BodyScope ExpandedTerm -> (Option (BodyScope ExpandedTerm), Nat)
+expand-call-arguments-b budget graph caller arguments fuel callee =
+  if budget == 0 then (None, 0)
+  else case argument-node arguments of
+    NoArguments -> (Some callee, fuel)
+    NextArgument first rest -> (case expand-b (budget - 1) graph caller first fuel of
+      (Some value, left) -> expand-call-arguments-b (budget - 1) graph caller rest left (push-body-slot callee value)
+      (None, left) -> (None, left))
+    InvalidArguments -> (None, fuel)
 
-expand-primitive: TotalGraph -> BodyScope ExpandedTerm -> String -> TotalArguments -> Nat -> (Option ExpandedTerm, Nat)
-expand-primitive graph scope operation arguments fuel = case argument-node arguments of
-  NextArgument first rest -> (case argument-node rest of
-    NoArguments -> (case expand graph scope first fuel of
-      (Some value, left) -> (Some (ExpandedUnary operation value), left)
-      other -> other)
-    NextArgument second end -> (case argument-node end of
-      NoArguments -> (case expand graph scope first fuel of
-        (Some a, left) -> (case expand graph scope second left of
-          (Some b, remaining) -> (Some (ExpandedBinary operation a b), remaining)
-          other -> other)
+#[decreases(budget)]
+expand-primitive-b: Nat -> TotalGraph -> BodyScope ExpandedTerm -> String -> TotalArguments -> Nat -> (Option ExpandedTerm, Nat)
+expand-primitive-b budget graph scope operation arguments fuel =
+  if budget == 0 then (None, 0)
+  else case argument-node arguments of
+    NextArgument first rest -> (case argument-node rest of
+      NoArguments -> (case expand-b (budget - 1) graph scope first fuel of
+        (Some value, left) -> (Some (ExpandedUnary operation value), left)
         other -> other)
-      other -> (None, fuel))
-    InvalidArguments -> (None, fuel))
-  other -> (None, fuel)
+      NextArgument second end -> (case argument-node end of
+        NoArguments -> (case expand-b (budget - 1) graph scope first fuel of
+          (Some a, left) -> (case expand-b (budget - 1) graph scope second left of
+            (Some b, remaining) -> (Some (ExpandedBinary operation a b), remaining)
+            other -> other)
+          other -> other)
+        other -> (None, fuel))
+      InvalidArguments -> (None, fuel))
+    other -> (None, fuel)
 
 -- Shared fuel bounds expansion through reused callees. Conditionals retain
 -- their checked branches; the arithmetic reader selects only known tests.
 -- Eliminated strict lets already have checked total, pure RHSs.
-expand: TotalGraph -> BodyScope ExpandedTerm -> TotalTerm -> Nat -> (Option ExpandedTerm, Nat)
-expand graph scope term fuel = if fuel == 0 then (None, 0) else
+#[decreases(budget)]
+expand-b: Nat -> TotalGraph -> BodyScope ExpandedTerm -> TotalTerm -> Nat -> (Option ExpandedTerm, Nat)
+expand-b budget graph scope term fuel = if budget == 0 || fuel == 0 then (None, 0) else
   let left = fuel - 1 in case term-node term of
     LocalTerm index -> (body-slot index scope, left)
     NumberTerm sort decimal -> (Some (ExpandedNumber sort decimal), left)
     BoolTerm value -> (Some (ExpandedBool value), left)
-    PrimitiveTerm operation arguments -> expand-primitive graph scope operation arguments left
+    PrimitiveTerm operation arguments -> expand-primitive-b (budget - 1) graph scope operation arguments left
     CallTerm callee-name operands -> (case total-graph-term graph callee-name of
-      Some callee -> (case expand-call-arguments graph scope operands left empty-body-scope of
-        (Some inputs, remaining) -> expand graph inputs callee remaining
+      Some callee -> (case expand-call-arguments-b (budget - 1) graph scope operands left empty-body-scope of
+        (Some inputs, remaining) -> expand-b (budget - 1) graph inputs callee remaining
         (None, remaining) -> (None, remaining))
       None -> (None, left))
-    IfTerm condition yes no -> (case expand graph scope condition left of
-      (Some test, after-condition) -> (case expand graph scope yes after-condition of
-        (Some first, after-yes) -> (case expand graph scope no after-yes of
+    IfTerm condition yes no -> (case expand-b (budget - 1) graph scope condition left of
+      (Some test, after-condition) -> (case expand-b (budget - 1) graph scope yes after-condition of
+        (Some first, after-yes) -> (case expand-b (budget - 1) graph scope no after-yes of
           (Some second, remaining) -> (Some (ExpandedIf test first second), remaining)
           other -> other)
         other -> other)
       other -> other)
-    LetTerm value body -> (case expand graph scope value left of
-      (Some actual, remaining) -> expand graph (push-body-slot scope actual) body remaining
+    LetTerm value body -> (case expand-b (budget - 1) graph scope value left of
+      (Some actual, remaining) -> expand-b (budget - 1) graph (push-body-slot scope actual) body remaining
       other -> other)
     InvalidTerm -> (None, left)
 expanded: TotalFunction -> Option ExpandedTerm
 expanded function = case (total-function-graph function, total-term function) of
-  (Some graph, Some term) -> (case expand graph (formals (total-parameters function) 0 empty-body-scope) term 4096 of (result, remaining) -> result)
+  (Some graph, Some term) -> (case expand-b 16384 graph (formals (total-parameters function) 0 empty-body-scope) term 4096 of (result, remaining) -> result)
   other -> None
 is-local: Nat -> ExpandedTerm -> Bool
 is-local id term = case term of ExpandedLocal index -> index == id; other -> False
@@ -196,34 +203,35 @@ primitive-reading operation arguments = case arguments of
   [ReadBool first, ReadBool second] -> if operation == "BoolEq" || operation == "BoolNe" || operation == "BoolAnd" || operation == "BoolOr" then Some (boolean-reading operation first second) else None
   [ReadBool value] -> if operation == "BoolNot" then Some (ReadBool (case value of Some flag -> Some (not flag); None -> None)) else None
   other -> None
-read-body: BodyScope BodyReading -> ExpandedTerm -> Nat -> (Option BodyReading, Nat)
-read-body scope body fuel = if fuel == 0 then (None, 0) else
+#[decreases(budget)]
+read-body-b: Nat -> BodyScope BodyReading -> ExpandedTerm -> Nat -> (Option BodyReading, Nat)
+read-body-b budget scope body fuel = if budget == 0 || fuel == 0 then (None, 0) else
   let remaining = fuel - 1 in case body of
     ExpandedLocal slot -> (body-slot slot scope, remaining)
     ExpandedNumber sort decimal -> (case total-decimal-value decimal of
       Some value -> (Some (ReadNumber sort (Some (AInteger value))), remaining)
       None -> (None, remaining))
     ExpandedBool value -> (Some (ReadBool (Some value)), remaining)
-    ExpandedUnary op argument -> (case read-body scope argument remaining of
+    ExpandedUnary op argument -> (case read-body-b (budget - 1) scope argument remaining of
       (Some value, left) -> (primitive-reading op [value], left)
       (None, left) -> (None, left))
-    ExpandedBinary op first second -> (case read-body scope first remaining of
-      (Some a, left) -> (case read-body scope second left of
+    ExpandedBinary op first second -> (case read-body-b (budget - 1) scope first remaining of
+      (Some a, left) -> (case read-body-b (budget - 1) scope second left of
         (Some b, fuel-after) -> (primitive-reading op [a, b], fuel-after)
         (None, fuel-after) -> (None, fuel-after))
       (None, left) -> (None, left))
-    ExpandedIf condition yes no -> (case read-body scope condition remaining of
-      (Some (ReadBool (Some True)), left) -> read-body scope yes left
-      (Some (ReadBool (Some False)), left) -> read-body scope no left
-      (Some (ReadBool None), left) -> (case read-body scope yes left of
-        (Some first, after-yes) -> (case read-body scope no after-yes of
+    ExpandedIf condition yes no -> (case read-body-b (budget - 1) scope condition remaining of
+      (Some (ReadBool (Some True)), left) -> read-body-b (budget - 1) scope yes left
+      (Some (ReadBool (Some False)), left) -> read-body-b (budget - 1) scope no left
+      (Some (ReadBool None), left) -> (case read-body-b (budget - 1) scope yes left of
+        (Some first, after-yes) -> (case read-body-b (budget - 1) scope no after-yes of
           (Some second, after-no) -> (merge-reading first second, after-no)
           (None, after-no) -> (None, after-no))
         (None, after-yes) -> (None, after-yes))
       (other, left) -> (None, left))
 function-reading: TotalFunction -> Arithmetic -> Option BodyReading
 function-reading function arguments = case (input-readings (total-parameters function) arguments, expanded function) of
-  (Some inputs, Some body) -> (case read-body (body-scope-from-list inputs) body 4096 of (Some reading, fuel) -> if reading-sort reading == total-result function then Some reading else None; other -> None)
+  (Some inputs, Some body) -> (case read-body-b 8192 (body-scope-from-list inputs) body 4096 of (Some reading, fuel) -> if reading-sort reading == total-result function then Some reading else None; other -> None)
   other -> None
 total-numeric-reading: TotalFunction -> Arithmetic -> Option Arithmetic
 total-numeric-reading function arguments = case function-reading function arguments of Some (ReadNumber sort reading) -> reading; other -> None

@@ -159,6 +159,7 @@ lss-fac-collect-sites-alts ctx st caller env gdicts elig scrut alts acc = case a
     lss-fac-collect-sites-alts ctx st caller env gdicts elig scrut rest next
   other -> acc
 
+#[diverges]
 lss-fac-collect-sites-term: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> CoreTerm -> HashMap String (List (List String)) -> HashMap String (List (List String))
 lss-fac-collect-sites-term ctx st caller env gdicts elig term acc = case term of
   CApply _ _ _ _ -> (case pe-spine term [] of
@@ -247,6 +248,7 @@ data LssFacState = {
   fac-clones: List CoreDefinition,
 
 }
+#[diverges]
 lss-fresh-fac-name: String -> String -> Nat -> HashMap String Bool -> (String, Nat)
 lss-fresh-fac-name base tag k taken =
   let cand = string-concat base (string-concat tag (nat-to-string k)) in
@@ -412,6 +414,7 @@ lss-fac-rw-app ctx opaque-set inst-method-set st caller env gdicts fst term = ca
             case lss-fac-rw-term ctx opaque-set inst-method-set st caller env gdicts fst1 head of
               (h1, fst2, rw2) -> (if rw1 || rw2 then lss-rebuild-app-fallback term h1 args1 else term, fst2, rw1 || rw2)
 
+#[diverges]
 lss-fac-rw-term: LssCtx -> HashMap String Bool -> HashMap String Bool -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> LssFacState -> CoreTerm -> (CoreTerm, LssFacState, Bool)
 lss-fac-rw-term ctx opaque-set inst-method-set st caller env gdicts fst term = case term of
   CApply _ _ _ _ -> lss-fac-rw-app ctx opaque-set inst-method-set st caller env gdicts fst term
@@ -517,6 +520,7 @@ lss-collect-nonsat-recs defs-info ms acc = case ms of
   CRecursiveBinding _ _ val rest -> lss-collect-nonsat-recs defs-info rest (lss-collect-nonsat-term defs-info val acc)
   other -> acc
 
+#[diverges]
 lss-collect-nonsat-term: HashMap String LssDefInfo -> CoreTerm -> HashMap String Bool -> HashMap String Bool
 lss-collect-nonsat-term defs-info term acc = case term of
   CUse _ _ gname "value" _ ->
@@ -870,6 +874,7 @@ lss-cont-prune-pass names all-cands kept-map kept-names dropped = case names of
     other ->
       lss-cont-prune-pass rest all-cands kept-map kept-names True
 
+#[diverges]
 lss-cont-prune-loop: HashMap String LssContCand -> List String -> (HashMap String LssContCand, List String)
 lss-cont-prune-loop cands names =
   case lss-cont-prune-pass names cands hash-map-empty [] False of
@@ -900,6 +905,7 @@ lss-cont-reach-pass names cands reach changed = case names of
         lss-cont-reach-pass rest cands (hash-map-insert n True reach) True
       other -> lss-cont-reach-pass rest cands reach changed
 
+#[diverges]
 lss-cont-reach-loop: List String -> HashMap String LssContCand -> HashMap String Bool -> HashMap String Bool
 lss-cont-reach-loop names cands reach =
   case lss-cont-reach-pass names cands reach False of
@@ -998,6 +1004,7 @@ lss-cont-rw-caller-app specs nid term = case pe-spine term [] of
             case lss-cont-rw-caller-term specs nid1 head of
               (h1, nid2, rw2) -> (if rw1 || rw2 then lss-rebuild-app-fallback term h1 args1 else term, nid2, rw1 || rw2)
 
+#[diverges]
 lss-cont-rw-caller-term: HashMap String LssContSpec -> Nat -> CoreTerm -> (CoreTerm, Nat, Bool)
 lss-cont-rw-caller-term specs nid term = case term of
   CApply _ _ _ _ -> lss-cont-rw-caller-app specs nid term

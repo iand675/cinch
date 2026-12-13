@@ -54,6 +54,7 @@ export vector-raw-lemma-body-hash, vector-raw-lemma-domain, vector-raw-lemma-mat
 export vector-raw-lemma-receipts, verify-prop-bv, verify-rewrite-rule-with-defs-and-records
 export verify-vector-memory-conditional, verify-vector-memory-raw
 
+#[diverges]
 lower-sv-record-args: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List (String, SpecShape) -> List Expr -> SpecMem -> SemGraph -> Result String (SpecFields, SpecMem, SemGraph)
 lower-sv-record-args word-bits defs recs fuel env fs args mem g = case (fs, args) of
   (Nil, Nil) -> Ok (SFEnd, mem, g)
@@ -65,6 +66,7 @@ lower-sv-record-args word-bits defs recs fuel env fs args mem g = case (fs, args
         Ok (sfrest, mem2, g2) -> Ok (SFCons fname fv sfrest, mem2, g2)
   other -> Err "record constructor argument count mismatch in bv_decide"
 
+#[diverges]
 lower-sv-named-fields: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List (String, SpecShape) -> Expr -> SpecMem -> SemGraph -> Result String (SpecFields, SpecMem, SemGraph)
 lower-sv-named-fields word-bits defs recs fuel env fs named mem g = case fs of
   Nil -> Ok (SFEnd, mem, g)
@@ -77,6 +79,7 @@ lower-sv-named-fields word-bits defs recs fuel env fs named mem g = case fs of
           Err e -> Err e
           Ok (sfrest, mem2, g2) -> Ok (SFCons fname fv sfrest, mem2, g2)
 
+#[diverges]
 lower-sv-let: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> Expr -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-sv-let word-bits defs recs fuel env expected bs body mem g = case bs of
   EBindingsEnd _ -> lower-sv-expr word-bits defs recs fuel env expected body mem g
@@ -95,6 +98,7 @@ lower-sv-let word-bits defs recs fuel env expected bs body mem g = case bs of
         Ok env1 -> lower-sv-let word-bits defs recs fuel env1 expected rest body mem1 g1
   other -> lower-sv-expr word-bits defs recs fuel env expected body mem g
 
+#[diverges]
 lower-sv-case-alts: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> SpecVal -> List (Pat, Expr) -> SpecMem -> SpecMem -> Option (SpecVal, SpecMem) -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-sv-case-alts word-bits defs recs fuel env expected sv rev-alts base-mem cur-mem acc g = case rev-alts of
   Nil -> case acc of
@@ -146,6 +150,7 @@ lower-sv-case-alts word-bits defs recs fuel env expected sv rev-alts base-mem cu
         other -> Err "integer pattern on non-bitvector scrutinee in bv_decide"
     other -> Err "unsupported case pattern in bv_decide"
 
+#[diverges]
 lower-sv-expr: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-sv-expr word-bits defs recs fuel env expected e mem g = case e of
   EUnit _ -> Ok (SvUnit, mem, g)
@@ -262,6 +267,7 @@ lower-sv-expr word-bits defs recs fuel env expected e mem g = case e of
       other -> Err "unsupported higher-order application in bv_decide"
   other -> Err "unsupported expression in bv_decide"
 
+#[diverges]
 lower-sv-bin: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> String -> Expr -> Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-sv-bin word-bits defs recs fuel env expected op a b mem g =
   if same op "&&" || same op "||" then
@@ -300,6 +306,7 @@ lower-sv-bin word-bits defs recs fuel env expected op a b mem g =
               else Err (string-concat "unsupported binary operator in bv_decide: " op)
             other -> Err (string-concat "non-bitvector operator in bv_decide: " op)
 
+#[diverges]
 lower-sv-arg-vals: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List Expr -> SpecMem -> SemGraph -> Result String (List SpecVal, SpecMem, SemGraph)
 lower-sv-arg-vals word-bits defs recs fuel env args mem g = case args of
   Nil -> Ok (Nil, mem, g)
@@ -310,6 +317,7 @@ lower-sv-arg-vals word-bits defs recs fuel env args mem g = case args of
         Err e -> Err e
         Ok (vs, mem2, g2) -> Ok (Cons v vs, mem2, g2)
 
+#[diverges]
 eval-sv-op-vals: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
   -- Record constructor or field getter over already-lowered values
@@ -324,6 +332,7 @@ eval-sv-op-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
             None -> eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g)
         other2 -> eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g
 
+#[diverges]
 eval-sv-builtin-or-unfold: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g = case vals of
   Cons a Nil ->
@@ -486,6 +495,7 @@ eval-sv-builtin-or-unfold word-bits defs recs fuel expected raw-fn fn vals mem g
       else unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
   other -> unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g
 
+#[diverges]
 unfold-sv-fn-vals: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> SpecShape -> String -> String -> List SpecVal -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
   if fuel == 0 then Err (string-concat "unfolding fuel exhausted or unsupported function in bv_decide: " fn)
@@ -498,6 +508,7 @@ unfold-sv-fn-vals word-bits defs recs fuel expected raw-fn fn vals mem g =
           Ok callee-env -> lower-sv-expr word-bits defs recs (saturating-sub fuel 1) callee-env expected body mem g
       None -> Err (string-concat "unsupported function in bv_decide: " fn)
 
+#[diverges]
 lower-sv-call: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> String -> String -> List Expr -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-sv-call word-bits defs recs fuel env expected raw-fn fn args mem g =
   -- Handle width-sensitive 2-arg builtin ops so integer literals inherit the exact op width!
@@ -539,6 +550,7 @@ uarg-list spine = case spine of
   UArg h t -> Cons h (uarg-list t)
   other -> Nil
 
+#[diverges]
 lower-utype-idx-args: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> List UType -> SpecMem -> SemGraph -> Result String (List SpecVal, SpecMem, SemGraph)
 lower-utype-idx-args word-bits defs recs fuel env args mem g = case args of
   Nil -> Ok (Nil, mem, g)
@@ -549,6 +561,7 @@ lower-utype-idx-args word-bits defs recs fuel env args mem g = case args of
         Err e -> Err e
         Ok (vs, mem2, g2) -> Ok (Cons v vs, mem2, g2)
 
+#[diverges]
 utype-is-int-lit: UType -> Bool
 utype-is-int-lit u = case refinement-view u of
   UIndex _ (IInteger _) -> True
@@ -556,6 +569,7 @@ utype-is-int-lit u = case refinement-view u of
   UIndexPromote inner -> utype-is-int-lit inner
   other -> False
 
+#[diverges]
 utype-carrier-shape: Nat -> List SpecRecordDef -> UType -> Option SpecShape
 utype-carrier-shape word-bits recs u = case refinement-view u of
   URefine _ _ base _ -> utype-carrier-shape word-bits recs base
@@ -580,6 +594,7 @@ utype-carrier-shape word-bits recs u = case refinement-view u of
       None -> None)
   other -> None
 
+#[diverges]
 lower-utype-idx-bv: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> SpecShape -> UType -> SpecMem -> SemGraph -> Result String (SpecVal, SpecMem, SemGraph)
 lower-utype-idx-bv word-bits defs recs fuel env expected u mem g = case refinement-view u of
   UIndexForget inner -> lower-utype-idx-bv word-bits defs recs fuel env expected inner mem g
@@ -695,6 +710,7 @@ lower-utype-pair-bv word-bits defs recs fuel env a b mem g =
         Err e -> Err e
         Ok (vb, mem2, g2) -> Ok (va, vb, mem2, g2)
 
+#[diverges]
 lower-utype-prop-bv: Nat -> List SpecDef -> List SpecRecordDef -> Nat -> List (String, SpecVal) -> UType -> SpecMem -> SemGraph -> Result String (Nat, SpecMem, SemGraph)
 lower-utype-prop-bv word-bits defs recs fuel env prop mem g = case refinement-view prop of
   UPropLit b -> let (v, g1) = g-bool b g in Ok (v, mem, g1)
@@ -804,6 +820,7 @@ map-locals-to-shapes word-bits recs locals = case locals of
       Err e -> Err e
       Ok more -> Ok (Cons (nm, sh) more)
 
+#[diverges]
 verify-bv-bits-loop: List (String, String) -> SemGraph -> Nat -> Nat -> Nat -> Nat -> Nat -> VerifyOutcome
 verify-bv-bits-loop proof-cache g precond lhs rhs bit w =
   if bit >= w then OutcomeVerified Nil
@@ -871,6 +888,7 @@ atomic-ord-rank ord =
   else if same ord "seq_cst" then Some 4
   else None
 
+#[diverges]
 is-power-of-two-nat: Nat -> Bool
 is-power-of-two-nat n =
   if n == 0 then False
@@ -1331,6 +1349,7 @@ vector-raw-lemma-matches lemma context scheme body =
     Ok plan -> same (vector-raw-plan-binding plan) (vector-raw-lemma-binding lemma)
       && same (vector-raw-plan-body-hash plan) (vector-raw-lemma-body-hash lemma))
 
+#[diverges]
 tv-vector-node-sort: Nat -> SemGraph -> Option VectorSort
 tv-vector-node-sort node graph = case node-bv-width node graph of
   Some width -> Some (VectorBv width)

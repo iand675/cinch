@@ -832,6 +832,7 @@ collect-wave-outputs results produced done-set outputs = case results of
     Ok (position, name, doc, hash) ->
       collect-wave-outputs rest ((name, hash) : produced) (hash-map-insert name 0 done-set) (hash-map-insert name (hash, doc) outputs)
 
+#[diverges]
 export-waves: Elaboration -> ExportIndex -> List LoadedInterface -> HashMap String Nat -> List (String, String) -> HashMap String Nat -> HashMap String (String, Json) -> List ExportTask -> Result String (HashMap String (String, Json))
 export-waves typed index interfaces local produced done-set outputs remaining = case remaining of
   [] -> Ok outputs
@@ -955,6 +956,7 @@ upgrade-type-text ty = case ty of
   UApp f x -> string-concat-all [upgrade-type-text f, " ", upgrade-type-atom x]
   other -> type-text ty
 
+#[diverges]
 upgrade-type-atom: UType -> String
 upgrade-type-atom ty = case ty of
   UCon name _ -> diagnostic-member-name name

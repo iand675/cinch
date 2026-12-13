@@ -243,6 +243,7 @@ sig-returns-nat ty = case ty of
   TName _ n -> n == "Nat"
   other -> False
 
+#[diverges]
 compile-promoted-pat: Pat -> Option (PPat, List String)
 compile-promoted-pat p = case p of
   PWild _ -> Some (PPWild, [])
@@ -268,6 +269,7 @@ compile-promoted-pat p = case p of
   PAnn _ inner _ -> compile-promoted-pat inner
   other -> None
 
+#[diverges]
 compile-promoted-pat-list: List Pat -> Option (PPatList, List String)
 compile-promoted-pat-list ps = case ps of
   [] -> Some (PPEnd, [])
@@ -277,6 +279,7 @@ compile-promoted-pat-list ps = case ps of
       None -> None)
     None -> None
 
+#[diverges]
 compile-promoted-pat-list-elems: List Pat -> Option (PPat, List String)
 compile-promoted-pat-list-elems ps = case ps of
   [] -> Some (PPCon promoted-nil-name PPEnd, [])
@@ -286,6 +289,7 @@ compile-promoted-pat-list-elems ps = case ps of
       None -> None)
     None -> None
 
+#[diverges]
 compile-promoted-expr: List String -> Expr -> Option PExpr
 compile-promoted-expr locals e = case e of
   EVar _ name ->
@@ -338,6 +342,7 @@ compile-promoted-expr locals e = case e of
   EAnn _ inner _ -> compile-promoted-expr locals inner
   other -> None
 
+#[diverges]
 compile-promoted-expr-list: List String -> List Expr -> Option PExprList
 compile-promoted-expr-list locals es = case es of
   [] -> Some PEEnd
@@ -345,6 +350,7 @@ compile-promoted-expr-list locals es = case es of
     Some pe -> (case compile-promoted-expr-list locals rest of Some more -> Some (PEArg pe more); None -> None)
     None -> None
 
+#[diverges]
 compile-promoted-expr-list-elems: List String -> List Expr -> Option PExpr
 compile-promoted-expr-list-elems locals es = case es of
   [] -> Some (PECon promoted-nil-name PEEnd)
@@ -352,6 +358,7 @@ compile-promoted-expr-list-elems locals es = case es of
     Some pe -> (case compile-promoted-expr-list-elems locals rest of Some tl -> Some (PECon promoted-cons-name (PEArg pe (PEArg tl PEEnd))); None -> None)
     None -> None
 
+#[diverges]
 compile-promoted-lam: List String -> List Pat -> Expr -> Option PExpr
 compile-promoted-lam locals ps body = case ps of
   [] -> compile-promoted-expr locals body
@@ -363,6 +370,7 @@ compile-promoted-lam locals ps body = case ps of
     None -> None
   other -> None
 
+#[diverges]
 compile-promoted-let: List String -> Expr -> Expr -> Option PExpr
 compile-promoted-let locals bindings body = case bindings of
   EBindingsEnd _ -> compile-promoted-expr locals body
@@ -375,6 +383,7 @@ compile-promoted-let locals bindings body = case bindings of
     None -> None
   other -> None
 
+#[diverges]
 compile-promoted-alts: List String -> Expr -> Option PAltList
 compile-promoted-alts locals alts = case alts of
   EAltsEnd _ -> Some PAltEnd
@@ -460,6 +469,7 @@ collect-family-metadata ds kinds st =
 -- tree gives the binding at that position. The entry seals what is below
 -- it: `invalidate-proof-bindings` stops there and every other walk either
 -- stops or reads, so the tree built at the seal is the list.
+#[diverges]
 reg-trie-insert: Nat -> CheckedBinding -> CheckedBinding -> CheckedBinding
 reg-trie-insert key binding trie = case trie of
   MkRegNode value zero one -> if key == 0 then MkRegNode binding zero one
@@ -468,6 +478,7 @@ reg-trie-insert key binding trie = case trie of
   other -> if key == 0 then MkRegNode binding MkRegistrationMissing MkRegistrationMissing
     else if key % 2 == 0 then MkRegNode MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing) MkRegistrationMissing
     else MkRegNode MkRegistrationMissing MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing)
+#[diverges]
 binding-tree: Nat -> List CheckedBinding -> (CheckedBinding, List CheckedBinding)
 binding-tree count env =
   if count <= 1 then (case env of
@@ -1081,11 +1092,13 @@ core-value-scheme: Scheme -> Bool
 core-value-scheme scheme = case (scheme-params scheme, scheme-requirements scheme, scheme-body scheme) of
   ([q], [], UFun (UBound id name KType) (UCon result KType)) -> q.id == id && defining-identity result == "Effect.Test.Mutate.CoreExpr"
   other -> False
+#[diverges]
 erase-intrinsic-param-refinement: UType -> UType
 erase-intrinsic-param-refinement ty = case refinement-view ty of
   URefine _ _ carrier _ -> erase-intrinsic-param-refinement carrier
   URequire _ body -> erase-intrinsic-param-refinement body
   other -> other
+#[diverges]
 erase-intrinsic-param-guards: UType -> UType
 erase-intrinsic-param-guards ty = case refinement-view ty of
   URequire _ body -> erase-intrinsic-param-guards body
@@ -1239,6 +1252,7 @@ prelim-scalar-size ptr-bytes name =
   else if has name ["Usize", "Isize"] then Some (ptr-bytes, ptr-bytes)
   else None
 
+#[diverges]
 prelim-type-layout: Nat -> List Decl -> TypeContext -> List String -> UType -> Option (Nat, Nat)
 prelim-type-layout ptr-bytes decls kinds seen ty = case refinement-view ty of
   URefine id nm base pred -> prelim-type-layout ptr-bytes decls kinds seen base
@@ -1253,6 +1267,7 @@ prelim-type-layout ptr-bytes decls kinds seen ty = case refinement-view ty of
         None -> if has name seen then None else prelim-record-layout ptr-bytes decls kinds (name : seen) name)
       other2 -> None
 
+#[diverges]
 prelim-fields-layout: Nat -> List Decl -> TypeContext -> List String -> List (String, TypeExpr) -> Nat -> Nat -> Option (Nat, Nat)
 prelim-fields-layout ptr-bytes decls kinds seen fields offset natural = case fields of
   [] -> Some (prelim-align-up offset natural, natural)
@@ -1262,6 +1277,7 @@ prelim-fields-layout ptr-bytes decls kinds seen fields offset natural = case fie
         prelim-fields-layout ptr-bytes decls kinds seen rest (off + fsz) (prelim-max-nat natural fal)
       None -> None
 
+#[diverges]
 prelim-record-layout: Nat -> List Decl -> TypeContext -> List String -> String -> Option (Nat, Nat)
 prelim-record-layout ptr-bytes decls kinds seen name = case find-value-repr name decls of
   None -> None
