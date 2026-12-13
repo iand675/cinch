@@ -970,13 +970,14 @@ pub struct DispatchFact {
     pub position: u32,
     pub class: String,
     pub slots: Vec<u32>,
-    /// Per dispatched slot, the proven structural origins of the arguments
-    /// passed at the dispatch site: `(slot, [(source column, relation)])`,
-    /// where the source column is a parameter of `name`. A caller composes
-    /// these with what it supplies; an empty list is an unknown relation.
-    pub origins: Vec<(u32, Vec<(u32, u8)>)>,
+    /// Per dispatched call site `(slot, args)` where each entry in `args` is
+    /// `(erased, [(source column, relation)])` in `name`'s parameter space. A
+    /// caller composes these with what it supplies; an empty list is unknown.
+    pub sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)>,
     /// The method unit's own arity, so a caller can place the edge.
     pub arity: u32,
+    /// `name`'s own parameter arity (for seeding an imported dispatcher's SCC node).
+    pub callee_arity: u32,
 }
 
 /// One definition's verified temporal contract (core specification
@@ -1864,13 +1865,19 @@ impl Iface {
                         ("class", (&d.class).into()),
                         ("slots", JsonValue::arr(&d.slots, |s| JsonValue::Num(*s as u64))),
                         ("arity", JsonValue::Num(d.arity as u64)),
-                        ("origins", JsonValue::arr(&d.origins, |(slot, o)| {
+                        ("callee_arity", JsonValue::Num(d.callee_arity as u64)),
+                        ("sites", JsonValue::arr(&d.sites, |(slot, args)| {
                             JsonValue::obj([
                                 ("slot", JsonValue::Num(*slot as u64)),
-                                ("from", JsonValue::arr(o, |(src, rel)| {
+                                ("args", JsonValue::arr(args, |(erased, from)| {
                                     JsonValue::obj([
-                                        ("col", JsonValue::Num(*src as u64)),
-                                        ("rel", JsonValue::Num(*rel as u64)),
+                                        ("erased", (*erased).into()),
+                                        ("from", JsonValue::arr(from, |(src, rel)| {
+                                            JsonValue::obj([
+                                                ("col", JsonValue::Num(*src as u64)),
+                                                ("rel", JsonValue::Num(*rel as u64)),
+                                            ])
+                                        })),
                                     ])
                                 })),
                             ])
@@ -2437,21 +2444,61 @@ impl Iface {
         }
         let mut dispatch = Vec::new();
         if let Ok(rows) = get("dispatch") {
-            for item in rows.as_array()? {
-                let o = item.as_object().map_err(|_| ParseError("dispatch entry".into()))?;
-                let origins = o.get("origins").and_then(|v| v.as_array().ok())
-                    .map(|a| a.iter().filter_map(|row| {
-                        let row = row.as_object().ok()?;
-                        let slot = row.get("slot")?.as_num().ok()? as u32;
-                        let from = row.get("from").and_then(|v| v.as_array().ok())
-                            .map(|items| items.iter().filter_map(|item| {
+            let parse_pairs = |arr: &JsonValue| -> Vec<(u32, u8)> {
+                arr.as_array()
+                    .ok()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
                                 let item = item.as_object().ok()?;
                                 Some((item.get("col")?.as_num().ok()? as u32, item.get("rel")?.as_num().ok()? as u8))
-                            }).collect())
-                            .unwrap_or_default();
-                        Some((slot, from))
-                    }).collect())
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            for item in rows.as_array()? {
+                let o = item.as_object().map_err(|_| ParseError("dispatch entry".into()))?;
+                let mut sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)> = o
+                    .get("sites")
+                    .and_then(|v| v.as_array().ok())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|row| {
+                                let row = row.as_object().ok()?;
+                                let slot = row.get("slot")?.as_num().ok()? as u32;
+                                let args = row
+                                    .get("args")
+                                    .and_then(|v| v.as_array().ok())
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .filter_map(|arg| {
+                                                let arg = arg.as_object().ok()?;
+                                                let erased = arg.get("erased").and_then(|v| v.as_bool().ok()).unwrap_or(false);
+                                                let from = arg.get("from").map(parse_pairs).unwrap_or_default();
+                                                Some((erased, from))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                Some((slot, args))
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default();
+                if sites.is_empty() {
+                    if let Some(origins) = o.get("origins").and_then(|v| v.as_array().ok()) {
+                        for row in origins {
+                            let Ok(row) = row.as_object() else { continue };
+                            let Some(slot) = row.get("slot").and_then(|v| v.as_num().ok()) else { continue };
+                            // Legacy flat origins have unknown per-argument structure; fail closed.
+                            let _ = row;
+                            sites.push((slot as u32, Vec::new()));
+                        }
+                    }
+                }
                 dispatch.push(DispatchFact {
                     name: field_str(o, "name")?,
                     position: field_num(o, "position")? as u32,
@@ -2459,8 +2506,9 @@ impl Iface {
                     slots: o.get("slots").and_then(|v| v.as_array().ok())
                         .map(|a| a.iter().filter_map(|v| v.as_num().ok().map(|n| n as u32)).collect())
                         .unwrap_or_default(),
-                    origins,
+                    sites,
                     arity: o.get("arity").and_then(|v| v.as_num().ok()).unwrap_or(0) as u32,
+                    callee_arity: o.get("callee_arity").and_then(|v| v.as_num().ok()).unwrap_or(0) as u32,
                 });
             }
         }

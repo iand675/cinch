@@ -6966,7 +6966,9 @@ pub(crate) struct ParamDispatch {
     /// list is indexed by.
     pub position: usize,
     pub class: String,
-    pub slots: Vec<(usize, Vec<(usize, crate::sct::SizeRel)>)>,
+    /// Per dispatched call site `(slot, args)` where each entry in `args` is
+    /// `(erased, origins)` in the definition's own parameter columns.
+    pub slots: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)>,
 }
 
 /// One dictionary a call passes at a parameterized position: a concrete
@@ -7325,12 +7327,16 @@ struct Checker {
     /// Recorded independently of `runtime_call_sites`: a supplier with no row
     /// (`#[decreases]`, `corec`, `$`) still has a checked call and still
     /// supplies its dictionary, and its callee's dispatch edges must be found.
-    applied_dict_actuals: HashMap<(String, String), Vec<((String, String), usize, DictActual)>>,
+    applied_dict_actuals: HashMap<(String, String), Vec<((String, String), Option<ast::Span>, usize, DictActual)>>,
     /// Each definition's parameter dictionaries in signature order: the local,
     /// the class it is a dictionary for, and its position in the definition's
     /// leading argument list (the erased dictionary arguments a call passes
     /// before the value arguments).
     param_dictionary_order: HashMap<(String, String), Vec<(LocalId, String)>>,
+    /// Parameter arities of imported dispatchers (`(module, name) -> arity`),
+    /// so propagated edges originating from a source-removed imported helper
+    /// carry an accurate SCT source column count.
+    imported_dispatch_arity: HashMap<(String, String), usize>,
     /// Module currently being checked, used for unqualified resolution.
     current_module: String,
     /// Modules whose exports are in scope unqualified.
@@ -8602,6 +8608,7 @@ impl Checker {
             walk_resolved_wants: std::cell::RefCell::new(std::collections::HashSet::new()),
             applied_dict_actuals: HashMap::new(),
             param_dictionary_order: HashMap::new(),
+            imported_dispatch_arity: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
             scope_views: Vec::new(),
@@ -18650,29 +18657,37 @@ impl Checker {
                 callees.push((callee.clone(), None));
             }
         }
-        let mut entries: Vec<((String, String), usize, DictActual)> = Vec::new();
+        let mut entries: Vec<((String, String), Option<ast::Span>, usize, DictActual)> = Vec::new();
+        let mut used_slots: Vec<((String, String), Option<ast::Span>, usize)> = Vec::new();
         for want in wants.iter().filter(|want| !want.method) {
             let Some(dictionary) = solutions.get(&want.id) else { continue };
             let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else { continue };
             for (callee, span) in &callees {
-                let classes = self
+                let classes: Option<Vec<String>> = self
                     .param_dictionary_order
                     .get(callee)
-                    .map(|order| order.iter().map(|(_, class)| class.clone()).collect::<Vec<_>>());
+                    .map(|order| order.iter().map(|(_, class)| class.clone()).collect())
+                    .or_else(|| {
+                        self.top_schemes
+                            .get(callee)
+                            .map(|scheme| scheme.ctx.iter().map(|(_, c)| c.class.clone()).collect())
+                    });
                 match classes {
                     None => {
-                        // An imported callee has no parameter order here; its
-                        // dictionary actual is still what this call supplies,
-                        // at position 0 for the fail-closed rule.
+                        // An imported callee without a visible scheme has no parameter order here;
+                        // its dictionary actual is still what this call supplies at position 0.
                         if span.map(|span| span == want.span).unwrap_or(true) {
-                            entries.push((callee.clone(), 0, actual.clone()));
+                            entries.push((callee.clone(), *span, 0, actual.clone()));
                         }
                     }
                     Some(classes) => {
                         let by_span = span.map(|span| span == want.span).unwrap_or(false);
                         if by_span || span.is_none() {
-                            if let Some(position) = classes.iter().position(|class| *class == want.class.class) {
-                                entries.push((callee.clone(), position, actual.clone()));
+                            if let Some(position) = classes.iter().enumerate().position(|(idx, class)| {
+                                *class == want.class.class && !used_slots.contains(&(callee.clone(), *span, idx))
+                            }) {
+                                used_slots.push((callee.clone(), *span, position));
+                                entries.push((callee.clone(), *span, position, actual.clone()));
                             }
                         }
                     }

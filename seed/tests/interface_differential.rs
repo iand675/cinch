@@ -1182,7 +1182,6 @@ main = 0
 /// descends over the instance's own argument, so it is admitted. This is the
 /// positive half, and it must not be refused by the fail-closed rule.
 #[test]
-#[ignore = "open: the exported per-slot origins are read on import and the propagated edge composes them, but this shape still verifies as non-descending; the remaining gap is the exact origin composition for the imported callee's own dispatch"]
 fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
@@ -1264,5 +1263,101 @@ main = run T0 (Ps Pz)
         result.status.code(),
         Some(0),
         "the dependency grows the argument before dispatching, so the cycle has no descent and must be refused; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_forwarded_chain_preserves_descent() {
+    let util = "\
+export Run, run, forward-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+leaf: Run a => a -> Nat -> Int
+leaf x n = run x n
+
+forward-through: Run a => a -> Nat -> Int
+forward-through x n = leaf x n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, forward-through)
+data Peano | Pz | Ps Peano
+instance Run_Peano: Run Peano
+  run p n = case p of Pz -> 0; Ps q -> forward-through q n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "forwarded dispatch chain preserving descent across interface must be admitted; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_forwarded_wrapper_growing_arg_is_a_cycle() {
+    let util = "\
+export Run, run, forward-grow
+
+signature Run a
+  run: a -> Peano -> Int
+
+leaf: Run a => a -> Peano -> Int
+leaf x p = run x p
+
+forward-grow: Run a => a -> Peano -> Int
+forward-grow x p = leaf x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, forward-grow, Peano, Pz, Ps)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> forward-grow t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "forwarded wrapper growing argument across interface must be refused; stderr:\n{stderr}"
     );
 }

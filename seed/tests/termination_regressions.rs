@@ -2646,3 +2646,159 @@ main = run T0 (Ps Pz)
         "not proved terminating",
     );
 }
+
+#[test]
+fn a_dictionary_helper_that_swaps_descending_and_non_descending_args_is_a_cycle() {
+    // `swap-args x a b` passes `a` (`q < p`) into `run2`'s unused 3rd arg
+    // and `b` (`Ps p`, growing!) into `run2`'s scrutinized 2nd arg.
+    // Flattening origins across arguments would bleed `q < p` into the
+    // 2nd arg and falsely admit this diverging recursion.
+    rejects(
+        "dispatch-swap-args-cycle",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run2 a
+  run2: a -> Peano -> Peano -> Int
+swap-args: Run2 a => a -> Peano -> Peano -> Int
+swap-args x a b = run2 x b a
+data T | T0: T
+instance Run2_T: Run2 T
+  run2 t p n = case p of
+    Pz -> 0
+    Ps q -> swap-args t q (Ps p)
+main: Int
+main = run2 T0 (Ps Pz) Pz
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_dictionary_helper_that_permutes_args_matching_callee_descent_is_admitted() {
+    // `swap-args x a b = run2 x b a`: caller passes `(t, n, q)` where `q < p`.
+    // Composition maps caller col 2 (`q`) -> callee col 2 (`b`) -> method col 1 (`p`),
+    // giving strict descent on `p`.
+    accepts(
+        "dispatch-swap-args-admitted",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run2 a
+  run2: a -> Peano -> Peano -> Int
+swap-args: Run2 a => a -> Peano -> Peano -> Int
+swap-args x a b = run2 x b a
+data T | T0: T
+instance Run2_T: Run2 T
+  run2 t p n = case p of
+    Pz -> 0
+    Ps q -> swap-args t n q
+main: Int
+main = run2 T0 (Ps Pz) Pz
+"#,
+    );
+}
+
+#[test]
+fn a_forwarded_dictionary_wrapper_that_grows_or_swaps_args_is_a_cycle() {
+    // `forward-grow` forwards the `Run a` binder to `leaf`, growing the Peano
+    // argument on the way; composition must erase descent and refuse the cycle.
+    rejects(
+        "dispatch-forwarded-grow",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+leaf: Run a => a -> Peano -> Int
+leaf x p = run x p
+forward-grow: Run a => a -> Peano -> Int
+forward-grow x p = leaf x (Ps p)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of
+    Pz -> 0
+    Ps q -> forward-grow t q
+main: Int
+main = run T0 (Ps Pz)
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_transitive_two_level_sub_dictionary_cycle_is_refused() {
+    // Two-level sub-dictionary: `Run (List (Box a))` dispatches via `Box`,
+    // which dispatches back to `Run_T.run` without descending.
+    rejects(
+        "dispatch-two-level-subdict-cycle",
+        r#"
+data List a | Nil | Cons a (List a)
+data Box a | MkBox a
+signature Run a
+  run: a -> Nat -> Int
+data T | T0: T
+instance Run_T: Run T
+  run t n = poly t n
+poly: Run a => a -> Nat -> Int
+poly x n = run (Cons (MkBox x) Nil) n
+instance Run_Box: Run a => Run (Box a)
+  run b n = case b of MkBox y -> run y n
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y _ -> run y n
+main: Int
+main = 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn repeated_class_constraints_dispatch_distinct_instances_and_catch_second_cycle() {
+    // Two `Run` constraints `(Run a, Run b)`: position 0 (`A`) is a leaf,
+    // position 1 (`B`) is in the cycle. Position lookup must not collapse both
+    // wants onto slot 0.
+    rejects(
+        "dispatch-repeated-class-second",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Nat
+both: (Run a, Run b) => a -> b -> Peano -> Nat
+both x y p = run x p + run y p
+data A | A0: A
+data B | B0: B
+instance Run_A: Run A
+  run _ _ = 1
+instance Run_B: Run B
+  run b p = both A0 b p
+main: Nat
+main = run B0 Pz
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_helper_with_one_descending_and_one_non_descending_call_to_same_slot_is_a_cycle() {
+    // `both-calls` invokes `run` twice on the same slot: once cleanly (`p`),
+    // once growing (`Ps p`). Deduplicating sites by slot alone would keep only
+    // the clean site and falsely admit the cycle.
+    rejects(
+        "dispatch-multi-site-same-slot",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Nat
+both-calls: Run a => a -> Peano -> Nat
+both-calls x p = run x p + run x (Ps p)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of
+    Pz -> 0
+    Ps q -> both-calls t q
+main: Nat
+main = run T0 (Ps Pz)
+"#,
+        "not proved terminating",
+    );
+}
