@@ -3542,3 +3542,274 @@ main = wrap-bg T0
         );
     }
 }
+
+#[test]
+fn round5_join_mkclos_knots_and_skolem_region_escape_are_refused() {
+    for (tag, source, needle) in [
+        (
+            "join-jump-fallback-knot",
+            r#"
+data Wrap | Wrap (Unit -> Int)
+data Tag | A | B
+
+badJoin: Tag -> Int
+badJoin tag =
+  letrec
+    x: Wrap
+    x = case tag of
+      A -> Wrap (\() -> 0)
+      _ -> Wrap (\() -> case x of Wrap g -> g ())
+  in case x of Wrap g -> g ()
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+        (
+            "mkclos-env-capture-knot",
+            r#"
+data Wrap | Wrap (Unit -> Int)
+
+badMkClos: Int
+badMkClos =
+  letrec
+    t = Wrap (\() -> case x of Wrap g -> g ())
+    go u = case t of Wrap h -> h ()
+    x = Wrap (\() -> go ())
+  in case x of Wrap g -> g ()
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+        (
+            "laterfix-flex-clock-skolem-escape",
+            r#"
+badEscape: Unit -> Int
+badEscape u =
+  laterFix (\x ->
+    let p: (forall k. Later k (Unit -> Int)) = x
+    in \() -> forceClock p ()) u
+
+main: Int
+main = 0
+"#,
+            "escape",
+        ),
+    ] {
+        rejects(tag, source, needle);
+    }
+}
+
+#[test]
+fn round5_diverges_local_letrec_cancellable_scopes_and_sct_guards() {
+    for (tag, source, needle) in [
+        (
+            "diverges-unguarded-local-letrec-with-background",
+            r#"
+#[diverges]
+spin-local: Runtime r => Nat -> [Cancel r] Int
+spin-local n =
+  let _ = poll-cancel ()
+  in letrec go u = go u
+  in go ()
+
+main: [IO r] Int
+main = with-background (let _ = spin-local 0 in ()) 0
+"#,
+            "diverges",
+        ),
+        (
+            "diverges-unguarded-local-letrec-jpl",
+            r#"
+#![profile "jpl"]
+export main
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+spin-local: Runtime r => Nat -> [Cancel r] Int
+spin-local n =
+  let _ = poll-cancel ()
+  in letrec go u = go u
+  in go ()
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0
+"#,
+            "diverges",
+        ),
+        (
+            "let-bound-closure-into-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main =
+  let bg = \() -> spin ()
+  in with-background (bg ()) 0
+"#,
+            "diverges",
+        ),
+        (
+            "let-bound-closure-into-spawn",
+            r#"
+#[diverges]
+spin: Unit -> Int
+spin u = spin u
+
+bad: Runtime r => Unit -> [IO r, Async r, Cancel r] Result Int (Int, Int)
+bad _ = withScope (\sc ->
+  let f = \() -> Ok (spin ())
+  in let t1 = spawn sc f
+  in let t2 = spawn sc (\() -> Ok 0)
+  in joinAllOrCancel sc t1 t2)
+
+main: Int
+main = 0
+"#,
+            "diverg",
+        ),
+        (
+            "cancellable-diverges-caller-with-background-poly",
+            r#"
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+poly: Div a => a -> Unit
+poly x = div-m x
+
+#[diverges]
+div-wrap: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+div-wrap x =
+  if poll-cancel ()
+  then 0
+  else with-background (let _ = poly x in ()) 0
+
+main: [IO r] Int
+main = div-wrap T0
+"#,
+            "diverges",
+        ),
+        (
+            "sct-record-proj-conflation",
+            r#"
+data Pair = {
+  fst: Nat,
+  snd: Nat,
+}
+
+loop-proj: Nat -> Pair -> Nat
+loop-proj n p =
+  if p.snd /= 0
+  then loop-proj (n - p.fst) p
+  else n
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+        (
+            "sct-fake-eq-nat-with-override",
+            r#"
+named instance FakeEq: Eq Nat
+  (==) _ _ = False
+  (/=) _ _ = True
+
+loop-fake-eq: Nat -> Nat
+loop-fake-eq n =
+  if with (dict = FakeEq) in (n /= 0)
+  then loop-fake-eq (n / 2)
+  else 0
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+        (
+            "sct-fake-sub-nat-with-override",
+            r#"
+named instance FakeSub: Sub Nat
+  (-) a _ = a
+
+loop-fake-sub: Nat -> Nat
+loop-fake-sub n =
+  if n == 0
+  then 0
+  else loop-fake-sub (with (dict = FakeSub) in (n - 1))
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    // Positive control: `#[diverges]` with a local `letrec` that polls `Cancel` inside the loop.
+    let dir = scratch("diverges-guarded-local-letrec-ok");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(
+        &entry,
+        r#"
+#[diverges]
+spin-local-ok: Runtime r => Nat -> [Cancel r] Int
+spin-local-ok n =
+  letrec go u = if poll-cancel () then 0 else go u
+  in go ()
+
+main: [IO r] Int
+main = with-background (let _ = spin-local-ok 0 in ()) 0
+"#,
+    )
+    .expect("write positive control");
+    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .arg("check")
+        .arg(&entry)
+        .output()
+        .expect("run cinch positive control");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "guarded local letrec in #[diverges] must be admitted; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+}

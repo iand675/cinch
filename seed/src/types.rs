@@ -5660,8 +5660,10 @@ pub struct Unifier {
     /// Region-name substitution: a flexible name (created when a scheme
     /// is instantiated) may be identified with one rigid region.
     region_subst: HashMap<Interned, Interned>,
-    /// Region names that may still be identified with another region.
-    flex_regions: Vec<Interned>,
+    /// Region names that may still be identified with another region, along
+    /// with `skolem_scopes.len()` when noted (outer flex regions cannot capture
+    /// inner region skolems).
+    flex_regions: Vec<(Interned, usize)>,
     /// Inference variables for index values (implicit index arguments).
     idx_subst: ChunkVec<Option<ITerm>>,
     /// Inference variables for propositions (implicit evidence types).
@@ -6451,8 +6453,8 @@ impl Unifier {
     /// the rigid region they are used at; rigid names never merge.
     pub fn note_flex_region(&mut self, name: impl Into<Interned>) {
         let name = name.into();
-        if !self.flex_regions.contains(&name) {
-            self.flex_regions.push(name);
+        if !self.flex_regions.iter().any(|(n, _)| *n == name) {
+            self.flex_regions.push((name, self.skolem_scopes.len()));
             self.log(|| Undo::NewFlexRegion);
         }
     }
@@ -6461,7 +6463,7 @@ impl Unifier {
     /// rigid identity?
     pub fn is_flex_region(&self, name: impl Into<Interned>) -> bool {
         let r = self.resolve_region(name.into());
-        self.flex_regions.contains(&r)
+        self.flex_regions.iter().any(|(n, _)| *n == r)
     }
 
     /// Follow the region-name substitution.
@@ -6474,6 +6476,20 @@ impl Unifier {
         }
     }
 
+    fn region_skolem_escapes(&self, flex_depth: usize, rigid: Interned) -> Option<String> {
+        let start = flex_depth.min(self.skolem_scopes.len());
+        let target = rigid.as_str();
+        for (_, names) in &self.skolem_scopes[start..] {
+            if names.iter().any(|k| k == target) {
+                return Some(format!(
+                    "the region/clock variable `{}` would escape its `forall`",
+                    skolem_spelling(target)
+                ));
+            }
+        }
+        None
+    }
+
     /// Identify two region names. Equal names agree; a flexible name takes
     /// the other side's identity; two distinct rigid names (scope regions,
     /// memo groups, signature binders) never meet.
@@ -6483,16 +6499,32 @@ impl Unifier {
         if ra == rb {
             return Ok(());
         }
-        let a_flex = self.flex_regions.contains(&ra);
-        let b_flex = self.flex_regions.contains(&rb);
-        if a_flex {
-            self.bind_region(ra, rb);
-            Ok(())
-        } else if b_flex {
-            self.bind_region(rb, ra);
-            Ok(())
-        } else {
-            Err(format!("regions do not match: {ra} vs {rb}"))
+        let a_depth = self.flex_regions.iter().find(|(n, _)| *n == ra).map(|(_, d)| *d);
+        let b_depth = self.flex_regions.iter().find(|(n, _)| *n == rb).map(|(_, d)| *d);
+        match (a_depth, b_depth) {
+            (Some(da), Some(db)) => {
+                if da <= db {
+                    self.bind_region(rb, ra);
+                } else {
+                    self.bind_region(ra, rb);
+                }
+                Ok(())
+            }
+            (Some(da), None) => {
+                if let Some(msg) = self.region_skolem_escapes(da, rb) {
+                    return Err(msg);
+                }
+                self.bind_region(ra, rb);
+                Ok(())
+            }
+            (None, Some(db)) => {
+                if let Some(msg) = self.region_skolem_escapes(db, ra) {
+                    return Err(msg);
+                }
+                self.bind_region(rb, ra);
+                Ok(())
+            }
+            (None, None) => Err(format!("regions do not match: {ra} vs {rb}")),
         }
     }
 
@@ -7248,7 +7280,7 @@ impl Unifier {
         self.lacks.retain(|(id, _)| id.0 < wm.row_subst);
         self.level_floor.retain(|&id, _| id < wm.subst);
         if wm.flex_regions < self.flex_regions.len() {
-            for r in self.flex_regions.drain(wm.flex_regions..) {
+            for (r, _) in self.flex_regions.drain(wm.flex_regions..) {
                 self.region_subst.remove(&r);
             }
         }
@@ -8128,9 +8160,11 @@ impl Unifier {
                         r2.rows.insert(q2.name.clone(), k);
                     }
                     QuantSlot::Region(_) => {
-                        let k: Interned = format!("$q{base}.region{i}").into();
+                        let k_str = format!("$q{base}.region{i}");
+                        let k: Interned = k_str.clone().into();
                         r1.regions.insert(q1.name.clone(), k.clone());
                         r2.regions.insert(q2.name.clone(), k);
+                        skolems.push(k_str);
                     }
                     _ => {}
                 }
@@ -8149,9 +8183,11 @@ impl Unifier {
                 r2.rows.insert(y.clone(), k);
             }
             for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
-                let k: Interned = format!("$q{base}.region{i}").into();
+                let k_str = format!("$q{base}.region{i}");
+                let k: Interned = k_str.clone().into();
                 r1.regions.insert(x.clone(), k.clone());
                 r2.regions.insert(y.clone(), k);
+                skolems.push(k_str);
             }
         }
         let mark = self.enter_skolems(skolems);

@@ -1640,3 +1640,101 @@ main =
         );
     }
 }
+
+#[test]
+fn a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class() {
+    let util = "\
+export Div, div-m, wrap-bg, wrap-opaque
+
+signature Div a
+  div-m: a -> Unit
+
+data OkT | Ok0: OkT
+data OkT2 | Ok2: OkT2
+
+instance Div_Ok: Div OkT
+  div-m _ = ()
+
+instance Div_Ok2: Div OkT2
+  div-m _ = ()
+
+data BoxT | Box0: BoxT
+
+named instance Div_BoxA: Div BoxT
+  div-m _ = ()
+
+named instance Div_BoxB: Div BoxT
+  div-m _ = ()
+
+wrap-bg: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+wrap-bg x = with-background (let _ = div-m x in ()) 0
+
+wrap-opaque: Runtime r => Bool -> [Async r, Cancel r] Int
+wrap-opaque b =
+  let d = if b then Div_BoxA else Div_BoxB
+  in with-background (with (dict = d) in let _ = div-m Box0 in ()) 0
+";
+    for (tag, main_src) in [
+        (
+            "iface-cancellable-param-dispatch",
+            "\
+import text/util (Div, div-m, wrap-bg)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_Bad: Div Bad
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = wrap-bg Bad0
+",
+        ),
+        (
+            "iface-cancellable-opaque-class",
+            "\
+import text/util (Div, div-m, wrap-opaque)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_Bad: Div Bad
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = wrap-opaque True
+",
+        ),
+    ] {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = build_util(&package, &cinch::core::TargetProfile::native());
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: cancellable-scope dispatch across interface must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverges"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+}

@@ -8221,6 +8221,12 @@ struct Checker {
     cancellable_scope_classes: Vec<(ast::Span, String, Option<usize>)>,
     /// M1.2c: dictionary parameters of a caller forwarded into a cancellable scope: `(dict_pos, span)`.
     cancellable_param_dispatches: HashMap<(String, String), Vec<(usize, ast::Span)>>,
+    /// M1.2c / Round 5: call sites reached inside cancellable scopes (including
+    /// `let`-bound closures/thunks, hoisted primitive args, and `#[diverges]` callers).
+    cancellable_call_sites: HashMap<(String, String), Vec<LogicalCallSite>>,
+    /// M1.2c / Round 5: opaque class dispatches inside cancellable scopes per caller:
+    /// `(class, slot, span)`, persisted via `.iface` assertions.
+    cancellable_opaque_classes: HashMap<(String, String), Vec<(String, Option<usize>, ast::Span)>>,
     /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
     later_fix_boxes: HashSet<LocalId>,
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
@@ -8957,6 +8963,8 @@ impl Checker {
             unguarded_div_refs: HashSet::new(),
             cancellable_scope_classes: Vec::new(),
             cancellable_param_dispatches: HashMap::new(),
+            cancellable_call_sites: HashMap::new(),
+            cancellable_opaque_classes: HashMap::new(),
             later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
             meta_exported_schemas: HashMap::new(),
@@ -15868,7 +15876,13 @@ impl Checker {
                             Some(ref ity) => {
                                 let ity = inf.uni.zonk(ity);
                                 match ity {
-                                    Ty::Later { inner, .. } => Some(*inner),
+                                    Ty::Later { clock: None, inner } => Some(*inner),
+                                    Ty::Later { clock: Some(_), .. } => {
+                                        return Err(Error::at(
+                                            span,
+                                            "`force` in a proposition cannot eliminate a clocked `Later k` value; use `forceClock` on a universally quantified clock",
+                                        ));
+                                    }
                                     Ty::Thunk { .. } => {
                                         return Err(Error::at(
                                             span,
@@ -16833,7 +16847,11 @@ impl Checker {
             };
             let inner_ty = inference.uni.zonk(&inner_ty);
             return match inner_ty {
-                Ty::Later { inner, .. } => Ok(Some(inference.uni.zonk(&inner))),
+                Ty::Later { clock: None, inner } => Ok(Some(inference.uni.zonk(&inner))),
+                Ty::Later { clock: Some(_), .. } => Err(Error::at(
+                    ty.span(),
+                    "`force` in a proposition cannot eliminate a clocked `Later k` value; use `forceClock` on a universally quantified clock",
+                )),
                 Ty::Thunk { .. } => Err(Error::at(
                     ty.span(),
                     "`force` in a proposition requires a pure `Later` observation, not a `Thunk`",
@@ -18686,6 +18704,7 @@ impl Checker {
         for sites in [
             self.runtime_call_sites.get_mut(&key).map(|(_, s)| s),
             self.logical_call_sites.get_mut(&key).map(|(_, s)| s),
+            self.cancellable_call_sites.get_mut(&key),
         ]
         .into_iter()
         .flatten()
@@ -18895,6 +18914,10 @@ impl Checker {
                         }
                         if let Some(sp) = cancel_span {
                             self.cancellable_scope_classes.push((sp, class.clone(), Some(slot)));
+                            let opaque_entry = self.cancellable_opaque_classes.entry(caller_key.clone()).or_default();
+                            if !opaque_entry.iter().any(|(c, s, _)| c == &class && *s == Some(slot)) {
+                                opaque_entry.push((class.clone(), Some(slot), sp));
+                            }
                         }
                         // A computed `with` dictionary whose target instance is statically unknown
                         // fails closed: add a descent-less edge to every declared instance of `class`,

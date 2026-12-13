@@ -13264,7 +13264,928 @@ impl Checker {
         Ok(())
     }
 
-    /// M1.2c: Propagate uncancellable divergence transitively across the
+    fn resolve_ecore_through_lets<'a>(
+        mut e: &'a ECore,
+        let_bindings: &HashMap<LocalId, &'a ECore>,
+    ) -> &'a ECore {
+        let mut depth = 0usize;
+        loop {
+            match e {
+                ECore::WithRepr { body, .. }
+                | ECore::LitFold { body, .. }
+                | ECore::At(_, body)
+                | ECore::EffCheck(body, _) => e = body,
+                ECore::Var(v) if depth < 32 => {
+                    if let Some(bound) = let_bindings.get(v) {
+                        depth += 1;
+                        e = bound;
+                    } else {
+                        return e;
+                    }
+                }
+                _ => return e,
+            }
+        }
+    }
+
+    fn resolve_dict_actual_with_lets(
+        &self,
+        e: &ECore,
+        let_bindings: &HashMap<LocalId, &ECore>,
+        depth: usize,
+    ) -> Option<DictActual> {
+        if depth > 16 {
+            return None;
+        }
+        match Self::resolve_ecore_through_lets(e, let_bindings) {
+            ECore::InstDict(id, subs, ..) => Some(DictActual::Instance(
+                id.clone(),
+                subs.iter()
+                    .map(|s| {
+                        self.resolve_dict_actual_with_lets(s, let_bindings, depth + 1)
+                            .unwrap_or(DictActual::Unknown)
+                    })
+                    .collect(),
+            )),
+            ECore::Var(local) => Some(
+                self.supplied_dicts
+                    .get(local)
+                    .cloned()
+                    .unwrap_or(DictActual::Binder(*local)),
+            ),
+            _ => None,
+        }
+    }
+
+    fn record_cancellable_concrete_method(
+        &mut self,
+        inst: &GlobalId,
+        slot: usize,
+        scope_span: ast::Span,
+    ) {
+        let Some(info) = self.instance_header(inst).cloned() else {
+            return;
+        };
+        let class = info.target.class.clone();
+        let Some((cmod, cname)) = class.rsplit_once('.') else {
+            return;
+        };
+        let Some(method_name) = self
+            .qualified_sigs
+            .get(&(cmod.to_string(), cname.to_string()))
+            .and_then(|sig| sig.methods.get(slot))
+            .map(|(m, _)| m.clone())
+        else {
+            return;
+        };
+        let cid = fn_id(&info.module, &format!("{}.{method_name}", info.name))
+            .0
+            .to_string();
+        if !self
+            .cancellable_scope_callees
+            .iter()
+            .any(|(s, c, _)| *s == scope_span && *c == cid)
+        {
+            self.cancellable_scope_callees
+                .push((scope_span, cid, "cancellable scope"));
+        }
+    }
+
+    fn record_cancellable_opaque_dispatch(
+        &mut self,
+        caller_key: &(String, String),
+        class: &str,
+        slot: usize,
+        scope_span: ast::Span,
+    ) {
+        if !self
+            .cancellable_scope_classes
+            .iter()
+            .any(|(s, c, sl)| *s == scope_span && c == class && *sl == Some(slot))
+        {
+            self.cancellable_scope_classes
+                .push((scope_span, class.to_string(), Some(slot)));
+        }
+        let entry = self
+            .cancellable_opaque_classes
+            .entry(caller_key.clone())
+            .or_default();
+        if !entry.iter().any(|(c, sl, _)| c == class && *sl == Some(slot)) {
+            entry.push((class.to_string(), Some(slot), scope_span));
+        }
+        let mut table = self.param_dispatch.borrow_mut();
+        let dispatch_entry = table.entry(caller_key.clone()).or_default();
+        match dispatch_entry
+            .iter_mut()
+            .find(|d| d.position == usize::MAX && d.class == class)
+        {
+            Some(d) => {
+                if !d.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                    d.slots.push((slot, Vec::new()));
+                }
+            }
+            None => dispatch_entry.push(crate::check::ParamDispatch {
+                binder: LocalId(usize::MAX),
+                position: usize::MAX,
+                class: class.to_string(),
+                slots: vec![(slot, Vec::new())],
+            }),
+        }
+    }
+
+    fn collect_in_cancellable_scope<'a>(
+        &mut self,
+        caller_key: &(String, String),
+        e: &'a ECore,
+        scope_span: ast::Span,
+        let_bindings: &HashMap<LocalId, &'a ECore>,
+        local_units: &HashMap<LocalId, GlobalId>,
+        member_bodies: &HashMap<GlobalId, &'a ECore>,
+        visited_locals: &mut HashSet<LocalId>,
+        visited_members: &mut HashSet<GlobalId>,
+    ) {
+        match e {
+            ECore::Var(v) => {
+                if visited_locals.insert(*v) {
+                    if let Some(&rhs) = let_bindings.get(v) {
+                        self.collect_in_cancellable_scope(
+                            caller_key,
+                            rhs,
+                            scope_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                            visited_locals,
+                            visited_members,
+                        );
+                    }
+                    if let Some(mid) = local_units.get(v).cloned() {
+                        if let Some(&mbody) = member_bodies.get(&mid) {
+                            if visited_members.insert(mid) {
+                                self.collect_in_cancellable_scope(
+                                    caller_key,
+                                    mbody,
+                                    scope_span,
+                                    let_bindings,
+                                    local_units,
+                                    member_bodies,
+                                    visited_locals,
+                                    visited_members,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            ECore::MkClos { fn_id, env } => {
+                for a in env {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        a,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+                if let Some(&mbody) = member_bodies.get(fn_id) {
+                    if visited_members.insert(fn_id.clone()) {
+                        self.collect_in_cancellable_scope(
+                            caller_key,
+                            mbody,
+                            scope_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                            visited_locals,
+                            visited_members,
+                        );
+                    }
+                }
+            }
+            ECore::Global(gid, _) => {
+                if let Some((m, n)) = gid.0.rsplit_once('.') {
+                    let key = (m.to_string(), n.to_string());
+                    let ignore = self.qualified.get(&key).is_some_and(|v| {
+                        matches!(
+                            v.kind,
+                            ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. }
+                        )
+                    });
+                    if !ignore {
+                        let cid = gid.0.to_string();
+                        if !self
+                            .cancellable_scope_callees
+                            .iter()
+                            .any(|(s, c, _)| *s == scope_span && *c == cid)
+                        {
+                            self.cancellable_scope_callees
+                                .push((scope_span, cid, "cancellable scope"));
+                        }
+                        if self.cancellable_opaque_classes.contains_key(&key)
+                            || self.cancellable_param_dispatches.contains_key(&key)
+                            || self.top_schemes.contains_key(&key)
+                            || self.is_imported_unit(&key)
+                        {
+                            let entry = self
+                                .cancellable_call_sites
+                                .entry(caller_key.clone())
+                                .or_default();
+                            if !entry.iter().any(|s| {
+                                s.callee == key
+                                    && s.dict_actuals.is_empty()
+                                    && s.dict_wants.is_empty()
+                                    && s.span == Some(scope_span)
+                            }) {
+                                entry.push(LogicalCallSite {
+                                    callee: key,
+                                    args: Vec::new(),
+                                    dict_actuals: Vec::new(),
+                                    dict_wants: Vec::new(),
+                                    span: Some(scope_span),
+                                    in_cancellable_scope: Some(scope_span),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            ECore::Hole(wid) => {
+                if let Some(w) = self.wants.iter_mut().find(|w| w.id == *wid) {
+                    w.in_cancellable_scope = true;
+                }
+            }
+            ECore::DictProj(dict, slot, _, _) => {
+                let resolved = Self::resolve_ecore_through_lets(dict, let_bindings).clone();
+                match resolved {
+                    ECore::Hole(wid) => {
+                        if let Some(w) = self.wants.iter_mut().find(|w| w.id == wid) {
+                            w.in_cancellable_scope = true;
+                        }
+                    }
+                    ECore::InstDict(inst, ..) => {
+                        self.record_cancellable_concrete_method(&inst, *slot, scope_span);
+                    }
+                    ECore::Var(local) => match self.supplied_dicts.get(&local).cloned() {
+                        Some(DictActual::Instance(inst, _)) => {
+                            self.record_cancellable_concrete_method(&inst, *slot, scope_span);
+                        }
+                        Some(DictActual::Opaque(cls)) => {
+                            self.record_cancellable_opaque_dispatch(
+                                caller_key, &cls, *slot, scope_span,
+                            );
+                        }
+                        None => {
+                            if let Some((pos, (_, class))) = self
+                                .param_dictionary_order
+                                .get(caller_key)
+                                .and_then(|order| order.iter().enumerate().find(|(_, (l, _))| *l == local))
+                            {
+                                let class = class.clone();
+                                let entry = self
+                                    .cancellable_param_dispatches
+                                    .entry(caller_key.clone())
+                                    .or_default();
+                                if !entry.iter().any(|(p, _)| *p == pos) {
+                                    entry.push((pos, scope_span));
+                                }
+                                let mut table = self.param_dispatch.borrow_mut();
+                                let d_entry = table.entry(caller_key.clone()).or_default();
+                                match d_entry
+                                    .iter_mut()
+                                    .find(|d| d.binder == local && d.class == class)
+                                {
+                                    Some(d) => {
+                                        if !d.slots.iter().any(|(s, a)| *s == *slot && a.is_empty()) {
+                                            d.slots.push((*slot, Vec::new()));
+                                        }
+                                    }
+                                    None => d_entry.push(crate::check::ParamDispatch {
+                                        binder: local,
+                                        position: pos,
+                                        class,
+                                        slots: vec![(*slot, Vec::new())],
+                                    }),
+                                }
+                            }
+                        }
+                        Some(DictActual::Binder(_)) | Some(DictActual::Unknown) => {}
+                    },
+                    _ => {}
+                }
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    dict,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+            }
+            ECore::App(_, _) => {
+                let mut cur: &'a ECore = e;
+                let mut chunks: Vec<&'a [ECore]> = Vec::new();
+                loop {
+                    match Self::resolve_ecore_through_lets(cur, let_bindings) {
+                        ECore::App(h, args) => {
+                            chunks.push(args.as_slice());
+                            cur = h.as_ref();
+                        }
+                        _ => break,
+                    }
+                }
+                let spine_args: Vec<&'a ECore> = chunks
+                    .iter()
+                    .rev()
+                    .flat_map(|s| s.iter())
+                    .collect();
+                let resolved_head = Self::resolve_ecore_through_lets(cur, let_bindings);
+                if let ECore::Global(callee_gid, _) = resolved_head {
+                    if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
+                        let key = (m.to_string(), n.to_string());
+                        let ignore = self.qualified.get(&key).is_some_and(|v| {
+                            matches!(
+                                v.kind,
+                                ValueKind::Prim(_)
+                                    | ValueKind::Ctor { .. }
+                                    | ValueKind::EffectOp { .. }
+                            )
+                        });
+                        if !ignore {
+                            let cid = callee_gid.0.to_string();
+                            if !self
+                                .cancellable_scope_callees
+                                .iter()
+                                .any(|(s, c, _)| *s == scope_span && *c == cid)
+                            {
+                                self.cancellable_scope_callees
+                                    .push((scope_span, cid, "cancellable scope"));
+                            }
+                            let mut dict_wants = Vec::new();
+                            let mut dict_actuals = Vec::new();
+                            for (pos, arg) in spine_args.iter().enumerate() {
+                                match Self::resolve_ecore_through_lets(arg, let_bindings) {
+                                    ECore::Hole(want_id) => {
+                                        dict_wants.push((pos, *want_id));
+                                        dict_actuals.push(DictActual::Unknown);
+                                    }
+                                    other => dict_actuals.push(
+                                        self.resolve_dict_actual_with_lets(other, let_bindings, 0)
+                                            .unwrap_or(DictActual::Unknown),
+                                    ),
+                                }
+                            }
+                            let entry = self
+                                .cancellable_call_sites
+                                .entry(caller_key.clone())
+                                .or_default();
+                            entry.push(LogicalCallSite {
+                                callee: key,
+                                args: Vec::new(),
+                                dict_actuals,
+                                dict_wants,
+                                span: Some(scope_span),
+                                in_cancellable_scope: Some(scope_span),
+                            });
+                        }
+                    }
+                } else {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        cur,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+                for arg in spine_args {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        arg,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+            }
+            ECore::Let(l, rhs, rest) => {
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    rhs,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+                let mut next_bindings = let_bindings.clone();
+                next_bindings.insert(*l, rhs.as_ref());
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    rest,
+                    scope_span,
+                    &next_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+            }
+            ECore::Lam { body, .. }
+            | ECore::WithRepr { body, .. }
+            | ECore::LitFold { body, .. }
+            | ECore::At(_, body)
+            | ECore::PolyIntro { body, .. }
+            | ECore::EffCheck(body, _)
+            | ECore::Proj(body, ..)
+            | ECore::BoxGet(body, _)
+            | ECore::BoxClear(body, _)
+            | ECore::BoxInit(_, body, _)
+            | ECore::Demand(body, _)
+            | ECore::LazyInit(_, body)
+            | ECore::RefSet(_, body, _) => {
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    body,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+            }
+            ECore::If(cond, t, f) => {
+                for sub in [cond.as_ref(), &t.body, &f.body] {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        sub,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+            }
+            ECore::Case { scrut, alts } => {
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    scrut,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+                for alt in alts {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        &alt.body,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+            }
+            ECore::Join { body, rest, .. } | ECore::HandleEvidence { handler: body, body: rest, .. } => {
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    body,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    rest,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+            }
+            ECore::InstDict(_, args, ..)
+            | ECore::Jump { args, .. }
+            | ECore::Perform { args, .. } => {
+                for a in args {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        a,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        h,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+                self.collect_in_cancellable_scope(
+                    caller_key,
+                    body,
+                    scope_span,
+                    let_bindings,
+                    local_units,
+                    member_bodies,
+                    visited_locals,
+                    visited_members,
+                );
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    self.collect_in_cancellable_scope(
+                        caller_key,
+                        h,
+                        scope_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                        visited_locals,
+                        visited_members,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Scan `body` and its local `letrec` members for cancellable scopes
+    /// (`spawn`/`with-background`/`timeout`/`race`), resolving `let`-bound
+    /// closures/thunks and primitive-call-hoisted bindings regardless of
+    /// whether the caller is normal or `#[diverges]`.
+    fn scan_cancellable_scopes(
+        &mut self,
+        caller_key: &(String, String),
+        body: &ECore,
+        local_rec_members: &[(GlobalId, ECore)],
+        fallback_span: ast::Span,
+    ) {
+        let mut local_units: HashMap<LocalId, GlobalId> = HashMap::new();
+        collect_local_units(body, &mut local_units);
+        for (_, core) in local_rec_members {
+            collect_local_units(core, &mut local_units);
+        }
+        let mut member_bodies: HashMap<GlobalId, &ECore> = HashMap::new();
+        for (mid, core) in local_rec_members {
+            let (_, mbody) = member_body(core);
+            member_bodies.insert(mid.clone(), mbody);
+        }
+
+        fn scan_outer<'a>(
+            checker: &mut Checker,
+            caller_key: &(String, String),
+            e: &'a ECore,
+            pending_span: Option<ast::Span>,
+            fallback_span: ast::Span,
+            let_bindings: &HashMap<LocalId, &'a ECore>,
+            local_units: &HashMap<LocalId, GlobalId>,
+            member_bodies: &HashMap<GlobalId, &'a ECore>,
+        ) {
+            match e {
+                ECore::At(sp, inner) => {
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        inner,
+                        Some(*sp),
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                }
+                ECore::Let(l, rhs, rest) => {
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        rhs,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                    let mut next = let_bindings.clone();
+                    next.insert(*l, rhs.as_ref());
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        rest,
+                        None,
+                        fallback_span,
+                        &next,
+                        local_units,
+                        member_bodies,
+                    );
+                }
+                ECore::App(head, args) => {
+                    let mut cur_head: &ECore = e;
+                    let mut chunks: Vec<&[ECore]> = Vec::new();
+                    while let ECore::App(h, a) = Checker::resolve_ecore_through_lets(cur_head, let_bindings) {
+                        chunks.push(a.as_slice());
+                        cur_head = h.as_ref();
+                    }
+                    let flat_head = Checker::resolve_ecore_through_lets(cur_head, let_bindings);
+                    let flat_args: Vec<&ECore> = chunks.iter().rev().flat_map(|c| c.iter()).collect();
+                    if let ECore::Prim(crate::core::PrimOp::Conc(op)) = flat_head {
+                        let scope_span = pending_span.unwrap_or(fallback_span);
+                        let scope_roots: &[&ECore] = match op {
+                            crate::core::ConcOp::Spawn | crate::core::ConcOp::Timeout
+                                if flat_args.len() >= 2 =>
+                            {
+                                scan_outer(
+                                    checker,
+                                    caller_key,
+                                    flat_args[0],
+                                    None,
+                                    fallback_span,
+                                    let_bindings,
+                                    local_units,
+                                    member_bodies,
+                                );
+                                &flat_args[1..]
+                            }
+                            crate::core::ConcOp::WithBackground if flat_args.len() >= 2 => {
+                                for a in &flat_args[1..] {
+                                    scan_outer(
+                                        checker,
+                                        caller_key,
+                                        a,
+                                        None,
+                                        fallback_span,
+                                        let_bindings,
+                                        local_units,
+                                        member_bodies,
+                                    );
+                                }
+                                &flat_args[..1]
+                            }
+                            crate::core::ConcOp::Race => &flat_args[..],
+                            _ => &[],
+                        };
+                        if !scope_roots.is_empty() {
+                            let mut visited_locals = HashSet::new();
+                            let mut visited_members = HashSet::new();
+                            for &root_arg in scope_roots {
+                                checker.collect_in_cancellable_scope(
+                                    caller_key,
+                                    root_arg,
+                                    scope_span,
+                                    let_bindings,
+                                    local_units,
+                                    member_bodies,
+                                    &mut visited_locals,
+                                    &mut visited_members,
+                                );
+                            }
+                            // Continue scanning inside scope roots too for nested scopes.
+                            for &root_arg in scope_roots {
+                                scan_outer(
+                                    checker,
+                                    caller_key,
+                                    root_arg,
+                                    None,
+                                    fallback_span,
+                                    let_bindings,
+                                    local_units,
+                                    member_bodies,
+                                );
+                            }
+                            return;
+                        }
+                    }
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        head,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                    for a in args {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            a,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                }
+                ECore::Lam { body, .. }
+                | ECore::WithRepr { body, .. }
+                | ECore::LitFold { body, .. }
+                | ECore::PolyIntro { body, .. }
+                | ECore::EffCheck(body, _)
+                | ECore::Proj(body, ..)
+                | ECore::DictProj(body, ..)
+                | ECore::BoxGet(body, _)
+                | ECore::BoxClear(body, _)
+                | ECore::BoxInit(_, body, _)
+                | ECore::Demand(body, _)
+                | ECore::LazyInit(_, body)
+                | ECore::RefSet(_, body, _) => {
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        body,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                }
+                ECore::If(c, t, f) => {
+                    for sub in [c.as_ref(), &t.body, &f.body] {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            sub,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                }
+                ECore::Case { scrut, alts } => {
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        scrut,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                    for a in alts {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            &a.body,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                }
+                ECore::Join { body, rest, .. }
+                | ECore::HandleEvidence {
+                    handler: body,
+                    body: rest,
+                    ..
+                } => {
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        body,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        rest,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                }
+                ECore::MkClos { env, .. }
+                | ECore::InstDict(_, env, ..)
+                | ECore::Jump { args: env, .. }
+                | ECore::Perform { args: env, .. } => {
+                    for a in env {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            a,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                }
+                ECore::Quote { holes, body, .. } => {
+                    for h in holes {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            h,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                    scan_outer(
+                        checker,
+                        caller_key,
+                        body,
+                        None,
+                        fallback_span,
+                        let_bindings,
+                        local_units,
+                        member_bodies,
+                    );
+                }
+                ECore::DeclsQuote { holes, .. } => {
+                    for h in holes {
+                        scan_outer(
+                            checker,
+                            caller_key,
+                            h,
+                            None,
+                            fallback_span,
+                            let_bindings,
+                            local_units,
+                            member_bodies,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let empty = HashMap::new();
+        scan_outer(
+            self,
+            caller_key,
+            body,
+            None,
+            fallback_span,
+            &empty,
+            &local_units,
+            &member_bodies,
+        );
+        for (_, mbody) in &member_bodies {
+            scan_outer(
+                self,
+                caller_key,
+                mbody,
+                None,
+                fallback_span,
+                &empty,
+                &local_units,
+                &member_bodies,
+            );
+        }
+    }
+
+    /// Propagate uncancellable divergence transitively across the
     /// checked call graph (`runtime_refs` + `logical_refs`) to a fixed point,
     /// stripping promotion/erasure bodies, persisting `"diverges=uncancellable"`
     /// into `safety_facts`, enforcing JPL Rule 2 & logical-item soundness, and
@@ -13359,6 +14280,100 @@ impl Checker {
                     )));
                 }
             }
+        }
+        // Propagate `cancellable_opaque_classes` across all calls (including
+        // 0-dict-arg imported calls) and persist `cancellable-param` /
+        // `cancellable-class` facts into `safety_facts` for `.iface` export.
+        loop {
+            let mut new_edges: Vec<((String, String), String, Option<usize>, ast::Span)> = Vec::new();
+            let propagate_edge = |caller: &(String, String),
+                                  callee: &(String, String),
+                                  span: ast::Span,
+                                  existing: &HashMap<(String, String), Vec<(String, Option<usize>, ast::Span)>>,
+                                  out: &mut Vec<((String, String), String, Option<usize>, ast::Span)>| {
+                let Some(classes) = existing.get(callee) else {
+                    return;
+                };
+                for (cls, slot, _) in classes {
+                    let already = existing
+                        .get(caller)
+                        .is_some_and(|v| v.iter().any(|(c, s, _)| c == cls && *s == *slot))
+                        || out
+                            .iter()
+                            .any(|(ck, c, s, _)| ck == caller && c == cls && *s == *slot);
+                    if !already {
+                        out.push((caller.clone(), cls.clone(), *slot, span));
+                    }
+                }
+            };
+            for (caller, callees) in &self.runtime_refs {
+                for callee in callees {
+                    propagate_edge(caller, callee, ast::Span::new(0, 0), &self.cancellable_opaque_classes, &mut new_edges);
+                }
+            }
+            for (caller, (_, sites)) in &self.runtime_call_sites {
+                for site in sites {
+                    propagate_edge(
+                        caller,
+                        &site.callee,
+                        site.span.unwrap_or_else(|| ast::Span::new(0, 0)),
+                        &self.cancellable_opaque_classes,
+                        &mut new_edges,
+                    );
+                }
+            }
+            for (caller, sites) in &self.cancellable_call_sites {
+                for site in sites {
+                    propagate_edge(
+                        caller,
+                        &site.callee,
+                        site.span.unwrap_or_else(|| ast::Span::new(0, 0)),
+                        &self.cancellable_opaque_classes,
+                        &mut new_edges,
+                    );
+                }
+            }
+            if new_edges.is_empty() {
+                break;
+            }
+            for (caller, cls, slot, span) in new_edges {
+                self.cancellable_opaque_classes
+                    .entry(caller)
+                    .or_default()
+                    .push((cls.clone(), slot, span));
+                if !self
+                    .cancellable_scope_classes
+                    .iter()
+                    .any(|(s, c, sl)| *s == span && c == &cls && *sl == slot)
+                {
+                    self.cancellable_scope_classes.push((span, cls, slot));
+                }
+            }
+        }
+        for (caller_key, positions) in &self.cancellable_param_dispatches {
+            let cid = fn_id(&caller_key.0, &caller_key.1).0.to_string();
+            let facts = self.safety_facts.entry(cid).or_default();
+            for &(pos, _) in positions {
+                let tag = format!("cancellable-param={pos}");
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                }
+            }
+            facts.sort();
+        }
+        for (caller_key, classes) in &self.cancellable_opaque_classes {
+            let cid = fn_id(&caller_key.0, &caller_key.1).0.to_string();
+            let facts = self.safety_facts.entry(cid).or_default();
+            for (cls, slot, _) in classes {
+                let tag = match slot {
+                    Some(s) => format!("cancellable-class={cls}:{s}"),
+                    None => format!("cancellable-class={cls}"),
+                };
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                }
+            }
+            facts.sort();
         }
         // Re-check all callees passed to `spawn` / `with-background` / `timeout` / `race`.
         for &(span, ref callee_id, scope_kind) in &self.cancellable_scope_callees {
@@ -13547,6 +14562,32 @@ impl Checker {
                 self.uni.unregister_promoted_fn(gid.0.as_str());
                 self.erasure_bodies.remove(&gid);
                 self.erasure_type_params.remove(&gid);
+            }
+            if let Some((owner, name)) = gid.0.rsplit_once('.') {
+                let key = (owner.to_string(), name.to_string());
+                for f in facts {
+                    if let Some(pos) = f
+                        .strip_prefix("cancellable-param=")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        let entry = self.cancellable_param_dispatches.entry(key.clone()).or_default();
+                        if !entry.iter().any(|(p, _)| *p == pos) {
+                            entry.push((pos, ast::Span::new(0, 0)));
+                        }
+                    } else if let Some(rest) = f.strip_prefix("cancellable-class=") {
+                        let (cls, slot) = match rest.rsplit_once(':') {
+                            Some((c, s)) => match s.parse::<usize>().ok() {
+                                Some(slot) => (c.to_string(), Some(slot)),
+                                None => (rest.to_string(), None),
+                            },
+                            None => (rest.to_string(), None),
+                        };
+                        let entry = self.cancellable_opaque_classes.entry(key.clone()).or_default();
+                        if !entry.iter().any(|(c, s, _)| c == &cls && *s == slot) {
+                            entry.push((cls, slot, ast::Span::new(0, 0)));
+                        }
+                    }
+                }
             }
             let entry = self.safety_facts.entry(gid.0.to_string()).or_default();
             for f in facts {
@@ -18280,11 +19321,23 @@ impl Checker {
             // specification section 10); preparing it here binds the
             // predicate's names at the definition's parameter domains.
             self.prepare_definition_recurrences(&module, name, eqs, &doms_safety, eqs[0].span)?;
+            if !logical {
+                let caller_key = (module.clone(), name.to_string());
+                self.scan_cancellable_scopes(&caller_key, &body, &local_rec_members, eqs[0].span);
+            }
             let is_diverges = self.diverges_defs.contains(id.0.as_str());
             if is_diverges {
                 self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
                 let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
-                let is_cancellable = my_unguarded.is_empty() && !my_reaches;
+                let local_has_unguarded = self.local_rec_has_unguarded_cycle(
+                    id,
+                    name,
+                    param_ids.len(),
+                    &body,
+                    &local_rec_members,
+                    eqs[0].span,
+                );
+                let is_cancellable = my_unguarded.is_empty() && !my_reaches && !local_has_unguarded;
                 if is_cancellable {
                     self.diverges_has_cancel.insert(id.0.to_string());
                     if let Some(entry) = self.safety_attrs.get_mut(id.0.as_str()) {
@@ -18307,7 +19360,7 @@ impl Checker {
                 if jpl_here {
                     let has_tail = matches!(attrs_here.recursion, Some((RecursionSpec::Tail, _)));
                     let has_const_stack = matches!(attrs_here.stack, Some((StackSpec::Constant, _)));
-                    if !(has_tail && has_const_stack && !my_reaches) {
+                    if !(has_tail && has_const_stack && !my_reaches && !local_has_unguarded) {
                         return Err(Error::at(
                             attrs_here.diverges.unwrap_or(eqs[0].span),
                             format!(
@@ -18712,6 +19765,199 @@ impl Checker {
         None
     }
 
+    /// When a `#[diverges]` definition contains local `letrec` helpers, check
+    /// whether any local recursion cycle or value knot lacks a guaranteed
+    /// `Cancel` checkpoint on every step of the cycle.
+    fn local_rec_has_unguarded_cycle(
+        &self,
+        id: &GlobalId,
+        name: &str,
+        arity: usize,
+        root: &ECore,
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> bool {
+        if members.is_empty() {
+            return false;
+        }
+        if check_local_knot_cycles(self, root, members).is_some() {
+            return true;
+        }
+        if self
+            .check_local_recursion_group(id, name, arity, &[], members, span)
+            .is_ok()
+        {
+            return false;
+        }
+        let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+        collect_local_units(root, &mut units);
+        for (_, core) in members {
+            collect_local_units(core, &mut units);
+        }
+        let member_set: HashSet<GlobalId> = members.iter().map(|(mid, _)| mid.clone()).collect();
+        let mut edges: HashMap<GlobalId, HashSet<GlobalId>> = HashMap::new();
+
+        #[crate::grows_stack]
+        fn scan_member(
+            e: &ECore,
+            has_cancel: bool,
+            src: &GlobalId,
+            member_set: &HashSet<GlobalId>,
+            edges: &mut HashMap<GlobalId, HashSet<GlobalId>>,
+        ) -> bool {
+            use crate::core::{ConcOp, PrimOp};
+            match e {
+                ECore::Prim(PrimOp::Conc(
+                    ConcOp::PollCancel
+                    | ConcOp::SleepOrCancel
+                    | ConcOp::RecvOrCancel
+                    | ConcOp::RunBlockingWithCancel,
+                )) => true,
+                ECore::Global(g, _) => {
+                    if !has_cancel && member_set.contains(g) {
+                        edges.entry(src.clone()).or_default().insert(g.clone());
+                    }
+                    has_cancel
+                }
+                ECore::MkClos { fn_id, env } => {
+                    for a in env {
+                        scan_member(a, has_cancel, src, member_set, edges);
+                    }
+                    if !has_cancel && member_set.contains(fn_id) {
+                        edges.entry(src.clone()).or_default().insert(fn_id.clone());
+                    }
+                    has_cancel
+                }
+                ECore::Let(_, rhs, body) => {
+                    let c1 = scan_member(rhs, has_cancel, src, member_set, edges);
+                    scan_member(body, c1, src, member_set, edges)
+                }
+                ECore::If(cond, t, f) => {
+                    let c1 = scan_member(cond, has_cancel, src, member_set, edges);
+                    let ct = scan_member(&t.body, c1, src, member_set, edges);
+                    let cf = scan_member(&f.body, c1, src, member_set, edges);
+                    c1 || (ct && cf)
+                }
+                ECore::Case { scrut, alts } => {
+                    let c1 = scan_member(scrut, has_cancel, src, member_set, edges);
+                    let mut all_arms = !alts.is_empty();
+                    for alt in alts {
+                        all_arms &= scan_member(&alt.body, c1, src, member_set, edges);
+                    }
+                    c1 || all_arms
+                }
+                ECore::Lam { body, .. } => {
+                    scan_member(body, false, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::App(head, args) => {
+                    let is_delay = matches!(head.as_ref(), ECore::Prim(PrimOp::Delay))
+                        || matches!(
+                            head.as_ref(),
+                            ECore::WithRepr { body, .. }
+                                | ECore::LitFold { body, .. }
+                                | ECore::At(_, body)
+                                if matches!(body.as_ref(), ECore::Prim(PrimOp::Delay))
+                        );
+                    if is_delay {
+                        for a in args {
+                            scan_member(a, false, src, member_set, edges);
+                        }
+                        return has_cancel;
+                    }
+                    let mut cur_cancel = scan_member(head, has_cancel, src, member_set, edges);
+                    for a in args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    cur_cancel
+                }
+                ECore::InstDict(_, args, ..)
+                | ECore::Perform { args, .. }
+                | ECore::Jump { args, .. } => {
+                    let mut cur_cancel = has_cancel;
+                    for a in args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    cur_cancel
+                }
+                ECore::WithRepr { body, .. }
+                | ECore::LitFold { body, .. }
+                | ECore::At(_, body)
+                | ECore::PolyIntro { body, .. }
+                | ECore::EffCheck(body, _)
+                | ECore::Proj(body, ..)
+                | ECore::DictProj(body, ..)
+                | ECore::BoxGet(body, _)
+                | ECore::Demand(body, _)
+                | ECore::BoxInit(_, body, _)
+                | ECore::BoxClear(body, _)
+                | ECore::RefSet(_, body, _)
+                | ECore::LazyInit(_, body) => {
+                    scan_member(body, has_cancel, src, member_set, edges)
+                }
+                ECore::Join { body, rest, .. } => {
+                    scan_member(rest, has_cancel, src, member_set, edges);
+                    scan_member(body, has_cancel, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::HandleEvidence { handler, body, .. } => {
+                    scan_member(handler, false, src, member_set, edges);
+                    scan_member(body, has_cancel, src, member_set, edges)
+                }
+                ECore::Quote { holes, body, .. } => {
+                    for h in holes {
+                        scan_member(h, has_cancel, src, member_set, edges);
+                    }
+                    scan_member(body, false, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::DeclsQuote { holes, .. } => {
+                    for h in holes {
+                        scan_member(h, has_cancel, src, member_set, edges);
+                    }
+                    has_cancel
+                }
+                _ => has_cancel,
+            }
+        }
+
+        for (mid, core) in members {
+            let (_, mbody) = member_body(core);
+            let mut rewritten = mbody.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            scan_member(&rewritten, false, mid, &member_set, &mut edges);
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum State {
+            Visiting,
+            Done,
+        }
+        fn has_cycle(
+            node: &GlobalId,
+            edges: &HashMap<GlobalId, HashSet<GlobalId>>,
+            state: &mut HashMap<GlobalId, State>,
+        ) -> bool {
+            match state.get(node) {
+                Some(State::Visiting) => return true,
+                Some(State::Done) => return false,
+                None => {}
+            }
+            state.insert(node.clone(), State::Visiting);
+            if let Some(nexts) = edges.get(node) {
+                for next in nexts {
+                    if has_cycle(next, edges, state) {
+                        return true;
+                    }
+                }
+            }
+            state.insert(node.clone(), State::Done);
+            false
+        }
+        let mut state: HashMap<GlobalId, State> = HashMap::new();
+        members.iter().any(|(mid, _)| has_cycle(mid, &edges, &mut state))
+    }
+
     /// calling a sibling records that edge.
     fn check_local_recursion_group(
         &self,
@@ -18925,8 +20171,14 @@ impl Checker {
             let mut new_unguarded: Vec<((String, String), (String, String))> = Vec::new();
             let mut new_cancel_callees: Vec<(ast::Span, String)> = Vec::new();
             let mut new_cancel_params: Vec<((String, String), usize, ast::Span)> = Vec::new();
+            let mut new_cancel_classes: Vec<((String, String), String, Option<usize>, ast::Span)> = Vec::new();
             let mut supplied_sites: Vec<((String, String), LogicalCallSite)> = Vec::new();
             for (caller, (_, sites)) in self.runtime_call_sites.iter().chain(self.logical_call_sites.iter()) {
+                for site in sites {
+                    supplied_sites.push((caller.clone(), site.clone()));
+                }
+            }
+            for (caller, sites) in &self.cancellable_call_sites {
                 for site in sites {
                     supplied_sites.push((caller.clone(), site.clone()));
                 }
@@ -19052,6 +20304,11 @@ impl Checker {
                     for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
                         let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
                         fail_closed_class(&site.callee, &opaque_entry.class, Some(&slot_ids), caller, site_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if let Some(sp) = site_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((caller.clone(), opaque_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
                         if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &opaque_entry.class, &slot_ids) {
                             changed = true;
                         }
@@ -19090,6 +20347,9 @@ impl Checker {
                             }
                             DictActual::Opaque(ref cls) => {
                                 fail_closed_class(&site.callee, cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                                if let Some(sp) = cancel_span {
+                                    new_cancel_classes.push((caller.clone(), cls.clone(), None, sp));
+                                }
                                 let all_slots = self.every_slot(cls);
                                 if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, cls, &all_slots) {
                                     changed = true;
@@ -19098,6 +20358,9 @@ impl Checker {
                             DictActual::Unknown => {
                                 if let Some(cls) = self.callee_dict_class(&site.callee, position) {
                                     fail_closed_class(&site.callee, &cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_classes.push((caller.clone(), cls.clone(), None, sp));
+                                    }
                                     let all_slots = self.every_slot(&cls);
                                     if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &cls, &all_slots) {
                                         changed = true;
@@ -19217,6 +20480,11 @@ impl Checker {
                         DictActual::Opaque(_) | DictActual::Unknown => {
                             let slot_ids: Vec<usize> = entry.slots.iter().map(|(s, _)| *s).collect();
                             fail_closed_class(&site.callee, &entry.class, Some(&slot_ids), caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                            if let Some(sp) = cancel_span {
+                                for &slot_id in &slot_ids {
+                                    new_cancel_classes.push((caller.clone(), entry.class.clone(), Some(slot_id), sp));
+                                }
+                            }
                             if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &entry.class, &slot_ids) {
                                 changed = true;
                             }
@@ -19237,6 +20505,11 @@ impl Checker {
                     for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
                         let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
                         fail_closed_class(&m_unit, &opaque_entry.class, Some(&slot_ids), &outer_caller, sub_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if let Some(sp) = sub_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((outer_caller.clone(), opaque_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
                         if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &opaque_entry.class, &slot_ids) {
                             changed = true;
                         }
@@ -19298,12 +20571,20 @@ impl Checker {
                     (Some(sub_entry), DictActual::Opaque(_) | DictActual::Unknown) => {
                         let slot_ids: Vec<usize> = sub_entry.slots.iter().map(|(s, _)| *s).collect();
                         fail_closed_class(&m_unit, &sub_entry.class, Some(&slot_ids), &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if let Some(sp) = eff_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((outer_caller.clone(), sub_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
                         if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &sub_entry.class, &slot_ids) {
                             changed = true;
                         }
                     }
                     (None, DictActual::Opaque(cls)) if self.is_imported_unit(&m_unit) => {
                         fail_closed_class(&m_unit, cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if let Some(sp) = eff_cancel {
+                            new_cancel_classes.push((outer_caller.clone(), cls.clone(), None, sp));
+                        }
                         let all_slots = self.every_slot(cls);
                         if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, cls, &all_slots) {
                             changed = true;
@@ -19312,6 +20593,9 @@ impl Checker {
                     (None, DictActual::Unknown) if self.is_imported_unit(&m_unit) => {
                         if let Some(cls) = self.callee_dict_class(&m_unit, sub_i) {
                             fail_closed_class(&m_unit, &cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_classes.push((outer_caller.clone(), cls.clone(), None, sp));
+                            }
                             let all_slots = self.every_slot(&cls);
                             if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &cls, &all_slots) {
                                 changed = true;
@@ -19415,6 +20699,20 @@ impl Checker {
                 if !entry.iter().any(|(p, _)| *p == pos) {
                     entry.push((pos, sp));
                     changed = true;
+                }
+            }
+            for (c_key, cls, slot, sp) in new_cancel_classes {
+                let entry = self.cancellable_opaque_classes.entry(c_key).or_default();
+                if !entry.iter().any(|(c, s, _)| c == &cls && *s == slot) {
+                    entry.push((cls.clone(), slot, sp));
+                    changed = true;
+                }
+                if !self
+                    .cancellable_scope_classes
+                    .iter()
+                    .any(|(s, c, sl)| *s == sp && c == &cls && *sl == slot)
+                {
+                    self.cancellable_scope_classes.push((sp, cls, slot));
                 }
             }
             for (src_unit, callee, args) in added {
@@ -19929,7 +21227,6 @@ impl Checker {
             loop {
                 match e {
                     ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
-                    ECore::Proj(inner, _, _, _) => e = inner,
                     ECore::App(_, _) => {
                         let (head, args) = flatten_app(e);
                         let is_nonzero = match head {
@@ -20030,6 +21327,21 @@ impl Checker {
             Some((method_name.clone(), is_nat))
         }
 
+        fn is_canonical_nat_method(unit: &str) -> bool {
+            matches!(
+                unit,
+                "data/nat.Sub_Nat.-"
+                    | "data/nat.Div_Nat./"
+                    | "data/nat.Rem_Nat.%"
+                    | "data/nat.Eq_Nat.=="
+                    | "data/nat.Eq_Nat./="
+                    | "data/nat.Ord_Nat.<"
+                    | "data/nat.Ord_Nat.<="
+                    | "data/nat.Ord_Nat.>"
+                    | "data/nat.Ord_Nat.>="
+            )
+        }
+
         fn nat_arith_op<'a>(
             checker: &Checker,
             head: &'a ECore,
@@ -20056,6 +21368,10 @@ impl Checker {
                     _ => None,
                 },
                 ECore::DictProj(dict, slot, _, ty) => {
+                    let unit = selected_concrete_method_unit(checker, dict, *slot)?;
+                    if !is_canonical_nat_method(unit.0.as_str()) {
+                        return None;
+                    }
                     let (method, is_nat_dict) = dict_proj_info(checker, dict, *slot)?;
                     if !(is_nat_dict || is_nat_dict_or_ty(checker, dict, ty)) {
                         return None;
@@ -20106,6 +21422,10 @@ impl Checker {
                     None
                 }
                 ECore::DictProj(dict, slot, _, _) => {
+                    let unit = selected_concrete_method_unit(checker, dict, *slot)?;
+                    if !is_canonical_nat_method(unit.0.as_str()) {
+                        return None;
+                    }
                     let (method, _) = dict_proj_info(checker, dict, *slot)?;
                     match method.as_str() {
                         "==" => Some(("==", lhs, rhs)),
@@ -20117,7 +21437,7 @@ impl Checker {
                         _ => None,
                     }
                 }
-                ECore::Global(gid, _) => {
+                ECore::Global(gid, _) if gid.0.starts_with("data/nat.") => {
                     let tail = gid.0.rsplit('.').next().unwrap_or(&gid.0);
                     match tail {
                         "==" => Some(("==", lhs, rhs)),
@@ -31625,14 +32945,27 @@ fn check_local_knot_cycles(
         }
     }
 
+    fn add_edge_set(
+        edges: &mut HashMap<KnotNode, HashSet<KnotNode>>,
+        src_node: Option<&KnotNode>,
+        set: impl IntoIterator<Item = KnotNode>,
+    ) {
+        let Some(src) = src_node else { return };
+        let mut it = set.into_iter().peekable();
+        if it.peek().is_some() {
+            edges.entry(src.clone()).or_default().extend(it);
+        }
+    }
+
     #[crate::grows_stack]
     fn walk_init(
         checker: &Checker,
         e: &ECore,
         taint: &HashMap<LocalId, HashSet<KnotNode>>,
-        src_node: &KnotNode,
+        src_node: Option<&KnotNode>,
         unit_set: &HashSet<GlobalId>,
         slot_set: &HashSet<LocalId>,
+        join_taints: &mut HashMap<crate::core::JoinId, Vec<HashSet<KnotNode>>>,
         edges: &mut HashMap<KnotNode, HashSet<KnotNode>>,
     ) -> HashSet<KnotNode> {
         match e {
@@ -31645,17 +32978,33 @@ fn check_local_knot_cycles(
                 res
             }
             ECore::MkClos { fn_id, env } => {
+                let mut env_taint = HashSet::new();
                 for a in env {
-                    walk_init(checker, a, taint, src_node, unit_set, slot_set, edges);
+                    let mut at = walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
+                    if let ECore::Var(l) = unwrap_simple(a) {
+                        if slot_set.contains(l) && expr_may_carry_callable(checker, a) {
+                            at.insert(KnotNode::Slot(*l));
+                        }
+                    }
+                    if expr_may_carry_callable(checker, a) {
+                        env_taint.extend(at);
+                    }
                 }
                 let mut res = HashSet::new();
                 if unit_set.contains(fn_id) {
+                    if !env_taint.is_empty() {
+                        edges
+                            .entry(KnotNode::Unit(fn_id.clone()))
+                            .or_default()
+                            .extend(env_taint.iter().cloned());
+                    }
                     res.insert(KnotNode::Unit(fn_id.clone()));
                 }
+                res.extend(env_taint);
                 res
             }
             ECore::BoxGet(inner, ty) => {
-                let mut res = walk_init(checker, inner, taint, src_node, unit_set, slot_set, edges);
+                let mut res = walk_init(checker, inner, taint, src_node, unit_set, slot_set, join_taints, edges);
                 if let ECore::Var(b) = unwrap_simple(inner) {
                     if slot_set.contains(b) && ty_may_carry_callable(checker, ty) {
                         res.insert(KnotNode::Slot(*b));
@@ -31664,15 +33013,13 @@ fn check_local_knot_cycles(
                 res
             }
             ECore::Demand(inner, ty) => {
-                let t = walk_init(checker, inner, taint, src_node, unit_set, slot_set, edges);
-                if !t.is_empty() {
-                    edges.entry(src_node.clone()).or_default().extend(t.iter().cloned());
-                }
+                let t = walk_init(checker, inner, taint, src_node, unit_set, slot_set, join_taints, edges);
+                add_edge_set(edges, src_node, t.iter().cloned());
                 let mut res = t;
                 if let ECore::Var(cell) = unwrap_simple(inner) {
                     if slot_set.contains(cell) && ty_may_carry_callable(checker, ty) {
                         let node = KnotNode::Slot(*cell);
-                        edges.entry(src_node.clone()).or_default().insert(node.clone());
+                        add_edge_set(edges, src_node, std::iter::once(node.clone()));
                         res.insert(node);
                     }
                 }
@@ -31683,17 +33030,15 @@ fn check_local_knot_cycles(
             | ECore::At(_, body)
             | ECore::PolyIntro { body, .. }
             | ECore::EffCheck(body, _) => {
-                walk_init(checker, body, taint, src_node, unit_set, slot_set, edges)
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges)
             }
             ECore::Proj(d, _, fty, _) => {
-                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, edges);
+                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, join_taints, edges);
                 if ty_may_carry_callable(checker, fty) { t } else { HashSet::new() }
             }
             ECore::DictProj(d, ..) => {
-                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, edges);
-                if !t.is_empty() {
-                    edges.entry(src_node.clone()).or_default().extend(t);
-                }
+                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, join_taints, edges);
+                add_edge_set(edges, src_node, t);
                 HashSet::new()
             }
             ECore::App(head, args) => {
@@ -31701,21 +33046,21 @@ fn check_local_knot_cycles(
                 if matches!(hw, ECore::Prim(PrimOp::Delay)) {
                     let mut out = HashSet::new();
                     for a in args {
-                        out.extend(walk_init(checker, a, taint, src_node, unit_set, slot_set, edges));
+                        out.extend(walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges));
                     }
                     return out;
                 }
-                let ht = walk_init(checker, head, taint, src_node, unit_set, slot_set, edges);
+                let ht = walk_init(checker, head, taint, src_node, unit_set, slot_set, join_taints, edges);
                 let arg_ts: Vec<HashSet<KnotNode>> = args
                     .iter()
-                    .map(|a| walk_init(checker, a, taint, src_node, unit_set, slot_set, edges))
+                    .map(|a| walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges))
                     .collect();
                 match hw {
                     ECore::Prim(_) => {
                         let mut out = HashSet::new();
                         for at in arg_ts {
                             if !at.is_empty() {
-                                edges.entry(src_node.clone()).or_default().extend(at.iter().cloned());
+                                add_edge_set(edges, src_node, at.iter().cloned());
                                 out.extend(at);
                             }
                         }
@@ -31731,15 +33076,22 @@ fn check_local_knot_cycles(
                         out
                     }
                     _ => {
+                        let mut out = HashSet::new();
                         if !ht.is_empty() {
-                            edges.entry(src_node.clone()).or_default().extend(ht);
+                            add_edge_set(edges, src_node, ht.iter().cloned());
+                            if src_node.is_none() {
+                                out.extend(ht);
+                            }
                         }
                         for (arg, at) in args.iter().zip(arg_ts) {
                             if !at.is_empty() && expr_may_carry_callable(checker, arg) {
-                                edges.entry(src_node.clone()).or_default().extend(at);
+                                add_edge_set(edges, src_node, at.iter().cloned());
+                                if src_node.is_none() {
+                                    out.extend(at);
+                                }
                             }
                         }
-                        HashSet::new()
+                        out
                     }
                 }
             }
@@ -31748,10 +33100,10 @@ fn check_local_knot_cycles(
                 for p in params {
                     scoped.remove(p);
                 }
-                walk_init(checker, body, &scoped, src_node, unit_set, slot_set, edges)
+                walk_init(checker, body, &scoped, src_node, unit_set, slot_set, join_taints, edges)
             }
             ECore::Let(l, v, b) => {
-                let vt = walk_init(checker, v, taint, src_node, unit_set, slot_set, edges);
+                let vt = walk_init(checker, v, taint, src_node, unit_set, slot_set, join_taints, edges);
                 let mut next = taint.clone();
                 if !vt.is_empty()
                     && checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t))
@@ -31760,16 +33112,16 @@ fn check_local_knot_cycles(
                 } else {
                     next.remove(l);
                 }
-                walk_init(checker, b, &next, src_node, unit_set, slot_set, edges)
+                walk_init(checker, b, &next, src_node, unit_set, slot_set, join_taints, edges)
             }
             ECore::If(c, t, f) => {
-                walk_init(checker, c, taint, src_node, unit_set, slot_set, edges);
-                let mut res = walk_init(checker, &t.body, taint, src_node, unit_set, slot_set, edges);
-                res.extend(walk_init(checker, &f.body, taint, src_node, unit_set, slot_set, edges));
+                walk_init(checker, c, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let mut res = walk_init(checker, &t.body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                res.extend(walk_init(checker, &f.body, taint, src_node, unit_set, slot_set, join_taints, edges));
                 res
             }
             ECore::Case { scrut, alts } => {
-                let st = walk_init(checker, scrut, taint, src_node, unit_set, slot_set, edges);
+                let st = walk_init(checker, scrut, taint, src_node, unit_set, slot_set, join_taints, edges);
                 let mut res = HashSet::new();
                 for alt in alts {
                     let mut next = taint.clone();
@@ -31796,53 +33148,83 @@ fn check_local_knot_cycles(
                         }
                         CPat::Wild => {}
                     }
-                    res.extend(walk_init(checker, &alt.body, &next, src_node, unit_set, slot_set, edges));
+                    res.extend(walk_init(checker, &alt.body, &next, src_node, unit_set, slot_set, join_taints, edges));
                 }
                 res
             }
-            ECore::BoxInit(_, body, _)
-            | ECore::BoxClear(body, _)
-            | ECore::RefSet(_, body, _)
-            | ECore::LazyInit(_, body) => {
-                walk_init(checker, body, taint, src_node, unit_set, slot_set, edges);
+            ECore::BoxInit(slot, body, _) | ECore::LazyInit(slot, body) => {
+                if slot_set.contains(slot) {
+                    let slot_node = KnotNode::Slot(*slot);
+                    let ret = walk_init(checker, body, taint, Some(&slot_node), unit_set, slot_set, join_taints, edges);
+                    if !ret.is_empty() {
+                        edges.entry(slot_node).or_default().extend(ret);
+                    }
+                } else {
+                    walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                }
                 HashSet::new()
             }
-            ECore::InstDict(_, args, ..) | ECore::Jump { args, .. } => {
+            ECore::BoxClear(body, _) | ECore::RefSet(_, body, _) => {
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                HashSet::new()
+            }
+            ECore::InstDict(_, args, ..) => {
                 for a in args {
-                    walk_init(checker, a, taint, src_node, unit_set, slot_set, edges);
+                    walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
                 }
                 HashSet::new()
             }
-            ECore::Join { params, body, rest, .. } => {
-                let mut scoped = taint.clone();
-                for (p, _) in params {
-                    scoped.remove(p);
+            ECore::Jump { id: target, args } => {
+                let mut arg_ts = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_ts.push(walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges));
                 }
-                walk_init(checker, body, &scoped, src_node, unit_set, slot_set, edges);
-                walk_init(checker, rest, taint, src_node, unit_set, slot_set, edges);
+                if arg_ts.iter().any(|at| !at.is_empty()) {
+                    let slots = join_taints.entry(*target).or_default();
+                    if slots.len() < arg_ts.len() {
+                        slots.resize_with(arg_ts.len(), HashSet::new);
+                    }
+                    for (slot, at) in slots.iter_mut().zip(arg_ts) {
+                        slot.extend(at);
+                    }
+                }
                 HashSet::new()
+            }
+            ECore::Join { id, params, body, rest } => {
+                let mut res = walk_init(checker, rest, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let arg_taints = join_taints.remove(id).unwrap_or_default();
+                let mut scoped = taint.clone();
+                for (i, (p, _)) in params.iter().enumerate() {
+                    if let Some(at) = arg_taints.get(i).filter(|s| !s.is_empty()) {
+                        scoped.insert(*p, at.clone());
+                    } else {
+                        scoped.remove(p);
+                    }
+                }
+                res.extend(walk_init(checker, body, &scoped, src_node, unit_set, slot_set, join_taints, edges));
+                res
             }
             ECore::HandleEvidence { handler, body, .. } => {
-                walk_init(checker, handler, taint, src_node, unit_set, slot_set, edges);
-                walk_init(checker, body, taint, src_node, unit_set, slot_set, edges);
-                HashSet::new()
+                let mut res = walk_init(checker, handler, taint, src_node, unit_set, slot_set, join_taints, edges);
+                res.extend(walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges));
+                res
             }
             ECore::Perform { args, .. } => {
                 for a in args {
-                    walk_init(checker, a, taint, src_node, unit_set, slot_set, edges);
+                    walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
                 }
                 HashSet::new()
             }
             ECore::Quote { holes, body, .. } => {
                 for h in holes {
-                    walk_init(checker, h, taint, src_node, unit_set, slot_set, edges);
+                    walk_init(checker, h, taint, src_node, unit_set, slot_set, join_taints, edges);
                 }
-                walk_init(checker, body, taint, src_node, unit_set, slot_set, edges);
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges);
                 HashSet::new()
             }
             ECore::DeclsQuote { holes, .. } => {
                 for h in holes {
-                    walk_init(checker, h, taint, src_node, unit_set, slot_set, edges);
+                    walk_init(checker, h, taint, src_node, unit_set, slot_set, join_taints, edges);
                 }
                 HashSet::new()
             }
@@ -31875,18 +33257,13 @@ fn check_local_knot_cycles(
     let slot_set: HashSet<LocalId> = inits.iter().map(|(s, _, _)| *s).collect();
     let unit_set: HashSet<GlobalId> = rewritten_members.iter().map(|(id, _)| id.clone()).collect();
     let mut edges: HashMap<KnotNode, HashSet<KnotNode>> = HashMap::new();
-    for &(slot, init, _) in &inits {
-        let src = KnotNode::Slot(slot);
-        let empty = HashMap::new();
-        let ret = walk_init(checker, init, &empty, &src, &unit_set, &slot_set, &mut edges);
-        if !ret.is_empty() {
-            edges.entry(src).or_default().extend(ret);
-        }
-    }
+    let mut join_taints: HashMap<crate::core::JoinId, Vec<HashSet<KnotNode>>> = HashMap::new();
+    let empty = HashMap::new();
+    walk_init(checker, root, &empty, None, &unit_set, &slot_set, &mut join_taints, &mut edges);
     for (mid, mbody) in &rewritten_members {
         let src = KnotNode::Unit(mid.clone());
-        let empty = HashMap::new();
-        let ret = walk_init(checker, mbody, &empty, &src, &unit_set, &slot_set, &mut edges);
+        let mut member_join_taints = HashMap::new();
+        let ret = walk_init(checker, mbody, &empty, Some(&src), &unit_set, &slot_set, &mut member_join_taints, &mut edges);
         if !ret.is_empty() {
             edges.entry(src).or_default().extend(ret);
         }
@@ -33036,7 +34413,10 @@ impl Checker {
         }
         if let Some(existing) = self.safety_facts.get(key) {
             for s in existing {
-                if (s == "diverges=cancellable" || s == "diverges=uncancellable")
+                if (s == "diverges=cancellable"
+                    || s == "diverges=uncancellable"
+                    || s.starts_with("cancellable-param=")
+                    || s.starts_with("cancellable-class="))
                     && !fact_strings.iter().any(|x| x == s)
                 {
                     fact_strings.push(s.clone());
