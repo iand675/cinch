@@ -446,6 +446,23 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
                 }
                 out.push(')');
             }
+            Ty::Fun(a, m, e, b) => {
+                out.push_str("Fun(");
+                canon_ty(a, out);
+                if let Some(sp) = m.spelling() {
+                    if !matches!(m, Mult::Many) {
+                        out.push(' ');
+                        out.push_str(sp);
+                    }
+                }
+                if !e.is_pure() {
+                    use std::fmt::Write;
+                    let _ = write!(out, " {e}");
+                }
+                out.push_str("->");
+                canon_ty(b, out);
+                out.push(')');
+            }
             other => {
                 use std::fmt::Write;
                 let _ = write!(out, "{other}");

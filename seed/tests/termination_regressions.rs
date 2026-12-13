@@ -6233,3 +6233,297 @@ main = 0
         );
     }
 }
+
+#[test]
+fn round13_audit_bypasses_effects_ev_poly_run_mut_alloc_quote_join_and_proxies() {
+    let common_preamble = r#"
+import data/mutable (run-mut)
+import data/result (Result, Ok, Err)
+import effect/allocator (with-bump-allocator)
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+ask-poly: forall a (r: Region). Runtime r => (a -> [Async r, Cancel r] Int) -> [Ask a, Async r, Cancel r] Int
+ask-poly use = use (ask ())
+"#;
+
+    let rep_preamble = format!(
+        r#"{common_preamble}
+data FnWrap
+  | FW: (Unit -> Unit) -> FnWrap
+
+data FnCar
+  | FC: (Unit -> Unit) -> FnCar
+
+data FnStep
+  | StepFW: (Unit -> Unit) -> FnStep
+
+unwrap-step: FnCar -> FnStep
+unwrap-step (FC f) = StepFW f
+
+rewrap-step: FnCar -> FnCar
+rewrap-step x = case unwrap-step x of
+  StepFW f -> FC f
+
+signature FnLaws p
+  law fw-id: (f: Unit -> Unit) -> Eq (unwrap-step (FC f)) (StepFW f)
+  law recon-id: (x: FnCar) -> Eq (rewrap-step x) x
+
+named instance FnRep: Represent FnWrap FnCar
+  FW f = FC f
+  view x = case unwrap-step x of
+    StepFW f -> FW f
+  justify FW f = FnLaws/fw-id f
+  justify view x = FnLaws/recon-id x
+"#
+    );
+
+    let negatives: &[(&str, String)] = &[
+        (
+            "finding2-let-perform-before-shadowing-handle",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main = handle (let f = get-fn () in handle (with-background (f ()) 0) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k ok)) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\() -> spin ()))
+"#
+            ),
+        ),
+        (
+            "finding3-represent-via-view-proxy",
+            format!(
+                r#"{rep_preamble}
+make-wrapped: (Unit -> Unit) -> FnWrap via FnRep
+make-wrapped f = with (FnWrap via FnRep) in FW f
+
+main: [IO r] Int
+main =
+  let w = make-wrapped (\() -> spin ()) in
+  with (FnWrap via FnRep) in case w of
+    FW f -> with-background (f ()) 0
+"#
+            ),
+        ),
+        (
+            "finding4-ev-specialized-poly-ask",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main = handle (ask-poly (\f -> with-background (f ()) 0)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k (\() -> spin ()))
+"#
+            ),
+        ),
+        (
+            "finding5-ty-arg-distinct-ask-no-shadow",
+            format!(
+                r#"{common_preamble}
+ask-int: Unit -> [Ask Int] Int
+ask-int _ = ask ()
+
+ask-fn: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
+ask-fn _ = ask ()
+
+main: [IO r] Int
+main = handle (handle (let _ = ask-int () in let f = ask-fn () in with-background (f ()) 0) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k (\() -> spin ()))
+"#
+            ),
+        ),
+        (
+            "finding6-inner-clause-reperforms-outer",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main = handle (handle (let f = get-fn () in with-background (f ()) 0) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> let g = get-fn () in k g)) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\() -> spin ()))
+"#
+            ),
+        ),
+        (
+            "finding7-run-mut-closure-escape",
+            format!(
+                r#"{common_preamble}
+mut-spin: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-spin = \() -> spin ()
+
+main: [IO r] Int
+main =
+  let f = run-mut mut-spin in
+  with-background (f ()) 0
+"#
+            ),
+        ),
+        (
+            "finding7-alloc-with-bump-closure-escape",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main =
+  let f = with-bump-allocator (\_ -> \() -> spin ()) in
+  with-background (f ()) 0
+"#
+            ),
+        ),
+        (
+            "finding7-quote-eval-closure-escape",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main =
+  let f = eval [| \() -> spin () |] in
+  with-background (f ()) 0
+"#
+            ),
+        ),
+        (
+            "finding8-join-all-or-cancel-handle-closure",
+            format!(
+                r#"{common_preamble}
+main: [IO r] Int
+main = withScope (\s ->
+  let h = spawn s (\() -> Ok (\() -> spin ())) in
+  case joinAllOrCancel s h of
+    Ok f -> with-background (f ()) 0
+    Err _ -> 0)
+"#
+            ),
+        ),
+        (
+            "finding8-unapplied-with-scope",
+            format!(
+                r#"{common_preamble}
+apply-scope: (forall r. Runtime r => (Unit -> [IO r] Int) -> [IO r] Int) -> [IO s] Int
+apply-scope sc = sc (\() -> with-background (spin ()) 0)
+
+main: [IO r] Int
+main = apply-scope withScope
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in negatives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write negative test");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch check");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: uncancellable diverges must be rejected; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    let positives: &[(&str, String)] = &[
+        (
+            "round13-safe-ty-arg-shadow-reversed",
+            format!(
+                r#"{common_preamble}
+ask-int: Unit -> [Ask Int] Int
+ask-int _ = ask ()
+
+ask-fn: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
+ask-fn _ = ask ()
+
+main: [IO r] Int
+main = handle (handle (let _ = ask-int () in let f = ask-fn () in with-background (f ()) 0) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k ok)
+"#
+            ),
+        ),
+        (
+            "round13-safe-ev-run-mut-alloc-quote-join",
+            format!(
+                r#"{rep_preamble}
+make-safe-wrapped: FnWrap via FnRep
+make-safe-wrapped = with (FnWrap via FnRep) in FW ok
+
+mut-ok: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ok = ok
+
+run-safe-via: forall (r: Region). Runtime r => Unit -> [Async r, Cancel r] Int
+run-safe-via _ = with (FnWrap via FnRep) in case make-safe-wrapped of
+  FW f -> with-background (f ()) 0
+
+run-safe-ask: forall (r: Region). Runtime r => Unit -> [Async r, Cancel r] Int
+run-safe-ask _ = handle (ask-poly (\f -> with-background (f ()) 0)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k ok)
+
+main: [IO r] Int
+main =
+  let f1 = run-mut mut-ok in
+  let f2 = with-bump-allocator (\_ -> ok) in
+  let f3 = eval [| ok |] in
+  let _ = with-background (f1 ()) 0 in
+  let _ = with-background (f2 ()) 0 in
+  let _ = with-background (f3 ()) 0 in
+  withScope (\s ->
+    let _ = run-safe-via () in
+    let _ = run-safe-ask () in
+    let h = spawn s (\() -> Ok ok) in
+    case joinAllOrCancel s h of
+      Ok g -> with-background (g ()) 0
+      Err _ -> 0)
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in positives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

@@ -2368,3 +2368,178 @@ run-bg g = with-background (g ()) 0
         String::from_utf8_lossy(&ok.stderr)
     );
 }
+
+#[test]
+fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges() {
+    let util = r#"
+import data/mutable (run-mut)
+import data/result (Result, Ok, Err)
+import effect/concurrent
+
+export ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, CellBox, CellBoxOf
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+ok-cb: Unit -> Unit
+ok-cb _ = ()
+
+unused-spin: Unit -> Unit
+unused-spin _ = spin-util ()
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+ask-int-util: Unit -> [Ask Int] Int
+ask-int-util _ = ask ()
+
+ask-fn-util: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
+ask-fn-util _ = ask ()
+
+run-eff-ty-arg: Unit -> (Unit -> Unit)
+run-eff-ty-arg _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k (\() -> spin-util ()))
+
+run-eff-ty-arg-ok: Unit -> (Unit -> Unit)
+run-eff-ty-arg-ok _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k ok-cb)
+
+mut-ret-spin: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ret-spin = \() -> spin-util ()
+
+mut-ret-ok: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ret-ok = ok-cb
+
+run-mut-cb: Unit -> (Unit -> Unit)
+run-mut-cb _ = run-mut mut-ret-spin
+
+run-mut-cb-ok: Unit -> (Unit -> Unit)
+run-mut-cb-ok _ = run-mut mut-ret-ok
+
+join-cb: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
+join-cb _ = withScope (\s ->
+  let h = spawn s (\() -> Ok 1) in
+  case joinAllOrCancel s h of
+    Ok _ -> (\() -> spin-util ())
+    Err _ -> ok-cb)
+
+join-cb-ok: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
+join-cb-ok _ = withScope (\s ->
+  let h = spawn s (\() -> Ok 1) in
+  case joinAllOrCancel s h of
+    Ok _ -> ok-cb
+    Err _ -> ok-cb)
+
+data CellBox
+  | CellBoxOf: (Unit -> Unit) -> CellBox
+
+private-lazy: Unit -> (Unit -> Unit)
+private-lazy _ =
+  letrec th = delay (\() -> (\() -> spin-util ()))
+  in force th
+
+private-lazy-ok: Unit -> (Unit -> Unit)
+private-lazy-ok _ =
+  letrec th = delay (\() -> ok-cb)
+  in force th
+
+make-cell-pair: Unit -> CellBox
+make-cell-pair _ = CellBoxOf (private-lazy ())
+
+make-cell-pair-ok: Unit -> CellBox
+make-cell-pair-ok _ = CellBoxOf (private-lazy-ok ())
+"#;
+    let header = r#"
+import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, CellBox, CellBoxOf)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+"#;
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove util source");
+
+    for (tag, body) in [
+        (
+            "eff-ty-arg",
+            "main: [IO r] Int\nmain = let f = run-eff-ty-arg () in with-background (f ()) 0\n",
+        ),
+        (
+            "run-mut",
+            "main: [IO r] Int\nmain = let f = run-mut-cb () in with-background (f ()) 0\n",
+        ),
+        (
+            "join-all",
+            "main: [IO r] Int\nmain = let f = join-cb () in with-background (f ()) 0\n",
+        ),
+        (
+            "cell-helper",
+            "main: [IO r] Int\nmain = case make-cell-pair () of\n  CellBoxOf f -> with-background (f ()) 0\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed round13 flow must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain =\n  let f_eff = run-eff-ty-arg-ok () in\n  let f1 = run-mut-cb-ok () in\n  let f3 = join-cb-ok () in\n  case make-cell-pair-ok () of\n    CellBoxOf f4 -> let _ = with-background (f_eff ()) 0 in let _ = with-background (f1 ()) 0 in let _ = with-background (f3 ()) 0 in with-background (f4 ()) 0\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed round13 safe control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

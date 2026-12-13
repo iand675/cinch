@@ -22631,12 +22631,14 @@ impl Checker {
                 };
                 let (main_cfn, unit_items) = {
                     let ctor_lookup = |gid_str: &str| self.lookup_cancel_ctor_repr(gid_str);
+                    let zonk_ty = |t: &Ty| self.uni.zonk(t);
                     let main_cfn = crate::cancellable::lower_ecore_fn(
                         &param_ids,
                         false,
                         &body,
                         &self.supplied_dicts,
                         &ctor_lookup,
+                        &zonk_ty,
                     );
                     let mut items = Vec::with_capacity(hoisted.len());
                     for unit in &hoisted {
@@ -22649,6 +22651,7 @@ impl Checker {
                             &unit.body,
                             &self.supplied_dicts,
                             &ctor_lookup,
+                            &zonk_ty,
                         );
                         let poly_id = unit
                             .poly
