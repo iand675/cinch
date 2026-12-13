@@ -1644,7 +1644,7 @@ main =
 #[test]
 fn a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class() {
     let util = "\
-export Div, div-m, wrap-bg, wrap-opaque
+export Div, div-m, wrap-bg, wrap-opaque, run-bg
 
 signature Div a
   div-m: a -> Unit
@@ -1673,6 +1673,9 @@ wrap-opaque: Runtime r => Bool -> [Async r, Cancel r] Int
 wrap-opaque b =
   let d = if b then Div_BoxA else Div_BoxB
   in with-background (with (dict = d) in let _ = div-m Box0 in ()) 0
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
 ";
     for (tag, main_src) in [
         (
@@ -1709,6 +1712,19 @@ instance Div_Bad: Div Bad
 
 main: [IO r] Int
 main = wrap-opaque True
+",
+        ),
+        (
+            "iface-cancellable-hof-arg",
+            "\
+import text/util (run-bg)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = run-bg (\\() -> spin ())
 ",
         ),
     ] {

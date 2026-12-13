@@ -3598,6 +3598,61 @@ main = 0
 "#,
             "escape",
         ),
+        (
+            "laterfix-knot",
+            r#"
+data Wrap | Wrap (Unit -> Int)
+
+badLaterFixKnot: Int
+badLaterFixKnot =
+  letrec
+    t = Wrap (\() -> laterFix (\_ -> go ()))
+    go u = case t of Wrap h -> h ()
+  in go ()
+
+main: Int
+main = badLaterFixKnot
+"#,
+            "not proved terminating",
+        ),
+        (
+            "perform-handle-knot",
+            r#"
+data Wrap | Wrap (Unit -> Int)
+
+effect Yield
+  yield: Int -> [Yield] Int
+
+badPerformKnot: Int
+badPerformKnot =
+  letrec
+    t = Wrap (\() -> handle yield (go ()) with (handler Yield
+      return x -> x
+      yield x resume k -> k x))
+    go u = case t of Wrap h -> h ()
+  in go ()
+
+main: Int
+main = badPerformKnot
+"#,
+            "not proved terminating",
+        ),
+        (
+            "effrow-region-skolem-escape",
+            r#"
+badEffSkolem: Unit -> Unit
+badEffSkolem _ =
+  let leak = \f ->
+    let p: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) = \g ->
+      let _ = f g in ()
+    in f
+  in ()
+
+main: Int
+main = 0
+"#,
+            "escape",
+        ),
     ] {
         rejects(tag, source, needle);
     }
@@ -3810,6 +3865,255 @@ main = with-background (let _ = spin-local-ok 0 in ()) 0
     assert!(
         out.status.success(),
         "guarded local letrec in #[diverges] must be admitted; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+    );
+}
+
+#[test]
+fn round6_diverges_value_knot_case_hof_cancellable_and_canonical_not() {
+    for (tag, source, needle) in [
+        (
+            "diverges-value-knot-with-background",
+            r#"
+data Wrap (r: Region) | Wrap (Unit -> [Cancel r] Int)
+
+#[diverges]
+spin-knot: Runtime r => Nat -> [Cancel r] Int
+spin-knot n =
+  let _ = poll-cancel ()
+  in letrec
+       x = Wrap (\() -> case x of Wrap g -> g ())
+     in case x of Wrap g -> g ()
+
+main: [IO r] Int
+main = with-background (let _ = spin-knot 0 in ()) 0
+"#,
+            "diverges",
+        ),
+        (
+            "diverges-value-knot-jpl",
+            r#"
+#![profile "jpl"]
+export main
+
+data Wrap (r: Region) | Wrap (Unit -> [Cancel r] Int)
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+spin-knot: Runtime r => Nat -> [Cancel r] Int
+spin-knot n =
+  let _ = poll-cancel ()
+  in letrec
+       x = Wrap (\() -> case x of Wrap g -> g ())
+     in case x of Wrap g -> g ()
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0
+"#,
+            "diverges",
+        ),
+        (
+            "case-bound-closure-into-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Box | Box (Unit -> Unit)
+
+main: [IO r] Int
+main =
+  case Box (\() -> spin ()) of
+    Box f -> with-background (f ()) 0
+"#,
+            "diverges",
+        ),
+        (
+            "case-bound-closure-into-timeout",
+            r#"
+#[diverges]
+spin: Unit -> Int
+spin u = spin u
+
+data Box | Box (Unit -> Int)
+
+main: [IO r] Int
+main =
+  case Box (\() -> spin ()) of
+    Box f -> case timeout 100 (f ()) of
+      None -> 0
+      Some x -> x
+"#,
+            "diverges",
+        ),
+        (
+            "case-int-closure-into-spawn",
+            r#"
+#[diverges]
+spin: Unit -> Int
+spin u = spin u
+
+data BoxI | BoxI Int
+
+bad: Runtime r => Unit -> [IO r, Async r, Cancel r] Result Int (Int, Int)
+bad _ = withScope (\sc ->
+  case BoxI 1 of
+    BoxI n ->
+      let f = \() -> if n == 0 then Ok (spin ()) else Ok 0
+      in let t1 = spawn sc f
+      in let t2 = spawn sc (\() -> Ok 0)
+      in joinAllOrCancel sc t1 t2)
+
+main: Int
+main = 0
+"#,
+            "diverg",
+        ),
+        (
+            "let-lambda-beta-into-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main =
+  let run = \g -> with-background (g ()) 0
+  in run (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "top-level-hof-into-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "top-level-hof-method-dispatch-concrete",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> div-m T0)
+"#,
+            "diverges",
+        ),
+        (
+            "top-level-hof-method-dispatch-poly",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+poly: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+poly x = run-bg (\() -> div-m x)
+
+main: [IO r] Int
+main = poly T0
+"#,
+            "diverges",
+        ),
+        (
+            "sct-user-defined-not-identity",
+            r#"
+not: Bool -> Bool
+not x = x
+
+loop-bad-not: Nat -> Nat
+loop-bad-not n =
+  if not (n == 0)
+  then loop-bad-not (n / 2)
+  else 0
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    // Positive control: top-level HOF calling a total closure in `with-background` must pass.
+    let dir = scratch("top-level-hof-with-background-total-ok");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(
+        &entry,
+        r#"
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> ())
+"#,
+    )
+    .expect("write positive control");
+    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .arg("check")
+        .arg(&entry)
+        .output()
+        .expect("run cinch positive control");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "total closure passed to HOF with-background must be admitted; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr),
     );
 }

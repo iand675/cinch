@@ -5065,19 +5065,48 @@ impl Ty {
     /// Whether a rigid type or region skolem of this name occurs free.
     #[crate::grows_stack]
     pub fn mentions_skolem(&self, name: &str) -> bool {
+        let row_mentions = |row: &EffRow| -> bool {
+            matches!(&row.tail, RowTail::Rigid(r) if r.as_str() == name)
+                || row.labels.iter().any(|l| {
+                    l.arg.as_ref().is_some_and(|r| r.as_str() == name)
+                        || l.ty_arg.as_ref().is_some_and(|t| t.mentions_skolem(name))
+                })
+        };
         match self {
             Ty::Param(p) => p.as_str() == name,
             Ty::Region(r) => r.as_str() == name,
             Ty::Ref(r, inner) | Ty::Mut(r, inner) => r.as_str() == name || inner.mentions_skolem(name),
-            Ty::Lazy { region, inner, .. } => region.as_str() == name || inner.mentions_skolem(name),
+            Ty::Fun(a, _, eff, b) | Ty::Pi { dom: a, eff, cod: b, .. } => {
+                a.mentions_skolem(name) || row_mentions(eff) || b.mentions_skolem(name)
+            }
+            Ty::Thunk { eff, inner } => row_mentions(eff) || inner.mentions_skolem(name),
+            Ty::Lazy { eff, region, inner } => {
+                region.as_str() == name || row_mentions(eff) || inner.mentions_skolem(name)
+            }
             Ty::Later { clock, inner } => {
                 clock.as_ref().is_some_and(|c| c.as_str() == name) || inner.mentions_skolem(name)
             }
+            Ty::Row(eff) => row_mentions(eff),
+            Ty::Handler { label, input, output, eff, .. } => {
+                label.arg.as_ref().is_some_and(|r| r.as_str() == name)
+                    || label.ty_arg.as_ref().is_some_and(|t| t.mentions_skolem(name))
+                    || row_mentions(eff)
+                    || input.mentions_skolem(name)
+                    || output.mentions_skolem(name)
+            }
             Ty::Forall(scheme)
                 if scheme.params.iter().any(|p| p == name)
-                    || scheme.region_params.iter().any(|r| r == name) =>
+                    || scheme.region_params.iter().any(|r| r == name)
+                    || scheme.row_params.iter().any(|r| r == name) =>
             {
                 false
+            }
+            Ty::Forall(scheme) => {
+                scheme
+                    .ctx
+                    .iter()
+                    .any(|(_, c)| c.args.iter().any(|a| a.mentions_skolem(name)))
+                    || scheme.ty.mentions_skolem(name)
             }
             _ => {
                 let mut found = false;

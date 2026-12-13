@@ -6761,6 +6761,9 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
                 if let Some(a) = &l.arg {
                     note(a, out);
                 }
+                if let Some(t) = &l.ty_arg {
+                    all_regions(t, out);
+                }
             }
             all_regions(inner, out);
         }
@@ -6768,6 +6771,9 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             for l in &e.labels {
                 if let Some(a2) = &l.arg {
                     note(a2, out);
+                }
+                if let Some(t) = &l.ty_arg {
+                    all_regions(t, out);
                 }
             }
             all_regions(a, out);
@@ -6777,7 +6783,20 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             all_regions(dom, out);
             all_regions(cod, out);
         }
-        Ty::Forall(scheme) => all_regions(&scheme.ty, out),
+        Ty::Forall(scheme) => {
+            let mut inner = Vec::new();
+            for (_, c) in &scheme.ctx {
+                for a in &c.args {
+                    all_regions(a, &mut inner);
+                }
+            }
+            all_regions(&scheme.ty, &mut inner);
+            for r in inner {
+                if !scheme.region_params.iter().any(|bound| bound == &r) {
+                    note(&r, out);
+                }
+            }
+        }
         Ty::Qual(ctx, body) => {
             for (_, c) in ctx { for a in &c.args { all_regions(a, out); } }
             all_regions(body, out);
@@ -6786,6 +6805,9 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             for l in &eff.labels {
                 if let Some(a) = &l.arg {
                     note(a, out);
+                }
+                if let Some(t) = &l.ty_arg {
+                    all_regions(t, out);
                 }
             }
             all_regions(inner, out);
@@ -6796,6 +6818,23 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             }
             all_regions(inner, out);
         }
+        Ty::App(h, args) => {
+            all_regions(h, out);
+            for a in args {
+                all_regions(a, out);
+            }
+        }
+        Ty::Row(eff) => {
+            for l in &eff.labels {
+                if let Some(a) = &l.arg {
+                    note(a, out);
+                }
+                if let Some(t) = &l.ty_arg {
+                    all_regions(t, out);
+                }
+            }
+        }
+        Ty::Via(inner, _) => all_regions(inner, out),
         Ty::Adt(_, args) | Ty::Tuple(args) => {
             for a in args {
                 all_regions(a, out);
@@ -6806,9 +6845,15 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             if let Some(a) = &label.arg {
                 note(a, out);
             }
+            if let Some(t) = &label.ty_arg {
+                all_regions(t, out);
+            }
             for l in &eff.labels {
                 if let Some(a) = &l.arg {
                     note(a, out);
+                }
+                if let Some(t) = &l.ty_arg {
+                    all_regions(t, out);
                 }
             }
             all_regions(input, out);
@@ -7205,6 +7250,21 @@ struct DefinitionRecurrenceClaim {
     /// The predicate's single equation (its patterns and body).
     pred: ast::Equation,
     def_span: ast::Span,
+}
+
+#[derive(Clone, Debug)]
+#[derive(crate::Snap)]
+struct CallArgReach {
+    caller: (String, String),
+    callee: (String, String),
+    arg_pos: usize,
+    span: ast::Span,
+    cids: Vec<String>,
+    param_positions: Vec<usize>,
+    sub_sites: Vec<LogicalCallSite>,
+    sub_opaque_classes: Vec<(String, Option<usize>)>,
+    sub_want_methods: Vec<(usize, usize)>,
+    sub_dict_params: Vec<(usize, usize)>,
 }
 
 #[derive(crate::Snap)]
@@ -8227,6 +8287,14 @@ struct Checker {
     /// M1.2c / Round 5: opaque class dispatches inside cancellable scopes per caller:
     /// `(class, slot, span)`, persisted via `.iface` assertions.
     cancellable_opaque_classes: HashMap<(String, String), Vec<(String, Option<usize>, ast::Span)>>,
+    /// M1.2c / Round 6: value parameter indices of a caller invoked inside a
+    /// cancellable scope (`spawn`/`with-background`/`timeout`/`race`), persisted
+    /// via `"cancellable-arg={pos}"` in `.iface` assertions.
+    cancellable_val_params: HashMap<(String, String), Vec<(usize, ast::Span)>>,
+    /// M1.2c / Round 6: closures/values/params passed at top-level call sites,
+    /// checked against `cancellable_val_params` during `propagate_param_dispatches`
+    /// and `propagate_uncancellable_diverges`.
+    call_arg_reaches: Vec<CallArgReach>,
     /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
     later_fix_boxes: HashSet<LocalId>,
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
@@ -8965,6 +9033,8 @@ impl Checker {
             cancellable_param_dispatches: HashMap::new(),
             cancellable_call_sites: HashMap::new(),
             cancellable_opaque_classes: HashMap::new(),
+            cancellable_val_params: HashMap::new(),
+            call_arg_reaches: Vec::new(),
             later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
             meta_exported_schemas: HashMap::new(),
@@ -18723,6 +18793,101 @@ impl Checker {
                 }
             }
         }
+        for reach in self.call_arg_reaches.iter_mut().filter(|r| r.caller == key) {
+            for site in &mut reach.sub_sites {
+                for &(pos, want_id) in &site.dict_wants {
+                    let Some(dictionary) = solutions.get(&want_id) else { continue };
+                    let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else {
+                        continue;
+                    };
+                    if site.dict_actuals.len() <= pos {
+                        site.dict_actuals.resize(pos + 1, DictActual::Unknown);
+                    }
+                    site.dict_actuals[pos] = actual;
+                    claimed_wants.insert(want_id);
+                }
+            }
+        }
+        let param_order = self.param_dictionary_order.get(&key).cloned().unwrap_or_default();
+        let mut want_method_updates: Vec<(
+            usize,
+            Vec<String>,
+            Vec<(String, Option<usize>)>,
+            Vec<(usize, usize)>,
+            Vec<usize>,
+        )> = Vec::new();
+        for (idx, reach) in self.call_arg_reaches.iter().enumerate() {
+            if reach.caller != key || reach.sub_want_methods.is_empty() {
+                continue;
+            }
+            let mut add_cids = Vec::new();
+            let mut add_opaque = Vec::new();
+            let mut add_dict_params = Vec::new();
+            let mut solved_wants = Vec::new();
+            for &(want_id, slot) in &reach.sub_want_methods {
+                let Some(dictionary) = solutions.get(&want_id) else { continue };
+                let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else {
+                    continue;
+                };
+                match actual {
+                    DictActual::Instance(inst, _) => {
+                        if let Some(info) = self.instance_header(&inst) {
+                            if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
+                                if let Some(method_name) = self
+                                    .qualified_sigs
+                                    .get(&(cmod.to_string(), cname.to_string()))
+                                    .and_then(|sig| sig.methods.get(slot))
+                                    .map(|(m, _)| m)
+                                {
+                                    let cid = fn_id(&info.module, &format!("{}.{method_name}", info.name))
+                                        .0
+                                        .to_string();
+                                    add_cids.push(cid);
+                                }
+                            }
+                        }
+                    }
+                    DictActual::Opaque(cls) => {
+                        add_opaque.push((cls, Some(slot)));
+                    }
+                    DictActual::Binder(local) => {
+                        if let Some(pos) = param_order.iter().position(|(l, _)| *l == local) {
+                            add_dict_params.push((pos, slot));
+                        }
+                    }
+                    DictActual::Unknown => {}
+                }
+                solved_wants.push(want_id);
+            }
+            if !add_cids.is_empty()
+                || !add_opaque.is_empty()
+                || !add_dict_params.is_empty()
+                || !solved_wants.is_empty()
+            {
+                want_method_updates.push((idx, add_cids, add_opaque, add_dict_params, solved_wants));
+            }
+        }
+        for (idx, add_cids, add_opaque, add_dict_params, solved_wants) in want_method_updates {
+            let reach = &mut self.call_arg_reaches[idx];
+            for cid in add_cids {
+                if !reach.cids.contains(&cid) {
+                    reach.cids.push(cid);
+                }
+            }
+            for item in add_opaque {
+                if !reach.sub_opaque_classes.contains(&item) {
+                    reach.sub_opaque_classes.push(item);
+                }
+            }
+            for item in add_dict_params {
+                if !reach.sub_dict_params.contains(&item) {
+                    reach.sub_dict_params.push(item);
+                }
+            }
+            for wid in solved_wants {
+                claimed_wants.insert(wid);
+            }
+        }
         let instance_sub_dicts: HashMap<(String, String), usize> = self
             .instance_list
             .iter()
@@ -19021,6 +19186,18 @@ impl Checker {
             if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
                 sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None, in_cancellable_scope: cancel_span });
             } else {
+                if let Some(sp) = cancel_span {
+                    self.cancellable_call_sites.entry(caller.clone()).or_default().push(
+                        LogicalCallSite {
+                            callee: callee.clone(),
+                            args: Vec::new(),
+                            dict_actuals: dict_actuals.clone(),
+                            dict_wants: Vec::new(),
+                            span: Some(sp),
+                            in_cancellable_scope: Some(sp),
+                        },
+                    );
+                }
                 if !dict_actuals.is_empty() {
                     let applied = self.applied_dict_actuals.entry(caller.clone()).or_default();
                     for (sub_i, sub_actual) in dict_actuals.into_iter().enumerate() {
