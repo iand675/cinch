@@ -6712,8 +6712,9 @@ fn inst_decl_name(inst: &ast::InstDecl) -> String {
 
 #[derive(Default)]
 struct CancellableScanMemo {
-    lams: HashMap<*const ECore, ((String, String), usize)>,
-    app_calls: HashMap<*const ECore, AppCallableMemo>,
+    lams: HashMap<(*const ECore, u64), ((String, String), usize)>,
+    app_calls: HashMap<(*const ECore, u64), AppCallableMemo>,
+    recorded_sites: HashMap<(*const ECore, u64, String, usize, usize), usize>,
 }
 
 #[derive(Clone, Default)]
@@ -6723,6 +6724,131 @@ struct AppCallableMemo {
     want_callables: Vec<(usize, usize, usize)>,
     param_offsets: Vec<(usize, usize)>,
     call_returns: Vec<((String, String), usize, usize, usize)>,
+    class_call_returns: Vec<(String, usize, usize, usize, usize)>,
+    want_call_returns: Vec<(usize, usize, usize, usize, usize)>,
+    param_call_returns: Vec<(usize, usize, usize, usize)>,
+    app_returns: Vec<((String, String), usize, usize, usize, usize, usize)>,
+}
+
+fn collect_referenced_locals<'a>(
+    e: &'a ECore,
+    let_bindings: &HashMap<LocalId, Vec<&'a ECore>>,
+    seen_all: &mut HashSet<LocalId>,
+    expanded_lets: &mut HashSet<LocalId>,
+) {
+    match e {
+        ECore::Var(v) => {
+            seen_all.insert(*v);
+            if let Some(rhss) = let_bindings.get(v) {
+                if expanded_lets.insert(*v) {
+                    for &rhs in rhss {
+                        collect_referenced_locals(rhs, let_bindings, seen_all, expanded_lets);
+                    }
+                }
+            }
+        }
+        ECore::At(_, body)
+        | ECore::WithRepr { body, .. }
+        | ECore::LitFold { body, .. }
+        | ECore::EffCheck(body, _)
+        | ECore::PolyIntro { body, .. }
+        | ECore::Proj(body, ..)
+        | ECore::DictProj(body, ..)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::BoxInit(_, body, _)
+        | ECore::Demand(body, _)
+        | ECore::LazyInit(_, body)
+        | ECore::RefSet(_, body, _)
+        | ECore::Lam { body, .. } => {
+            collect_referenced_locals(body, let_bindings, seen_all, expanded_lets)
+        }
+        ECore::Let(_, rhs, rest) => {
+            collect_referenced_locals(rhs, let_bindings, seen_all, expanded_lets);
+            collect_referenced_locals(rest, let_bindings, seen_all, expanded_lets);
+        }
+        ECore::If(cond, t, f) => {
+            collect_referenced_locals(cond, let_bindings, seen_all, expanded_lets);
+            collect_referenced_locals(&t.body, let_bindings, seen_all, expanded_lets);
+            collect_referenced_locals(&f.body, let_bindings, seen_all, expanded_lets);
+        }
+        ECore::Case { scrut, alts } => {
+            collect_referenced_locals(scrut, let_bindings, seen_all, expanded_lets);
+            for alt in alts {
+                collect_referenced_locals(&alt.body, let_bindings, seen_all, expanded_lets);
+            }
+        }
+        ECore::Join { body, rest, .. } => {
+            collect_referenced_locals(body, let_bindings, seen_all, expanded_lets);
+            collect_referenced_locals(rest, let_bindings, seen_all, expanded_lets);
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            collect_referenced_locals(handler, let_bindings, seen_all, expanded_lets);
+            collect_referenced_locals(body, let_bindings, seen_all, expanded_lets);
+        }
+        ECore::App(head, args) => {
+            collect_referenced_locals(head, let_bindings, seen_all, expanded_lets);
+            for a in args {
+                collect_referenced_locals(a, let_bindings, seen_all, expanded_lets);
+            }
+        }
+        ECore::MkClos { env, .. } => {
+            for a in env {
+                collect_referenced_locals(a, let_bindings, seen_all, expanded_lets);
+            }
+        }
+        ECore::InstDict(_, args, ..) | ECore::Jump { args, .. } | ECore::Perform { args, .. } => {
+            for a in args {
+                collect_referenced_locals(a, let_bindings, seen_all, expanded_lets);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_referenced_locals(h, let_bindings, seen_all, expanded_lets);
+            }
+            collect_referenced_locals(body, let_bindings, seen_all, expanded_lets);
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_referenced_locals(h, let_bindings, seen_all, expanded_lets);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_ctx_hash(
+    e: &ECore,
+    caller_key: &(String, String),
+    eff_params: &HashMap<LocalId, usize>,
+    let_bindings: &HashMap<LocalId, Vec<&ECore>>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    caller_key.hash(&mut h);
+    let mut seen_all = HashSet::new();
+    let mut expanded_lets = HashSet::new();
+    collect_referenced_locals(e, let_bindings, &mut seen_all, &mut expanded_lets);
+    if !eff_params.is_empty() {
+        let mut params: Vec<(usize, usize)> = seen_all
+            .iter()
+            .filter_map(|l| eff_params.get(l).map(|&p| (l.0, p)))
+            .collect();
+        params.sort_unstable();
+        params.hash(&mut h);
+    }
+    if !expanded_lets.is_empty() {
+        let mut binds: Vec<(usize, Vec<usize>)> = expanded_lets
+            .into_iter()
+            .filter_map(|l| {
+                let v = let_bindings.get(&l)?;
+                Some((l.0, v.iter().map(|r| *r as *const ECore as usize).collect()))
+            })
+            .collect();
+        binds.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        binds.hash(&mut h);
+    }
+    h.finish()
 }
 
 struct CollectedModuleState<'a> {
@@ -13739,7 +13865,9 @@ impl Checker {
         member_bodies: &HashMap<GlobalId, &'a ECore>,
         member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
         member_keys: &HashMap<GlobalId, (String, String)>,
+        rec_outer_arity: usize,
         lam_depth: usize,
+        beta_depth: usize,
         visited_locals: &mut HashSet<LocalId>,
         visited_members: &mut HashSet<GlobalId>,
         memo: &mut CancellableScanMemo,
@@ -13761,7 +13889,7 @@ impl Checker {
                             self.collect_in_cancellable_scope(
                                 caller_key, dict_owner_key, eff_params, rhs, scope_span,
                                 fallback_span, let_bindings, local_units, member_bodies,
-                                member_params_map, member_keys, lam_depth, visited_locals,
+                                member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                                 visited_members, memo,
                             );
                         }
@@ -13772,7 +13900,7 @@ impl Checker {
                                 self.collect_in_cancellable_scope(
                                     caller_key, dict_owner_key, eff_params, mbody, scope_span,
                                     fallback_span, let_bindings, local_units, member_bodies,
-                                    member_params_map, member_keys, lam_depth, visited_locals,
+                                    member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                                     visited_members, memo,
                                 );
                             }
@@ -13785,7 +13913,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, a, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
                 if let Some(&mbody) = member_bodies.get(fn_id) {
@@ -13793,7 +13921,7 @@ impl Checker {
                         self.collect_in_cancellable_scope(
                             caller_key, dict_owner_key, eff_params, mbody, scope_span,
                             fallback_span, let_bindings, local_units, member_bodies,
-                            member_params_map, member_keys, lam_depth, visited_locals,
+                            member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                             visited_members, memo,
                         );
                     }
@@ -13805,7 +13933,7 @@ impl Checker {
                         self.collect_in_cancellable_scope(
                             caller_key, dict_owner_key, eff_params, mbody, scope_span,
                             fallback_span, let_bindings, local_units, member_bodies,
-                            member_params_map, member_keys, lam_depth, visited_locals,
+                            member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                             visited_members, memo,
                         );
                     }
@@ -13981,7 +14109,7 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, dict, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::App(_, _) => {
@@ -13992,7 +14120,7 @@ impl Checker {
                             self.collect_in_cancellable_scope(
                                 caller_key, dict_owner_key, eff_params, mbody, scope_span,
                                 fallback_span, let_bindings, local_units, member_bodies,
-                                member_params_map, member_keys, lam_depth, visited_locals,
+                                member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                                 visited_members, memo,
                             );
                         }
@@ -14047,7 +14175,9 @@ impl Checker {
                                 member_bodies,
                                 member_params_map,
                                 member_keys,
+                                rec_outer_arity,
                                 lam_depth,
+                                beta_depth,
                                 memo,
                             );
                             let entry = self
@@ -14068,7 +14198,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, resolved_head, scope_span,
                         fallback_span, let_bindings, local_units, member_bodies,
-                        member_params_map, member_keys, lam_depth, visited_locals,
+                        member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals,
                         visited_members, memo,
                     );
                 }
@@ -14076,7 +14206,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, arg, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
             }
@@ -14084,14 +14214,14 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, rhs, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
                 let mut next_bindings = let_bindings.clone();
                 next_bindings.insert(*l, vec![rhs.as_ref()]);
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, rest, scope_span, fallback_span,
                     &next_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::Lam { body, .. }
@@ -14110,7 +14240,7 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, body, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::If(cond, t, f) => {
@@ -14118,7 +14248,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, sub, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
             }
@@ -14126,14 +14256,14 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, scrut, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
                 for alt in alts {
                     let next_bindings = Self::extend_case_bindings(scrut, alt, let_bindings);
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, &alt.body, scope_span,
                         fallback_span, &next_bindings, local_units, member_bodies,
-                        member_params_map, member_keys, lam_depth, visited_locals, visited_members,
+                        member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members,
                         memo,
                     );
                 }
@@ -14142,7 +14272,7 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, rest, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
                 let mut jump_args: Vec<Vec<&'a ECore>> = Vec::new();
                 let mut next_bindings = let_bindings.clone();
@@ -14155,19 +14285,19 @@ impl Checker {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, body, scope_span, fallback_span,
                     &next_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::HandleEvidence { handler: body, body: rest, .. } => {
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, body, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, rest, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::InstDict(_, args, ..)
@@ -14177,7 +14307,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, a, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
             }
@@ -14186,13 +14316,13 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, h, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
                 self.collect_in_cancellable_scope(
                     caller_key, dict_owner_key, eff_params, body, scope_span, fallback_span,
                     let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, visited_locals, visited_members, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                 );
             }
             ECore::DeclsQuote { holes, .. } => {
@@ -14200,7 +14330,7 @@ impl Checker {
                     self.collect_in_cancellable_scope(
                         caller_key, dict_owner_key, eff_params, h, scope_span, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, visited_locals, visited_members, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, visited_members, memo,
                     );
                 }
             }
@@ -14614,13 +14744,19 @@ impl Checker {
         member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
         member_keys: &HashMap<GlobalId, (String, String)>,
         fallback_span: ast::Span,
+        rec_outer_arity: usize,
         lam_depth: usize,
+        beta_depth: usize,
         visited_locals: &mut HashSet<LocalId>,
         out_fn_offsets: &mut Vec<(String, usize)>,
         out_class_method_args: &mut Vec<(String, usize, usize)>,
         out_want_callables: &mut Vec<(usize, usize, usize)>,
         out_param_offsets: &mut Vec<(usize, usize)>,
         out_call_returns: &mut Vec<((String, String), usize, usize, usize)>,
+        out_class_call_returns: &mut Vec<(String, usize, usize, usize, usize)>,
+        out_want_call_returns: &mut Vec<(usize, usize, usize, usize, usize)>,
+        out_param_call_returns: &mut Vec<(usize, usize, usize, usize)>,
+        out_app_returns: &mut Vec<((String, String), usize, usize, usize, usize, usize)>,
         memo: &mut CancellableScanMemo,
     ) {
         match e {
@@ -14637,8 +14773,10 @@ impl Checker {
                 self.collect_value_callables(
                     caller_key, dict_owner_key, eff_params, inner, applied_args, let_bindings,
                     local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                    lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                    out_want_callables, out_param_offsets, out_call_returns, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                    out_want_callables, out_param_offsets, out_call_returns,
+                    out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                    memo,
                 );
             }
             ECore::Let(l, rhs, rest) => {
@@ -14647,8 +14785,10 @@ impl Checker {
                 self.collect_value_callables(
                     caller_key, dict_owner_key, eff_params, rest, applied_args, &next,
                     local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                    lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                    out_want_callables, out_param_offsets, out_call_returns, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                    out_want_callables, out_param_offsets, out_call_returns,
+                    out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                    memo,
                 );
             }
             ECore::If(_, t, f) => {
@@ -14656,8 +14796,10 @@ impl Checker {
                     self.collect_value_callables(
                         caller_key, dict_owner_key, eff_params, branch, applied_args, let_bindings,
                         local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                        lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                        out_want_callables, out_param_offsets, out_call_returns, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                        out_want_callables, out_param_offsets, out_call_returns,
+                        out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                        memo,
                     );
                 }
             }
@@ -14667,8 +14809,10 @@ impl Checker {
                     self.collect_value_callables(
                         caller_key, dict_owner_key, eff_params, &alt.body, applied_args, &next,
                         local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                        lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                        out_want_callables, out_param_offsets, out_call_returns, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                        out_want_callables, out_param_offsets, out_call_returns,
+                        out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                        memo,
                     );
                 }
             }
@@ -14676,8 +14820,10 @@ impl Checker {
                 self.collect_value_callables(
                     caller_key, dict_owner_key, eff_params, rest, applied_args, let_bindings,
                     local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                    lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                    out_want_callables, out_param_offsets, out_call_returns, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                    out_want_callables, out_param_offsets, out_call_returns,
+                    out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                    memo,
                 );
                 let mut jump_args: Vec<Vec<&'a ECore>> = Vec::new();
                 let mut next = let_bindings.clone();
@@ -14690,8 +14836,10 @@ impl Checker {
                 self.collect_value_callables(
                     caller_key, dict_owner_key, eff_params, body, applied_args, &next,
                     local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                    lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                    out_want_callables, out_param_offsets, out_call_returns, memo,
+                    rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                    out_want_callables, out_param_offsets, out_call_returns,
+                    out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                    memo,
                 );
             }
             ECore::Proj(inner, field, ..) => {
@@ -14704,16 +14852,20 @@ impl Checker {
                             self.collect_value_callables(
                                 caller_key, dict_owner_key, eff_params, farg, applied_args, let_bindings,
                                 local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                                lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                                out_want_callables, out_param_offsets, out_call_returns, memo,
+                                rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                                out_want_callables, out_param_offsets, out_call_returns,
+                                out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                                memo,
                             );
                         } else {
                             for &carg in &cargs {
                                 self.collect_value_callables(
                                     caller_key, dict_owner_key, eff_params, carg, applied_args, let_bindings,
                                     local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                                    lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                                    out_want_callables, out_param_offsets, out_call_returns, memo,
+                                    rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                                    out_want_callables, out_param_offsets, out_call_returns,
+                                    out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                                    memo,
                                 );
                             }
                         }
@@ -14721,10 +14873,12 @@ impl Checker {
                 }
                 if !any_ctor {
                     self.collect_value_callables(
-                        caller_key, dict_owner_key, eff_params, inner, 0, let_bindings,
+                        caller_key, dict_owner_key, eff_params, inner, applied_args, let_bindings,
                         local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                        lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                        out_want_callables, out_param_offsets, out_call_returns, memo,
+                        rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                        out_want_callables, out_param_offsets, out_call_returns,
+                        out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                        memo,
                     );
                 }
             }
@@ -14741,14 +14895,16 @@ impl Checker {
                             self.collect_value_callables(
                                 caller_key, dict_owner_key, eff_params, rhs, applied_args, let_bindings,
                                 local_units, member_bodies, member_params_map, member_keys, fallback_span,
-                                lam_depth, visited_locals, out_fn_offsets, out_class_method_args,
-                                out_want_callables, out_param_offsets, out_call_returns, memo,
+                                rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets, out_class_method_args,
+                                out_want_callables, out_param_offsets, out_call_returns,
+                                out_class_call_returns, out_want_call_returns, out_param_call_returns, out_app_returns,
+                                memo,
                             );
                         }
                     } else if let Some(mid) = local_units.get(v) {
                         if let Some(rec_key) = member_keys.get(mid) {
                             let cid = format!("{}.{}", rec_key.0, rec_key.1);
-                            let entry = (cid, applied_args);
+                            let entry = (cid, rec_outer_arity + applied_args);
                             if !out_fn_offsets.contains(&entry) {
                                 out_fn_offsets.push(entry);
                             }
@@ -14759,7 +14915,8 @@ impl Checker {
             }
             ECore::Lam { params, body } => {
                 let ptr = e as *const ECore;
-                if let Some((lam_key, outer_arity)) = memo.lams.get(&ptr).cloned() {
+                let ctx_hash = scan_ctx_hash(e, caller_key, eff_params, let_bindings);
+                if let Some((lam_key, outer_arity)) = memo.lams.get(&(ptr, ctx_hash)).cloned() {
                     let cid = format!("{}.{}", lam_key.0, lam_key.1);
                     let entry = (cid, outer_arity + applied_args);
                     if !out_fn_offsets.contains(&entry) {
@@ -14775,7 +14932,7 @@ impl Checker {
                         dict_owner_key.0.clone(),
                         format!("{}#lam{lam_id}", dict_owner_key.1),
                     );
-                    memo.lams.insert(ptr, (lam_key.clone(), outer_arity));
+                    memo.lams.insert((ptr, ctx_hash), (lam_key.clone(), outer_arity));
                     let mut lam_bindings = let_bindings.clone();
                     for p in params {
                         lam_bindings.remove(p);
@@ -14793,7 +14950,9 @@ impl Checker {
                         member_params_map,
                         member_keys,
                         fallback_span,
+                        rec_outer_arity,
                         lam_depth + 1,
+                        beta_depth,
                         memo,
                     );
                     if outer_arity > 0 {
@@ -14810,7 +14969,7 @@ impl Checker {
             ECore::MkClos { fn_id, .. } => {
                 if let Some(rec_key) = member_keys.get(fn_id) {
                     let cid = format!("{}.{}", rec_key.0, rec_key.1);
-                    let entry = (cid, applied_args);
+                    let entry = (cid, rec_outer_arity + applied_args);
                     if !out_fn_offsets.contains(&entry) {
                         out_fn_offsets.push(entry);
                     }
@@ -14821,7 +14980,7 @@ impl Checker {
                     let cap_len = member_params_map.get(gid).map_or(0, |(_, c)| *c);
                     if applied_args >= cap_len {
                         let cid = format!("{}.{}", rec_key.0, rec_key.1);
-                        let entry = (cid, applied_args - cap_len);
+                        let entry = (cid, rec_outer_arity + (applied_args - cap_len));
                         if !out_fn_offsets.contains(&entry) {
                             out_fn_offsets.push(entry);
                         }
@@ -14913,20 +15072,26 @@ impl Checker {
                         self.collect_value_callables(
                             caller_key, dict_owner_key, eff_params, arg, 0, let_bindings,
                             local_units, member_bodies, member_params_map, member_keys,
-                            fallback_span, lam_depth, visited_locals, out_fn_offsets,
+                            fallback_span, rec_outer_arity, lam_depth, beta_depth, visited_locals, out_fn_offsets,
                             out_class_method_args, out_want_callables, out_param_offsets,
-                            out_call_returns, memo,
+                            out_call_returns, out_class_call_returns, out_want_call_returns,
+                            out_param_call_returns, out_app_returns, memo,
                         );
                     }
                     return;
                 }
                 let ptr = e as *const ECore;
+                let ctx_hash = scan_ctx_hash(e, caller_key, eff_params, let_bindings);
                 let emit_app_memo = |cached: &AppCallableMemo,
                                      out_fns: &mut Vec<(String, usize)>,
                                      out_cls: &mut Vec<(String, usize, usize)>,
                                      out_wants: &mut Vec<(usize, usize, usize)>,
                                      out_params: &mut Vec<(usize, usize)>,
-                                     out_calls: &mut Vec<((String, String), usize, usize, usize)>| {
+                                     out_calls: &mut Vec<((String, String), usize, usize, usize)>,
+                                     out_cls_calls: &mut Vec<(String, usize, usize, usize, usize)>,
+                                     out_w_calls: &mut Vec<(usize, usize, usize, usize, usize)>,
+                                     out_p_calls: &mut Vec<(usize, usize, usize, usize)>,
+                                     out_apps: &mut Vec<((String, String), usize, usize, usize, usize, usize)>| {
                     for (cid, off) in &cached.fn_offsets {
                         let item = (cid.clone(), *off + applied_args);
                         if !out_fns.contains(&item) {
@@ -14957,8 +15122,32 @@ impl Checker {
                             out_calls.push(item);
                         }
                     }
+                    for (cls, slot, sid, sl, app) in &cached.class_call_returns {
+                        let item = (cls.clone(), *slot, *sid, *sl, *app + applied_args);
+                        if !out_cls_calls.contains(&item) {
+                            out_cls_calls.push(item);
+                        }
+                    }
+                    for &(wid, slot, sid, sl, app) in &cached.want_call_returns {
+                        let item = (wid, slot, sid, sl, app + applied_args);
+                        if !out_w_calls.contains(&item) {
+                            out_w_calls.push(item);
+                        }
+                    }
+                    for &(pp, sid, sl, app) in &cached.param_call_returns {
+                        let item = (pp, sid, sl, app + applied_args);
+                        if !out_p_calls.contains(&item) {
+                            out_p_calls.push(item);
+                        }
+                    }
+                    for (ick, isid, isl, osid, osl, app) in &cached.app_returns {
+                        let item = (ick.clone(), *isid, *isl, *osid, *osl, *app + applied_args);
+                        if !out_apps.contains(&item) {
+                            out_apps.push(item);
+                        }
+                    }
                 };
-                if let Some(cached) = memo.app_calls.get(&ptr).cloned() {
+                if let Some(cached) = memo.app_calls.get(&(ptr, ctx_hash)).cloned() {
                     emit_app_memo(
                         &cached,
                         out_fn_offsets,
@@ -14966,10 +15155,14 @@ impl Checker {
                         out_want_callables,
                         out_param_offsets,
                         out_call_returns,
+                        out_class_call_returns,
+                        out_want_call_returns,
+                        out_param_call_returns,
+                        out_app_returns,
                     );
                     return;
                 }
-                memo.app_calls.insert(ptr, AppCallableMemo::default());
+                memo.app_calls.insert((ptr, ctx_hash), AppCallableMemo::default());
                 let mut local_memo = AppCallableMemo::default();
                 if let ECore::Global(callee_gid, _) = resolved_head {
                     if let Some(rec_key) = member_keys.get(callee_gid).cloned() {
@@ -14977,19 +15170,32 @@ impl Checker {
                         if spine_args.len() >= cap_len {
                             let eff_spine = &spine_args[cap_len..];
                             if !eff_spine.is_empty() {
-                                let sid = self.record_call_arg_reaches(
-                                    caller_key, dict_owner_key, eff_params, rec_key.clone(), 0,
-                                    None, None, None, eff_spine, fallback_span, fallback_span,
-                                    let_bindings, local_units, member_bodies, member_params_map,
-                                    member_keys, lam_depth, memo,
+                                let key = (
+                                    ptr,
+                                    ctx_hash,
+                                    format!("g:{}.{}", rec_key.0, rec_key.1),
+                                    rec_outer_arity,
+                                    eff_spine.len(),
                                 );
-                                let item = (rec_key.clone(), sid, eff_spine.len(), 0);
+                                let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                    cached_sid
+                                } else {
+                                    let s = self.record_call_arg_reaches(
+                                        caller_key, dict_owner_key, eff_params, rec_key.clone(), rec_outer_arity,
+                                        None, None, None, eff_spine, fallback_span, fallback_span,
+                                        let_bindings, local_units, member_bodies, member_params_map,
+                                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                    );
+                                    memo.recorded_sites.insert(key, s);
+                                    s
+                                };
+                                let item = (rec_key.clone(), sid, rec_outer_arity + eff_spine.len(), 0);
                                 if !local_memo.call_returns.contains(&item) {
                                     local_memo.call_returns.push(item);
                                 }
                             }
                             let cid = format!("{}.{}", rec_key.0, rec_key.1);
-                            let entry = (cid, eff_spine.len());
+                            let entry = (cid, rec_outer_arity + eff_spine.len());
                             if !local_memo.fn_offsets.contains(&entry) {
                                 local_memo.fn_offsets.push(entry);
                             }
@@ -15004,12 +15210,25 @@ impl Checker {
                         });
                         if !ignore {
                             if !spine_args.is_empty() {
-                                let sid = self.record_call_arg_reaches(
-                                    caller_key, dict_owner_key, eff_params, callee_key.clone(), 0,
-                                    None, None, None, &spine_args, fallback_span, fallback_span,
-                                    let_bindings, local_units, member_bodies, member_params_map,
-                                    member_keys, lam_depth, memo,
+                                let key = (
+                                    ptr,
+                                    ctx_hash,
+                                    format!("g:{}.{}", callee_key.0, callee_key.1),
+                                    0,
+                                    spine_args.len(),
                                 );
+                                let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                    cached_sid
+                                } else {
+                                    let s = self.record_call_arg_reaches(
+                                        caller_key, dict_owner_key, eff_params, callee_key.clone(), 0,
+                                        None, None, None, &spine_args, fallback_span, fallback_span,
+                                        let_bindings, local_units, member_bodies, member_params_map,
+                                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                    );
+                                    memo.recorded_sites.insert(key, s);
+                                    s
+                                };
                                 let item = (callee_key.clone(), sid, spine_args.len(), 0);
                                 if !local_memo.call_returns.contains(&item) {
                                     local_memo.call_returns.push(item);
@@ -15034,36 +15253,134 @@ impl Checker {
                         member_params_map,
                         member_keys,
                         fallback_span,
+                        rec_outer_arity,
                         lam_depth,
+                        beta_depth,
                         visited_locals,
                         &mut local_memo.fn_offsets,
                         &mut local_memo.class_method_args,
                         &mut local_memo.want_callables,
                         &mut local_memo.param_offsets,
                         &mut local_memo.call_returns,
+                        &mut local_memo.class_call_returns,
+                        &mut local_memo.want_call_returns,
+                        &mut local_memo.param_call_returns,
+                        &mut local_memo.app_returns,
                         memo,
                     );
                     if !spine_args.is_empty() {
+                        let prev_call_returns = local_memo.call_returns.clone();
                         let added_fns = local_memo.fn_offsets.clone();
                         for (target_cid, total_off) in added_fns {
                             if let Some((tm, tn)) = target_cid.rsplit_once('.') {
                                 let target_key = (tm.to_string(), tn.to_string());
                                 let base_off = total_off.saturating_sub(spine_args.len());
-                                let sid = self.record_call_arg_reaches(
-                                    caller_key, dict_owner_key, eff_params, target_key.clone(), base_off,
-                                    None, None, None, &spine_args, fallback_span, fallback_span,
-                                    let_bindings, local_units, member_bodies, member_params_map,
-                                    member_keys, lam_depth, memo,
+                                let key = (
+                                    ptr,
+                                    ctx_hash,
+                                    format!("g:{}.{}", target_key.0, target_key.1),
+                                    base_off,
+                                    spine_args.len(),
                                 );
+                                let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                    cached_sid
+                                } else {
+                                    let s = self.record_call_arg_reaches(
+                                        caller_key, dict_owner_key, eff_params, target_key.clone(), base_off,
+                                        None, None, None, &spine_args, fallback_span, fallback_span,
+                                        let_bindings, local_units, member_bodies, member_params_map,
+                                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                    );
+                                    memo.recorded_sites.insert(key, s);
+                                    s
+                                };
                                 let item = (target_key, sid, base_off + spine_args.len(), 0);
                                 if !local_memo.call_returns.contains(&item) {
                                     local_memo.call_returns.push(item);
                                 }
                             }
                         }
+                        let added_cls = local_memo.class_method_args.clone();
+                        for (cls, slot, total_off) in added_cls {
+                            let base_off = total_off.saturating_sub(spine_args.len());
+                            let key = (ptr, ctx_hash, format!("c:{cls}"), slot, base_off);
+                            let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                cached_sid
+                            } else {
+                                let s = self.record_call_arg_reaches(
+                                    caller_key, dict_owner_key, eff_params, (String::new(), String::new()), base_off,
+                                    None, Some((cls.clone(), slot)), None, &spine_args, fallback_span, fallback_span,
+                                    let_bindings, local_units, member_bodies, member_params_map,
+                                    member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                );
+                                memo.recorded_sites.insert(key, s);
+                                s
+                            };
+                            let item = (cls, slot, sid, base_off + spine_args.len(), 0);
+                            if !local_memo.class_call_returns.contains(&item) {
+                                local_memo.class_call_returns.push(item);
+                            }
+                        }
+                        let added_wants = local_memo.want_callables.clone();
+                        for (wid, slot, total_off) in added_wants {
+                            let base_off = total_off.saturating_sub(spine_args.len());
+                            let key = (ptr, ctx_hash, "w".to_string(), wid, slot);
+                            let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                cached_sid
+                            } else {
+                                let s = self.record_call_arg_reaches(
+                                    caller_key, dict_owner_key, eff_params, (String::new(), String::new()), base_off,
+                                    Some((wid, slot)), None, None, &spine_args, fallback_span, fallback_span,
+                                    let_bindings, local_units, member_bodies, member_params_map,
+                                    member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                );
+                                memo.recorded_sites.insert(key, s);
+                                s
+                            };
+                            let item = (wid, slot, sid, base_off + spine_args.len(), 0);
+                            if !local_memo.want_call_returns.contains(&item) {
+                                local_memo.want_call_returns.push(item);
+                            }
+                        }
+                        let added_params = local_memo.param_offsets.clone();
+                        for (ppos, total_off) in added_params {
+                            let base_off = total_off.saturating_sub(spine_args.len());
+                            let key = (ptr, ctx_hash, "p".to_string(), ppos, base_off);
+                            let sid = if let Some(&cached_sid) = memo.recorded_sites.get(&key) {
+                                cached_sid
+                            } else {
+                                let s = self.record_call_arg_reaches(
+                                    caller_key, dict_owner_key, eff_params, (String::new(), String::new()), base_off,
+                                    None, None, Some(ppos), &spine_args, fallback_span, fallback_span,
+                                    let_bindings, local_units, member_bodies, member_params_map,
+                                    member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                );
+                                memo.recorded_sites.insert(key, s);
+                                s
+                            };
+                            let item = (ppos, sid, base_off + spine_args.len(), 0);
+                            if !local_memo.param_call_returns.contains(&item) {
+                                local_memo.param_call_returns.push(item);
+                            }
+                        }
+                        for (inner_ck, inner_sid, inner_sl, inner_app) in prev_call_returns {
+                            if inner_app == spine_args.len() {
+                                let outer_sid = self.record_call_arg_reaches(
+                                    caller_key, dict_owner_key, eff_params,
+                                    ("#app".to_string(), format!("{inner_sid}")), 0,
+                                    None, None, None, &spine_args, fallback_span, fallback_span,
+                                    let_bindings, local_units, member_bodies, member_params_map,
+                                    member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
+                                );
+                                let item = (inner_ck, inner_sid, inner_sl, outer_sid, spine_args.len(), 0);
+                                if !local_memo.app_returns.contains(&item) {
+                                    local_memo.app_returns.push(item);
+                                }
+                            }
+                        }
                     }
                 }
-                memo.app_calls.insert(ptr, local_memo.clone());
+                memo.app_calls.insert((ptr, ctx_hash), local_memo.clone());
                 emit_app_memo(
                     &local_memo,
                     out_fn_offsets,
@@ -15071,6 +15388,10 @@ impl Checker {
                     out_want_callables,
                     out_param_offsets,
                     out_call_returns,
+                    out_class_call_returns,
+                    out_want_call_returns,
+                    out_param_call_returns,
+                    out_app_returns,
                 );
             }
             _ => {}
@@ -15096,7 +15417,9 @@ impl Checker {
         member_bodies: &HashMap<GlobalId, &'a ECore>,
         member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
         member_keys: &HashMap<GlobalId, (String, String)>,
+        rec_outer_arity: usize,
         lam_depth: usize,
+        beta_depth: usize,
         memo: &mut CancellableScanMemo,
     ) -> usize {
         let call_site_id = self.next_call_site_id;
@@ -15131,6 +15454,10 @@ impl Checker {
             let mut want_callables = Vec::new();
             let mut param_offsets = Vec::new();
             let mut call_returns = Vec::new();
+            let mut class_call_returns = Vec::new();
+            let mut want_call_returns = Vec::new();
+            let mut param_call_returns = Vec::new();
+            let mut app_returns = Vec::new();
             let mut vvl = HashSet::new();
             self.collect_value_callables(
                 caller_key,
@@ -15144,13 +15471,19 @@ impl Checker {
                 member_params_map,
                 member_keys,
                 fallback_span,
+                rec_outer_arity,
                 lam_depth,
+                beta_depth,
                 &mut vvl,
                 &mut fn_offsets,
                 &mut class_method_args,
                 &mut want_callables,
                 &mut param_offsets,
                 &mut call_returns,
+                &mut class_call_returns,
+                &mut want_call_returns,
+                &mut param_call_returns,
+                &mut app_returns,
                 memo,
             );
             if !cids.is_empty()
@@ -15164,6 +15497,9 @@ impl Checker {
                 || !class_method_args.is_empty()
                 || !param_offsets.is_empty()
                 || !call_returns.is_empty()
+                || !class_call_returns.is_empty()
+                || !want_call_returns.is_empty()
+                || !app_returns.is_empty()
             {
                 self.call_arg_reaches.push(crate::check::CallArgReach {
                     caller: caller_key.clone(),
@@ -15181,6 +15517,9 @@ impl Checker {
                     sub_class_method_args: class_method_args,
                     sub_param_offsets: param_offsets,
                     sub_call_returns: call_returns,
+                    sub_class_call_returns: class_call_returns,
+                    sub_want_call_returns: want_call_returns,
+                    sub_app_returns: app_returns,
                     call_site_id,
                     callee_want_method,
                     callee_class_method: callee_class_method.clone(),
@@ -15207,7 +15546,9 @@ impl Checker {
         member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
         member_keys: &HashMap<GlobalId, (String, String)>,
         fallback_span: ast::Span,
+        rec_outer_arity: usize,
         lam_depth: usize,
+        beta_depth: usize,
         memo: &mut CancellableScanMemo,
     ) {
         let mut base_eff_params = outer_eff_params.clone();
@@ -15216,11 +15557,34 @@ impl Checker {
         }
         let own_arity = outer_arity + param_ids.len();
 
+        let mut eff_params = base_eff_params.clone();
+        Self::collect_cancellable_param_positions(body, own_arity, &mut eff_params);
+        self.scan_cancellable_body_with_params(
+            unit_key,
+            dict_owner_key,
+            &eff_params,
+            body,
+            initial_bindings,
+            local_units,
+            member_bodies,
+            member_params_map,
+            member_keys,
+            fallback_span,
+            rec_outer_arity,
+            lam_depth,
+            beta_depth,
+            memo,
+        );
+
         let mut ret_fns = Vec::new();
         let mut ret_cls = Vec::new();
         let mut ret_wants = Vec::new();
         let mut ret_params = Vec::new();
         let mut ret_call_returns = Vec::new();
+        let mut ret_class_calls = Vec::new();
+        let mut ret_want_calls = Vec::new();
+        let mut ret_param_calls = Vec::new();
+        let mut ret_app_returns = Vec::new();
         let mut rvl = HashSet::new();
         self.collect_value_callables(
             unit_key,
@@ -15234,13 +15598,19 @@ impl Checker {
             member_params_map,
             member_keys,
             fallback_span,
+            rec_outer_arity,
             lam_depth,
+            beta_depth,
             &mut rvl,
             &mut ret_fns,
             &mut ret_cls,
             &mut ret_wants,
             &mut ret_params,
             &mut ret_call_returns,
+            &mut ret_class_calls,
+            &mut ret_want_calls,
+            &mut ret_param_calls,
+            &mut ret_app_returns,
             memo,
         );
         let mut converted_rets = Vec::new();
@@ -15287,23 +15657,24 @@ impl Checker {
                 self.fn_return_calls.push(entry);
             }
         }
-
-        let mut eff_params = base_eff_params;
-        Self::collect_cancellable_param_positions(body, own_arity, &mut eff_params);
-        self.scan_cancellable_body_with_params(
-            unit_key,
-            dict_owner_key,
-            &eff_params,
-            body,
-            initial_bindings,
-            local_units,
-            member_bodies,
-            member_params_map,
-            member_keys,
-            fallback_span,
-            lam_depth,
-            memo,
-        );
+        for (cls, slot, sid, sl, app) in ret_class_calls {
+            let entry = (unit_key.clone(), own_arity, cls, slot, sid, sl, app);
+            if !self.fn_return_class_calls.contains(&entry) {
+                self.fn_return_class_calls.push(entry);
+            }
+        }
+        for (wid, slot, sid, sl, app) in ret_want_calls {
+            let entry = (unit_key.clone(), own_arity, wid, slot, sid, sl, app);
+            if !self.fn_return_want_calls.contains(&entry) {
+                self.fn_return_want_calls.push(entry);
+            }
+        }
+        for (ppos, sid, sl, app) in ret_param_calls {
+            let entry = (unit_key.clone(), own_arity, ppos, sid, sl, app);
+            if !self.fn_return_param_calls.contains(&entry) {
+                self.fn_return_param_calls.push(entry);
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -15320,7 +15691,9 @@ impl Checker {
         member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
         member_keys: &HashMap<GlobalId, (String, String)>,
         fallback_span: ast::Span,
+        rec_outer_arity: usize,
         lam_depth: usize,
+        beta_depth: usize,
         memo: &mut CancellableScanMemo,
     ) {
         #[allow(clippy::too_many_arguments)]
@@ -15330,6 +15703,7 @@ impl Checker {
             caller_key: &(String, String),
             dict_owner_key: &(String, String),
             eff_params: &HashMap<LocalId, usize>,
+            app_expr: Option<&'a ECore>,
             target_head: &'a ECore,
             combined_args: &[&'a ECore],
             call_span: ast::Span,
@@ -15339,47 +15713,84 @@ impl Checker {
             member_bodies: &HashMap<GlobalId, &'a ECore>,
             member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
             member_keys: &HashMap<GlobalId, (String, String)>,
+            rec_outer_arity: usize,
             lam_depth: usize,
             beta_depth: usize,
             memo: &mut CancellableScanMemo,
         ) {
-            if beta_depth >= 16 {
+            if beta_depth >= 8 {
                 return;
             }
+            let record_app_site = |checker: &mut Checker,
+                                   memo: &mut CancellableScanMemo,
+                                   tag: String,
+                                   k1: usize,
+                                   k2: usize,
+                                   callee: (String, String),
+                                   pos_offset: usize,
+                                   want_m: Option<(usize, usize)>,
+                                   cls_m: Option<(String, usize)>,
+                                   param_fn: Option<usize>,
+                                   args: &[&'a ECore]| {
+                if let Some(ae) = app_expr {
+                    let ptr = ae as *const ECore;
+                    let ch = scan_ctx_hash(ae, caller_key, eff_params, let_bindings);
+                    if memo.recorded_sites.contains_key(&(ptr, ch, tag.clone(), k1, k2)) {
+                        return;
+                    }
+                    let sid = checker.record_call_arg_reaches(
+                        caller_key, dict_owner_key, eff_params, callee, pos_offset, want_m, cls_m,
+                        param_fn, args, call_span, fallback_span, let_bindings, local_units,
+                        member_bodies, member_params_map, member_keys, rec_outer_arity,
+                        lam_depth, beta_depth, memo,
+                    );
+                    memo.recorded_sites.insert((ptr, ch, tag, k1, k2), sid);
+                } else {
+                    checker.record_call_arg_reaches(
+                        caller_key, dict_owner_key, eff_params, callee, pos_offset, want_m, cls_m,
+                        param_fn, args, call_span, fallback_span, let_bindings, local_units,
+                        member_bodies, member_params_map, member_keys, rec_outer_arity,
+                        lam_depth, beta_depth, memo,
+                    );
+                }
+            };
             match target_head {
                 ECore::Lam { .. } | ECore::MkClos { .. } => {
                     if let ECore::MkClos { fn_id, .. } = target_head {
                         if let Some(rec_key) = member_keys.get(fn_id) {
-                            checker.record_call_arg_reaches(
-                                caller_key, dict_owner_key, eff_params, rec_key.clone(), 0,
-                                None, None, None, combined_args, call_span, fallback_span,
-                                let_bindings, local_units, member_bodies, member_params_map,
-                                member_keys, lam_depth, memo,
+                            record_app_site(
+                                checker, memo,
+                                format!("g:{}.{}", rec_key.0, rec_key.1),
+                                rec_outer_arity, combined_args.len(),
+                                rec_key.clone(), rec_outer_arity,
+                                None, None, None, combined_args,
                             );
                         }
                     }
                     beta_apply_local(
                         checker, caller_key, dict_owner_key, eff_params, target_head, combined_args, call_span,
                         fallback_span, let_bindings, local_units, member_bodies, member_params_map,
-                        member_keys, lam_depth, beta_depth, memo,
+                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::Global(gid, _) if member_bodies.contains_key(gid) => {
                     if let Some(rec_key) = member_keys.get(gid) {
                         let cap_len = member_params_map.get(gid).map_or(0, |(_, c)| *c);
                         if combined_args.len() > cap_len {
-                            checker.record_call_arg_reaches(
-                                caller_key, dict_owner_key, eff_params, rec_key.clone(), 0,
-                                None, None, None, &combined_args[cap_len..], call_span, fallback_span,
-                                let_bindings, local_units, member_bodies, member_params_map,
-                                member_keys, lam_depth, memo,
+                            let eff = &combined_args[cap_len..];
+                            record_app_site(
+                                checker, memo,
+                                format!("g:{}.{}", rec_key.0, rec_key.1),
+                                rec_outer_arity, eff.len(),
+                                rec_key.clone(), rec_outer_arity,
+                                None, None, None, eff,
                             );
                         }
                     }
                     beta_apply_local(
                         checker, caller_key, dict_owner_key, eff_params, target_head, combined_args, call_span,
                         fallback_span, let_bindings, local_units, member_bodies, member_params_map,
-                        member_keys, lam_depth, beta_depth, memo,
+                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::Global(callee_gid, _) => {
@@ -15394,11 +15805,12 @@ impl Checker {
                             )
                         });
                         if !ignore {
-                            checker.record_call_arg_reaches(
-                                caller_key, dict_owner_key, eff_params, callee_key.clone(), 0,
-                                None, None, None, combined_args, call_span, fallback_span,
-                                let_bindings, local_units, member_bodies, member_params_map,
-                                member_keys, lam_depth, memo,
+                            record_app_site(
+                                checker, memo,
+                                format!("g:{}.{}", callee_key.0, callee_key.1),
+                                0, combined_args.len(),
+                                callee_key, 0,
+                                None, None, None, combined_args,
                             );
                         }
                     }
@@ -15406,40 +15818,42 @@ impl Checker {
                 ECore::DictProj(dict, slot, _, _) => {
                     match Checker::resolve_ecore_through_lets(dict, let_bindings) {
                         ECore::Hole(wid) => {
-                            checker.record_call_arg_reaches(
-                                caller_key, dict_owner_key, eff_params, (String::new(), String::new()), 0,
-                                Some((*wid, *slot)), None, None,
-                                combined_args, call_span, fallback_span, let_bindings, local_units,
-                                member_bodies, member_params_map, member_keys, lam_depth, memo,
+                            record_app_site(
+                                checker, memo,
+                                "w".to_string(), *wid, *slot,
+                                (String::new(), String::new()), 0,
+                                Some((*wid, *slot)), None, None, combined_args,
                             );
                         }
                         ECore::InstDict(inst, ..) => {
                             if let Some((callee_key, sub_count)) = checker.resolve_inst_method(inst, *slot) {
-                                checker.record_call_arg_reaches(
-                                    caller_key, dict_owner_key, eff_params, callee_key, sub_count,
-                                    None, None, None, combined_args, call_span, fallback_span,
-                                    let_bindings, local_units, member_bodies, member_params_map,
-                                    member_keys, lam_depth, memo,
+                                record_app_site(
+                                    checker, memo,
+                                    format!("g:{}.{}", callee_key.0, callee_key.1),
+                                    sub_count, combined_args.len(),
+                                    callee_key, sub_count,
+                                    None, None, None, combined_args,
                                 );
                             }
                         }
                         ECore::Var(local) => match checker.supplied_dicts.get(local).cloned() {
                             Some(DictActual::Instance(inst, _)) => {
                                 if let Some((callee_key, sub_count)) = checker.resolve_inst_method(&inst, *slot) {
-                                    checker.record_call_arg_reaches(
-                                        caller_key, dict_owner_key, eff_params, callee_key, sub_count,
-                                        None, None, None, combined_args, call_span, fallback_span,
-                                        let_bindings, local_units, member_bodies, member_params_map,
-                                        member_keys, lam_depth, memo,
+                                    record_app_site(
+                                        checker, memo,
+                                        format!("g:{}.{}", callee_key.0, callee_key.1),
+                                        sub_count, combined_args.len(),
+                                        callee_key, sub_count,
+                                        None, None, None, combined_args,
                                     );
                                 }
                             }
                             Some(DictActual::Opaque(cls)) => {
-                                checker.record_call_arg_reaches(
-                                    caller_key, dict_owner_key, eff_params, (String::new(), String::new()), 0,
-                                    None, Some((cls, *slot)), None,
-                                    combined_args, call_span, fallback_span, let_bindings, local_units,
-                                    member_bodies, member_params_map, member_keys, lam_depth, memo,
+                                record_app_site(
+                                    checker, memo,
+                                    format!("c:{cls}"), *slot, 0,
+                                    (String::new(), String::new()), 0,
+                                    None, Some((cls, *slot)), None, combined_args,
                                 );
                             }
                             Some(DictActual::Binder(target_local)) => {
@@ -15449,11 +15863,11 @@ impl Checker {
                                     .and_then(|order| order.iter().find(|(l, _)| *l == target_local))
                                     .map(|(_, c)| c.clone())
                                 {
-                                    checker.record_call_arg_reaches(
-                                        caller_key, dict_owner_key, eff_params, (String::new(), String::new()), 0,
-                                        None, Some((cls, *slot)), None,
-                                        combined_args, call_span, fallback_span, let_bindings, local_units,
-                                        member_bodies, member_params_map, member_keys, lam_depth, memo,
+                                    record_app_site(
+                                        checker, memo,
+                                        format!("c:{cls}"), *slot, 0,
+                                        (String::new(), String::new()), 0,
+                                        None, Some((cls, *slot)), None, combined_args,
                                     );
                                 }
                             }
@@ -15464,11 +15878,11 @@ impl Checker {
                                     .and_then(|order| order.iter().find(|(l, _)| l == local))
                                     .map(|(_, c)| c.clone())
                                 {
-                                    checker.record_call_arg_reaches(
-                                        caller_key, dict_owner_key, eff_params, (String::new(), String::new()), 0,
-                                        None, Some((cls, *slot)), None,
-                                        combined_args, call_span, fallback_span, let_bindings, local_units,
-                                        member_bodies, member_params_map, member_keys, lam_depth, memo,
+                                    record_app_site(
+                                        checker, memo,
+                                        format!("c:{cls}"), *slot, 0,
+                                        (String::new(), String::new()), 0,
+                                        None, Some((cls, *slot)), None, combined_args,
                                     );
                                 }
                             }
@@ -15479,11 +15893,11 @@ impl Checker {
                 }
                 ECore::Var(v) => {
                     if let Some(head_pos) = eff_params.get(v).copied() {
-                        checker.record_call_arg_reaches(
-                            caller_key, dict_owner_key, eff_params, (String::new(), String::new()), 0,
-                            None, None, Some(head_pos),
-                            combined_args, call_span, fallback_span, let_bindings, local_units,
-                            member_bodies, member_params_map, member_keys, lam_depth, memo,
+                        record_app_site(
+                            checker, memo,
+                            "p".to_string(), head_pos, 0,
+                            (String::new(), String::new()), 0,
+                            None, None, Some(head_pos), combined_args,
                         );
                     }
                 }
@@ -15507,20 +15921,21 @@ impl Checker {
             member_bodies: &HashMap<GlobalId, &'a ECore>,
             member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
             member_keys: &HashMap<GlobalId, (String, String)>,
+            rec_outer_arity: usize,
             lam_depth: usize,
             mut cur_depth: usize,
             memo: &mut CancellableScanMemo,
         ) {
             let mut beta = let_bindings.clone();
             let mut rem: Vec<&'a ECore> = initial_args.to_vec();
-            while cur_depth < 16 {
+            while cur_depth < 8 {
                 loop {
                     match Checker::resolve_ecore_through_lets(cur, &beta) {
                         ECore::Let(l, rhs, rest) => {
                             scan_outer(
                                 checker, caller_key, dict_owner_key, eff_params, rhs, None, fallback_span,
                                 &beta, local_units, member_bodies, member_params_map, member_keys,
-                                lam_depth, cur_depth, memo,
+                                rec_outer_arity, lam_depth, cur_depth, memo,
                             );
                             beta.insert(*l, vec![rhs.as_ref()]);
                             cur = rest;
@@ -15535,7 +15950,7 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, cur, None, fallback_span,
                         &beta, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, cur_depth, memo,
+                        rec_outer_arity, lam_depth, cur_depth, memo,
                     );
                     return;
                 }
@@ -15585,9 +16000,9 @@ impl Checker {
                             let mut combined = targs;
                             combined.extend(rem.iter().copied());
                             dispatch_app_target(
-                                checker, caller_key, dict_owner_key, eff_params, th, &combined, call_span,
+                                checker, caller_key, dict_owner_key, eff_params, None, th, &combined, call_span,
                                 fallback_span, &beta, local_units, member_bodies, member_params_map,
-                                member_keys, lam_depth, cur_depth + 1, memo,
+                                member_keys, rec_outer_arity, lam_depth, cur_depth + 1, memo,
                             );
                         }
                         return;
@@ -15598,7 +16013,7 @@ impl Checker {
                 scan_outer(
                     checker, caller_key, dict_owner_key, eff_params, cur, None, fallback_span,
                     &beta, local_units, member_bodies, member_params_map, member_keys,
-                    lam_depth, cur_depth, memo,
+                    rec_outer_arity, lam_depth, cur_depth, memo,
                 );
             }
         }
@@ -15618,6 +16033,7 @@ impl Checker {
             member_bodies: &HashMap<GlobalId, &'a ECore>,
             member_params_map: &HashMap<GlobalId, (Vec<LocalId>, usize)>,
             member_keys: &HashMap<GlobalId, (String, String)>,
+            rec_outer_arity: usize,
             lam_depth: usize,
             beta_depth: usize,
             memo: &mut CancellableScanMemo,
@@ -15627,21 +16043,21 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, inner, Some(*sp),
                         fallback_span, let_bindings, local_units, member_bodies, member_params_map,
-                        member_keys, lam_depth, beta_depth, memo,
+                        member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::Let(l, rhs, rest) => {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, rhs, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                     let mut next = let_bindings.clone();
                     next.insert(*l, vec![rhs.as_ref()]);
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, rest, None, fallback_span,
                         &next, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::App(head, args) => {
@@ -15655,7 +16071,7 @@ impl Checker {
                                 scan_outer(
                                     checker, caller_key, dict_owner_key, eff_params, flat_args[0],
                                     None, fallback_span, let_bindings, local_units, member_bodies,
-                                    member_params_map, member_keys, lam_depth, beta_depth, memo,
+                                    member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                                 );
                                 &flat_args[1..]
                             }
@@ -15664,7 +16080,7 @@ impl Checker {
                                     scan_outer(
                                         checker, caller_key, dict_owner_key, eff_params, a,
                                         None, fallback_span, let_bindings, local_units, member_bodies,
-                                        member_params_map, member_keys, lam_depth, beta_depth, memo,
+                                        member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                                     );
                                 }
                                 &flat_args[..1]
@@ -15688,7 +16104,9 @@ impl Checker {
                                     member_bodies,
                                     member_params_map,
                                     member_keys,
+                                    rec_outer_arity,
                                     lam_depth,
+                                    beta_depth,
                                     &mut visited_locals,
                                     &mut visited_members,
                                     memo,
@@ -15698,34 +16116,34 @@ impl Checker {
                                 scan_outer(
                                     checker, caller_key, dict_owner_key, eff_params, root_arg,
                                     None, fallback_span, let_bindings, local_units, member_bodies,
-                                    member_params_map, member_keys, lam_depth, beta_depth, memo,
+                                    member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                                 );
                             }
                             return;
                         }
                     }
-                    if beta_depth < 16 {
+                    if beta_depth < 8 {
                         for target in Checker::resolve_callable_targets(flat_head, let_bindings, 0) {
                             let (th, targs) = Checker::flatten_cancellable_app(target, let_bindings);
                             let mut combined = targs;
                             combined.extend(flat_args.iter().copied());
                             dispatch_app_target(
-                                checker, caller_key, dict_owner_key, eff_params, th, &combined,
+                                checker, caller_key, dict_owner_key, eff_params, Some(e), th, &combined,
                                 call_span, fallback_span, let_bindings, local_units, member_bodies,
-                                member_params_map, member_keys, lam_depth, beta_depth, memo,
+                                member_params_map, member_keys, rec_outer_arity, lam_depth, beta_depth, memo,
                             );
                         }
                     }
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, head, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                     for a in args {
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, a, None, fallback_span,
                             let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                 }
@@ -15745,7 +16163,7 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, body, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::If(c, t, f) => {
@@ -15753,7 +16171,7 @@ impl Checker {
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, sub, None, fallback_span,
                             let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                 }
@@ -15761,14 +16179,14 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, scrut, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                     for a in alts {
                         let next_bindings = Checker::extend_case_bindings(scrut, a, let_bindings);
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, &a.body, None, fallback_span,
                             &next_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                 }
@@ -15776,7 +16194,7 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, rest, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                     let mut jump_args: Vec<Vec<&'a ECore>> = Vec::new();
                     let mut next = let_bindings.clone();
@@ -15789,19 +16207,19 @@ impl Checker {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, body, None, fallback_span,
                         &next, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::HandleEvidence { handler: body, body: rest, .. } => {
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, body, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, rest, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::MkClos { env, .. }
@@ -15812,7 +16230,7 @@ impl Checker {
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, a, None, fallback_span,
                             let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                 }
@@ -15821,13 +16239,13 @@ impl Checker {
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, h, None, fallback_span,
                             let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                     scan_outer(
                         checker, caller_key, dict_owner_key, eff_params, body, None, fallback_span,
                         let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                        lam_depth, beta_depth, memo,
+                        rec_outer_arity, lam_depth, beta_depth, memo,
                     );
                 }
                 ECore::DeclsQuote { holes, .. } => {
@@ -15835,7 +16253,7 @@ impl Checker {
                         scan_outer(
                             checker, caller_key, dict_owner_key, eff_params, h, None, fallback_span,
                             let_bindings, local_units, member_bodies, member_params_map, member_keys,
-                            lam_depth, beta_depth, memo,
+                            rec_outer_arity, lam_depth, beta_depth, memo,
                         );
                     }
                 }
@@ -15856,8 +16274,9 @@ impl Checker {
             member_bodies,
             member_params_map,
             member_keys,
+            rec_outer_arity,
             lam_depth,
-            0,
+            beta_depth,
             memo,
         );
     }
@@ -15887,6 +16306,9 @@ impl Checker {
                 (caller_key.0.clone(), format!("{}#rec{idx}", caller_key.1)),
             );
         }
+        let caller_outer_arity = param_ids.len();
+        let caller_base_params: HashMap<LocalId, usize> =
+            param_ids.iter().enumerate().map(|(i, p)| (*p, i)).collect();
         let empty_params: HashMap<LocalId, usize> = HashMap::new();
         let empty_bindings: HashMap<LocalId, Vec<&ECore>> = HashMap::new();
         let mut memo = CancellableScanMemo::default();
@@ -15897,8 +16319,8 @@ impl Checker {
             self.scan_cancellable_unit(
                 rec_key,
                 caller_key,
-                &empty_params,
-                0,
+                &caller_base_params,
+                caller_outer_arity,
                 mparams,
                 mbody,
                 &empty_bindings,
@@ -15907,9 +16329,15 @@ impl Checker {
                 &member_params_map,
                 &member_keys,
                 fallback_span,
+                caller_outer_arity,
+                0,
                 0,
                 &mut memo,
             );
+            if caller_outer_arity > 0 {
+                self.lam_captured_params
+                    .insert(rec_key.clone(), (caller_key.clone(), caller_outer_arity));
+            }
         }
         self.scan_cancellable_unit(
             caller_key,
@@ -15924,12 +16352,14 @@ impl Checker {
             &member_params_map,
             &member_keys,
             fallback_span,
+            caller_outer_arity,
+            0,
             0,
             &mut memo,
         );
-        let mut eff_params: HashMap<LocalId, usize> =
-            param_ids.iter().enumerate().map(|(i, p)| (*p, i)).collect();
-        Self::collect_cancellable_param_positions(body, param_ids.len(), &mut eff_params);
+        let mut eff_params = caller_base_params;
+        Self::collect_cancellable_param_positions(body, caller_outer_arity, &mut eff_params);
+        let mut body_memo = CancellableScanMemo::default();
         for (_, mbody) in &member_bodies {
             self.scan_cancellable_body_with_params(
                 caller_key,
@@ -15942,8 +16372,10 @@ impl Checker {
                 &member_params_map,
                 &member_keys,
                 fallback_span,
+                caller_outer_arity,
                 0,
-                &mut memo,
+                0,
+                &mut body_memo,
             );
         }
     }
@@ -16009,6 +16441,7 @@ impl Checker {
             }
             did
         }
+        #[allow(clippy::too_many_arguments)]
         fn merge_shifted_callables(
             src: &crate::check::CallArgReach,
             shift: usize,
@@ -16017,6 +16450,9 @@ impl Checker {
             want_callables: &mut Vec<(usize, usize, usize)>,
             param_offsets: &mut Vec<(usize, usize)>,
             call_returns: &mut Vec<((String, String), usize, usize, usize)>,
+            cls_call_returns: &mut Vec<(String, usize, usize, usize, usize)>,
+            want_call_returns: &mut Vec<(usize, usize, usize, usize, usize)>,
+            app_returns: &mut Vec<((String, String), usize, usize, usize, usize, usize)>,
         ) -> bool {
             let mut did = false;
             for (cid, off) in &src.sub_fn_offsets {
@@ -16053,6 +16489,30 @@ impl Checker {
                     did = true;
                 }
             }
+            for (cls, slot, sid, sl, app) in &src.sub_class_call_returns {
+                if app + shift <= 16
+                    && !cls_call_returns.contains(&(cls.clone(), *slot, *sid, *sl, app + shift))
+                {
+                    cls_call_returns.push((cls.clone(), *slot, *sid, *sl, app + shift));
+                    did = true;
+                }
+            }
+            for &(wid, slot, sid, sl, app) in &src.sub_want_call_returns {
+                if app + shift <= 16
+                    && !want_call_returns.contains(&(wid, slot, sid, sl, app + shift))
+                {
+                    want_call_returns.push((wid, slot, sid, sl, app + shift));
+                    did = true;
+                }
+            }
+            for (ick, isid, isl, osid, osl, app) in &src.sub_app_returns {
+                if app + shift <= 16
+                    && !app_returns.contains(&(ick.clone(), *isid, *isl, *osid, *osl, app + shift))
+                {
+                    app_returns.push((ick.clone(), *isid, *isl, *osid, *osl, app + shift));
+                    did = true;
+                }
+            }
             did
         }
         fn has_any_payload(r: &crate::check::CallArgReach) -> bool {
@@ -16067,6 +16527,193 @@ impl Checker {
                 || !r.sub_class_method_args.is_empty()
                 || !r.sub_param_offsets.is_empty()
                 || !r.sub_call_returns.is_empty()
+                || !r.sub_class_call_returns.is_empty()
+                || !r.sub_want_call_returns.is_empty()
+                || !r.sub_app_returns.is_empty()
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn pair_site_id(
+            outer_sid: usize,
+            inner_sid: usize,
+            is_multi: bool,
+            site_pair_ids: &mut HashMap<(usize, usize), usize>,
+            site_depth: &mut HashMap<usize, usize>,
+            next_site: &mut usize,
+        ) -> usize {
+            if !is_multi || inner_sid == 0 {
+                return outer_sid;
+            }
+            let d = site_depth
+                .get(&outer_sid)
+                .copied()
+                .unwrap_or(0)
+                .max(site_depth.get(&inner_sid).copied().unwrap_or(0));
+            if d >= 2 {
+                return outer_sid;
+            }
+            *site_pair_ids.entry((outer_sid, inner_sid)).or_insert_with(|| {
+                let id = *next_site;
+                *next_site += 1;
+                site_depth.insert(id, d + 1);
+                id
+            })
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn emit_hof_instantiation<'a>(
+            checker: &Checker,
+            outer: &crate::check::CallArgReach,
+            inner_arg_pos: usize,
+            synth_site_id: usize,
+            inner_caller: &(String, String),
+            inner_site_id: usize,
+            inner_head_pos: usize,
+            mapped_cids: &[String],
+            mapped_params: &[usize],
+            mapped_sites: &[LogicalCallSite],
+            mapped_opaque: &[(String, Option<usize>)],
+            mapped_want_methods: &[(usize, usize)],
+            mapped_dict_params: &[(usize, usize)],
+            mapped_fn_offsets: &[(String, usize)],
+            mapped_class_method_args: &[(String, usize, usize)],
+            mapped_want_callables: &[(usize, usize, usize)],
+            mapped_param_offsets: &[(usize, usize)],
+            mapped_call_returns: &[((String, String), usize, usize, usize)],
+            mapped_class_call_returns: &[(String, usize, usize, usize, usize)],
+            mapped_want_call_returns: &[(usize, usize, usize, usize, usize)],
+            mapped_app_returns: &[((String, String), usize, usize, usize, usize, usize)],
+            interesting_targets: &HashSet<(&str, &str)>,
+            add_cids: &mut Vec<(ast::Span, String)>,
+            add_params: &mut Vec<((String, String), usize, ast::Span)>,
+            add_sites: &mut Vec<((String, String), LogicalCallSite)>,
+            add_opaque: &mut Vec<((String, String), String, Option<usize>, ast::Span)>,
+            add_dict_params: &mut Vec<((String, String), usize, usize, ast::Span)>,
+            add_synth_reaches: &mut Vec<crate::check::CallArgReach>,
+        ) {
+            let has_relevant_fn = outer.sub_fn_offsets.iter().any(|(cid, _)| {
+                cid.rsplit_once('.')
+                    .is_some_and(|k| interesting_targets.contains(&k))
+            });
+            if !has_relevant_fn
+                && outer.sub_param_offsets.is_empty()
+                && outer.sub_class_method_args.is_empty()
+            {
+                return;
+            }
+            // Rule 3a: Immediate consumption of cancellable HOF callbacks.
+            let matches_cancellable_hof =
+                outer.sub_fn_offsets.iter().any(|(target_cid, offset)| {
+                    target_cid.rsplit_once('.').is_some_and(|(tm, tn)| {
+                        checker
+                            .cancellable_val_params
+                            .get(&(tm.to_string(), tn.to_string()))
+                            .is_some_and(|ps| ps.iter().any(|&(p, _)| p == offset + inner_arg_pos))
+                    })
+                }) || outer.sub_class_method_args.iter().any(|(cls, slot, offset)| {
+                    checker.class_method_arg_is_cancellable(cls, *slot, offset + inner_arg_pos)
+                });
+            if matches_cancellable_hof {
+                for cid in mapped_cids {
+                    add_cids.push((outer.span, cid.clone()));
+                }
+                for &pp in mapped_params {
+                    add_params.push((outer.caller.clone(), pp, outer.span));
+                }
+                for site in mapped_sites {
+                    let mut s = site.clone();
+                    s.in_cancellable_scope = Some(outer.span);
+                    add_sites.push((outer.caller.clone(), s));
+                }
+                for (cls, slot) in mapped_opaque {
+                    add_opaque.push((outer.caller.clone(), cls.clone(), *slot, outer.span));
+                }
+                for &(pos, slot) in mapped_dict_params {
+                    add_dict_params.push((outer.caller.clone(), pos, slot, outer.span));
+                }
+            }
+            let make_synth = |callee: (String, String),
+                              arg_pos: usize,
+                              call_site_id: usize,
+                              callee_class_method: Option<(String, usize)>,
+                              callee_param_fn: Option<usize>| crate::check::CallArgReach {
+                caller: outer.caller.clone(),
+                callee,
+                arg_pos,
+                span: outer.span,
+                cids: mapped_cids.to_vec(),
+                param_positions: mapped_params.to_vec(),
+                sub_sites: mapped_sites.to_vec(),
+                sub_opaque_classes: mapped_opaque.to_vec(),
+                sub_want_methods: mapped_want_methods.to_vec(),
+                sub_want_callables: mapped_want_callables.to_vec(),
+                sub_dict_params: mapped_dict_params.to_vec(),
+                sub_fn_offsets: mapped_fn_offsets.to_vec(),
+                sub_class_method_args: mapped_class_method_args.to_vec(),
+                sub_param_offsets: mapped_param_offsets.to_vec(),
+                sub_call_returns: mapped_call_returns.to_vec(),
+                sub_class_call_returns: mapped_class_call_returns.to_vec(),
+                sub_want_call_returns: mapped_want_call_returns.to_vec(),
+                sub_app_returns: mapped_app_returns.to_vec(),
+                call_site_id,
+                callee_want_method: None,
+                callee_class_method,
+                callee_param_fn,
+            };
+            // Rule 3b: Concrete global HOF instantiation -> normal global CallArgReach.
+            for (target_cid, outer_off) in &outer.sub_fn_offsets {
+                if outer_off + inner_arg_pos <= 16 {
+                    if let Some((tm, tn)) = target_cid.rsplit_once('.') {
+                        if !interesting_targets.contains(&(tm, tn)) {
+                            continue;
+                        }
+                        let synth = make_synth(
+                            (tm.to_string(), tn.to_string()),
+                            outer_off + inner_arg_pos,
+                            synth_site_id,
+                            None,
+                            None,
+                        );
+                        if has_any_payload(&synth) {
+                            add_synth_reaches.push(synth);
+                        }
+                    }
+                }
+            }
+            // Rule 3c: Higher-order param & class-method HOF synthesis.
+            for &(outer_ppos, outer_off) in &outer.sub_param_offsets {
+                if outer.caller == *inner_caller
+                    && outer.call_site_id == inner_site_id
+                    && outer_ppos == inner_head_pos
+                    && outer_off == 0
+                {
+                    continue;
+                }
+                if outer_off + inner_arg_pos <= 16 {
+                    let synth = make_synth(
+                        (String::new(), String::new()),
+                        outer_off + inner_arg_pos,
+                        synth_site_id,
+                        None,
+                        Some(outer_ppos),
+                    );
+                    if has_any_payload(&synth) {
+                        add_synth_reaches.push(synth);
+                    }
+                }
+            }
+            for &(ref cls, slot, outer_off) in &outer.sub_class_method_args {
+                if outer_off + inner_arg_pos <= 16 {
+                    let synth = make_synth(
+                        (String::new(), String::new()),
+                        outer_off + inner_arg_pos,
+                        0,
+                        Some((cls.clone(), slot)),
+                        None,
+                    );
+                    if has_any_payload(&synth) {
+                        add_synth_reaches.push(synth);
+                    }
+                }
+            }
         }
         #[allow(clippy::type_complexity)]
         fn reach_key(
@@ -16106,6 +16753,25 @@ impl Checker {
         for (i, r) in self.call_arg_reaches.iter().enumerate() {
             reach_key_index.entry(reach_key(r)).or_insert(i);
         }
+        let mut next_site = self.next_call_site_id;
+        let mut site_pair_ids: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut site_depth: HashMap<usize, usize> = HashMap::new();
+        let multi_site_hofs: HashSet<((String, String), usize)> = {
+            let mut hof_site_sets: HashMap<((String, String), usize), HashSet<usize>> =
+                HashMap::new();
+            for r in &self.call_arg_reaches {
+                if let Some(hp) = r.callee_param_fn {
+                    hof_site_sets
+                        .entry((r.caller.clone(), hp))
+                        .or_default()
+                        .insert(r.call_site_id);
+                }
+            }
+            hof_site_sets
+                .into_iter()
+                .filter_map(|(k, s)| (s.len() > 1).then_some(k))
+                .collect()
+        };
 
         loop {
             let mut changed = false;
@@ -16116,6 +16782,8 @@ impl Checker {
             let mut add_dict_params: Vec<((String, String), usize, usize, ast::Span)> = Vec::new();
             let mut add_synth_reaches: Vec<crate::check::CallArgReach> = Vec::new();
             let mut add_fn_returns: Vec<((String, String), crate::check::FnReturn)> = Vec::new();
+            let mut add_fn_return_calls: Vec<((String, String), usize, (String, String), usize, usize, usize)> =
+                Vec::new();
             #[allow(clippy::type_complexity)]
             let mut add_reach_callables: Vec<(
                 usize,
@@ -16124,10 +16792,21 @@ impl Checker {
                 Vec<(usize, usize, usize)>,
                 Vec<(usize, usize)>,
                 Vec<((String, String), usize, usize, usize)>,
+                Vec<(String, usize, usize, usize, usize)>,
+                Vec<(usize, usize, usize, usize, usize)>,
+                Vec<((String, String), usize, usize, usize, usize, usize)>,
             )> = Vec::new();
 
             {
                 let mut normal_by_callee: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+                #[allow(clippy::type_complexity)]
+                let mut normal_by_callee_caller: HashMap<(&str, &str, &str, &str), Vec<usize>> =
+                    HashMap::new();
+                #[allow(clippy::type_complexity)]
+                let mut normal_by_callee_caller_arg: HashMap<
+                    (&str, &str, &str, &str, usize),
+                    Vec<usize>,
+                > = HashMap::new();
                 #[allow(clippy::type_complexity)]
                 let mut normal_by_site_arg: HashMap<
                     (&str, &str, usize, &str, &str, usize),
@@ -16135,6 +16814,17 @@ impl Checker {
                 > = HashMap::new();
                 #[allow(clippy::type_complexity)]
                 let mut normal_by_site: HashMap<(&str, &str, usize, &str, &str), Vec<usize>> =
+                    HashMap::new();
+                #[allow(clippy::type_complexity)]
+                let mut class_by_site_arg: HashMap<
+                    (&str, &str, usize, &str, usize, usize),
+                    Vec<usize>,
+                > = HashMap::new();
+                #[allow(clippy::type_complexity)]
+                let mut class_by_site: HashMap<(&str, &str, usize, &str, usize), Vec<usize>> =
+                    HashMap::new();
+                #[allow(clippy::type_complexity)]
+                let mut param_by_site_arg: HashMap<(&str, &str, usize, usize, usize), Vec<usize>> =
                     HashMap::new();
                 let mut by_caller: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
                 let mut interesting_targets: HashSet<(&str, &str)> = HashSet::new();
@@ -16147,6 +16837,72 @@ impl Checker {
                 for k in self.lam_captured_params.keys() {
                     interesting_targets.insert((k.0.as_str(), k.1.as_str()));
                 }
+                let mut class_fn_returns_cache: HashMap<(&str, usize), Vec<crate::check::FnReturn>> =
+                    HashMap::new();
+                for info in &self.instance_list {
+                    let Some((cmod, cname)) = info.target.class.rsplit_once('.') else {
+                        continue;
+                    };
+                    let Some(sig) = self
+                        .qualified_sigs
+                        .get(&(cmod.to_string(), cname.to_string()))
+                    else {
+                        continue;
+                    };
+                    let sub_count = InstCtx::dicts(&info.ctx).len();
+                    for (slot, (method_name, _)) in sig.methods.iter().enumerate() {
+                        let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                        let Some((owner, member)) = unit.rsplit_once('.') else {
+                            continue;
+                        };
+                        let Some(rets) =
+                            self.fn_returns.get(&(owner.to_string(), member.to_string()))
+                        else {
+                            continue;
+                        };
+                        let dst = class_fn_returns_cache
+                            .entry((info.target.class.as_str(), slot))
+                            .or_default();
+                        for ret in rets {
+                            let adj = match ret {
+                                crate::check::FnReturn::Global { own_arity, target, ret_offset }
+                                    if *own_arity >= sub_count =>
+                                {
+                                    Some(crate::check::FnReturn::Global {
+                                        own_arity: *own_arity - sub_count,
+                                        target: target.clone(),
+                                        ret_offset: *ret_offset,
+                                    })
+                                }
+                                crate::check::FnReturn::ClassMethod { own_arity, cls, slot, ret_offset }
+                                    if *own_arity >= sub_count =>
+                                {
+                                    Some(crate::check::FnReturn::ClassMethod {
+                                        own_arity: *own_arity - sub_count,
+                                        cls: cls.clone(),
+                                        slot: *slot,
+                                        ret_offset: *ret_offset,
+                                    })
+                                }
+                                crate::check::FnReturn::Param { own_arity, param_pos, ret_offset }
+                                    if *own_arity >= sub_count && *param_pos >= sub_count =>
+                                {
+                                    Some(crate::check::FnReturn::Param {
+                                        own_arity: *own_arity - sub_count,
+                                        param_pos: *param_pos - sub_count,
+                                        ret_offset: *ret_offset,
+                                    })
+                                }
+                                _ => None,
+                            };
+                            if let Some(r) = adj {
+                                if !dst.contains(&r) {
+                                    dst.push(r);
+                                }
+                            }
+                        }
+                    }
+                }
                 for (idx, r) in self.call_arg_reaches.iter().enumerate() {
                     by_caller
                         .entry((r.caller.0.as_str(), r.caller.1.as_str()))
@@ -16155,12 +16911,66 @@ impl Checker {
                     if r.callee_param_fn.is_some() || r.callee_class_method.is_some() {
                         interesting_targets.insert((r.caller.0.as_str(), r.caller.1.as_str()));
                     }
+                    if let Some(hp) = r.callee_param_fn {
+                        param_by_site_arg
+                            .entry((
+                                r.caller.0.as_str(),
+                                r.caller.1.as_str(),
+                                r.call_site_id,
+                                hp,
+                                r.arg_pos,
+                            ))
+                            .or_default()
+                            .push(idx);
+                    }
+                    if let Some((ref cls, slot)) = r.callee_class_method {
+                        class_by_site_arg
+                            .entry((
+                                r.caller.0.as_str(),
+                                r.caller.1.as_str(),
+                                r.call_site_id,
+                                cls.as_str(),
+                                slot,
+                                r.arg_pos,
+                            ))
+                            .or_default()
+                            .push(idx);
+                        class_by_site
+                            .entry((
+                                r.caller.0.as_str(),
+                                r.caller.1.as_str(),
+                                r.call_site_id,
+                                cls.as_str(),
+                                slot,
+                            ))
+                            .or_default()
+                            .push(idx);
+                    }
                     if r.callee_param_fn.is_none()
                         && r.callee_class_method.is_none()
                         && r.callee_want_method.is_none()
                     {
                         normal_by_callee
                             .entry((r.callee.0.as_str(), r.callee.1.as_str()))
+                            .or_default()
+                            .push(idx);
+                        normal_by_callee_caller
+                            .entry((
+                                r.callee.0.as_str(),
+                                r.callee.1.as_str(),
+                                r.caller.0.as_str(),
+                                r.caller.1.as_str(),
+                            ))
+                            .or_default()
+                            .push(idx);
+                        normal_by_callee_caller_arg
+                            .entry((
+                                r.callee.0.as_str(),
+                                r.callee.1.as_str(),
+                                r.caller.0.as_str(),
+                                r.caller.1.as_str(),
+                                r.arg_pos,
+                            ))
                             .or_default()
                             .push(idx);
                         normal_by_site_arg
@@ -16187,7 +16997,67 @@ impl Checker {
                     }
                 }
 
-                // Rule 0a: Resolve `fn_return_calls` calling functions that return a parameter (`FnReturn::Param`).
+                // Rule 0a: Resolve `fn_return_calls` & `fn_return_class_calls` returning a parameter / function.
+                let mut fn_return_param_calls_map: HashMap<
+                    (&str, &str),
+                    Vec<(usize, usize, usize, usize, usize)>,
+                > = HashMap::new();
+                for &(ref ck, ret_ca, hp, sid, sl, app) in &self.fn_return_param_calls {
+                    fn_return_param_calls_map
+                        .entry((ck.0.as_str(), ck.1.as_str()))
+                        .or_default()
+                        .push((ret_ca, hp, sid, sl, app));
+                }
+                fn emit_ret_from_arg(
+                    add_fn_returns: &mut Vec<((String, String), crate::check::FnReturn)>,
+                    unit_key: &(String, String),
+                    new_arity: usize,
+                    shift: usize,
+                    arg_r: &crate::check::CallArgReach,
+                ) {
+                    for (cid, off) in &arg_r.sub_fn_offsets {
+                        if off + shift <= 16 {
+                            if let Some((tm, tn)) = cid.rsplit_once('.') {
+                                let target = (tm.to_string(), tn.to_string());
+                                if target != *unit_key {
+                                    add_fn_returns.push((
+                                        unit_key.clone(),
+                                        crate::check::FnReturn::Global {
+                                            own_arity: new_arity,
+                                            target,
+                                            ret_offset: off + shift,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    for (cls, slot, off) in &arg_r.sub_class_method_args {
+                        if off + shift <= 16 {
+                            add_fn_returns.push((
+                                unit_key.clone(),
+                                crate::check::FnReturn::ClassMethod {
+                                    own_arity: new_arity,
+                                    cls: cls.clone(),
+                                    slot: *slot,
+                                    ret_offset: off + shift,
+                                },
+                            ));
+                        }
+                    }
+                    for &(pp, off) in &arg_r.sub_param_offsets {
+                        if off + shift <= 16 {
+                            add_fn_returns.push((
+                                unit_key.clone(),
+                                crate::check::FnReturn::Param {
+                                    own_arity: new_arity,
+                                    param_pos: pp,
+                                    ret_offset: off + shift,
+                                },
+                            ));
+                        }
+                    }
+                }
                 for &(ref unit_key, own_arity, ref callee_key, sub_sid, spine_len, applied_args) in
                     &self.fn_return_calls
                 {
@@ -16203,11 +17073,29 @@ impl Checker {
                         else {
                             continue;
                         };
-                        if ca > spine_len {
+                        let (new_arity, shift) = if ca <= spine_len {
+                            (own_arity, ret_offset + (spine_len - ca) + applied_args)
+                        } else if param_pos < spine_len {
+                            (own_arity + (ca - spine_len), ret_offset + applied_args)
+                        } else {
+                            continue;
+                        };
+                        if new_arity > 16 || shift > 16 {
                             continue;
                         }
-                        let shift = ret_offset + (spine_len - ca) + applied_args;
-                        if shift > 16 {
+                        if self
+                            .lam_captured_params
+                            .get(callee_key)
+                            .is_some_and(|(owner, oa)| owner == unit_key && param_pos < *oa)
+                        {
+                            add_fn_returns.push((
+                                unit_key.clone(),
+                                crate::check::FnReturn::Param {
+                                    own_arity: new_arity,
+                                    param_pos,
+                                    ret_offset: shift,
+                                },
+                            ));
                             continue;
                         }
                         let Some(arg_indices) = normal_by_site_arg.get(&(
@@ -16222,55 +17110,170 @@ impl Checker {
                         };
                         for &arg_idx in arg_indices {
                             let arg_r = &self.call_arg_reaches[arg_idx];
-                            for (cid, off) in &arg_r.sub_fn_offsets {
-                                if off + shift <= 16 {
-                                    if let Some((tm, tn)) = cid.rsplit_once('.') {
-                                        let target = (tm.to_string(), tn.to_string());
-                                        if target != *unit_key {
-                                            add_fn_returns.push((
-                                                unit_key.clone(),
-                                                crate::check::FnReturn::Global {
+                            emit_ret_from_arg(
+                                &mut add_fn_returns,
+                                unit_key,
+                                new_arity,
+                                shift,
+                                arg_r,
+                            );
+                            if ca < spine_len {
+                                let excess = spine_len - ca;
+                                for (cid, off) in &arg_r.sub_fn_offsets {
+                                    if off + ret_offset + excess <= 16 {
+                                        if let Some((tm, tn)) = cid.rsplit_once('.') {
+                                            let tkey = (tm.to_string(), tn.to_string());
+                                            if tkey != *unit_key
+                                                && (self.fn_returns.contains_key(&tkey)
+                                                    || fn_return_param_calls_map.contains_key(&(tm, tn)))
+                                            {
+                                                add_fn_return_calls.push((
+                                                    unit_key.clone(),
                                                     own_arity,
-                                                    target,
-                                                    ret_offset: off + shift,
-                                                },
-                                            ));
+                                                    tkey,
+                                                    sub_sid,
+                                                    off + ret_offset + excess,
+                                                    applied_args,
+                                                ));
+                                            }
                                         }
                                     }
-                                }
-                            }
-                            for (cls, slot, off) in &arg_r.sub_class_method_args {
-                                if off + shift <= 16 {
-                                    add_fn_returns.push((
-                                        unit_key.clone(),
-                                        crate::check::FnReturn::ClassMethod {
-                                            own_arity,
-                                            cls: cls.clone(),
-                                            slot: *slot,
-                                            ret_offset: off + shift,
-                                        },
-                                    ));
-                                }
-                            }
-                            for &(pp, off) in &arg_r.sub_param_offsets {
-                                if off + shift <= 16 {
-                                    add_fn_returns.push((
-                                        unit_key.clone(),
-                                        crate::check::FnReturn::Param {
-                                            own_arity,
-                                            param_pos: pp,
-                                            ret_offset: off + shift,
-                                        },
-                                    ));
                                 }
                             }
                         }
                     }
                 }
+                for &(
+                    ref unit_key,
+                    own_arity,
+                    ref cls,
+                    slot,
+                    sub_sid,
+                    spine_len,
+                    applied_args,
+                ) in &self.fn_return_class_calls
+                {
+                    let Some(crets) = class_fn_returns_cache.get(&(cls.as_str(), slot)) else {
+                        continue;
+                    };
+                    for ret in crets {
+                        match *ret {
+                            crate::check::FnReturn::Param {
+                                own_arity: ca,
+                                param_pos,
+                                ret_offset,
+                            } => {
+                                let (new_arity, shift) = if ca <= spine_len {
+                                    (own_arity, ret_offset + (spine_len - ca) + applied_args)
+                                } else if param_pos < spine_len {
+                                    (own_arity + (ca - spine_len), ret_offset + applied_args)
+                                } else {
+                                    continue;
+                                };
+                                if new_arity > 16 || shift > 16 {
+                                    continue;
+                                }
+                                let Some(arg_indices) = class_by_site_arg.get(&(
+                                    unit_key.0.as_str(),
+                                    unit_key.1.as_str(),
+                                    sub_sid,
+                                    cls.as_str(),
+                                    slot,
+                                    param_pos,
+                                )) else {
+                                    continue;
+                                };
+                                for &arg_idx in arg_indices {
+                                    let arg_r = &self.call_arg_reaches[arg_idx];
+                                    emit_ret_from_arg(
+                                        &mut add_fn_returns,
+                                        unit_key,
+                                        new_arity,
+                                        shift,
+                                        arg_r,
+                                    );
+                                    if ca < spine_len {
+                                        let excess = spine_len - ca;
+                                        for (cid, off) in &arg_r.sub_fn_offsets {
+                                            if off + ret_offset + excess <= 16 {
+                                                if let Some((tm, tn)) = cid.rsplit_once('.') {
+                                                    let tkey = (tm.to_string(), tn.to_string());
+                                                    if tkey != *unit_key
+                                                        && (self.fn_returns.contains_key(&tkey)
+                                                            || fn_return_param_calls_map
+                                                                .contains_key(&(tm, tn)))
+                                                    {
+                                                        add_fn_return_calls.push((
+                                                            unit_key.clone(),
+                                                            own_arity,
+                                                            tkey,
+                                                            sub_sid,
+                                                            off + ret_offset + excess,
+                                                            applied_args,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            crate::check::FnReturn::Global {
+                                own_arity: ca,
+                                ref target,
+                                ret_offset,
+                            } if ca <= spine_len && *target != *unit_key => {
+                                let shift = ret_offset + (spine_len - ca) + applied_args;
+                                if shift <= 16 {
+                                    add_fn_returns.push((
+                                        unit_key.clone(),
+                                        crate::check::FnReturn::Global {
+                                            own_arity,
+                                            target: target.clone(),
+                                            ret_offset: shift,
+                                        },
+                                    ));
+                                }
+                            }
+                            crate::check::FnReturn::ClassMethod {
+                                own_arity: ca,
+                                cls: ref rcls,
+                                slot: rslot,
+                                ret_offset,
+                            } if ca <= spine_len => {
+                                let shift = ret_offset + (spine_len - ca) + applied_args;
+                                if shift <= 16 {
+                                    add_fn_returns.push((
+                                        unit_key.clone(),
+                                        crate::check::FnReturn::ClassMethod {
+                                            own_arity,
+                                            cls: rcls.clone(),
+                                            slot: rslot,
+                                            ret_offset: shift,
+                                        },
+                                    ));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
 
-                // Rule 0b: Resolve `reach.sub_call_returns` on argument expressions (`FnReturn::Param`).
+                // Rule 0b: Resolve `sub_call_returns`, `sub_class_call_returns`, `sub_app_returns`, & `fn_return_param_calls`.
                 for (r_idx, reach) in self.call_arg_reaches.iter().enumerate() {
-                    for &(ref callee_key, sub_sid, spine_len, applied_args) in &reach.sub_call_returns {
+                    let mut fns = Vec::new();
+                    let mut clss = Vec::new();
+                    let mut wants = Vec::new();
+                    let mut params = Vec::new();
+                    let mut calls = Vec::new();
+                    let mut cls_calls = Vec::new();
+                    let mut w_calls = Vec::new();
+                    let mut app_rets = Vec::new();
+                    let mut did_merge = false;
+
+                    for &(ref callee_key, sub_sid, spine_len, applied_args) in
+                        &reach.sub_call_returns
+                    {
                         let Some(rets) = self.fn_returns.get(callee_key) else {
                             continue;
                         };
@@ -16283,55 +17286,464 @@ impl Checker {
                             else {
                                 continue;
                             };
-                            if ca > spine_len {
+                            let shift = if ca <= spine_len {
+                                ret_offset + (spine_len - ca) + applied_args
+                            } else if param_pos < spine_len && spine_len + applied_args >= ca {
+                                ret_offset + (spine_len + applied_args - ca)
+                            } else {
                                 continue;
-                            }
-                            let shift = ret_offset + (spine_len - ca) + applied_args;
+                            };
                             if shift > 16 {
                                 continue;
                             }
-                            let Some(arg_indices) = normal_by_site_arg.get(&(
+                            if self
+                                .lam_captured_params
+                                .get(callee_key)
+                                .is_some_and(|(owner, oa)| *owner == reach.caller && param_pos < *oa)
+                            {
+                                did_merge |= push_uniq(&mut params, (param_pos, shift));
+                                continue;
+                            }
+                            if let Some(arg_indices) = normal_by_site_arg.get(&(
                                 reach.caller.0.as_str(),
                                 reach.caller.1.as_str(),
                                 sub_sid,
                                 callee_key.0.as_str(),
                                 callee_key.1.as_str(),
                                 param_pos,
-                            )) else {
-                                continue;
-                            };
-                            for &arg_idx in arg_indices {
-                                let arg_r = &self.call_arg_reaches[arg_idx];
-                                let mut fns = Vec::new();
-                                let mut clss = Vec::new();
-                                let mut wants = Vec::new();
-                                let mut params = Vec::new();
-                                let mut calls = Vec::new();
-                                if merge_shifted_callables(
-                                    arg_r,
-                                    shift,
-                                    &mut fns,
-                                    &mut clss,
-                                    &mut wants,
-                                    &mut params,
-                                    &mut calls,
-                                ) {
-                                    add_reach_callables.push((r_idx, fns, clss, wants, params, calls));
+                            )) {
+                                for &arg_idx in arg_indices {
+                                    let arg_r = &self.call_arg_reaches[arg_idx];
+                                    did_merge |= merge_shifted_callables(
+                                        arg_r,
+                                        shift,
+                                        &mut fns,
+                                        &mut clss,
+                                        &mut wants,
+                                        &mut params,
+                                        &mut calls,
+                                        &mut cls_calls,
+                                        &mut w_calls,
+                                        &mut app_rets,
+                                    );
+                                    if ca < spine_len {
+                                        let excess = spine_len - ca;
+                                        for (cid, off) in &arg_r.sub_fn_offsets {
+                                            if off + ret_offset + excess <= 16 {
+                                                if let Some((tm, tn)) = cid.rsplit_once('.') {
+                                                    let target_key = (tm.to_string(), tn.to_string());
+                                                    if self.fn_returns.contains_key(&target_key)
+                                                        || fn_return_param_calls_map
+                                                            .contains_key(&(tm, tn))
+                                                    {
+                                                        did_merge |= push_uniq(
+                                                            &mut calls,
+                                                            (
+                                                                target_key,
+                                                                sub_sid,
+                                                                off + ret_offset + excess,
+                                                                applied_args,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        for (ccls, cslot, off) in &arg_r.sub_class_method_args {
+                                            if off + ret_offset + excess <= 16
+                                                && class_fn_returns_cache
+                                                    .contains_key(&(ccls.as_str(), *cslot))
+                                            {
+                                                did_merge |= push_uniq(
+                                                    &mut cls_calls,
+                                                    (
+                                                        ccls.clone(),
+                                                        *cslot,
+                                                        sub_sid,
+                                                        off + ret_offset + excess,
+                                                        applied_args,
+                                                    ),
+                                                );
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(pc_list) =
+                            fn_return_param_calls_map.get(&(callee_key.0.as_str(), callee_key.1.as_str()))
+                        {
+                            for &(ret_ca, head_ppos, p_sid, p_sl, p_app) in pc_list {
+                                if ret_ca > spine_len {
+                                    continue;
+                                }
+                                let Some(head_indices) = normal_by_site_arg.get(&(
+                                    reach.caller.0.as_str(),
+                                    reach.caller.1.as_str(),
+                                    sub_sid,
+                                    callee_key.0.as_str(),
+                                    callee_key.1.as_str(),
+                                    head_ppos,
+                                )) else {
+                                    continue;
+                                };
+                                for &h_idx in head_indices {
+                                    let head_r = &self.call_arg_reaches[h_idx];
+                                    for (tcid, toff) in &head_r.sub_fn_offsets {
+                                        let Some((tm, tn)) = tcid.rsplit_once('.') else {
+                                            continue;
+                                        };
+                                        let Some(trets) =
+                                            self.fn_returns.get(&(tm.to_string(), tn.to_string()))
+                                        else {
+                                            continue;
+                                        };
+                                        for tret in trets {
+                                            let crate::check::FnReturn::Param {
+                                                own_arity: tca,
+                                                param_pos: tpp,
+                                                ret_offset: tro,
+                                            } = *tret
+                                            else {
+                                                continue;
+                                            };
+                                            if toff + p_sl < tca || tpp < *toff {
+                                                continue;
+                                            }
+                                            let shift = tro
+                                                + ((toff + p_sl) - tca)
+                                                + p_app
+                                                + (spine_len - ret_ca)
+                                                + applied_args;
+                                            if shift > 16 {
+                                                continue;
+                                            }
+                                            let Some(p_indices) = param_by_site_arg.get(&(
+                                                callee_key.0.as_str(),
+                                                callee_key.1.as_str(),
+                                                p_sid,
+                                                head_ppos,
+                                                tpp - *toff,
+                                            )) else {
+                                                continue;
+                                            };
+                                            for &p_idx in p_indices {
+                                                let parg_r = &self.call_arg_reaches[p_idx];
+                                                for (cid, off) in &parg_r.sub_fn_offsets {
+                                                    if off + shift <= 16 {
+                                                        did_merge |=
+                                                            push_uniq(&mut fns, (cid.clone(), off + shift));
+                                                    }
+                                                }
+                                                for (ccls, cslot, off) in &parg_r.sub_class_method_args {
+                                                    if off + shift <= 16 {
+                                                        did_merge |= push_uniq(
+                                                            &mut clss,
+                                                            (ccls.clone(), *cslot, off + shift),
+                                                        );
+                                                    }
+                                                }
+                                                for &(w, s, off) in &parg_r.sub_want_callables {
+                                                    if off + shift <= 16 {
+                                                        did_merge |=
+                                                            push_uniq(&mut wants, (w, s, off + shift));
+                                                    }
+                                                }
+                                                for (ck, sid2, sl2, app2) in &parg_r.sub_call_returns {
+                                                    if app2 + shift <= 16 {
+                                                        did_merge |= push_uniq(
+                                                            &mut calls,
+                                                            (ck.clone(), *sid2, *sl2, app2 + shift),
+                                                        );
+                                                    }
+                                                }
+                                                for &(qpp, qoff) in &parg_r.sub_param_offsets {
+                                                    if let Some(q_indices) = normal_by_site_arg.get(&(
+                                                        reach.caller.0.as_str(),
+                                                        reach.caller.1.as_str(),
+                                                        sub_sid,
+                                                        callee_key.0.as_str(),
+                                                        callee_key.1.as_str(),
+                                                        qpp,
+                                                    )) {
+                                                        for &q_idx in q_indices {
+                                                            did_merge |= merge_shifted_callables(
+                                                                &self.call_arg_reaches[q_idx],
+                                                                shift + qoff,
+                                                                &mut fns,
+                                                                &mut clss,
+                                                                &mut wants,
+                                                                &mut params,
+                                                                &mut calls,
+                                                                &mut cls_calls,
+                                                                &mut w_calls,
+                                                                &mut app_rets,
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
+
+                    for &(ref cls, slot, sub_sid, spine_len, applied_args) in
+                        &reach.sub_class_call_returns
+                    {
+                        let Some(crets) = class_fn_returns_cache.get(&(cls.as_str(), slot)) else {
+                            continue;
+                        };
+                        for ret in crets {
+                            match *ret {
+                                crate::check::FnReturn::Param {
+                                    own_arity: ca,
+                                    param_pos,
+                                    ret_offset,
+                                } => {
+                                    let shift = if ca <= spine_len {
+                                        ret_offset + (spine_len - ca) + applied_args
+                                    } else if param_pos < spine_len
+                                        && spine_len + applied_args >= ca
+                                    {
+                                        ret_offset + (spine_len + applied_args - ca)
+                                    } else {
+                                        continue;
+                                    };
+                                    if shift > 16 {
+                                        continue;
+                                    }
+                                    if let Some(arg_indices) = class_by_site_arg.get(&(
+                                        reach.caller.0.as_str(),
+                                        reach.caller.1.as_str(),
+                                        sub_sid,
+                                        cls.as_str(),
+                                        slot,
+                                        param_pos,
+                                    )) {
+                                        for &arg_idx in arg_indices {
+                                            let arg_r = &self.call_arg_reaches[arg_idx];
+                                            did_merge |= merge_shifted_callables(
+                                                arg_r,
+                                                shift,
+                                                &mut fns,
+                                                &mut clss,
+                                                &mut wants,
+                                                &mut params,
+                                                &mut calls,
+                                                &mut cls_calls,
+                                                &mut w_calls,
+                                                &mut app_rets,
+                                            );
+                                            if ca < spine_len {
+                                                let excess = spine_len - ca;
+                                                for (cid, off) in &arg_r.sub_fn_offsets {
+                                                    if off + ret_offset + excess <= 16 {
+                                                        if let Some((tm, tn)) = cid.rsplit_once('.') {
+                                                            let target_key =
+                                                                (tm.to_string(), tn.to_string());
+                                                            if self.fn_returns.contains_key(&target_key)
+                                                                || fn_return_param_calls_map
+                                                                    .contains_key(&(tm, tn))
+                                                            {
+                                                                did_merge |= push_uniq(
+                                                                    &mut calls,
+                                                                    (
+                                                                        target_key,
+                                                                        sub_sid,
+                                                                        off + ret_offset + excess,
+                                                                        applied_args,
+                                                                    ),
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                for (ccls, cslot, off) in &arg_r.sub_class_method_args {
+                                                    if off + ret_offset + excess <= 16
+                                                        && class_fn_returns_cache
+                                                            .contains_key(&(ccls.as_str(), *cslot))
+                                                    {
+                                                        did_merge |= push_uniq(
+                                                            &mut cls_calls,
+                                                            (
+                                                                ccls.clone(),
+                                                                *cslot,
+                                                                sub_sid,
+                                                                off + ret_offset + excess,
+                                                                applied_args,
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                crate::check::FnReturn::Global {
+                                    own_arity: ca,
+                                    ref target,
+                                    ret_offset,
+                                } if ca <= spine_len => {
+                                    let shift = ret_offset + (spine_len - ca) + applied_args;
+                                    if shift <= 16 {
+                                        did_merge |= push_uniq(
+                                            &mut fns,
+                                            (format!("{}.{}", target.0, target.1), shift),
+                                        );
+                                    }
+                                }
+                                crate::check::FnReturn::ClassMethod {
+                                    own_arity: ca,
+                                    cls: ref rcls,
+                                    slot: rslot,
+                                    ret_offset,
+                                } if ca <= spine_len => {
+                                    let shift = ret_offset + (spine_len - ca) + applied_args;
+                                    if shift <= 16 {
+                                        did_merge |= push_uniq(&mut clss, (rcls.clone(), rslot, shift));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+
+                    for &(ref inner_ck, inner_sid, inner_sl, outer_sid, outer_sl, applied_args) in
+                        &reach.sub_app_returns
+                    {
+                        let Some(rets) = self.fn_returns.get(inner_ck) else {
+                            continue;
+                        };
+                        let app_mem = format!("{inner_sid}");
+                        for ret in rets {
+                            let crate::check::FnReturn::Param {
+                                own_arity: ca,
+                                param_pos,
+                                ret_offset,
+                            } = *ret
+                            else {
+                                continue;
+                            };
+                            if ca > inner_sl {
+                                continue;
+                            }
+                            let ret_extra = ret_offset + (inner_sl - ca);
+                            let Some(inner_indices) = normal_by_site_arg.get(&(
+                                reach.caller.0.as_str(),
+                                reach.caller.1.as_str(),
+                                inner_sid,
+                                inner_ck.0.as_str(),
+                                inner_ck.1.as_str(),
+                                param_pos,
+                            )) else {
+                                continue;
+                            };
+                            for &in_idx in inner_indices {
+                                let inner_arg = &self.call_arg_reaches[in_idx];
+                                for (tcid, toff) in &inner_arg.sub_fn_offsets {
+                                    let Some((tm, tn)) = tcid.rsplit_once('.') else {
+                                        continue;
+                                    };
+                                    let Some(trets) =
+                                        self.fn_returns.get(&(tm.to_string(), tn.to_string()))
+                                    else {
+                                        continue;
+                                    };
+                                    let total_toff = *toff + ret_extra;
+                                    for tret in trets {
+                                        let crate::check::FnReturn::Param {
+                                            own_arity: tca,
+                                            param_pos: tpp,
+                                            ret_offset: tro,
+                                        } = *tret
+                                        else {
+                                            continue;
+                                        };
+                                        if tca > total_toff + outer_sl || tpp < total_toff {
+                                            continue;
+                                        }
+                                        let shift =
+                                            tro + (total_toff + outer_sl - tca) + applied_args;
+                                        if shift > 16 {
+                                            continue;
+                                        }
+                                        let Some(outer_indices) = normal_by_site_arg.get(&(
+                                            reach.caller.0.as_str(),
+                                            reach.caller.1.as_str(),
+                                            outer_sid,
+                                            "#app",
+                                            app_mem.as_str(),
+                                            tpp - total_toff,
+                                        )) else {
+                                            continue;
+                                        };
+                                        for &out_idx in outer_indices {
+                                            did_merge |= merge_shifted_callables(
+                                                &self.call_arg_reaches[out_idx],
+                                                shift,
+                                                &mut fns,
+                                                &mut clss,
+                                                &mut wants,
+                                                &mut params,
+                                                &mut calls,
+                                                &mut cls_calls,
+                                                &mut w_calls,
+                                                &mut app_rets,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if did_merge {
+                        add_reach_callables.push((
+                            r_idx, fns, clss, wants, params, calls, cls_calls, w_calls, app_rets,
+                        ));
+                    }
                 }
 
-                // Rule 0c: Direct over-application of `FnReturn::Param` at normal call sites.
+                // Rule 0c: Direct over-application of `FnReturn::Param` at normal & class-method call sites.
                 for outer_fn in &self.call_arg_reaches {
-                    if outer_fn.callee_param_fn.is_some()
-                        || outer_fn.callee_class_method.is_some()
-                        || outer_fn.callee_want_method.is_some()
-                    {
+                    if outer_fn.callee_param_fn.is_some() || outer_fn.callee_want_method.is_some() {
                         continue;
                     }
-                    let Some(rets) = self.fn_returns.get(&outer_fn.callee) else {
+                    let (rets, sib_opt): (&[crate::check::FnReturn], Option<&Vec<usize>>) =
+                        if let Some((ref cls, slot)) = outer_fn.callee_class_method {
+                            let Some(crets) = class_fn_returns_cache.get(&(cls.as_str(), slot))
+                            else {
+                                continue;
+                            };
+                            (
+                                crets.as_slice(),
+                                class_by_site.get(&(
+                                    outer_fn.caller.0.as_str(),
+                                    outer_fn.caller.1.as_str(),
+                                    outer_fn.call_site_id,
+                                    cls.as_str(),
+                                    slot,
+                                )),
+                            )
+                        } else {
+                            let Some(rets) = self.fn_returns.get(&outer_fn.callee) else {
+                                continue;
+                            };
+                            (
+                                rets.as_slice(),
+                                normal_by_site.get(&(
+                                    outer_fn.caller.0.as_str(),
+                                    outer_fn.caller.1.as_str(),
+                                    outer_fn.call_site_id,
+                                    outer_fn.callee.0.as_str(),
+                                    outer_fn.callee.1.as_str(),
+                                )),
+                            )
+                        };
+                    let Some(sib_indices) = sib_opt else {
                         continue;
                     };
                     for ret in rets {
@@ -16346,15 +17758,6 @@ impl Checker {
                         if outer_fn.arg_pos != param_pos {
                             continue;
                         }
-                        let Some(sib_indices) = normal_by_site.get(&(
-                            outer_fn.caller.0.as_str(),
-                            outer_fn.caller.1.as_str(),
-                            outer_fn.call_site_id,
-                            outer_fn.callee.0.as_str(),
-                            outer_fn.callee.1.as_str(),
-                        )) else {
-                            continue;
-                        };
                         for &sib_idx in sib_indices {
                             let outer_arg = &self.call_arg_reaches[sib_idx];
                             if outer_arg.arg_pos < own_arity {
@@ -16369,6 +17772,9 @@ impl Checker {
                                     if let Some((tm, tn)) = cid.rsplit_once('.') {
                                         let mut synth = outer_arg.clone();
                                         synth.callee = (tm.to_string(), tn.to_string());
+                                        synth.callee_class_method = None;
+                                        synth.callee_want_method = None;
+                                        synth.callee_param_fn = None;
                                         synth.arg_pos = off + extra_pos;
                                         add_synth_reaches.push(synth);
                                     }
@@ -16551,6 +17957,9 @@ impl Checker {
                                                 sub_class_method_args: tr.sub_class_method_args.clone(),
                                                 sub_param_offsets: mapped_param_offsets,
                                                 sub_call_returns: tr.sub_call_returns.clone(),
+                                                sub_class_call_returns: tr.sub_class_call_returns.clone(),
+                                                sub_want_call_returns: tr.sub_want_call_returns.clone(),
+                                                sub_app_returns: tr.sub_app_returns.clone(),
                                                 call_site_id: 0,
                                                 callee_want_method: None,
                                                 callee_class_method: Some((cls.clone(), slot)),
@@ -16560,9 +17969,10 @@ impl Checker {
                                                 add_synth_reaches.push(synth);
                                             }
                                         } else if let Some(head_pos) = tr.callee_param_fn {
-                                            if head_pos >= ret_offset
-                                                && !tr.param_positions.iter().any(|&p| p < ret_offset)
-                                            {
+                                            let has_lt_ret = head_pos < ret_offset
+                                                || tr.param_positions.iter().any(|&p| p < ret_offset)
+                                                || tr.sub_param_offsets.iter().any(|&(p, _)| p < ret_offset);
+                                            if !has_lt_ret {
                                                 let new_head = own_arity + (head_pos - ret_offset);
                                                 if new_head <= 16
                                                     && !(caller == target
@@ -16604,6 +18014,9 @@ impl Checker {
                                                         sub_class_method_args: tr.sub_class_method_args.clone(),
                                                         sub_param_offsets: mapped_param_offsets,
                                                         sub_call_returns: tr.sub_call_returns.clone(),
+                                                        sub_class_call_returns: tr.sub_class_call_returns.clone(),
+                                                        sub_want_call_returns: tr.sub_want_call_returns.clone(),
+                                                        sub_app_returns: tr.sub_app_returns.clone(),
                                                         call_site_id: tr.call_site_id,
                                                         callee_want_method: None,
                                                         callee_class_method: None,
@@ -16611,6 +18024,188 @@ impl Checker {
                                                     };
                                                     if has_any_payload(&synth) {
                                                         add_synth_reaches.push(synth);
+                                                    }
+                                                }
+                                            } else if let Some(outer_list) =
+                                                normal_by_callee_caller.get(&(
+                                                    target.0.as_str(),
+                                                    target.1.as_str(),
+                                                    caller.0.as_str(),
+                                                    caller.1.as_str(),
+                                                ))
+                                            {
+                                                let mut seen_sites = HashSet::new();
+                                                for &outer_idx in outer_list {
+                                                    let outer = &self.call_arg_reaches[outer_idx];
+                                                    if !seen_sites.insert(outer.call_site_id) {
+                                                        continue;
+                                                    }
+                                                    let osid = outer.call_site_id;
+                                                    let mut mapped_cids = tr.cids.clone();
+                                                    let mut mapped_params = Vec::new();
+                                                    let mut mapped_sites = tr.sub_sites.clone();
+                                                    let mut mapped_opaque = tr.sub_opaque_classes.clone();
+                                                    let mut mapped_want_methods = tr.sub_want_methods.clone();
+                                                    let mut mapped_dict_params = tr.sub_dict_params.clone();
+                                                    let mut mapped_fn_offsets = tr.sub_fn_offsets.clone();
+                                                    let mut mapped_class_method_args = tr.sub_class_method_args.clone();
+                                                    let mut mapped_want_callables = tr.sub_want_callables.clone();
+                                                    let mut mapped_param_offsets = Vec::new();
+                                                    let mut mapped_call_returns = tr.sub_call_returns.clone();
+                                                    let mut mapped_class_call_returns = tr.sub_class_call_returns.clone();
+                                                    let mut mapped_want_call_returns = tr.sub_want_call_returns.clone();
+                                                    let mut mapped_app_returns = tr.sub_app_returns.clone();
+                                                    for &p in &tr.param_positions {
+                                                        if p >= ret_offset {
+                                                            let np = own_arity + (p - ret_offset);
+                                                            if np <= 16 {
+                                                                push_uniq(&mut mapped_params, np);
+                                                            }
+                                                        } else if let Some(o2_list) = normal_by_site_arg.get(&(
+                                                            caller.0.as_str(),
+                                                            caller.1.as_str(),
+                                                            osid,
+                                                            target.0.as_str(),
+                                                            target.1.as_str(),
+                                                            p,
+                                                        )) {
+                                                            for &o2_idx in o2_list {
+                                                                let o2 = &self.call_arg_reaches[o2_idx];
+                                                                extend_uniq(&mut mapped_cids, &o2.cids);
+                                                                extend_uniq(&mut mapped_params, &o2.param_positions);
+                                                                extend_uniq_sites(&mut mapped_sites, &o2.sub_sites);
+                                                                extend_uniq(&mut mapped_opaque, &o2.sub_opaque_classes);
+                                                                extend_uniq(&mut mapped_want_methods, &o2.sub_want_methods);
+                                                                extend_uniq(&mut mapped_dict_params, &o2.sub_dict_params);
+                                                            }
+                                                        }
+                                                    }
+                                                    for &(p, inner_off) in &tr.sub_param_offsets {
+                                                        if p >= ret_offset {
+                                                            let np = own_arity + (p - ret_offset);
+                                                            if np <= 16 {
+                                                                push_uniq(&mut mapped_param_offsets, (np, inner_off));
+                                                            }
+                                                        } else if let Some(o2_list) = normal_by_site_arg.get(&(
+                                                            caller.0.as_str(),
+                                                            caller.1.as_str(),
+                                                            osid,
+                                                            target.0.as_str(),
+                                                            target.1.as_str(),
+                                                            p,
+                                                        )) {
+                                                            for &o2_idx in o2_list {
+                                                                merge_shifted_callables(
+                                                                    &self.call_arg_reaches[o2_idx],
+                                                                    inner_off,
+                                                                    &mut mapped_fn_offsets,
+                                                                    &mut mapped_class_method_args,
+                                                                    &mut mapped_want_callables,
+                                                                    &mut mapped_param_offsets,
+                                                                    &mut mapped_call_returns,
+                                                                    &mut mapped_class_call_returns,
+                                                                    &mut mapped_want_call_returns,
+                                                                    &mut mapped_app_returns,
+                                                                );
+                                                            }
+                                                        }
+                                                    }
+                                                    if head_pos >= ret_offset {
+                                                        let new_head = own_arity + (head_pos - ret_offset);
+                                                        if new_head <= 16 {
+                                                            let is_multi = multi_site_hofs.contains(&(
+                                                                target.clone(),
+                                                                head_pos,
+                                                            ));
+                                                            let sid = pair_site_id(
+                                                                osid,
+                                                                tr.call_site_id,
+                                                                is_multi,
+                                                                &mut site_pair_ids,
+                                                                &mut site_depth,
+                                                                &mut next_site,
+                                                            );
+                                                            let synth = crate::check::CallArgReach {
+                                                                caller: caller.clone(),
+                                                                callee: (String::new(), String::new()),
+                                                                arg_pos: tr.arg_pos,
+                                                                span: tr.span,
+                                                                cids: mapped_cids,
+                                                                param_positions: mapped_params,
+                                                                sub_sites: mapped_sites,
+                                                                sub_opaque_classes: mapped_opaque,
+                                                                sub_want_methods: mapped_want_methods,
+                                                                sub_want_callables: mapped_want_callables,
+                                                                sub_dict_params: mapped_dict_params,
+                                                                sub_fn_offsets: mapped_fn_offsets,
+                                                                sub_class_method_args: mapped_class_method_args,
+                                                                sub_param_offsets: mapped_param_offsets,
+                                                                sub_call_returns: mapped_call_returns,
+                                                                sub_class_call_returns: mapped_class_call_returns,
+                                                                sub_want_call_returns: mapped_want_call_returns,
+                                                                sub_app_returns: mapped_app_returns,
+                                                                call_site_id: sid,
+                                                                callee_want_method: None,
+                                                                callee_class_method: None,
+                                                                callee_param_fn: Some(new_head),
+                                                            };
+                                                            if has_any_payload(&synth) {
+                                                                add_synth_reaches.push(synth);
+                                                            }
+                                                        }
+                                                    } else if let Some(head_indices) = normal_by_site_arg.get(&(
+                                                        caller.0.as_str(),
+                                                        caller.1.as_str(),
+                                                        osid,
+                                                        target.0.as_str(),
+                                                        target.1.as_str(),
+                                                        head_pos,
+                                                    )) {
+                                                        let is_multi = multi_site_hofs.contains(&(
+                                                            target.clone(),
+                                                            head_pos,
+                                                        ));
+                                                        let sid = pair_site_id(
+                                                            osid,
+                                                            tr.call_site_id,
+                                                            is_multi,
+                                                            &mut site_pair_ids,
+                                                            &mut site_depth,
+                                                            &mut next_site,
+                                                        );
+                                                        for &oh_idx in head_indices {
+                                                            let outer_head = &self.call_arg_reaches[oh_idx];
+                                                            emit_hof_instantiation(
+                                                                self,
+                                                                outer_head,
+                                                                tr.arg_pos,
+                                                                sid,
+                                                                &tr.caller,
+                                                                tr.call_site_id,
+                                                                head_pos,
+                                                                &mapped_cids,
+                                                                &mapped_params,
+                                                                &mapped_sites,
+                                                                &mapped_opaque,
+                                                                &mapped_want_methods,
+                                                                &mapped_dict_params,
+                                                                &mapped_fn_offsets,
+                                                                &mapped_class_method_args,
+                                                                &mapped_want_callables,
+                                                                &mapped_param_offsets,
+                                                                &mapped_call_returns,
+                                                                &mapped_class_call_returns,
+                                                                &mapped_want_call_returns,
+                                                                &mapped_app_returns,
+                                                                &interesting_targets,
+                                                                &mut add_cids,
+                                                                &mut add_params,
+                                                                &mut add_sites,
+                                                                &mut add_opaque,
+                                                                &mut add_dict_params,
+                                                                &mut add_synth_reaches,
+                                                            );
+                                                        }
                                                     }
                                                 }
                                             }
@@ -16662,7 +18257,7 @@ impl Checker {
                     }
                 }
 
-                // Rule 1b: Fold `#lam` captured outer parameters (`< outer_arity`) onto owning unit.
+                // Rule 1b: Fold `#lam` / `#rec` captured outer parameters (`< outer_arity`) onto owning unit / callers.
                 for (lam_key, (owner_key, outer_arity)) in &self.lam_captured_params {
                     let outer_arity = *outer_arity;
                     if let Some(lparams) = self.cancellable_val_params.get(lam_key) {
@@ -16712,6 +18307,9 @@ impl Checker {
                         let mut mapped_want_callables = inner.sub_want_callables.clone();
                         let mut mapped_param_offsets = Vec::new();
                         let mut mapped_call_returns = inner.sub_call_returns.clone();
+                        let mut mapped_class_call_returns = inner.sub_class_call_returns.clone();
+                        let mut mapped_want_call_returns = inner.sub_want_call_returns.clone();
+                        let mut mapped_app_returns = inner.sub_app_returns.clone();
                         for &p2 in &inner.param_positions {
                             if p2 < outer_arity {
                                 push_uniq(&mut mapped_params, p2);
@@ -16753,6 +18351,9 @@ impl Checker {
                                                 &mut mapped_want_callables,
                                                 &mut mapped_param_offsets,
                                                 &mut mapped_call_returns,
+                                                &mut mapped_class_call_returns,
+                                                &mut mapped_want_call_returns,
+                                                &mut mapped_app_returns,
                                             );
                                         }
                                     }
@@ -16775,6 +18376,9 @@ impl Checker {
                             sub_class_method_args: mapped_class_method_args,
                             sub_param_offsets: mapped_param_offsets,
                             sub_call_returns: mapped_call_returns,
+                            sub_class_call_returns: mapped_class_call_returns,
+                            sub_want_call_returns: mapped_want_call_returns,
+                            sub_app_returns: mapped_app_returns,
                             call_site_id: mapped_site,
                             callee_want_method: None,
                             callee_class_method: inner.callee_class_method.clone(),
@@ -16782,6 +18386,179 @@ impl Checker {
                         };
                         if has_any_payload(&synth) {
                             add_synth_reaches.push(synth);
+                        }
+                        if let Some(head_pos) = inner.callee_param_fn.filter(|&hp| hp < outer_arity) {
+                            if let Some(lc_list) = lam_callers {
+                                let is_multi = multi_site_hofs.contains(&(
+                                    lam_key.clone(),
+                                    head_pos,
+                                ));
+                                let mut seen_lam_sites: HashSet<(&str, &str, usize)> =
+                                    HashSet::new();
+                                for &ol_idx in lc_list {
+                                    let outer_lam = &self.call_arg_reaches[ol_idx];
+                                    if outer_lam.caller == *owner_key
+                                        || !seen_lam_sites.insert((
+                                            outer_lam.caller.0.as_str(),
+                                            outer_lam.caller.1.as_str(),
+                                            outer_lam.call_site_id,
+                                        ))
+                                    {
+                                        continue;
+                                    }
+                                    let Some(oc_list) = normal_by_callee_caller_arg.get(&(
+                                        owner_key.0.as_str(),
+                                        owner_key.1.as_str(),
+                                        outer_lam.caller.0.as_str(),
+                                        outer_lam.caller.1.as_str(),
+                                        head_pos,
+                                    )) else {
+                                        continue;
+                                    };
+                                    let mut seen_owner_sites = HashSet::new();
+                                    for &oo_idx in oc_list {
+                                        let outer_owner = &self.call_arg_reaches[oo_idx];
+                                        if !seen_owner_sites.insert(outer_owner.call_site_id) {
+                                            continue;
+                                        }
+                                        let owner_has_rel = outer_owner
+                                            .sub_fn_offsets
+                                            .iter()
+                                            .any(|(cid, _)| {
+                                                cid.rsplit_once('.').is_some_and(|k| {
+                                                    interesting_targets.contains(&k)
+                                                })
+                                            });
+                                        if !owner_has_rel
+                                            && outer_owner.sub_param_offsets.is_empty()
+                                            && outer_owner.sub_class_method_args.is_empty()
+                                        {
+                                            continue;
+                                        }
+                                        let mut m_cids = inner.cids.clone();
+                                        let mut m_params = Vec::new();
+                                        let mut m_sites = inner.sub_sites.clone();
+                                        let mut m_opaque = inner.sub_opaque_classes.clone();
+                                        let mut m_want_methods = inner.sub_want_methods.clone();
+                                        let mut m_dict_params = inner.sub_dict_params.clone();
+                                        let mut m_fn_offsets = inner.sub_fn_offsets.clone();
+                                        let mut m_class_method_args = inner.sub_class_method_args.clone();
+                                        let mut m_want_callables = inner.sub_want_callables.clone();
+                                        let mut m_param_offsets = Vec::new();
+                                        let mut m_call_returns = inner.sub_call_returns.clone();
+                                        let mut m_class_call_returns = inner.sub_class_call_returns.clone();
+                                        let mut m_want_call_returns = inner.sub_want_call_returns.clone();
+                                        let mut m_app_returns = inner.sub_app_returns.clone();
+                                        for &p2 in &inner.param_positions {
+                                            let src_list = if p2 >= outer_arity {
+                                                normal_by_site_arg.get(&(
+                                                    outer_lam.caller.0.as_str(),
+                                                    outer_lam.caller.1.as_str(),
+                                                    outer_lam.call_site_id,
+                                                    lam_key.0.as_str(),
+                                                    lam_key.1.as_str(),
+                                                    p2,
+                                                ))
+                                            } else {
+                                                normal_by_site_arg.get(&(
+                                                    outer_lam.caller.0.as_str(),
+                                                    outer_lam.caller.1.as_str(),
+                                                    outer_owner.call_site_id,
+                                                    owner_key.0.as_str(),
+                                                    owner_key.1.as_str(),
+                                                    p2,
+                                                ))
+                                            };
+                                            if let Some(s_list) = src_list {
+                                                for &s_idx in s_list {
+                                                    let s = &self.call_arg_reaches[s_idx];
+                                                    extend_uniq(&mut m_cids, &s.cids);
+                                                    extend_uniq(&mut m_params, &s.param_positions);
+                                                    extend_uniq_sites(&mut m_sites, &s.sub_sites);
+                                                    extend_uniq(&mut m_opaque, &s.sub_opaque_classes);
+                                                    extend_uniq(&mut m_want_methods, &s.sub_want_methods);
+                                                    extend_uniq(&mut m_dict_params, &s.sub_dict_params);
+                                                }
+                                            }
+                                        }
+                                        for &(p2, inner_off) in &inner.sub_param_offsets {
+                                            let src_list = if p2 >= outer_arity {
+                                                normal_by_site_arg.get(&(
+                                                    outer_lam.caller.0.as_str(),
+                                                    outer_lam.caller.1.as_str(),
+                                                    outer_lam.call_site_id,
+                                                    lam_key.0.as_str(),
+                                                    lam_key.1.as_str(),
+                                                    p2,
+                                                ))
+                                            } else {
+                                                normal_by_site_arg.get(&(
+                                                    outer_lam.caller.0.as_str(),
+                                                    outer_lam.caller.1.as_str(),
+                                                    outer_owner.call_site_id,
+                                                    owner_key.0.as_str(),
+                                                    owner_key.1.as_str(),
+                                                    p2,
+                                                ))
+                                            };
+                                            if let Some(s_list) = src_list {
+                                                for &s_idx in s_list {
+                                                    merge_shifted_callables(
+                                                        &self.call_arg_reaches[s_idx],
+                                                        inner_off,
+                                                        &mut m_fn_offsets,
+                                                        &mut m_class_method_args,
+                                                        &mut m_want_callables,
+                                                        &mut m_param_offsets,
+                                                        &mut m_call_returns,
+                                                        &mut m_class_call_returns,
+                                                        &mut m_want_call_returns,
+                                                        &mut m_app_returns,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        let synth_sid = pair_site_id(
+                                            outer_owner.call_site_id,
+                                            inner.call_site_id,
+                                            is_multi,
+                                            &mut site_pair_ids,
+                                            &mut site_depth,
+                                            &mut next_site,
+                                        );
+                                        emit_hof_instantiation(
+                                            self,
+                                            outer_owner,
+                                            inner.arg_pos,
+                                            synth_sid,
+                                            &inner.caller,
+                                            inner.call_site_id,
+                                            head_pos,
+                                            &m_cids,
+                                            &m_params,
+                                            &m_sites,
+                                            &m_opaque,
+                                            &m_want_methods,
+                                            &m_dict_params,
+                                            &m_fn_offsets,
+                                            &m_class_method_args,
+                                            &m_want_callables,
+                                            &m_param_offsets,
+                                            &m_call_returns,
+                                            &m_class_call_returns,
+                                            &m_want_call_returns,
+                                            &m_app_returns,
+                                            &interesting_targets,
+                                            &mut add_cids,
+                                            &mut add_params,
+                                            &mut add_sites,
+                                            &mut add_opaque,
+                                            &mut add_dict_params,
+                                            &mut add_synth_reaches,
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -16828,6 +18605,11 @@ impl Checker {
                         else {
                             continue;
                         };
+                        let lam_cap = self.lam_captured_params.get(&inner.caller);
+                        let is_multi = multi_site_hofs.contains(&(
+                            inner.caller.clone(),
+                            head_pos,
+                        ));
                         for &outer_idx in outer_list {
                             let outer = &self.call_arg_reaches[outer_idx];
                             if outer.arg_pos != head_pos {
@@ -16854,8 +18636,13 @@ impl Checker {
                             let mut mapped_want_callables = inner.sub_want_callables.clone();
                             let mut mapped_param_offsets: Vec<(usize, usize)> = Vec::new();
                             let mut mapped_call_returns = inner.sub_call_returns.clone();
+                            let mut mapped_class_call_returns = inner.sub_class_call_returns.clone();
+                            let mut mapped_want_call_returns = inner.sub_want_call_returns.clone();
+                            let mut mapped_app_returns = inner.sub_app_returns.clone();
                             for &p2 in &inner.param_positions {
-                                if let Some(outer2_list) = normal_by_site_arg.get(&(
+                                if lam_cap.is_some_and(|(o, oa)| *o == outer.caller && p2 < *oa) {
+                                    push_uniq(&mut mapped_params, p2);
+                                } else if let Some(outer2_list) = normal_by_site_arg.get(&(
                                     outer.caller.0.as_str(),
                                     outer.caller.1.as_str(),
                                     outer.call_site_id,
@@ -16875,7 +18662,9 @@ impl Checker {
                                 }
                             }
                             for &(p2, inner_off) in &inner.sub_param_offsets {
-                                if let Some(outer2_list) = normal_by_site_arg.get(&(
+                                if lam_cap.is_some_and(|(o, oa)| *o == outer.caller && p2 < *oa) {
+                                    push_uniq(&mut mapped_param_offsets, (p2, inner_off));
+                                } else if let Some(outer2_list) = normal_by_site_arg.get(&(
                                     outer.caller.0.as_str(),
                                     outer.caller.1.as_str(),
                                     outer.call_site_id,
@@ -16893,149 +18682,51 @@ impl Checker {
                                             &mut mapped_want_callables,
                                             &mut mapped_param_offsets,
                                             &mut mapped_call_returns,
+                                            &mut mapped_class_call_returns,
+                                            &mut mapped_want_call_returns,
+                                            &mut mapped_app_returns,
                                         );
                                     }
                                 }
                             }
-
-                            // Rule 3a: Immediate consumption of cancellable HOF callbacks.
-                            let matches_cancellable_hof =
-                                outer.sub_fn_offsets.iter().any(|(target_cid, offset)| {
-                                    target_cid.rsplit_once('.').is_some_and(|(tm, tn)| {
-                                        self.cancellable_val_params
-                                            .get(&(tm.to_string(), tn.to_string()))
-                                            .is_some_and(|ps| {
-                                                ps.iter().any(|&(p, _)| p == offset + inner.arg_pos)
-                                            })
-                                    })
-                                }) || outer.sub_class_method_args.iter().any(
-                                    |(cls, slot, offset)| {
-                                        self.class_method_arg_is_cancellable(
-                                            cls,
-                                            *slot,
-                                            offset + inner.arg_pos,
-                                        )
-                                    },
-                                );
-                            if matches_cancellable_hof {
-                                for cid in &mapped_cids {
-                                    add_cids.push((outer.span, cid.clone()));
-                                }
-                                for &pp in &mapped_params {
-                                    add_params.push((outer.caller.clone(), pp, outer.span));
-                                }
-                                for site in &mapped_sites {
-                                    let mut s = site.clone();
-                                    s.in_cancellable_scope = Some(outer.span);
-                                    add_sites.push((outer.caller.clone(), s));
-                                }
-                                for (cls, slot) in &mapped_opaque {
-                                    add_opaque.push((outer.caller.clone(), cls.clone(), *slot, outer.span));
-                                }
-                                for &(pos, slot) in &mapped_dict_params {
-                                    add_dict_params.push((outer.caller.clone(), pos, slot, outer.span));
-                                }
-                            }
-
-                            // Rule 3b: Concrete global HOF instantiation -> normal global CallArgReach.
-                            for (target_cid, outer_off) in &outer.sub_fn_offsets {
-                                if outer_off + inner.arg_pos <= 16 {
-                                    if let Some((tm, tn)) = target_cid.rsplit_once('.') {
-                                        if !interesting_targets.contains(&(tm, tn)) {
-                                            continue;
-                                        }
-                                        let synth = crate::check::CallArgReach {
-                                            caller: outer.caller.clone(),
-                                            callee: (tm.to_string(), tn.to_string()),
-                                            arg_pos: outer_off + inner.arg_pos,
-                                            span: outer.span,
-                                            cids: mapped_cids.clone(),
-                                            param_positions: mapped_params.clone(),
-                                            sub_sites: mapped_sites.clone(),
-                                            sub_opaque_classes: mapped_opaque.clone(),
-                                            sub_want_methods: mapped_want_methods.clone(),
-                                            sub_want_callables: mapped_want_callables.clone(),
-                                            sub_dict_params: mapped_dict_params.clone(),
-                                            sub_fn_offsets: mapped_fn_offsets.clone(),
-                                            sub_class_method_args: mapped_class_method_args.clone(),
-                                            sub_param_offsets: mapped_param_offsets.clone(),
-                                            sub_call_returns: mapped_call_returns.clone(),
-                                            call_site_id: outer.call_site_id,
-                                            callee_want_method: None,
-                                            callee_class_method: None,
-                                            callee_param_fn: None,
-                                        };
-                                        if has_any_payload(&synth) {
-                                            add_synth_reaches.push(synth);
-                                        }
-                                    }
-                                }
-                            }
-
-                            // Rule 3c: Higher-order param & class-method HOF synthesis.
-                            for &(outer_ppos, outer_off) in &outer.sub_param_offsets {
-                                if outer.caller == inner.caller
-                                    && outer.call_site_id == inner.call_site_id
-                                    && outer_ppos == head_pos
-                                    && outer_off == 0
-                                {
-                                    continue;
-                                }
-                                if outer_off + inner.arg_pos <= 16 {
-                                    let synth = crate::check::CallArgReach {
-                                        caller: outer.caller.clone(),
-                                        callee: (String::new(), String::new()),
-                                        arg_pos: outer_off + inner.arg_pos,
-                                        span: outer.span,
-                                        cids: mapped_cids.clone(),
-                                        param_positions: mapped_params.clone(),
-                                        sub_sites: mapped_sites.clone(),
-                                        sub_opaque_classes: mapped_opaque.clone(),
-                                        sub_want_methods: mapped_want_methods.clone(),
-                                        sub_want_callables: mapped_want_callables.clone(),
-                                        sub_dict_params: mapped_dict_params.clone(),
-                                        sub_fn_offsets: mapped_fn_offsets.clone(),
-                                        sub_class_method_args: mapped_class_method_args.clone(),
-                                        sub_param_offsets: mapped_param_offsets.clone(),
-                                        sub_call_returns: mapped_call_returns.clone(),
-                                        call_site_id: outer.call_site_id,
-                                        callee_want_method: None,
-                                        callee_class_method: None,
-                                        callee_param_fn: Some(outer_ppos),
-                                    };
-                                    if has_any_payload(&synth) {
-                                        add_synth_reaches.push(synth);
-                                    }
-                                }
-                            }
-                            for &(ref cls, slot, outer_off) in &outer.sub_class_method_args {
-                                if outer_off + inner.arg_pos <= 16 {
-                                    let synth = crate::check::CallArgReach {
-                                        caller: outer.caller.clone(),
-                                        callee: (String::new(), String::new()),
-                                        arg_pos: outer_off + inner.arg_pos,
-                                        span: outer.span,
-                                        cids: mapped_cids.clone(),
-                                        param_positions: mapped_params.clone(),
-                                        sub_sites: mapped_sites.clone(),
-                                        sub_opaque_classes: mapped_opaque.clone(),
-                                        sub_want_methods: mapped_want_methods.clone(),
-                                        sub_want_callables: mapped_want_callables.clone(),
-                                        sub_dict_params: mapped_dict_params.clone(),
-                                        sub_fn_offsets: mapped_fn_offsets.clone(),
-                                        sub_class_method_args: mapped_class_method_args.clone(),
-                                        sub_param_offsets: mapped_param_offsets.clone(),
-                                        sub_call_returns: mapped_call_returns.clone(),
-                                        call_site_id: 0,
-                                        callee_want_method: None,
-                                        callee_class_method: Some((cls.clone(), slot)),
-                                        callee_param_fn: None,
-                                    };
-                                    if has_any_payload(&synth) {
-                                        add_synth_reaches.push(synth);
-                                    }
-                                }
-                            }
+                            let synth_sid = pair_site_id(
+                                outer.call_site_id,
+                                inner.call_site_id,
+                                is_multi,
+                                &mut site_pair_ids,
+                                &mut site_depth,
+                                &mut next_site,
+                            );
+                            emit_hof_instantiation(
+                                self,
+                                outer,
+                                inner.arg_pos,
+                                synth_sid,
+                                &inner.caller,
+                                inner.call_site_id,
+                                head_pos,
+                                &mapped_cids,
+                                &mapped_params,
+                                &mapped_sites,
+                                &mapped_opaque,
+                                &mapped_want_methods,
+                                &mapped_dict_params,
+                                &mapped_fn_offsets,
+                                &mapped_class_method_args,
+                                &mapped_want_callables,
+                                &mapped_param_offsets,
+                                &mapped_call_returns,
+                                &mapped_class_call_returns,
+                                &mapped_want_call_returns,
+                                &mapped_app_returns,
+                                &interesting_targets,
+                                &mut add_cids,
+                                &mut add_params,
+                                &mut add_sites,
+                                &mut add_opaque,
+                                &mut add_dict_params,
+                                &mut add_synth_reaches,
+                            );
                         }
                     } else if let Some((ref cls, slot)) = inner.callee_class_method {
                         // Rule 4: Class-method wrapper propagation.
@@ -17073,13 +18764,24 @@ impl Checker {
                     changed = true;
                 }
             }
-            for (r_idx, fns, clss, wants, params, calls) in add_reach_callables {
+            for entry in add_fn_return_calls {
+                if !self.fn_return_calls.contains(&entry) {
+                    self.fn_return_calls.push(entry);
+                    changed = true;
+                }
+            }
+            for (r_idx, fns, clss, wants, params, calls, cls_calls, w_calls, app_rets) in
+                add_reach_callables
+            {
                 let dst = &mut self.call_arg_reaches[r_idx];
                 changed |= extend_uniq(&mut dst.sub_fn_offsets, &fns);
                 changed |= extend_uniq(&mut dst.sub_class_method_args, &clss);
                 changed |= extend_uniq(&mut dst.sub_want_callables, &wants);
                 changed |= extend_uniq(&mut dst.sub_param_offsets, &params);
                 changed |= extend_uniq(&mut dst.sub_call_returns, &calls);
+                changed |= extend_uniq(&mut dst.sub_class_call_returns, &cls_calls);
+                changed |= extend_uniq(&mut dst.sub_want_call_returns, &w_calls);
+                changed |= extend_uniq(&mut dst.sub_app_returns, &app_rets);
             }
             for synth in add_synth_reaches {
                 if !has_any_payload(&synth) {
@@ -17104,6 +18806,15 @@ impl Checker {
                     );
                     changed |= extend_uniq(&mut existing.sub_param_offsets, &synth.sub_param_offsets);
                     changed |= extend_uniq(&mut existing.sub_call_returns, &synth.sub_call_returns);
+                    changed |= extend_uniq(
+                        &mut existing.sub_class_call_returns,
+                        &synth.sub_class_call_returns,
+                    );
+                    changed |= extend_uniq(
+                        &mut existing.sub_want_call_returns,
+                        &synth.sub_want_call_returns,
+                    );
+                    changed |= extend_uniq(&mut existing.sub_app_returns, &synth.sub_app_returns);
                 } else {
                     let new_idx = self.call_arg_reaches.len();
                     self.call_arg_reaches.push(synth);
@@ -17198,6 +18909,7 @@ impl Checker {
                 break;
             }
         }
+        self.next_call_site_id = next_site;
     }
 
     /// Propagate uncancellable divergence transitively across the
@@ -17465,7 +19177,12 @@ impl Checker {
             let Some(head_ppos) = reach.callee_param_fn else {
                 continue;
             };
-            if reach.param_positions.is_empty() && reach.cids.is_empty() {
+            if reach.param_positions.is_empty()
+                && reach.cids.is_empty()
+                && reach.sub_param_offsets.is_empty()
+                && reach.sub_fn_offsets.is_empty()
+                && reach.sub_class_method_args.is_empty()
+            {
                 continue;
             }
             let next_idx = hof_site_next.entry(reach.caller.clone()).or_insert(0);
@@ -17490,6 +19207,73 @@ impl Checker {
                 }
                 let tag = format!(
                     "cancellable-hof-apply-cid={site_idx}:{head_ppos}:{}:{sub_cid}",
+                    reach.arg_pos
+                );
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                }
+            }
+            for &(vp, off) in &reach.sub_param_offsets {
+                if off > 0 {
+                    let tag = format!(
+                        "cancellable-hof-apply-param={site_idx}:{head_ppos}:{}:{vp}:{off}",
+                        reach.arg_pos
+                    );
+                    if !facts.contains(&tag) {
+                        facts.push(tag);
+                    }
+                }
+            }
+            for (tcid, off) in &reach.sub_fn_offsets {
+                if !tcid.contains('#') {
+                    let tag = format!(
+                        "cancellable-hof-apply-fn={site_idx}:{head_ppos}:{}:{tcid}:{off}",
+                        reach.arg_pos
+                    );
+                    if !facts.contains(&tag) {
+                        facts.push(tag);
+                    }
+                } else if let Some((tm, tn)) = tcid.rsplit_once('.') {
+                    let tkey = (tm.to_string(), tn.to_string());
+                    if let Some(vparams) = self.cancellable_val_params.get(&tkey) {
+                        for &(k, _) in vparams {
+                            if k >= *off {
+                                let tag = format!(
+                                    "cancellable-hof-apply-runner={site_idx}:{head_ppos}:{}:{}",
+                                    reach.arg_pos,
+                                    k - off
+                                );
+                                if !facts.contains(&tag) {
+                                    facts.push(tag);
+                                }
+                            }
+                        }
+                    }
+                    for r in &self.call_arg_reaches {
+                        if r.caller != tkey {
+                            continue;
+                        }
+                        if let Some((ref cls, slot)) = r.callee_class_method {
+                            for &p in &r.param_positions {
+                                if p >= *off {
+                                    let tag = format!(
+                                        "cancellable-hof-apply-runner-class={site_idx}:{head_ppos}:{}:{cls}:{slot}:{}:{}",
+                                        reach.arg_pos,
+                                        r.arg_pos,
+                                        p - off
+                                    );
+                                    if !facts.contains(&tag) {
+                                        facts.push(tag);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for (cls, slot, off) in &reach.sub_class_method_args {
+                let tag = format!(
+                    "cancellable-hof-apply-class={site_idx}:{head_ppos}:{}:{cls}:{slot}:{off}",
                     reach.arg_pos
                 );
                 if !facts.contains(&tag) {
@@ -17742,6 +19526,9 @@ impl Checker {
                                     sub_class_method_args: Vec::new(),
                                     sub_param_offsets: Vec::new(),
                                     sub_call_returns: Vec::new(),
+                                    sub_class_call_returns: Vec::new(),
+                                    sub_want_call_returns: Vec::new(),
+                                    sub_app_returns: Vec::new(),
                                     call_site_id,
                                     callee_want_method: None,
                                     callee_class_method: Some((cls, slot)),
@@ -17808,109 +19595,311 @@ impl Checker {
                                 entry.push(ret);
                             }
                         }
-                    } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply=") {
-                        let parsed = (|| {
-                            let (site_s, r1) = rest.split_once(':')?;
-                            let (head_s, r2) = r1.split_once(':')?;
-                            let (arg_s, vp_s) = r2.split_once(':')?;
-                            Some((
-                                site_s.parse::<usize>().ok()?,
-                                head_s.parse::<usize>().ok()?,
-                                arg_s.parse::<usize>().ok()?,
-                                vp_s.parse::<usize>().ok()?,
-                            ))
-                        })();
-                        if let Some((site_idx, head_ppos, arg_pos, vp)) = parsed {
-                            let call_site_id = *imported_hof_sites.entry(site_idx).or_insert_with(|| {
-                                let id = self.next_call_site_id;
-                                self.next_call_site_id += 1;
-                                id
-                            });
-                            if let Some(existing) = self.call_arg_reaches.iter_mut().find(|r| {
-                                r.caller == key
-                                    && r.call_site_id == call_site_id
-                                    && r.callee_param_fn == Some(head_ppos)
-                                    && r.arg_pos == arg_pos
-                            }) {
+                    } else if f.starts_with("cancellable-hof-apply") {
+                        let ensure_hof_reach =
+                            |reaches: &mut Vec<crate::check::CallArgReach>,
+                             next_cid: &mut usize,
+                             imported_sites: &mut HashMap<usize, usize>,
+                             key: &(String, String),
+                             site_idx: usize,
+                             head_ppos: usize,
+                             arg_pos: usize|
+                             -> usize {
+                                let call_site_id =
+                                    *imported_sites.entry(site_idx).or_insert_with(|| {
+                                        let id = *next_cid;
+                                        *next_cid += 1;
+                                        id
+                                    });
+                                if let Some(idx) = reaches.iter().position(|r| {
+                                    r.caller == *key
+                                        && r.call_site_id == call_site_id
+                                        && r.callee_param_fn == Some(head_ppos)
+                                        && r.arg_pos == arg_pos
+                                }) {
+                                    idx
+                                } else {
+                                    let idx = reaches.len();
+                                    reaches.push(crate::check::CallArgReach {
+                                        caller: key.clone(),
+                                        callee: (String::new(), String::new()),
+                                        arg_pos,
+                                        span: ast::Span::new(0, 0),
+                                        cids: Vec::new(),
+                                        param_positions: Vec::new(),
+                                        sub_sites: Vec::new(),
+                                        sub_opaque_classes: Vec::new(),
+                                        sub_want_methods: Vec::new(),
+                                        sub_want_callables: Vec::new(),
+                                        sub_dict_params: Vec::new(),
+                                        sub_fn_offsets: Vec::new(),
+                                        sub_class_method_args: Vec::new(),
+                                        sub_param_offsets: Vec::new(),
+                                        sub_call_returns: Vec::new(),
+                                        sub_class_call_returns: Vec::new(),
+                                        sub_want_call_returns: Vec::new(),
+                                        sub_app_returns: Vec::new(),
+                                        call_site_id,
+                                        callee_want_method: None,
+                                        callee_class_method: None,
+                                        callee_param_fn: Some(head_ppos),
+                                    });
+                                    idx
+                                }
+                            };
+                        if let Some(rest) = f.strip_prefix("cancellable-hof-apply=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, vp_s) = r2.split_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    vp_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, vp)) = parsed {
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
                                 if !existing.param_positions.contains(&vp) {
                                     existing.param_positions.push(vp);
                                 }
                                 if !existing.sub_param_offsets.contains(&(vp, 0)) {
                                     existing.sub_param_offsets.push((vp, 0));
                                 }
-                            } else {
-                                self.call_arg_reaches.push(crate::check::CallArgReach {
-                                    caller: key.clone(),
-                                    callee: (String::new(), String::new()),
-                                    arg_pos,
-                                    span: ast::Span::new(0, 0),
-                                    cids: Vec::new(),
-                                    param_positions: vec![vp],
-                                    sub_sites: Vec::new(),
-                                    sub_opaque_classes: Vec::new(),
-                                    sub_want_methods: Vec::new(),
-                                    sub_want_callables: Vec::new(),
-                                    sub_dict_params: Vec::new(),
-                                    sub_fn_offsets: Vec::new(),
-                                    sub_class_method_args: Vec::new(),
-                                    sub_param_offsets: vec![(vp, 0)],
-                                    sub_call_returns: Vec::new(),
-                                    call_site_id,
-                                    callee_want_method: None,
-                                    callee_class_method: None,
-                                    callee_param_fn: Some(head_ppos),
-                                });
                             }
-                        }
-                    } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-cid=") {
-                        let parsed = (|| {
-                            let (site_s, r1) = rest.split_once(':')?;
-                            let (head_s, r2) = r1.split_once(':')?;
-                            let (arg_s, cid_s) = r2.split_once(':')?;
-                            Some((
-                                site_s.parse::<usize>().ok()?,
-                                head_s.parse::<usize>().ok()?,
-                                arg_s.parse::<usize>().ok()?,
-                                cid_s.to_string(),
-                            ))
-                        })();
-                        if let Some((site_idx, head_ppos, arg_pos, sub_cid)) = parsed {
-                            let call_site_id = *imported_hof_sites.entry(site_idx).or_insert_with(|| {
-                                let id = self.next_call_site_id;
-                                self.next_call_site_id += 1;
-                                id
-                            });
-                            if let Some(existing) = self.call_arg_reaches.iter_mut().find(|r| {
-                                r.caller == key
-                                    && r.call_site_id == call_site_id
-                                    && r.callee_param_fn == Some(head_ppos)
-                                    && r.arg_pos == arg_pos
-                            }) {
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-cid=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, cid_s) = r2.split_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    cid_s.to_string(),
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, sub_cid)) = parsed {
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
                                 if !existing.cids.contains(&sub_cid) {
                                     existing.cids.push(sub_cid);
                                 }
-                            } else {
-                                self.call_arg_reaches.push(crate::check::CallArgReach {
-                                    caller: key.clone(),
-                                    callee: (String::new(), String::new()),
+                            }
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-param=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, r3) = r2.split_once(':')?;
+                                let (vp_s, off_s) = r3.split_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    vp_s.parse::<usize>().ok()?,
+                                    off_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, vp, off)) = parsed {
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
                                     arg_pos,
-                                    span: ast::Span::new(0, 0),
-                                    cids: vec![sub_cid],
-                                    param_positions: Vec::new(),
-                                    sub_sites: Vec::new(),
-                                    sub_opaque_classes: Vec::new(),
-                                    sub_want_methods: Vec::new(),
-                                    sub_want_callables: Vec::new(),
-                                    sub_dict_params: Vec::new(),
-                                    sub_fn_offsets: Vec::new(),
-                                    sub_class_method_args: Vec::new(),
-                                    sub_param_offsets: Vec::new(),
-                                    sub_call_returns: Vec::new(),
-                                    call_site_id,
-                                    callee_want_method: None,
-                                    callee_class_method: None,
-                                    callee_param_fn: Some(head_ppos),
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
+                                if !existing.sub_param_offsets.contains(&(vp, off)) {
+                                    existing.sub_param_offsets.push((vp, off));
+                                }
+                            }
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-fn=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, r3) = r2.split_once(':')?;
+                                let (tcid_s, off_s) = r3.rsplit_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    tcid_s.to_string(),
+                                    off_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, tcid, off)) = parsed {
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
+                                if !existing.sub_fn_offsets.contains(&(tcid.clone(), off)) {
+                                    existing.sub_fn_offsets.push((tcid, off));
+                                }
+                            }
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-runner=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, rarg_s) = r2.split_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    rarg_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, runner_arg)) = parsed {
+                                let runner_key = (
+                                    format!("{owner}#iface"),
+                                    format!("{name}#runner{site_idx}_{head_ppos}_{arg_pos}_{runner_arg}"),
+                                );
+                                let runner_cid = format!("{}.{}", runner_key.0, runner_key.1);
+                                let vp_entry = self.cancellable_val_params.entry(runner_key).or_default();
+                                if !vp_entry.iter().any(|&(p, _)| p == runner_arg) {
+                                    vp_entry.push((runner_arg, ast::Span::new(0, 0)));
+                                }
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
+                                if !existing.sub_fn_offsets.contains(&(runner_cid.clone(), 0)) {
+                                    existing.sub_fn_offsets.push((runner_cid, 0));
+                                }
+                            }
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-runner-class=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, r3) = r2.split_once(':')?;
+                                let (before_rarg, rarg_s) = r3.rsplit_once(':')?;
+                                let (before_mpos, mpos_s) = before_rarg.rsplit_once(':')?;
+                                let (cls_s, slot_s) = before_mpos.rsplit_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    cls_s.to_string(),
+                                    slot_s.parse::<usize>().ok()?,
+                                    mpos_s.parse::<usize>().ok()?,
+                                    rarg_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, cls, slot, mpos, runner_arg)) = parsed {
+                                let runner_key = (
+                                    format!("{owner}#iface"),
+                                    format!("{name}#runner{site_idx}_{head_ppos}_{arg_pos}_{runner_arg}"),
+                                );
+                                let runner_cid = format!("{}.{}", runner_key.0, runner_key.1);
+                                let already = self.call_arg_reaches.iter().any(|r| {
+                                    r.caller == runner_key
+                                        && r.callee_class_method.as_ref() == Some(&(cls.clone(), slot))
+                                        && r.arg_pos == mpos
+                                        && r.param_positions == vec![runner_arg]
                                 });
+                                if !already {
+                                    let rcid = self.next_call_site_id;
+                                    self.next_call_site_id += 1;
+                                    self.call_arg_reaches.push(crate::check::CallArgReach {
+                                        caller: runner_key,
+                                        callee: (String::new(), String::new()),
+                                        arg_pos: mpos,
+                                        span: ast::Span::new(0, 0),
+                                        cids: Vec::new(),
+                                        param_positions: vec![runner_arg],
+                                        sub_sites: Vec::new(),
+                                        sub_opaque_classes: Vec::new(),
+                                        sub_want_methods: Vec::new(),
+                                        sub_want_callables: Vec::new(),
+                                        sub_dict_params: Vec::new(),
+                                        sub_fn_offsets: Vec::new(),
+                                        sub_class_method_args: Vec::new(),
+                                        sub_param_offsets: Vec::new(),
+                                        sub_call_returns: Vec::new(),
+                                        sub_class_call_returns: Vec::new(),
+                                        sub_want_call_returns: Vec::new(),
+                                        sub_app_returns: Vec::new(),
+                                        call_site_id: rcid,
+                                        callee_want_method: None,
+                                        callee_class_method: Some((cls, slot)),
+                                        callee_param_fn: None,
+                                    });
+                                }
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
+                                if !existing.sub_fn_offsets.contains(&(runner_cid.clone(), 0)) {
+                                    existing.sub_fn_offsets.push((runner_cid, 0));
+                                }
+                            }
+                        } else if let Some(rest) = f.strip_prefix("cancellable-hof-apply-class=") {
+                            let parsed = (|| {
+                                let (site_s, r1) = rest.split_once(':')?;
+                                let (head_s, r2) = r1.split_once(':')?;
+                                let (arg_s, r3) = r2.split_once(':')?;
+                                let (before_off, off_s) = r3.rsplit_once(':')?;
+                                let (cls_s, slot_s) = before_off.rsplit_once(':')?;
+                                Some((
+                                    site_s.parse::<usize>().ok()?,
+                                    head_s.parse::<usize>().ok()?,
+                                    arg_s.parse::<usize>().ok()?,
+                                    cls_s.to_string(),
+                                    slot_s.parse::<usize>().ok()?,
+                                    off_s.parse::<usize>().ok()?,
+                                ))
+                            })();
+                            if let Some((site_idx, head_ppos, arg_pos, cls, slot, off)) = parsed {
+                                let idx = ensure_hof_reach(
+                                    &mut self.call_arg_reaches,
+                                    &mut self.next_call_site_id,
+                                    &mut imported_hof_sites,
+                                    &key,
+                                    site_idx,
+                                    head_ppos,
+                                    arg_pos,
+                                );
+                                let existing = &mut self.call_arg_reaches[idx];
+                                if !existing.sub_class_method_args.contains(&(cls.clone(), slot, off)) {
+                                    existing.sub_class_method_args.push((cls, slot, off));
+                                }
                             }
                         }
                     } else if let Some(rest) = f.strip_prefix("cancellable-class=") {
@@ -37771,7 +39760,12 @@ impl Checker {
                     || s.starts_with("cancellable-ret-class=")
                     || s.starts_with("cancellable-ret-param=")
                     || s.starts_with("cancellable-hof-apply=")
-                    || s.starts_with("cancellable-hof-apply-cid="))
+                    || s.starts_with("cancellable-hof-apply-cid=")
+                    || s.starts_with("cancellable-hof-apply-param=")
+                    || s.starts_with("cancellable-hof-apply-fn=")
+                    || s.starts_with("cancellable-hof-apply-runner=")
+                    || s.starts_with("cancellable-hof-apply-runner-class=")
+                    || s.starts_with("cancellable-hof-apply-class="))
                     && !fact_strings.iter().any(|x| x == s)
                 {
                     fact_strings.push(s.clone());

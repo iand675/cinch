@@ -1933,3 +1933,107 @@ noop _ = 0
         String::from_utf8_lossy(&ok.stderr)
     );
 }
+
+#[test]
+fn a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges() {
+    let util = "\
+export Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+wrap-hof-partial: forall a b c (e: Row). ((a -> [..e] b) -> [..e] c) -> (Int -> a -> [..e] b) -> [..e] c
+wrap-hof-partial f h = f (h 0)
+
+call-with-bg-hof: forall a (r: Region) (e: Row). Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> [..e] a) -> [..e] a
+call-with-bg-hof k = k (\\g -> with-background (g ()) 0)
+
+call-with-run-item: forall a b (r: Region) (e: Row). (Runner a, Runtime r) => a -> (((Unit -> Unit) -> [Async r, Cancel r] Int) -> [..e] b) -> [..e] b
+call-with-run-item x k = k (run-item x)
+";
+    let header = "\
+import text/util (Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = with-background (g ()) 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        (
+            "wrap-hof-partial",
+            "main: [IO r] Int\nmain = wrap-hof-partial (\\k -> k (\\() -> spin ())) (\\_ g -> with-background (g ()) 0)\n",
+        ),
+        (
+            "call-with-bg-hof",
+            "main: [IO r] Int\nmain = call-with-bg-hof (\\f -> f (\\() -> spin ()))\n",
+        ),
+        (
+            "call-with-run-item",
+            "main: [IO r] Int\nmain = call-with-run-item Bad0 (\\f -> f (\\() -> spin ()))\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverges"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!("{header}\nmain: [IO r] Int\nmain = call-with-bg-hof (\\f -> f (\\() -> ()))\n"),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe call-with-bg-hof control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

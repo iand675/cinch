@@ -4975,3 +4975,392 @@ main = apply-hof (ignore-first run-bg noop) (\() -> spin ())
         );
     }
 }
+
+#[test]
+fn round10_audit_repros_memo_partial_capture_letrec_class_return_and_two_sites() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn scratch(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "cinch_round10_{name}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    for (tag, source, needle) in [
+        (
+            "memo-app-calls-let-beta",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: Runtime r => [Async r, Cancel r] Int
+main =
+  let g = \f -> apply-hof (f run-bg) (\() -> spin ()) in
+  g (\x -> x)
+"#,
+            "diverges",
+        ),
+        (
+            "memo-lams-let-beta",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: Runtime r => [Async r, Cancel r] Int
+main =
+  let mk = \f -> apply-hof (\x -> f x) (\() -> spin ()) in
+  mk run-bg
+"#,
+            "diverges",
+        ),
+        (
+            "memo-lams-letrec-pass",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data N | Z: N | S: N -> N
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-rec-memo: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-rec-memo h =
+  letrec go = \n -> case n of Z -> apply-hof (\x -> h x) (\() -> spin ()); S k -> go k in
+  go (S Z)
+
+main: Runtime r => [Async r, Cancel r] Int
+main = wrap-rec-memo run-bg
+"#,
+            "diverges",
+        ),
+        (
+            "ret-picker-param-call",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ret-picker: Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-picker p = p noop run-bg
+
+main: [IO r] Int
+main = apply-hof (ret-picker (\_ b -> b)) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "chained-id-pick-second",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+pick-second: forall a b. a -> b -> b
+pick-second _ b = b
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main = apply-hof ((id-fn pick-second) noop run-bg) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "partial-pick-first",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+partial-pick: Runtime r => Unit -> (Unit -> Unit) -> [Async r, Cancel r] Int
+partial-pick = pick-first run-bg
+
+main: [IO r] Int
+main = apply-hof (partial-pick ()) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "partial-fn-lt-ret-offset",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+g: forall a (r: Region). a -> (a -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+g x k = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg cb = with-background (cb ()) 0
+
+f: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+f = g (\() -> spin ())
+
+main: [IO r] Int
+main = f run-bg
+"#,
+            "diverges",
+        ),
+        (
+            "partial-apply-hof-head-lt-ret",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+partial-apply: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+partial-apply = apply-hof run-bg
+
+main: [IO r] Int
+main = partial-apply (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "proj-applied-args-boxrec2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+data BoxRec2 (r: Region) = {
+  run2: Int -> (Unit -> Unit) -> [Async r, Cancel r] Int,
+}
+
+make-rec2: Runtime r => Unit -> BoxRec2 r
+make-rec2 _ = BoxRec2 { run2 = \_ g -> with-background (g ()) 0 }
+
+main: [IO r] Int
+main = apply-hof ((make-rec2 ()).run2 0) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "wrap-outer-arg-captured-hof",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-outer-arg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+wrap-outer-arg g = apply-hof (\k -> k g) run-bg
+
+main: [IO r] Int
+main = wrap-outer-arg (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "wrap-cap-returned-lam",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-cap: forall a b c (e: Row). ((a -> [..e] b) -> c) -> (a -> [..e] b) -> c
+wrap-cap f h = f (\x -> h x)
+
+main: [IO r] Int
+main = apply-hof (wrap-cap id-fn run-bg) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "wrap-rec-ret-captured",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data N | Z: N | S: N -> N
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-rec-ret: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-rec-ret h =
+  letrec go = \n -> case n of Z -> h; S k -> go k in
+  apply-hof (go (S Z)) (\() -> spin ())
+
+main: [IO r] Int
+main = wrap-rec-ret run-bg
+"#,
+            "diverges",
+        ),
+        (
+            "class-method-select-fn-return",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+signature Selector a
+  select-fn: forall b. a -> b -> b -> b
+
+instance Select_Unit: Selector Unit
+  select-fn _ _ b = b
+
+ret-sel: forall a (r: Region). (Selector a, Runtime r) => a -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-sel x f1 f2 = select-fn x f1 f2
+
+main: [IO r] Int
+main = apply-hof (ret-sel () noop run-bg) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") && stderr.contains(needle),
+            "{tag}: expected `cannot run ... {needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    for (tag, source) in [(
+        "two-sites-pick-first-safe-ok",
+        r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+two-sites: Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> (Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+two-sites k =
+  let _ = k run-bg noop (\() -> ()) in
+  k noop run-bg (\() -> spin ())
+
+main: [IO r] Int
+main = two-sites pick-first
+"#,
+    )] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: distinct call sites must not collide in Rule 0c/3b; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

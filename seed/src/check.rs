@@ -7289,6 +7289,9 @@ struct CallArgReach {
     sub_class_method_args: Vec<(String, usize, usize)>,
     sub_param_offsets: Vec<(usize, usize)>,
     sub_call_returns: Vec<((String, String), usize, usize, usize)>,
+    sub_class_call_returns: Vec<(String, usize, usize, usize, usize)>,
+    sub_want_call_returns: Vec<(usize, usize, usize, usize, usize)>,
+    sub_app_returns: Vec<((String, String), usize, usize, usize, usize, usize)>,
     call_site_id: usize,
     callee_want_method: Option<(usize, usize)>,
     callee_class_method: Option<(String, usize)>,
@@ -8328,6 +8331,9 @@ struct Checker {
     fn_returns: HashMap<(String, String), Vec<FnReturn>>,
     fn_return_wants: Vec<((String, String), usize, usize, usize, usize)>,
     fn_return_calls: Vec<((String, String), usize, (String, String), usize, usize, usize)>,
+    fn_return_class_calls: Vec<((String, String), usize, String, usize, usize, usize, usize)>,
+    fn_return_want_calls: Vec<((String, String), usize, usize, usize, usize, usize, usize)>,
+    fn_return_param_calls: Vec<((String, String), usize, usize, usize, usize, usize)>,
     lam_captured_params: HashMap<(String, String), ((String, String), usize)>,
     /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
     later_fix_boxes: HashSet<LocalId>,
@@ -9074,6 +9080,9 @@ impl Checker {
             fn_returns: HashMap::new(),
             fn_return_wants: Vec::new(),
             fn_return_calls: Vec::new(),
+            fn_return_class_calls: Vec::new(),
+            fn_return_want_calls: Vec::new(),
+            fn_return_param_calls: Vec::new(),
             lam_captured_params: HashMap::new(),
             later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
@@ -18869,6 +18878,33 @@ impl Checker {
             }
         }
         let param_order = self.param_dictionary_order.get(&key).cloned().unwrap_or_default();
+        let resolve_want_method = |want_id: usize, slot: usize| -> Option<(bool, Result<((String, String), usize), String>)> {
+            let dictionary = solutions.get(&want_id)?;
+            let actual = Self::dict_actual(dictionary, &self.supplied_dicts)?;
+            match actual {
+                DictActual::Instance(inst, _) => {
+                    let resolved = self.instance_header(&inst).and_then(|info| {
+                        let sub_count = InstCtx::dicts(&info.ctx).len();
+                        let (cmod, cname) = info.target.class.rsplit_once('.')?;
+                        let method_name = self
+                            .qualified_sigs
+                            .get(&(cmod.to_string(), cname.to_string()))
+                            .and_then(|sig| sig.methods.get(slot))
+                            .map(|(m, _)| m)?;
+                        let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                        let (owner, member) = unit.rsplit_once('.')?;
+                        Some(Ok(((owner.to_string(), member.to_string()), sub_count)))
+                    });
+                    resolved.map(|r| (true, r))
+                }
+                DictActual::Opaque(cls) => Some((true, Err(cls))),
+                DictActual::Binder(local) => param_order
+                    .iter()
+                    .find(|(l, _)| *l == local)
+                    .map(|(_, cls)| (true, Err(cls.clone()))),
+                DictActual::Unknown => Some((false, Err(String::new()))),
+            }
+        };
         let mut want_method_updates: Vec<(
             usize,
             Vec<String>,
@@ -18877,6 +18913,8 @@ impl Checker {
             Vec<(usize, usize)>,
             Vec<(String, usize)>,
             Vec<(String, usize, usize)>,
+            Vec<((String, String), usize, usize, usize)>,
+            Vec<(String, usize, usize, usize, usize)>,
             Vec<usize>,
         )> = Vec::new();
         let mut callee_method_updates: Vec<(
@@ -18931,7 +18969,10 @@ impl Checker {
                     }
                 }
             }
-            if reach.sub_want_methods.is_empty() && reach.sub_want_callables.is_empty() {
+            if reach.sub_want_methods.is_empty()
+                && reach.sub_want_callables.is_empty()
+                && reach.sub_want_call_returns.is_empty()
+            {
                 continue;
             }
             let mut add_cids = Vec::new();
@@ -18940,6 +18981,8 @@ impl Checker {
             let mut add_dict_params = Vec::new();
             let mut add_fn_offsets = Vec::new();
             let mut add_class_method_args = Vec::new();
+            let mut add_call_returns = Vec::new();
+            let mut add_class_call_returns = Vec::new();
             let mut solved_wants = Vec::new();
             for &(want_id, slot) in &reach.sub_want_methods {
                 let Some(dictionary) = solutions.get(&want_id) else { continue };
@@ -19020,12 +19063,30 @@ impl Checker {
                 }
                 solved_wants.push(want_id);
             }
+            for &(want_id, slot, sub_sid, spine_len, applied_args) in &reach.sub_want_call_returns {
+                let Some((usable, resolved)) = resolve_want_method(want_id, slot) else {
+                    continue;
+                };
+                if usable {
+                    match resolved {
+                        Ok((ckey, sub_count)) => {
+                            add_call_returns.push((ckey, sub_sid, sub_count + spine_len, applied_args));
+                        }
+                        Err(cls) => {
+                            add_class_call_returns.push((cls, slot, sub_sid, spine_len, applied_args));
+                        }
+                    }
+                }
+                solved_wants.push(want_id);
+            }
             if !add_cids.is_empty()
                 || !add_sites.is_empty()
                 || !add_opaque.is_empty()
                 || !add_dict_params.is_empty()
                 || !add_fn_offsets.is_empty()
                 || !add_class_method_args.is_empty()
+                || !add_call_returns.is_empty()
+                || !add_class_call_returns.is_empty()
                 || !solved_wants.is_empty()
             {
                 want_method_updates.push((
@@ -19036,9 +19097,52 @@ impl Checker {
                     add_dict_params,
                     add_fn_offsets,
                     add_class_method_args,
+                    add_call_returns,
+                    add_class_call_returns,
                     solved_wants,
                 ));
             }
+        }
+        let mut resolved_ret_want_calls = Vec::new();
+        let mut keep_ret_want_calls = Vec::new();
+        for (ret_caller, own_arity, want_id, slot, sub_sid, spine_len, applied_args) in
+            &self.fn_return_want_calls
+        {
+            if !belongs_to_key(ret_caller) {
+                keep_ret_want_calls.push((
+                    ret_caller.clone(),
+                    *own_arity,
+                    *want_id,
+                    *slot,
+                    *sub_sid,
+                    *spine_len,
+                    *applied_args,
+                ));
+                continue;
+            }
+            let Some((usable, resolved)) = resolve_want_method(*want_id, *slot) else {
+                keep_ret_want_calls.push((
+                    ret_caller.clone(),
+                    *own_arity,
+                    *want_id,
+                    *slot,
+                    *sub_sid,
+                    *spine_len,
+                    *applied_args,
+                ));
+                continue;
+            };
+            resolved_ret_want_calls.push((
+                ret_caller.clone(),
+                *own_arity,
+                *want_id,
+                *slot,
+                *sub_sid,
+                *spine_len,
+                *applied_args,
+                usable,
+                resolved,
+            ));
         }
         for (idx, callee_opt, sub_count, class_method_opt, want_id) in callee_method_updates {
             let reach = &mut self.call_arg_reaches[idx];
@@ -19060,6 +19164,8 @@ impl Checker {
             add_dict_params,
             add_fn_offsets,
             add_class_method_args,
+            add_call_returns,
+            add_class_call_returns,
             solved_wants,
         ) in want_method_updates
         {
@@ -19096,6 +19202,16 @@ impl Checker {
             for item in add_class_method_args {
                 if !reach.sub_class_method_args.contains(&item) {
                     reach.sub_class_method_args.push(item);
+                }
+            }
+            for item in add_call_returns {
+                if !reach.sub_call_returns.contains(&item) {
+                    reach.sub_call_returns.push(item);
+                }
+            }
+            for item in add_class_call_returns {
+                if !reach.sub_class_call_returns.contains(&item) {
+                    reach.sub_class_call_returns.push(item);
                 }
             }
             for wid in solved_wants {
@@ -19158,6 +19274,28 @@ impl Checker {
             claimed_wants.insert(want_id);
         }
         self.fn_return_wants = remaining_ret_wants;
+        self.fn_return_want_calls = keep_ret_want_calls;
+        for (ret_caller, own_arity, want_id, slot, sub_sid, spine_len, applied_args, usable, resolved) in
+            resolved_ret_want_calls
+        {
+            if usable {
+                match resolved {
+                    Ok((ckey, sub_count)) => {
+                        let entry = (ret_caller, own_arity, ckey, sub_sid, sub_count + spine_len, applied_args);
+                        if !self.fn_return_calls.contains(&entry) {
+                            self.fn_return_calls.push(entry);
+                        }
+                    }
+                    Err(cls) => {
+                        let entry = (ret_caller, own_arity, cls, slot, sub_sid, spine_len, applied_args);
+                        if !self.fn_return_class_calls.contains(&entry) {
+                            self.fn_return_class_calls.push(entry);
+                        }
+                    }
+                }
+            }
+            claimed_wants.insert(want_id);
+        }
         let instance_sub_dicts: HashMap<(String, String), usize> = self
             .instance_list
             .iter()
