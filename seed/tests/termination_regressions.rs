@@ -5788,7 +5788,7 @@ main = apply-hof (loop-wrap (S (S Z)) run-bg) (\() -> spin ())
             "{tag}: expected soundness rejection; stderr:\n{stderr}",
         );
         assert!(
-            stderr.contains("cannot run") || stderr.contains("diverges"),
+            stderr.contains("cannot run") || stderr.contains("diverge"),
             "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
         );
     }
@@ -5863,6 +5863,372 @@ main = apply-hof (loop-wrap (S (S Z)) noop) (\() -> spin ())
         assert!(
             out.status.success(),
             "{tag}: safe HOF control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
+
+#[test]
+fn round12_effects_repr_mut_array_conc_opaque_and_param_mod() {
+    for (tag, source) in [
+        (
+            "repr-unboxed-wrapper",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFnBox
+  | YesFnBox: FnBox -> OptFnBox
+  | NoFnBox: OptFnBox
+
+#[repr(unboxed)]
+data Wrap
+  | WrapOf: OptFnBox -> Wrap
+
+unwrap-fn: Wrap -> (Unit -> Unit)
+unwrap-fn (WrapOf o) = case o of
+  NoFnBox -> (\() -> ())
+  YesFnBox (FnBoxOf f) -> f
+
+main: [IO r] Int
+main =
+  let w = WrapOf (YesFnBox (FnBoxOf (\() -> spin ()))) in
+  with-background ((unwrap-fn w) ()) 0
+"#,
+        ),
+        (
+            "repr-niche-opt",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFn
+  | YesFn: FnBox -> OptFn
+  | NoFn: OptFn
+
+main: [IO r] Int
+main =
+  let o = YesFn (FnBoxOf (\() -> spin ())) in
+  case o of
+    NoFn -> 0
+    YesFn (FnBoxOf f) -> with-background (f ()) 0
+"#,
+        ),
+        (
+            "unpack-record",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Inner
+  | InnerOf: (Unit -> Unit) -> Int -> Inner
+
+data Outer = {
+  #[unpack] inner: Inner,
+}
+
+main: [IO r] Int
+main =
+  let o = Outer { inner = InnerOf (\() -> spin ()) 1 } in
+  case o.inner of
+    InnerOf f _ -> with-background (f ()) 0
+"#,
+        ),
+        (
+            "mut-array-heap",
+            r#"
+import data/mutable/array
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+use-mut: forall r. Runtime r => [Mut r, Async r, Cancel r] Int
+use-mut =
+  let a = mut-array-new 2 ok in
+  let _ = mut-array-set a 0 (\() -> spin ()) in
+  case mut-array-get a 0 of
+    Some f -> with-background (f ()) 0
+    None -> 0
+
+main: Int
+main = 0
+"#,
+        ),
+        (
+            "effect-tail-resumptive",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+main: [IO r] Int
+main = handle (let f = get-fn () in with-background (f ()) 0) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\() -> spin ()))
+"#,
+        ),
+        (
+            "effect-capture-resume-conc",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+effect Ping
+  #[multishot]
+  ping: Unit -> [Ping] Unit
+
+run-body: [Ping] Int
+run-body =
+  let _ = ping () in
+  let _ = spin () in
+  0
+
+main: [IO r] Int
+main = handle run-body with (handler Ping
+  return x -> x
+  ping _ resume k -> with-background (let _ = k () in ()) 0)
+"#,
+        ),
+        (
+            "partial-race",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = (\f -> race 0 (let _ = f () in 0)) (\() -> spin ())
+"#,
+        ),
+        (
+            "opaque-subclass",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Box a
+  | BoxOf: a -> Box a
+
+data Tok
+  | Tok0: Tok
+
+signature Inner a
+  inner-run: a -> Unit
+
+signature Outer a
+  outer-run: a -> Unit
+
+instance Inner_Tok: Inner Tok
+  inner-run _ = spin ()
+
+instance Outer_Box: Inner a => Outer (Box a)
+  outer-run (BoxOf x) = inner-run x
+
+invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a -> [Async r, Cancel r] Int
+invoke-outer x = with-background (outer-run x) 0
+
+main: [IO r] Int
+main = invoke-outer (BoxOf Tok0)
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    // Parameterized module negative test (`Api.cinch` + `Target.cinch` + `Main.cinch`).
+    {
+        let dir = scratch("param-mod-neg");
+        std::fs::write(
+            dir.join("Api.cinch"),
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner
+  go: Unit -> Unit
+
+named instance BadRunner: Runner
+  go _ = spin ()
+"#,
+        )
+        .expect("write Api.cinch");
+        std::fs::write(
+            dir.join("Target.cinch"),
+            r#"
+module (R: Api/Runner)
+import Api
+
+run-target: Runtime r => Unit -> [Async r, Cancel r] Int
+run-target _ = with-background (Api/go ()) 0
+"#,
+        )
+        .expect("write Target.cinch");
+        let entry = dir.join("Main.cinch");
+        std::fs::write(
+            &entry,
+            r#"
+import Api
+import Target (Api/BadRunner) as Bad
+
+main: [IO r] Int
+main = Bad/run-target ()
+"#,
+        )
+        .expect("write Main.cinch");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch param-mod-neg");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "param-mod-neg: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverges"),
+            "param-mod-neg: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    // Positive controls: must accept cleanly.
+    for (tag, source) in [
+        (
+            "widened-clos-safe-with-spin-present",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ok: Unit -> Unit
+ok _ = ()
+
+loop-wrap: Runtime r => N -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+loop-wrap n h = case n of
+  Z -> h
+  S k -> loop-wrap k (\g -> h g)
+
+nine: N
+nine = S (S (S (S (S (S (S (S (S Z))))))))
+
+unused-spin: Unit -> Unit
+unused-spin _ = spin ()
+
+main: [IO r] Int
+main =
+  let _ = with-background (ok ()) 0 in
+  (loop-wrap nine noop) ok
+"#,
+        ),
+        (
+            "effect-safe",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+main: [IO r] Int
+main = handle (let f = get-fn () in with-background (f ()) 0) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k ok)
+"#,
+        ),
+        (
+            "mut-array-safe",
+            r#"
+import data/mutable/array
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+use-mut-safe: forall r. Runtime r => [Mut r, Async r, Cancel r] Int
+use-mut-safe =
+  let a = mut-array-new 2 ok in
+  let _ = mut-array-set a 1 ok in
+  case mut-array-get a 1 of
+    Some f -> with-background (f ()) 0
+    None -> 0
+
+main: Int
+main = 0
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
             String::from_utf8_lossy(&out.stderr),
         );
     }

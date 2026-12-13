@@ -13038,9 +13038,11 @@ impl Checker {
     /// wrappers. Instantiation is representation: the wrappers sit beside
     /// the target module's unchanged units.
     fn emit_unit_wrappers(&mut self) -> Result<()> {
-        if self.units.is_empty() {
+        if self.unit_wrappers_emitted || self.units.is_empty() {
+            self.unit_wrappers_emitted = true;
             return Ok(());
         }
+        self.unit_wrappers_emitted = true;
         let targets: HashSet<_> = self.units.iter().map(|unit| unit.target.as_str()).collect();
         let mut names_by_module: HashMap<&str, Vec<&str>> = HashMap::new();
         for value in self.values.values().flatten() {
@@ -13585,17 +13587,80 @@ impl Checker {
     }
 
 
-    fn lookup_cancel_ctor_tag(&self, gid_str: &str) -> Option<(u16, u16)> {
-        let (m, n) = gid_str.rsplit_once('.')?;
-        if let Some(v) = self.qualified.get(&(m.to_string(), n.to_string())) {
-            if let ValueKind::Ctor { tag, runtime_arity, .. } = &v.kind {
-                return Some((*tag as u16, *runtime_arity as u16));
+    fn lookup_cancel_ctor_repr(&self, gid_str: &str) -> crate::cancellable::CtorFlowRepr {
+        use crate::cancellable::CtorFlowRepr;
+        if gid_str == crate::core::MUTABLE_CELL {
+            return CtorFlowRepr::MutableCell;
+        }
+        if self
+            .unboxed_ctors
+            .contains_key(&GlobalId(gid_str.into()))
+        {
+            return CtorFlowRepr::TransparentPayload;
+        }
+        if let Some((m, n)) = gid_str.rsplit_once('.') {
+            if let Some(v) = self.qualified.get(&(m.to_string(), n.to_string())) {
+                if let ValueKind::Ctor { tag, runtime_arity, refine, .. } = &v.kind {
+                    if refine.is_some() {
+                        return CtorFlowRepr::TransparentPayload;
+                    }
+                    let mut ret_ty = &v.scheme.ty;
+                    loop {
+                        match ret_ty {
+                            crate::types::Ty::Fun(_, _, _, cod)
+                            | crate::types::Ty::Pi { cod, .. } => ret_ty = cod.as_ref(),
+                            _ => break,
+                        }
+                    }
+                    if let crate::types::Ty::Adt(ty_name, _) = ret_ty {
+                        if let Some(kind) = self.known_type(&ty_name) {
+                            if let Some(plan) = self.niche_plan(kind) {
+                                if let Some((_, _, ctor_plan)) =
+                                    plan.by_tag.iter().find(|(t, _, _)| *t == *tag)
+                                {
+                                    match ctor_plan {
+                                        NicheCtorPlan::Nullary { .. } => {
+                                            return CtorFlowRepr::TransparentNullary;
+                                        }
+                                        NicheCtorPlan::Payload { .. }
+                                        | NicheCtorPlan::Ptr { .. }
+                                        | NicheCtorPlan::NanF64 { .. }
+                                        | NicheCtorPlan::Shifted { .. }
+                                            if *runtime_arity == 1 =>
+                                        {
+                                            return CtorFlowRepr::TransparentPayload;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            } else if let Some(up) = self.unpacked_record(kind) {
+                                let field_spans = up
+                                    .fields
+                                    .iter()
+                                    .map(|f| f.ctor.is_some().then_some(f.slots.len() as u16))
+                                    .collect();
+                                return CtorFlowRepr::Unpacked {
+                                    tag: *tag as u16,
+                                    field_spans,
+                                };
+                            }
+                        }
+                    }
+                    return CtorFlowRepr::Normal {
+                        tag: *tag as u16,
+                        arity: *runtime_arity as u16,
+                    };
+                }
             }
         }
         self.fns
             .iter()
             .find(|f| f.id.0.as_str() == gid_str)
-            .and_then(|f| f.ctor.map(|(tag, arity)| (tag as u16, arity as u16)))
+            .and_then(|f| {
+                f.ctor
+                    .map(|(tag, arity)| CtorFlowRepr::Normal { tag: tag as u16, arity: arity as u16 })
+            })
+            .unwrap_or(CtorFlowRepr::Unknown)
     }
 
     fn exported_flow_ids(&self) -> HashSet<String> {
@@ -13610,9 +13675,16 @@ impl Checker {
                 ids.insert(fn_id(m, n).0.to_string());
             }
         }
+        let exported_insts: HashSet<&str> = self
+            .instance_list
+            .iter()
+            .map(|info| info.base_id.0.as_str())
+            .collect();
         for def in &self.instance_defs {
-            for m in &def.methods {
-                ids.insert(m.0.to_string());
+            if exported_insts.contains(def.id.0.as_str()) {
+                for m in &def.methods {
+                    ids.insert(m.0.to_string());
+                }
             }
         }
         for ms in self.cancel_imported_inst_methods.values() {
@@ -13802,18 +13874,92 @@ impl Checker {
             .collect();
         for idx in missing_core {
             let f = &self.fns[idx];
-            let cfn = crate::cancellable::lower_core_fn(f, &|gid_str| {
-                self.lookup_cancel_ctor_tag(gid_str)
+            let suspended = self.cancel_suspended_fns.contains(f.id.0.as_str());
+            let cfn = crate::cancellable::lower_core_fn(f, suspended, &|gid_str| {
+                self.lookup_cancel_ctor_repr(gid_str)
             });
             let fid = f.id.0.to_string();
-            let is_local_ev = self.ev_poly_emitted.contains(&f.id);
-            let is_imported = !is_local_ev
+            let is_local_gen = self.ev_poly_emitted.contains(&f.id)
+                || self.specialization_owners.contains_key(&f.id);
+            let is_imported = !is_local_gen
                 && fid
                     .rsplit_once('.')
                     .is_some_and(|(m, n)| self.is_imported_unit(&(m.to_string(), n.to_string())));
             self.cancel_fns.insert(fid.clone(), cfn);
             if !is_imported {
                 self.cancel_owned_fns.insert(fid);
+            }
+        }
+        if !self.units.is_empty() {
+            let units_snapshot = self.units.clone();
+            let mut synth_entries: Vec<(String, String, crate::cancellable::CFn, bool)> = Vec::new();
+            for u in &units_snapshot {
+                let mut candidates: Vec<(String, GlobalId)> = Vec::new();
+                for vs in self.values.values() {
+                    for v in vs {
+                        if v.module == u.target && matches!(v.kind, ValueKind::TopFn) {
+                            candidates.push((v.name.clone(), fn_id(&v.module, &v.name)));
+                        }
+                    }
+                }
+                if let Some(surface) = self.module_surface.get(&u.target) {
+                    for (exp_name, d) in surface {
+                        if d.module != u.target && self.is_ancestor_module(&u.target, &d.module) {
+                            if let Some(v) = self.qualified.get(&(d.module.clone(), d.name.clone())) {
+                                if matches!(v.kind, ValueKind::TopFn)
+                                    && !candidates.iter().any(|(n, _)| n == exp_name)
+                                {
+                                    candidates.push((exp_name.clone(), fn_id(&d.module, &d.name)));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (name, gid) in candidates {
+                    let wid = fn_id(&u.name, &name);
+                    if self.cancel_fns.contains_key(wid.0.as_str()) {
+                        continue;
+                    }
+                    let known_target = self.cancel_fns.contains_key(gid.0.as_str())
+                        || self.reaches_uncancellable_diverges.contains(gid.0.as_str());
+                    if !known_target {
+                        continue;
+                    }
+                    let total_arity = self
+                        .cancel_fns
+                        .get(gid.0.as_str())
+                        .map(|c| usize::from(c.arity))
+                        .unwrap_or(u.args.len());
+                    let n = total_arity.saturating_sub(u.args.len());
+                    let mut args = u.args.clone();
+                    for i in 0..n {
+                        args.push(crate::core::Core::Var(LocalId(i)));
+                    }
+                    let synth_fn = FnDef {
+                        id: wid.clone(),
+                        params: (0..n).map(|i| format!("p{i}")).collect(),
+                        body: crate::core::Core::App(
+                            Box::new(crate::core::Core::Global(gid.clone(), Vec::new())),
+                            args,
+                        ),
+                        prim: None,
+                        ctor: None,
+                        hints: crate::core::FnHints::default(),
+                        meta: crate::core::FnMeta::default(),
+                        repr: crate::core::UnitRepr::default(),
+                    };
+                    let cfn = crate::cancellable::lower_core_fn(&synth_fn, false, &|gid_str| {
+                        self.lookup_cancel_ctor_repr(gid_str)
+                    });
+                    let is_imported = self.is_imported_unit(&(u.name.clone(), name));
+                    synth_entries.push((wid.0.to_string(), gid.0.to_string(), cfn, !is_imported));
+                }
+            }
+            for (wid, _, cfn, owned) in synth_entries {
+                self.cancel_fns.insert(wid.clone(), cfn);
+                if owned {
+                    self.cancel_owned_fns.insert(wid);
+                }
             }
         }
         let mut inst_methods: HashMap<String, Vec<String>> = HashMap::new();
@@ -13850,15 +13996,19 @@ impl Checker {
         for (poly_inst, poly_fn) in &self.cancel_poly_instances {
             inst_methods.insert(poly_inst.clone(), vec![poly_fn.clone()]);
         }
-        let mut class_all_methods: HashMap<String, Vec<(u16, String, u16)>> = HashMap::new();
+        let mut class_all_methods: HashMap<String, Vec<(u16, String, Vec<String>)>> =
+            HashMap::new();
         for info in &self.instance_list {
-            let sub_count = InstCtx::dicts(&info.ctx).len() as u16;
+            let sub_classes: Vec<String> = InstCtx::dicts(&info.ctx)
+                .into_iter()
+                .map(|d| d.1.class.clone())
+                .collect();
             if let Some(ms) = inst_methods.get(info.base_id.0.as_str()) {
                 let dst = class_all_methods
                     .entry(info.target.class.clone())
                     .or_default();
                 for (slot, m) in ms.iter().enumerate() {
-                    let item = (slot as u16, m.clone(), sub_count);
+                    let item = (slot as u16, m.clone(), sub_classes.clone());
                     if !dst.contains(&item) {
                         dst.push(item);
                     }
@@ -13911,6 +14061,25 @@ impl Checker {
             facts.sort();
         }
         let exported_ids = self.exported_flow_ids();
+        let exported_insts: HashSet<&str> = self
+            .instance_list
+            .iter()
+            .map(|info| info.base_id.0.as_str())
+            .collect();
+        let mut local_inst_methods: HashMap<String, Vec<String>> = HashMap::new();
+        for def in &self.instance_defs {
+            if !exported_insts.contains(def.id.0.as_str()) {
+                local_inst_methods.insert(
+                    def.id.0.to_string(),
+                    def.methods.iter().map(|m| m.0.to_string()).collect(),
+                );
+            }
+        }
+        for (poly_inst, poly_fn) in &self.cancel_poly_instances {
+            local_inst_methods
+                .entry(poly_inst.clone())
+                .or_insert_with(|| vec![poly_fn.clone()]);
+        }
         let inert_fns =
             crate::cancellable::compute_inert_fns(&self.cancel_fns, &uncancellable_div);
         let mut export_roots: Vec<&String> = self
@@ -13927,7 +14096,7 @@ impl Checker {
                 &exported_ids,
                 &uncancellable_div,
                 &inert_fns,
-                &self.cancel_poly_instances,
+                &local_inst_methods,
             ) {
                 let tag = format!(
                     "cancellable-flow={}",
@@ -22461,7 +22630,7 @@ impl Checker {
                     first_ecore_span(&body).unwrap_or(fallback_span)
                 };
                 let (main_cfn, unit_items) = {
-                    let ctor_lookup = |gid_str: &str| self.lookup_cancel_ctor_tag(gid_str);
+                    let ctor_lookup = |gid_str: &str| self.lookup_cancel_ctor_repr(gid_str);
                     let main_cfn = crate::cancellable::lower_ecore_fn(
                         &param_ids,
                         false,
@@ -22485,17 +22654,20 @@ impl Checker {
                             .poly
                             .is_some()
                             .then(|| crate::check::poly_instance_id(&unit.id).0.to_string());
-                        items.push((unit.id.0.to_string(), u_cfn, unit_span, poly_id));
+                        items.push((unit.id.0.to_string(), suspended, u_cfn, unit_span, poly_id));
                     }
                     (main_cfn, items)
                 };
                 self.cancel_fns.insert(id.0.to_string(), main_cfn);
                 self.cancel_spans.insert(id.0.to_string(), fn_span);
                 self.cancel_owned_fns.insert(id.0.to_string());
-                for (uid, u_cfn, unit_span, poly_id) in unit_items {
+                for (uid, suspended, u_cfn, unit_span, poly_id) in unit_items {
                     self.cancel_fns.insert(uid.clone(), u_cfn);
                     self.cancel_spans.insert(uid.clone(), unit_span);
                     self.cancel_owned_fns.insert(uid.clone());
+                    if suspended {
+                        self.cancel_suspended_fns.insert(uid.clone());
+                    }
                     if let Some(pid) = poly_id {
                         self.cancel_poly_instances.insert(pid, uid);
                     }
@@ -41913,6 +42085,7 @@ fn check_program_multi_full_prepared_core(
     c.check_runtime_cycles()?;
     c.logical_refs_dirty = true;
     c.check_logical_cycles()?;
+    c.emit_unit_wrappers()?;
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {

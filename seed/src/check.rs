@@ -8289,7 +8289,9 @@ struct Checker {
     cancel_spans: HashMap<String, ast::Span>,
     cancel_poly_instances: HashMap<String, String>,
     cancel_owned_fns: HashSet<String>,
+    cancel_suspended_fns: HashSet<String>,
     cancel_imported_inst_methods: HashMap<String, Vec<String>>,
+    unit_wrappers_emitted: bool,
     /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
     later_fix_boxes: HashSet<LocalId>,
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
@@ -9032,7 +9034,9 @@ impl Checker {
             cancel_spans: HashMap::new(),
             cancel_poly_instances: HashMap::new(),
             cancel_owned_fns: HashSet::new(),
+            cancel_suspended_fns: HashSet::new(),
             cancel_imported_inst_methods: HashMap::new(),
+            unit_wrappers_emitted: false,
             later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
             meta_exported_schemas: HashMap::new(),

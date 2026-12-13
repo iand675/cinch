@@ -305,6 +305,8 @@ impl Checker {
         let own: HashSet<GlobalId> = spec_hoisted.iter().map(|h| h.id.clone()).collect();
         let mut done = Vec::with_capacity(spec_hoisted.len() + 1);
         let mut polys = Vec::new();
+        let mut spec_suspended = Vec::new();
+        let mut spec_poly_map = Vec::new();
         {
             let mut cx = LowerCx::new(self, &def.tparams, &own);
             done.push(finalize_fn(
@@ -319,9 +321,14 @@ impl Checker {
             )?);
             for h in spec_hoisted {
                 let unit_tparams: Vec<String> = def.tparams.iter().chain(&h.extra).cloned().collect();
+                if h.poly.is_none() && h.params.len() == h.capture_prefix {
+                    spec_suspended.push(h.id.0.to_string());
+                }
                 if let Some((k, captures)) = h.poly {
+                    let poly_id = crate::check::poly_instance_id(&h.id);
+                    spec_poly_map.push((poly_id.0.to_string(), h.id.0.to_string()));
                     polys.push(InstanceDef {
-                        id: crate::check::poly_instance_id(&h.id),
+                        id: poly_id,
                         method_count: 1,
                         subdict_count: captures,
                         methods: vec![h.id.clone()],
@@ -366,6 +373,8 @@ impl Checker {
         for unit in &done {
             self.specialization_owners.insert(unit.id, self.current_module.clone());
         }
+        self.cancel_suspended_fns.extend(spec_suspended);
+        self.cancel_poly_instances.extend(spec_poly_map);
         self.fns.extend(done);
         self.instance_defs.extend(polys);
         Ok(None)

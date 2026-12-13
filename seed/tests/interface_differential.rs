@@ -2168,7 +2168,7 @@ instance OpCls_Bad: OpCls BadOp
             "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
         );
         assert!(
-            stderr.contains("cannot run") || stderr.contains("diverges"),
+            stderr.contains("cannot run") || stderr.contains("diverge"),
             "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
         );
     }
@@ -2196,6 +2196,175 @@ instance OpCls_Bad: OpCls BadOp
         ok.status.code(),
         Some(0),
         "source-removed safe wrap-m multi-site control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges() {
+    let util = "\
+module text/util
+
+export FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+ok-cb: Unit -> Unit
+ok-cb _ = ()
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFn
+  | YesFn: FnBox -> OptFn
+  | NoFn: OptFn
+
+#[repr(unboxed)]
+data Wrap
+  | WrapOf: OptFn -> Wrap
+
+unwrap-fn: Wrap -> (Unit -> Unit)
+unwrap-fn (WrapOf o) = case o of
+  NoFn -> ok-cb
+  YesFn (FnBoxOf f) -> f
+
+pick-opt: Bool -> (Unit -> Unit) -> OptFn
+pick-opt b f = if b then YesFn (FnBoxOf f) else NoFn
+
+call-poly-clos: forall a (r: Region). Runtime r => a -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+call-poly-clos _ k =
+  let h = \\x -> k x in
+  h (\\() -> spin-util ())
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+run-eff-spin: forall (r: Region). Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+run-eff-spin use-k = handle (let f = get-fn () in use-k (\\g -> with-background (g (f ())) 0)) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\\() -> spin-util ()))
+
+data BoxTy a
+  | BoxOf: a -> BoxTy a
+
+signature Inner a
+  inner-run: a -> Unit
+
+signature Outer a
+  outer-run: a -> Unit
+
+instance Outer_Box: Inner a => Outer (BoxTy a)
+  outer-run (BoxOf x) = inner-run x
+
+invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a -> [Async r, Cancel r] Int
+invoke-outer x = with-background (outer-run x) 0
+";
+    let header = "\
+import text/util (FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BadTok
+  | BadTok0: BadTok
+
+data OkTok
+  | OkTok0: OkTok
+
+instance Inner_BadTok: Inner BadTok
+  inner-run _ = spin ()
+
+instance Inner_OkTok: Inner OkTok
+  inner-run _ = ()
+
+run-bg: forall (r: Region). Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove util source");
+
+    for (tag, body) in [
+        (
+            "repr-unboxed",
+            "main: [IO r] Int\nmain =\n  let f = unwrap-fn (WrapOf (YesFn (FnBoxOf (\\() -> spin ())))) in\n  with-background (f ()) 0\n",
+        ),
+        (
+            "repr-niche",
+            "main: [IO r] Int\nmain = case pick-opt True (\\() -> spin ()) of\n  NoFn -> 0\n  YesFn (FnBoxOf f) -> with-background (f ()) 0\n",
+        ),
+        (
+            "poly-clos",
+            "main: [IO r] Int\nmain = call-poly-clos 42 run-bg\n",
+        ),
+        (
+            "eff-handler",
+            "main: [IO r] Int\nmain = run-eff-spin (\\apply -> apply (\\x -> x))\n",
+        ),
+        (
+            "superclass-opaque-iface",
+            "main: [IO r] Int\nmain = invoke-outer (BoxOf BadTok0)\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed round12 flow must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain =\n  let _ = invoke-outer (BoxOf OkTok0) in\n  case pick-opt True ok-cb of\n    NoFn -> 0\n    YesFn (FnBoxOf f) -> with-background (f ()) 0\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed round12 safe control must pass; stderr:\n{}",
         String::from_utf8_lossy(&ok.stderr)
     );
 }
