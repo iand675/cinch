@@ -7265,12 +7265,25 @@ struct CallArgReach {
     param_positions: Vec<usize>,
     sub_sites: Vec<LogicalCallSite>,
     sub_opaque_classes: Vec<(String, Option<usize>)>,
-    sub_want_methods: Vec<(usize, usize)>,
+    sub_want_methods: Vec<(usize, usize, usize)>,
     sub_dict_params: Vec<(usize, usize)>,
     sub_fn_offsets: Vec<(String, usize)>,
+    sub_class_method_args: Vec<(String, usize, usize)>,
+    sub_lam_cancellable_args: Vec<usize>,
+    sub_lam_val_deps: Vec<(usize, (String, String), usize)>,
+    sub_lam_want_deps: Vec<(usize, usize, usize, usize)>,
+    sub_lam_class_deps: Vec<(usize, String, usize, usize)>,
+    call_site_id: usize,
     callee_want_method: Option<(usize, usize)>,
     callee_class_method: Option<(String, usize)>,
     callee_param_fn: Option<usize>,
+}
+
+struct LamCancellableOut<'a> {
+    positions: &'a mut Vec<usize>,
+    val_deps: &'a mut Vec<(usize, (String, String), usize)>,
+    want_deps: &'a mut Vec<(usize, usize, usize, usize)>,
+    class_deps: &'a mut Vec<(usize, String, usize, usize)>,
 }
 
 #[derive(crate::Snap)]
@@ -8301,6 +8314,7 @@ struct Checker {
     /// checked against `cancellable_val_params` during `propagate_param_dispatches`
     /// and `propagate_uncancellable_diverges`.
     call_arg_reaches: Vec<CallArgReach>,
+    next_call_site_id: usize,
     /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
     later_fix_boxes: HashSet<LocalId>,
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
@@ -9041,6 +9055,7 @@ impl Checker {
             cancellable_opaque_classes: HashMap::new(),
             cancellable_val_params: HashMap::new(),
             call_arg_reaches: Vec::new(),
+            next_call_site_id: 0,
             later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
             meta_exported_schemas: HashMap::new(),
@@ -18821,6 +18836,8 @@ impl Checker {
             Vec<LogicalCallSite>,
             Vec<(String, Option<usize>)>,
             Vec<(usize, usize)>,
+            Vec<(String, usize)>,
+            Vec<(String, usize, usize)>,
             Vec<usize>,
         )> = Vec::new();
         let mut callee_method_updates: Vec<(
@@ -18829,6 +18846,12 @@ impl Checker {
             usize,
             Option<(String, usize)>,
             usize,
+        )> = Vec::new();
+        let mut lam_want_updates: Vec<(
+            usize,
+            Vec<(usize, (String, String), usize)>,
+            Vec<(usize, String, usize, usize)>,
+            Vec<usize>,
         )> = Vec::new();
         for (idx, reach) in self.call_arg_reaches.iter().enumerate() {
             if reach.caller != key {
@@ -18875,6 +18898,54 @@ impl Checker {
                     }
                 }
             }
+            if !reach.sub_lam_want_deps.is_empty() {
+                let mut add_lam_val = Vec::new();
+                let mut add_lam_class = Vec::new();
+                let mut solved_lam_wants = Vec::new();
+                for &(lam_pos, want_id, slot, arg_pos) in &reach.sub_lam_want_deps {
+                    let Some(dictionary) = solutions.get(&want_id) else { continue };
+                    let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else {
+                        continue;
+                    };
+                    match actual {
+                        DictActual::Instance(inst, _) => {
+                            if let Some(info) = self.instance_header(&inst) {
+                                let sub_count = InstCtx::dicts(&info.ctx).len();
+                                if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
+                                    if let Some(method_name) = self
+                                        .qualified_sigs
+                                        .get(&(cmod.to_string(), cname.to_string()))
+                                        .and_then(|sig| sig.methods.get(slot))
+                                        .map(|(m, _)| m)
+                                    {
+                                        let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                                        if let Some((owner, member)) = unit.rsplit_once('.') {
+                                            add_lam_val.push((
+                                                lam_pos,
+                                                (owner.to_string(), member.to_string()),
+                                                sub_count + arg_pos,
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        DictActual::Opaque(cls) => {
+                            add_lam_class.push((lam_pos, cls, slot, arg_pos));
+                        }
+                        DictActual::Binder(local) => {
+                            if let Some((_, cls)) = param_order.iter().find(|(l, _)| *l == local) {
+                                add_lam_class.push((lam_pos, cls.clone(), slot, arg_pos));
+                            }
+                        }
+                        DictActual::Unknown => {}
+                    }
+                    solved_lam_wants.push(want_id);
+                }
+                if !add_lam_val.is_empty() || !add_lam_class.is_empty() || !solved_lam_wants.is_empty() {
+                    lam_want_updates.push((idx, add_lam_val, add_lam_class, solved_lam_wants));
+                }
+            }
             if reach.sub_want_methods.is_empty() {
                 continue;
             }
@@ -18882,8 +18953,10 @@ impl Checker {
             let mut add_sites = Vec::new();
             let mut add_opaque = Vec::new();
             let mut add_dict_params = Vec::new();
+            let mut add_fn_offsets = Vec::new();
+            let mut add_class_method_args = Vec::new();
             let mut solved_wants = Vec::new();
-            for &(want_id, slot) in &reach.sub_want_methods {
+            for &(want_id, slot, app_offset) in &reach.sub_want_methods {
                 let Some(dictionary) = solutions.get(&want_id) else { continue };
                 let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else {
                     continue;
@@ -18891,6 +18964,7 @@ impl Checker {
                 match actual {
                     DictActual::Instance(inst, subs) => {
                         if let Some(info) = self.instance_header(&inst) {
+                            let sub_count = InstCtx::dicts(&info.ctx).len();
                             if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
                                 if let Some(method_name) = self
                                     .qualified_sigs
@@ -18900,6 +18974,7 @@ impl Checker {
                                 {
                                     let unit = format!("{}.{}.{method_name}", info.module, info.name);
                                     add_cids.push(unit.clone());
+                                    add_fn_offsets.push((unit.clone(), sub_count + app_offset));
                                     if !subs.is_empty() {
                                         if let Some((owner, member)) = unit.rsplit_once('.') {
                                             add_sites.push(LogicalCallSite {
@@ -18917,11 +18992,13 @@ impl Checker {
                         }
                     }
                     DictActual::Opaque(cls) => {
-                        add_opaque.push((cls, Some(slot)));
+                        add_opaque.push((cls.clone(), Some(slot)));
+                        add_class_method_args.push((cls, slot, app_offset));
                     }
                     DictActual::Binder(local) => {
-                        if let Some(pos) = param_order.iter().position(|(l, _)| *l == local) {
+                        if let Some((pos, (_, cls))) = param_order.iter().enumerate().find(|(_, (l, _))| *l == local) {
                             add_dict_params.push((pos, slot));
+                            add_class_method_args.push((cls.clone(), slot, app_offset));
                         }
                     }
                     DictActual::Unknown => {}
@@ -18932,9 +19009,20 @@ impl Checker {
                 || !add_sites.is_empty()
                 || !add_opaque.is_empty()
                 || !add_dict_params.is_empty()
+                || !add_fn_offsets.is_empty()
+                || !add_class_method_args.is_empty()
                 || !solved_wants.is_empty()
             {
-                want_method_updates.push((idx, add_cids, add_sites, add_opaque, add_dict_params, solved_wants));
+                want_method_updates.push((
+                    idx,
+                    add_cids,
+                    add_sites,
+                    add_opaque,
+                    add_dict_params,
+                    add_fn_offsets,
+                    add_class_method_args,
+                    solved_wants,
+                ));
             }
         }
         for (idx, callee_opt, sub_count, class_method_opt, want_id) in callee_method_updates {
@@ -18949,7 +19037,17 @@ impl Checker {
             reach.callee_want_method = None;
             claimed_wants.insert(want_id);
         }
-        for (idx, add_cids, add_sites, add_opaque, add_dict_params, solved_wants) in want_method_updates {
+        for (
+            idx,
+            add_cids,
+            add_sites,
+            add_opaque,
+            add_dict_params,
+            add_fn_offsets,
+            add_class_method_args,
+            solved_wants,
+        ) in want_method_updates
+        {
             let reach = &mut self.call_arg_reaches[idx];
             for cid in add_cids {
                 if !reach.cids.contains(&cid) {
@@ -18975,7 +19073,33 @@ impl Checker {
                     reach.sub_dict_params.push(item);
                 }
             }
+            for item in add_fn_offsets {
+                if !reach.sub_fn_offsets.contains(&item) {
+                    reach.sub_fn_offsets.push(item);
+                }
+            }
+            for item in add_class_method_args {
+                if !reach.sub_class_method_args.contains(&item) {
+                    reach.sub_class_method_args.push(item);
+                }
+            }
             for wid in solved_wants {
+                claimed_wants.insert(wid);
+            }
+        }
+        for (idx, add_lam_val, add_lam_class, solved_lam_wants) in lam_want_updates {
+            let reach = &mut self.call_arg_reaches[idx];
+            for item in add_lam_val {
+                if !reach.sub_lam_val_deps.contains(&item) {
+                    reach.sub_lam_val_deps.push(item);
+                }
+            }
+            for item in add_lam_class {
+                if !reach.sub_lam_class_deps.contains(&item) {
+                    reach.sub_lam_class_deps.push(item);
+                }
+            }
+            for wid in solved_lam_wants {
                 claimed_wants.insert(wid);
             }
         }

@@ -4390,3 +4390,281 @@ main = run-bg-erased 42 (\() -> ())
         );
     }
 }
+
+#[test]
+fn round8_capture_letrec_hof_args_branching_and_idx_flex_skolems() {
+    for (tag, source, needle) in [
+        (
+            "letrec-capture-hof-runner",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+caller-letrec: Runtime r => Int -> [Async r, Cancel r] Int
+caller-letrec k =
+  letrec
+    f = \g -> let _ = k in with-background (g ()) 0
+    h = \u -> f (\() -> spin ())
+  in h ()
+
+main: [IO r] Int
+main = caller-letrec 0
+"#,
+            "diverges",
+        ),
+        (
+            "letrec-capture-partial-hof-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+apply-to-spin: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-spin h = h (\() -> spin ())
+
+caller-letrec: Runtime r => Int -> [Async r, Cancel r] Int
+caller-letrec k =
+  letrec
+    f = \u -> \g -> let _ = k in let _ = u in run-bg g
+    h = \x -> apply-to-spin (f x)
+  in h 1
+
+main: [IO r] Int
+main = caller-letrec 0
+"#,
+            "diverges",
+        ),
+        (
+            "partial-class-method-hof-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = with-background (g ()) 0
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+main: [IO r] Int
+main = apply-hof (run-item BadRunner0) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "opaque-class-method-hof-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = with-background (g ()) 0
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+generic-hof-bad: forall a (r: Region). (Runner a, Runtime r) => a -> [Async r, Cancel r] Int
+generic-hof-bad c = apply-hof (run-item c) (\() -> spin ())
+
+main: [IO r] Int
+main = generic-hof-bad BadRunner0
+"#,
+            "diverges",
+        ),
+        (
+            "inline-lam-cancellable-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-to-spin: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = apply-to-spin (\f -> with-background (f ()) 0)
+"#,
+            "diverges",
+        ),
+        (
+            "partial-inline-lam-cancellable-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-to-spin: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = apply-to-spin ((\_ f -> with-background (f ()) 0) 1)
+"#,
+            "diverges",
+        ),
+        (
+            "inline-lam-wrapped-class-method",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = with-background (g ()) 0
+
+apply-to-spin: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = apply-to-spin (\f -> run-item BadRunner0 f)
+"#,
+            "diverges",
+        ),
+        (
+            "branching-curried-param-cancellable",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+dispatch-branch: Runtime r => Bool -> (Unit -> Unit) -> [Async r, Cancel r] Int
+dispatch-branch b = if b then (\_ -> 0) else (\f -> with-background (f ()) 0)
+
+main: [IO r] Int
+main = dispatch-branch False (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "branching-case-ctor-hof",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BoxFn (r: Region) | BoxFn ((Unit -> Unit) -> [Async r, Cancel r] Int)
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main =
+  let b = (if True then BoxFn run-bg else BoxFn noop) in
+  case b of
+    BoxFn h -> h (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "idx-meta-skolem-escape",
+            r#"
+type family Rank (a: Type): Nat {
+  Rank Int = 0;
+}
+
+data V (n: Nat) | V: V n
+
+run-v: (forall a. V (Rank a) -> Unit) -> Unit
+run-v _ = ()
+
+badIdxMetaSkolem: Unit -> Unit
+badIdxMetaSkolem _ = (\p -> run-v (\g -> let _ = (if True then p else g) in ())) V
+
+main: Int
+main = 0
+"#,
+            "would escape its",
+        ),
+        (
+            "flex-region-promoted-skolem-escape",
+            r#"
+id-ref: forall (r1: Region). Ref r1 Int -> Ref r1 Int
+id-ref x = x
+
+run-r: (forall (r: Region). Ref r Int -> Unit) -> Unit
+run-r _ = ()
+
+pair-same: forall a. a -> a -> Unit
+pair-same _ _ = ()
+
+badFlexRegionSkolem: Unit -> Unit
+badFlexRegionSkolem _ =
+  (\p -> run-r (\g -> let h = id-ref in let _ = p h in pair-same h (\x -> let _ = pair-same x g in x))) (\_ -> ())
+
+main: Int
+main = 0
+"#,
+            "would escape its",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    for (tag, source) in [(
+        "apply-to-total-inline-lam-ok",
+        r#"
+apply-to-total: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-total h = h (\() -> ())
+
+main: [IO r] Int
+main = apply-to-total (\f -> with-background (f ()) 0)
+"#,
+    )] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: total HOF call must be admitted; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

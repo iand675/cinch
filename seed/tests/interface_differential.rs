@@ -1773,3 +1773,58 @@ main = run-m (\\() -> spin ())
         );
     }
 }
+
+#[test]
+fn a_source_removed_dependency_generic_class_method_hof_wrapper_refuses_diverges() {
+    let util = "\
+export Runner, run-item, apply-hof, generic-wrapper
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+generic-wrapper: forall a (r: Region). (Runner a, Runtime r) => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+generic-wrapper c f = apply-hof (run-item c) f
+";
+    let main_src = "\
+import text/util (Runner, run-item, generic-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = with-background (g ()) 0
+
+main: [IO r] Int
+main = generic-wrapper Bad0 (\\() -> spin ())
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", main_src),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "generic class-method HOF wrapper across interface must refuse uncancellable diverges; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("diverges"),
+        "expected diverges diagnostic; stderr:\n{stderr}"
+    );
+}
