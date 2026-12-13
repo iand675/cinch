@@ -2037,3 +2037,165 @@ instance Runner_Bad: Runner Bad
         String::from_utf8_lossy(&ok.stderr)
     );
 }
+
+#[test]
+fn a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges() {
+    let util = "\
+module text/util
+
+export Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m
+
+signature Selector a
+  select-fn: forall x. a -> x -> x -> x
+
+signature OpCls a
+  my-op: a -> Unit
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+noop: forall (r: Region). Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+run-bg: forall (r: Region). Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+ret-picker: forall (r: Region). Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-picker p = p noop run-bg
+
+ret-sel: forall a (r: Region). (Selector a, Runtime r) => a -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-sel s f1 f2 = select-fn s f1 f2
+
+wrap-cap: forall a b c (e1: Row) (e2: Row). ((a -> [..e1] b) -> [..e2] c) -> (a -> [..e1] b) -> [..e2] c
+wrap-cap f h = f (\\x -> h x)
+
+call-with-spin-hof: forall a (r: Region) (e: Row). Runtime r => ((((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int) -> [..e] a) -> [..e] a
+call-with-spin-hof k = k (\\g -> apply-hof g (\\() -> spin-util ()))
+
+call-with-opaque-cb: forall a (r: Region). (OpCls a, Runtime r) => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> a -> [Async r, Cancel r] Int
+call-with-opaque-cb k x = k (\\() -> my-op x)
+
+priv-runner: forall (r: Region). Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+priv-runner k h = k (\\g -> h g)
+
+use-priv-wrap: forall (r: Region). Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+use-priv-wrap k = priv-runner k run-bg
+
+wrap-m: forall a b (e: Row) s. Selector s => s -> a -> a -> (a -> [..e] b) -> [..e] b
+wrap-m u h1 h2 k = k (select-fn u h1 h2)
+";
+    let header = "\
+import text/util (Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m)
+
+data SelFirst | SelFirst0: SelFirst
+data SelSecond | SelSecond0: SelSecond
+data BadOp | BadOp0: BadOp
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Selector_First: Selector SelFirst
+  select-fn _ x _ = x
+
+instance Selector_Second: Selector SelSecond
+  select-fn _ _ y = y
+
+instance OpCls_Bad: OpCls BadOp
+  my-op _ = spin ()
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        (
+            "ret-picker",
+            "main: [IO r] Int\nmain = apply-hof (ret-picker (\\_ b -> b)) (\\() -> spin ())\n",
+        ),
+        (
+            "ret-sel-main-instance",
+            "main: [IO r] Int\nmain = apply-hof (ret-sel SelSecond0 noop run-bg) (\\() -> spin ())\n",
+        ),
+        (
+            "wrap-cap",
+            "main: [IO r] Int\nmain = wrap-cap id-fn run-bg (\\() -> spin ())\n",
+        ),
+        (
+            "call-with-spin-hof",
+            "main: [IO r] Int\nmain = call-with-spin-hof (\\f -> f (\\g -> with-background (g ()) 0))\n",
+        ),
+        (
+            "call-with-opaque-cb",
+            "main: [IO r] Int\nmain = call-with-opaque-cb (\\cb -> with-background (cb ()) 0) BadOp0\n",
+        ),
+        (
+            "use-priv-wrap",
+            "main: [IO r] Int\nmain = use-priv-wrap (\\f -> f (\\() -> spin ()))\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverges"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain =\n  let _ = wrap-m SelFirst0 run-bg noop (\\f -> f (\\() -> ())) in\n  wrap-m SelSecond0 run-bg noop (\\f -> f (\\() -> spin ()))\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe wrap-m multi-site control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

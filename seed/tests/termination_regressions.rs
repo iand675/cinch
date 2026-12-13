@@ -5364,3 +5364,506 @@ main = two-sites pick-first
         );
     }
 }
+
+#[test]
+fn round11_abstract_interp_audit_repros_and_safe_controls() {
+    for (tag, source) in [
+        (
+            "branch-partial-pick-first",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+f: Runtime r => Bool -> (Unit -> Unit) -> [Async r, Cancel r] Int
+f c = (if c then pick-first run-bg else pick-first run-bg) noop
+
+main: [IO r] Int
+main = apply-hof (f True) (\() -> spin ())
+"#,
+        ),
+        (
+            "partial-app-apply2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply2: forall a b c (e: Row). (a -> b -> [..e] c) -> a -> b -> [..e] c
+apply2 f x y = f x y
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = apply2 (pick-first run-bg) () (\() -> spin ())
+"#,
+        ),
+        (
+            "branch-partial-apply2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = (if True then pick-first run-bg else pick-first run-bg) () (\() -> spin ())
+"#,
+        ),
+        (
+            "cls-partial-select2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply2: forall a b c (e: Row). (a -> b -> [..e] c) -> a -> b -> [..e] c
+apply2 f x y = f x y
+
+signature Selector2 a
+  select2: forall x y. a -> x -> y -> x
+
+instance Selector2_Int: Selector2 Int
+  select2 _ x _ = x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+use-cls-partial: Runtime r => Int -> [Async r, Cancel r] Int
+use-cls-partial x = apply2 (select2 x run-bg) noop (\() -> spin ())
+
+main: [IO r] Int
+main = use-cls-partial (0: Int)
+"#,
+        ),
+        (
+            "ret-picker1-param-call",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ret-picker1: Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-picker1 p = p noop
+
+main: [IO r] Int
+main = apply-hof (ret-picker1 (pick-first run-bg)) (\() -> spin ())
+"#,
+        ),
+        (
+            "ret-picker2-lam-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ret-picker2: Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+ret-picker2 p = p noop noop
+
+main: [IO r] Int
+main = apply-hof (ret-picker2 (\_ _ -> run-bg)) (\() -> spin ())
+"#,
+        ),
+        (
+            "wrap-cap-mid",
+            r#"
+id-fn: forall a. a -> a
+id-fn x = x
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-cap: forall a b c (e1: Row) (e2: Row). ((a -> [..e1] b) -> [..e2] c) -> (a -> [..e1] b) -> [..e2] c
+wrap-cap f h = f (\x -> h x)
+
+mid: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+mid = wrap-cap id-fn run-bg
+
+main: [IO r] Int
+main = mid (\() -> spin ())
+"#,
+        ),
+        (
+            "two-sites-curried",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+two-sites-curried: Runtime r => (((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)) -> [Async r, Cancel r] Int
+two-sites-curried k =
+  let _ = k noop noop (\() -> ()) in
+  apply-hof (k noop run-bg) (\() -> spin ())
+
+main: [IO r] Int
+main = two-sites-curried (\_ b -> b)
+"#,
+        ),
+        (
+            "ret-id-sel-chain",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+signature SelectorFn a
+  select-fn: forall x. a -> x -> x -> x
+
+instance SelectorFn_Int: SelectorFn Int
+  select-fn _ _ y = y
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+ret-id-sel: Runtime r => Int -> (Unit -> Unit) -> [Async r, Cancel r] Int
+ret-id-sel x = (id-fn (select-fn x)) noop run-bg
+
+main: [IO r] Int
+main = apply-hof (ret-id-sel (0: Int)) (\() -> spin ())
+"#,
+        ),
+        (
+            "id-partial-pick-first",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+pick-first: forall a b. a -> b -> a
+pick-first a _ = a
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+f: Runtime r => Unit -> (Unit -> Unit) -> [Async r, Cancel r] Int
+f = id-fn (pick-first run-bg)
+
+main: [IO r] Int
+main = apply-hof (f ()) (\() -> spin ())
+"#,
+        ),
+        (
+            "branch-id-id-pick-second",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+pick-second: forall a b. a -> b -> b
+pick-second _ b = b
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main = apply-hof ((if True then id-fn id-fn else id-fn id-fn) pick-second noop run-bg) (\() -> spin ())
+"#,
+        ),
+        (
+            "mixed-ecore-proj-rec2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+data BoxRec2 (r: Region) = {
+  run2: Int -> (Unit -> Unit) -> [Async r, Cancel r] Int
+}
+
+make-rec2: Runtime r => Unit -> BoxRec2 r
+make-rec2 _ = BoxRec2 { run2 = \_ g -> with-background (g ()) 0 }
+
+main: [IO r] Int
+main =
+  let r = if False then BoxRec2 { run2 = \_ _ -> 0 } else make-rec2 () in
+  apply-hof (r.run2 0) (\() -> spin ())
+"#,
+        ),
+        (
+            "wrap-outer-cap2",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-outer-cap2: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+wrap-outer-cap2 g = apply-hof (\k -> k (\m -> m g)) (\f -> f run-bg)
+
+main: [IO r] Int
+main = wrap-outer-cap2 (\() -> spin ())
+"#,
+        ),
+        (
+            "wrap-rec-over2",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-rec-over2: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-rec-over2 h =
+  letrec go = \n -> case n of Z -> h; S k -> go k in
+  go (S Z) (\() -> spin ())
+
+main: [IO r] Int
+main = wrap-rec-over2 run-bg
+"#,
+        ),
+        (
+            "wrap-rec-let-captured",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-rec-let: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-rec-let h =
+  let h2 = h in
+  letrec go = \n -> case n of Z -> h2; S k -> go k in
+  go (S Z) (\() -> spin ())
+
+main: [IO r] Int
+main = wrap-rec-let run-bg
+"#,
+        ),
+        (
+            "wrap-rec-lam-captured",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-rec-lam: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-rec-lam h =
+  (\f -> letrec go = \n -> case n of Z -> f; S k -> go k in go (S Z) (\() -> spin ())) h
+
+main: [IO r] Int
+main = wrap-rec-lam run-bg
+"#,
+        ),
+        (
+            "loop-wrap-bad",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+loop-wrap: Runtime r => N -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+loop-wrap n h = case n of
+  Z -> h
+  S k -> loop-wrap k (\g -> h g)
+
+main: [IO r] Int
+main = apply-hof (loop-wrap (S (S Z)) run-bg) (\() -> spin ())
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverges"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    for (tag, source) in [
+        (
+            "wrap-m-multisite-safe",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Sel a
+  sel: forall x. a -> x -> x -> x
+
+instance Sel_Bool: Sel Bool
+  sel _ x _ = x
+
+instance Sel_Int: Sel Int
+  sel _ _ y = y
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+wrap-m: forall a b (e: Row) s. Sel s => s -> a -> a -> (a -> [..e] b) -> [..e] b
+wrap-m u h1 h2 k = k (sel u h1 h2)
+
+main: [IO r] Int
+main =
+  let _ = wrap-m True run-bg noop (\f -> f (\() -> ())) in
+  wrap-m (0: Int) run-bg noop (\f -> f (\() -> spin ()))
+"#,
+        ),
+        (
+            "loop-wrap-safe",
+            r#"
+data N | Z: N | S: N -> N
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+loop-wrap: Runtime r => N -> ((Unit -> Unit) -> [Async r, Cancel r] Int) -> ((Unit -> Unit) -> [Async r, Cancel r] Int)
+loop-wrap n h = case n of
+  Z -> h
+  S k -> loop-wrap k (\g -> h g)
+
+main: [IO r] Int
+main = apply-hof (loop-wrap (S (S Z)) noop) (\() -> spin ())
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe HOF control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
