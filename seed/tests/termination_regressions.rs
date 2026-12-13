@@ -7089,3 +7089,263 @@ main =
         );
     }
 }
+
+#[test]
+fn round17_audit_bypasses_quote_handler_lazy_handle_abort_do_and_cps_bind_poly() {
+    let common = r#"
+import effect/concurrent
+import effect/sequencing
+
+effect Ping
+  ping: Unit -> [Ping] Unit
+
+effect PingPoly
+  ping-poly: Unit -> [PingPoly] (forall a. a -> a)
+
+effect Abort
+  abort: Unit -> [Abort] Int
+
+none-unit: Option Unit
+none-unit = None
+
+id-poly: forall a. a -> a
+id-poly x = x
+"#;
+
+    let negatives: &[(&str, String)] = &[
+        (
+            "finding1-quote-template-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-quote: Unit -> Int
+bad-quote _ =
+  let _ = [| poll-cancel () |] in
+  bad-quote ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-quote ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding2-unused-handler-clause-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-handler-val: Unit -> Int
+bad-handler-val _ =
+  let _ = (handler Ping
+             return x -> x
+             ping _ resume k -> let _ = poll-cancel () in k ()) in
+  bad-handler-val ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-handler-val ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding3-lazy-let-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-lazy: forall (r: Region). Unit -> [Cancel r] Int
+bad-lazy _ =
+  let ~unused = (let _ = poll-cancel () in 0) in
+  bad-lazy ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-lazy ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding3-lazy-letrec-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-letrec-lazy: forall (r: Region). Unit -> [Cancel r] Int
+bad-letrec-lazy _ =
+  letrec ~unused = (let _ = poll-cancel () in 0) in
+  bad-letrec-lazy ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-letrec-lazy ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding4-handle-abort-top-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-handle-abort: forall (r: Region). Unit -> [Cancel r] Int
+bad-handle-abort _ =
+  let _ = handle (
+    let _ = abort () in
+    let _ = poll-cancel () in
+    0
+  ) with (handler Abort
+            return x -> x
+            abort _ resume _ -> 0) in
+  bad-handle-abort ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-handle-abort ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding4-handle-abort-letrec-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-letrec-handle-abort: forall (r: Region). Unit -> [Cancel r] Int
+bad-letrec-handle-abort _ =
+  letrec loop u = (
+    let _ = handle (
+      let _ = abort () in
+      let _ = poll-cancel () in
+      0
+    ) with (handler Abort
+              return x -> x
+              abort _ resume _ -> 0) in
+    loop u)
+  in loop ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-letrec-handle-abort ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding5-ambient-do-short-circuit-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-ambient-do: forall (r: Region). (seq: OptionSequencing) => Unit -> [Cancel r] Int
+bad-ambient-do _ =
+  let _ = (do
+    _ <- none-unit
+    if poll-cancel () then pure () else pure ()) in
+  bad-ambient-do ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-ambient-do ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding6-cps-bind-poly-checkpoint-leak",
+            format!(
+                r#"{common}
+#[diverges]
+bad-cps-bind-poly: forall (r: Region). Unit -> [Cancel r] Int
+bad-cps-bind-poly _ =
+  let h = (handler PingPoly
+             return x -> x
+             ping-poly _ resume _ -> 0) in
+  let _ = handle (
+    let _ = ((ping-poly ()) @Bool) (poll-cancel ()) in
+    0
+  ) with h in
+  bad-cps-bind-poly ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-cps-bind-poly ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in negatives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write negative test");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch check");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: uncancellable diverges must be rejected; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge") || stderr.contains("Cancel"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    let positives: &[(&str, String)] = &[
+        (
+            "round17-safe-outer-and-in-body-checkpoints",
+            format!(
+                r#"{common}
+#[diverges]
+safe-outer-before-handle: forall (r: Region). Unit -> [Cancel r] Int
+safe-outer-before-handle _ =
+  let _ = poll-cancel () in
+  let _ = handle (let _ = abort () in 0) with (handler Abort
+                                                return x -> x
+                                                abort _ resume _ -> 0) in
+  safe-outer-before-handle ()
+
+#[diverges]
+safe-outer-before-do: forall (r: Region). (seq: OptionSequencing) => Unit -> [Cancel r] Int
+safe-outer-before-do _ =
+  let _ = poll-cancel () in
+  let _ = (do
+    _ <- none-unit
+    pure ()) in
+  safe-outer-before-do ()
+
+main: [IO r] Int
+main =
+  let _ = timeout 10 (safe-outer-before-handle ()) in
+  case timeout 10 (safe-outer-before-do ()) of
+    None -> 0
+    Some x -> x
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in positives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

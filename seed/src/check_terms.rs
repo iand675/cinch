@@ -3384,9 +3384,14 @@ impl Checker {
                         // performed effects surface at observation, where
                         // the declared type carries no effect row.
                         let saved = self.enter_perf();
+                        let saved_cancel = self.branch_has_cancel_checkpoint;
+                        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                        self.branch_has_cancel_checkpoint = false;
                         self.lam_depth += 1;
                         let c = self.check(env, t, &dom);
                         self.lam_depth -= 1;
+                        self.branch_has_cancel_checkpoint = saved_cancel;
+                        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                         let c = c?;
                         let performed = self.exit_perf(saved);
                         self.uni
@@ -3662,9 +3667,14 @@ impl Checker {
             params.push(l);
         }
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         self.lam_depth += 1;
         let checked = self.check(&mut env2, term, inner);
         self.lam_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
         let performed = self.exit_perf(saved);
         let body = checked?;
         if self.uni.unify_rows(&performed, &EffRow::pure()).is_err() {
@@ -3715,11 +3725,16 @@ impl Checker {
         let tparams_before = self.body_tparams.len();
         self.body_tparams.extend(skolems.iter().cloned());
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         // The body is evaluated once per reached class vector, so its
         // captures count like a lambda body's: unboundedly.
         self.lam_depth += 1;
         let checked = self.check(env, term, &rigid);
         self.lam_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
         let performed = self.exit_perf(saved);
         self.body_tparams.truncate(tparams_before);
         self.uni.exit_skolems(mark);
@@ -4925,10 +4940,15 @@ impl Checker {
         let save_ct = self.compile_time;
         let save_record = self.record_quote_bindings;
         let save_holes = std::mem::take(&mut self.hole_tys);
+        let save_cancel = self.branch_has_cancel_checkpoint;
+        let save_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         self.compile_time = false;
         self.record_quote_bindings = true;
         self.hole_tys = hole_tys;
         let r = self.check(&mut tenv, template, expected);
+        self.branch_has_cancel_checkpoint = save_cancel;
+        self.cur_def_saw_cancel_checkpoint = save_def_cancel;
         self.perf = save_perf;
         self.compile_time = save_ct;
         self.record_quote_bindings = save_record;
@@ -15685,9 +15705,14 @@ impl Checker {
                 let unit_local = self.fresh_local();
                 self.note_local_ty(unit_local, &Ty::Unit);
                 let saved_perf = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.lam_depth += 1;
                 let res = self.infer_operation_args(env, value, ty.clone(), &[], span);
                 self.lam_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let performed = self.exit_perf(saved_perf);
                 let (perform, _) = res?;
                 if let Ty::Thunk { eff, .. } = &ty {
@@ -16425,9 +16450,14 @@ impl Checker {
                     _ => unreachable!(),
                 };
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.memo_depth += 1;
                 let checked = self.check(env, body, inner);
                 self.memo_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let performed = self.exit_perf(saved);
                 let bc = checked?;
                 self.uni
@@ -16767,9 +16797,14 @@ impl Checker {
                 let (eff, inner) = m.cell.clone().unwrap();
                 let g = group.as_ref().unwrap();
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.memo_depth += 1;
                 let checked = self.infer(env, m.body);
                 self.memo_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let (bc, bt) = checked?;
                 let performed = self.exit_perf(saved);
                 self.uni
@@ -20321,9 +20356,11 @@ impl Checker {
         )?;
         let ty = synth.lock().unwrap().clone().unwrap_or_else(|| self.uni.fresh());
         self.note_local_ty(v, &ty);
+        let saved_cancel = self.branch_has_cancel_checkpoint;
         self.cont_depth += 1;
         let body = make_body(self, env, v, ty);
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let body = body?;
         Ok(ECore::Let(
             kv,
@@ -22422,9 +22459,11 @@ impl Checker {
                     }
                 }
                 self.conts.push(ContFrame { kind, risky, consumes_linear: false });
+                let saved_cancel = self.branch_has_cancel_checkpoint;
                 self.cont_depth += 1;
                 let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, None, sp);
                 self.cont_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
                 let rest_code = rest_code?;
                 let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
                 let call = if self.captures_current_source_call() {
@@ -22833,8 +22872,13 @@ impl Checker {
                 }
             }
             let saved = self.enter_perf();
+            let saved_cancel = self.branch_has_cancel_checkpoint;
+            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+            self.branch_has_cancel_checkpoint = false;
             let body = self.check(&mut env2, ret_body, &output);
             self.lam_depth -= 1;
+            self.branch_has_cancel_checkpoint = saved_cancel;
+            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
             let body = body?;
             let performed = self.exit_perf(saved);
             clause_eff = self
@@ -22991,8 +23035,13 @@ impl Checker {
             };
             k_binders.push(k);
             let saved = self.enter_perf();
+            let saved_cancel = self.branch_has_cancel_checkpoint;
+            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+            self.branch_has_cancel_checkpoint = false;
             let body = self.check(&mut env3, &slot_clause.body, &output);
             self.lam_depth -= 1;
+            self.branch_has_cancel_checkpoint = saved_cancel;
+            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
             let body = body?;
             let performed = self.exit_perf(saved);
             // Operation-local skolems cannot become the enclosing answer
@@ -23210,7 +23259,9 @@ impl Checker {
                     self.active_exact_labels.push((*label).clone());
                 }
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
                 let body_res = self.check(env, handled, &input);
+                self.branch_has_cancel_checkpoint = saved_cancel;
                 if all_exact_once {
                     self.active_exact_labels.pop();
                 }
@@ -23326,9 +23377,11 @@ impl Checker {
             memo: self.memo_depth,
         });
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
         let ecode = self.cps(env, handled, &kv0);
         self.extents.pop();
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let ecode = ecode?;
         let pe = self.exit_perf(saved);
         // A non-tail or first-class handler cannot dispatch across a call:

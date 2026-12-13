@@ -19592,7 +19592,9 @@ impl Checker {
                     }
                     c1 || all_arms
                 }
-                ECore::Lam { body, .. } => {
+                ECore::Lam { body, .. }
+                | ECore::PolyIntro { body, .. }
+                | ECore::LazyInit(_, body) => {
                     scan_member(body, false, src, member_set, edges);
                     has_cancel
                 }
@@ -19652,7 +19654,6 @@ impl Checker {
                 ECore::WithRepr { body, .. }
                 | ECore::LitFold { body, .. }
                 | ECore::At(_, body)
-                | ECore::PolyIntro { body, .. }
                 | ECore::EffCheck(body, _)
                 | ECore::Proj(body, ..)
                 | ECore::DictProj(body, ..)
@@ -19660,8 +19661,7 @@ impl Checker {
                 | ECore::Demand(body, _)
                 | ECore::BoxInit(_, body, _)
                 | ECore::BoxClear(body, _)
-                | ECore::RefSet(_, body, _)
-                | ECore::LazyInit(_, body) => {
+                | ECore::RefSet(_, body, _) => {
                     scan_member(body, has_cancel, src, member_set, edges)
                 }
                 ECore::Join { body, rest, .. } => {
@@ -19671,7 +19671,8 @@ impl Checker {
                 }
                 ECore::HandleEvidence { handler, body, .. } => {
                     scan_member(handler, false, src, member_set, edges);
-                    scan_member(body, has_cancel, src, member_set, edges)
+                    scan_member(body, has_cancel, src, member_set, edges);
+                    has_cancel
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
