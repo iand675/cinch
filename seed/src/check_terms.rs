@@ -1677,22 +1677,19 @@ impl Checker {
                     ),
                 ));
             }
-            if !self.in_blocking_discharge
-                && !is_self_or_scc
+            if !is_self_or_scc
                 && !self.diverges_has_cancel.contains(callee_id.as_str())
             {
                 self.cur_reaches_uncancellable_diverges = true;
             }
         }
         if self.cancellable_scope_depth > 0
-            && !self.in_blocking_discharge
             && !is_self_or_scc
             && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
         {
             self.cancellable_scope_callees.push((full_span, callee_id.as_str().to_string(), "cancellable scope"));
         }
         if self.cur_def_diverges_span.is_some()
-            && !self.in_blocking_discharge
             && !self.branch_has_cancel_checkpoint
             && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
         {
@@ -1707,22 +1704,10 @@ impl Checker {
         // checkpoint only when it is unbounded (`#[diverges]`): a total cycle
         // is admitted with no cancellation overhead (surface syntax v2
         // section 7.7), and its termination is checked separately.
-        if !self.in_blocking_discharge && is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
+        if is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
             if !self.branch_has_cancel_checkpoint {
                 self.cur_unguarded_cancel_calls.push(full_span);
             }
-        }
-        if matches!(
-            v.kind,
-            ValueKind::Prim(PrimOp::Conc(
-                ConcOp::PollCancel
-                    | ConcOp::SleepOrCancel
-                    | ConcOp::RecvOrCancel
-                    | ConcOp::RunBlockingWithCancel
-            ))
-        ) {
-            self.branch_has_cancel_checkpoint = true;
-            self.cur_def_saw_cancel_checkpoint = true;
         }
         let result = self.value_use_with_insts_caps(&v, insts, full_span, env, pre_caps)?;
         self.capture_mutation_global(env, &ast::Term::Var(p.clone()), &result.0, &result.1, fn_id(&v.module, &v.name));
@@ -2373,6 +2358,16 @@ impl Checker {
                 self.app_callee_depth = saved_depth;
                 let app_exp = self.app_expected.take();
                 let (mut core, mut ty, callee_obligs, forwarder, source_builtin) = inferred?;
+                let cancel_checkpoint_arity = match &core {
+                    ECore::Prim(PrimOp::Conc(
+                        op @ (ConcOp::PollCancel
+                            | ConcOp::SleepOrCancel
+                            | ConcOp::RecvOrCancel
+                            | ConcOp::RunBlockingWithCancel
+                            | ConcOp::RunBlockingOrAbandon),
+                    )) => Some(op.arity()),
+                    _ => None,
+                };
                 let mut source_call_type = self.captures_current_source_call().then(|| ty.clone());
                 let mut source_call_domains = Vec::new();
                 if let Some(exp) = app_exp {
@@ -2665,6 +2660,10 @@ impl Checker {
                         self.note_local_ty(function, &ty);
                         call_binds.push((function, std::mem::replace(&mut core, ECore::Var(function))));
                     }
+                }
+                if cancel_checkpoint_arity.is_some_and(|need| args.len() >= need) {
+                    self.branch_has_cancel_checkpoint = true;
+                    self.cur_def_saw_cancel_checkpoint = true;
                 }
                 // A result refinement naming an argument states its fact
                 // over the argument's reading here, when that reading is
@@ -20282,9 +20281,11 @@ impl Checker {
         self.note_local_ty(v, &ty);
         let frame = self.conts.len();
         self.conts.push(ContFrame { kind, risky, consumes_linear: false });
+        let saved_cancel = self.branch_has_cancel_checkpoint;
         self.cont_depth += 1;
         let body = make_body(self, env, v, ty.clone());
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let body = body?;
         let then = make_then(self, env, &Cont { kv, ty, frame, synth: None })?;
         Ok(ECore::Let(

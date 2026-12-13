@@ -23845,7 +23845,6 @@ impl Checker {
             solved: None,
             in_cancellable_scope: self.cancellable_scope_depth > 0,
             unguarded_in_diverges: self.cur_def_diverges_span.is_some()
-                && !self.in_blocking_discharge
                 && !self.branch_has_cancel_checkpoint,
         });
         id

@@ -625,7 +625,7 @@ fn lower_prim_app(prim: &PrimOp, mut args: Vec<CExpr>, st: &mut LowerState) -> C
                     let tok = args.remove(0);
                     let f = args.remove(0);
                     let call = apply_excess(CExpr::ForceThunk(Box::new(f)), args);
-                    CExpr::Seq(vec![tok], Box::new(call))
+                    CExpr::Seq(vec![CExpr::ForceThunk(Box::new(tok))], Box::new(call))
                 }
             }
             ConcOp::WithBackground if args.len() >= 2 => {

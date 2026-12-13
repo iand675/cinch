@@ -6889,3 +6889,203 @@ main =
         );
     }
 }
+
+#[test]
+fn round16_audit_bypasses_rbwc_hook_bare_cancel_blocking_discharge_and_cps_cont() {
+    let common = r#"
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+choose-hook: Bool -> (Unit -> Unit) -> (Unit -> Unit) -> (Unit -> Unit)
+choose-hook b x y = if b then x else y
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+effect Ping
+  ping: Unit -> [Ping] Unit
+"#;
+
+    let negatives: &[(&str, String)] = &[
+        (
+            "finding1-rbwc-cancel-hook-diverges",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let h = choose-hook True spin (\() -> ()) in
+  with-background (let _ = run-blocking-with-cancel (h ()) (raw-block 1) in ()) 0
+"#
+            ),
+        ),
+        (
+            "finding2-bare-poll-cancel-top",
+            format!(
+                r#"{common}
+#[diverges]
+fake-cancel: Unit -> Int
+fake-cancel _ =
+  let _ = poll-cancel in
+  fake-cancel ()
+
+main: [IO r] Int
+main = case timeout 10 (fake-cancel ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding2-bare-poll-cancel-letrec",
+            format!(
+                r#"{common}
+#[diverges]
+local-fake: Unit -> Int
+local-fake _ =
+  letrec loop u = (let _ = poll-cancel in loop u)
+  in loop ()
+
+main: [IO r] Int
+main = case timeout 10 (local-fake ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding2-sleep-or-cancel-arg-order",
+            format!(
+                r#"{common}
+#[diverges]
+bad-arg: forall (r: Region). Unit -> [Cancel r] Nat
+bad-arg _ =
+  let _ = sleep-or-cancel (bad-arg ()) in
+  0
+
+main: [IO r] Int
+main = case timeout 10 (let _ = bad-arg () in 1) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding3-rbwc-blocking-discharge-self-rec",
+            format!(
+                r#"{common}
+#[diverges]
+bad-rbwc: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] Int
+bad-rbwc _ = run-blocking-with-cancel () (\() -> let _ = raw-block 1 in bad-rbwc ())
+
+main: [IO r] Int
+main = case timeout 10 (bad-rbwc ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding4-cps-bind-cont-cancel-leak",
+            format!(
+                r#"{common}
+#[diverges]
+cps-bad: forall (r: Region). Unit -> [Cancel r] Int
+cps-bad _ =
+  let h = (handler Ping
+             return x -> x
+             ping _ resume k -> k ()) in
+  handle (
+    let _ = ping () in
+    let _ = cps-bad () in
+    if poll-cancel () then 0 else 1
+  ) with h
+
+main: [IO r] Int
+main = case timeout 10 (cps-bad ()) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in negatives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write negative test");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch check");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: uncancellable diverges must be rejected; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge") || stderr.contains("Cancel"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    let positives: &[(&str, String)] = &[
+        (
+            "round16-safe-rbwc-hook-and-applied-checkpoints",
+            format!(
+                r#"{common}
+#[diverges]
+safe-top: forall (r: Region). Unit -> [Cancel r] Int
+safe-top _ = if poll-cancel () then 0 else safe-top ()
+
+#[diverges]
+safe-local: forall (r: Region). Unit -> [Cancel r] Int
+safe-local _ =
+  letrec loop u = (if poll-cancel () then 0 else loop u)
+  in loop ()
+
+#[diverges]
+safe-rbwc-before-rec: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] Int
+safe-rbwc-before-rec _ =
+  let x = run-blocking-with-cancel () (raw-block 1) in
+  if x == 0 then 0 else safe-rbwc-before-rec ()
+
+safe-hook: Unit -> Unit
+safe-hook _ = ()
+
+main: [IO r] Int
+main =
+  let _ = with-background (let _ = run-blocking-with-cancel (safe-hook ()) (raw-block 1) in ()) 0 in
+  let _ = timeout 10 (safe-top ()) in
+  let _ = timeout 10 (safe-local ()) in
+  case timeout 10 (safe-rbwc-before-rec ()) of
+    None -> 0
+    Some x -> x
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in positives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

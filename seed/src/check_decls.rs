@@ -19538,6 +19538,17 @@ impl Checker {
         let member_set: HashSet<GlobalId> = members.iter().map(|(mid, _)| mid.clone()).collect();
         let mut edges: HashMap<GlobalId, HashSet<GlobalId>> = HashMap::new();
 
+        fn peel_ecore<'a>(mut e: &'a ECore) -> &'a ECore {
+            while let ECore::At(_, inner)
+                | ECore::WithRepr { body: inner, .. }
+                | ECore::LitFold { body: inner, .. }
+                | ECore::EffCheck(inner, _) = e
+            {
+                e = inner;
+            }
+            e
+        }
+
         #[crate::grows_stack]
         fn scan_member(
             e: &ECore,
@@ -19548,12 +19559,6 @@ impl Checker {
         ) -> bool {
             use crate::core::{ConcOp, PrimOp};
             match e {
-                ECore::Prim(PrimOp::Conc(
-                    ConcOp::PollCancel
-                    | ConcOp::SleepOrCancel
-                    | ConcOp::RecvOrCancel
-                    | ConcOp::RunBlockingWithCancel,
-                )) => true,
                 ECore::Global(g, _) => {
                     if !has_cancel && member_set.contains(g) {
                         edges.entry(src.clone()).or_default().insert(g.clone());
@@ -19591,29 +19596,52 @@ impl Checker {
                     scan_member(body, false, src, member_set, edges);
                     has_cancel
                 }
-                ECore::App(head, args) => {
-                    let is_delay = matches!(head.as_ref(), ECore::Prim(PrimOp::Delay))
-                        || matches!(
-                            head.as_ref(),
-                            ECore::WithRepr { body, .. }
-                                | ECore::LitFold { body, .. }
-                                | ECore::At(_, body)
-                                if matches!(body.as_ref(), ECore::Prim(PrimOp::Delay))
-                        );
-                    if is_delay {
-                        for a in args {
+                ECore::App(..) => {
+                    let mut flat_args: Vec<&ECore> = Vec::new();
+                    let mut base = e;
+                    while let ECore::App(h, xs) = peel_ecore(base) {
+                        for a in xs.iter().rev() {
+                            flat_args.push(a);
+                        }
+                        base = h.as_ref();
+                    }
+                    flat_args.reverse();
+                    let peeled_base = peel_ecore(base);
+                    if matches!(peeled_base, ECore::Prim(PrimOp::Delay)) {
+                        for a in flat_args {
                             scan_member(a, false, src, member_set, edges);
                         }
                         return has_cancel;
                     }
-                    let mut cur_cancel = scan_member(head, has_cancel, src, member_set, edges);
+                    let mut cur_cancel = scan_member(base, has_cancel, src, member_set, edges);
+                    for a in &flat_args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    if matches!(
+                        peeled_base,
+                        ECore::Prim(PrimOp::Conc(
+                            op @ (ConcOp::PollCancel
+                                | ConcOp::SleepOrCancel
+                                | ConcOp::RecvOrCancel
+                                | ConcOp::RunBlockingWithCancel
+                                | ConcOp::RunBlockingOrAbandon)
+                        )) if flat_args.len() >= op.arity()
+                    ) {
+                        cur_cancel = true;
+                    }
+                    cur_cancel
+                }
+                ECore::Perform { label, args, .. } => {
+                    let mut cur_cancel = has_cancel;
                     for a in args {
                         cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    if label.head.as_str() == "Cancel" {
+                        cur_cancel = true;
                     }
                     cur_cancel
                 }
                 ECore::InstDict(_, args, ..)
-                | ECore::Perform { args, .. }
                 | ECore::Jump { args, .. } => {
                     let mut cur_cancel = has_cancel;
                     for a in args {
