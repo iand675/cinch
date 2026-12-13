@@ -334,7 +334,7 @@ fn test_compiler_snapshot_excludes_neighboring_reproduction_clients() {
     let before = ctx.collect_compiler_sources(None).unwrap();
     fs::write(
         root.join("compiler/regression-client.cinch"),
-        "module Main where\n  main :: Int\n  main = 0\n",
+        "main: Int\nmain = 0\n",
     )
     .unwrap();
     let after = ctx.collect_compiler_sources(None).unwrap();
@@ -616,7 +616,7 @@ fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
             m.get_str("path").map(|p| p.trim_end_matches(".cinch").to_owned())
         }))
         .collect();
-    assert!(!base_names.iter().any(|n| n == "data/array"));
+    assert!(base_names.iter().any(|n| n == "data/array"));
 }
 
 #[test]

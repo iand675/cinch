@@ -152,7 +152,7 @@ decode-compiler-db-snapshot expected-epoch doc =
 
 -- | Atomically persist `CompilerDb` to disk as deterministic JSON keyed by
 -- `expected-epoch` via temp file + `fs-rename`.
-compiler-db-save-file-for-epoch: forall r. String -> String -> CompilerDb -> [IO r, MVar, Diverge] Result String Unit
+compiler-db-save-file-for-epoch: forall r. String -> String -> CompilerDb -> [IO r, MVar] Result String Unit
 compiler-db-save-file-for-epoch expected-epoch path db =
   let snap = compiler-db-snapshot db in
   let doc = encode-compiler-db-snapshot expected-epoch snap in
@@ -169,12 +169,12 @@ compiler-db-save-file-for-epoch expected-epoch path db =
           Ok ()
 
 -- | Atomically persist `CompilerDb` to disk keyed by `compiler-epoch`.
-compiler-db-save-file: forall r. String -> CompilerDb -> [IO r, MVar, Diverge] Result String Unit
+compiler-db-save-file: forall r. String -> CompilerDb -> [IO r, MVar] Result String Unit
 compiler-db-save-file path db = compiler-db-save-file-for-epoch compiler-epoch path db
 
 -- | Hydrate `CompilerDb` from disk if present, valid, and matching `expected-epoch`.
 -- Falls back cleanly to a fresh `compiler-db-new lru-cap` on miss or mismatch.
-compiler-db-load-file-for-epoch: forall r. String -> Nat -> String -> [IO r, MVar, Diverge] CompilerDb
+compiler-db-load-file-for-epoch: forall r. String -> Nat -> String -> [IO r, MVar] CompilerDb
 compiler-db-load-file-for-epoch expected-epoch lru-cap path =
   case fs-read (path-from-string path) of
     Err _ -> compiler-db-new lru-cap
@@ -187,10 +187,10 @@ compiler-db-load-file-for-epoch expected-epoch lru-cap path =
         _ -> compiler-db-new lru-cap
 
 -- | Hydrate `CompilerDb` from disk keyed by `compiler-epoch`.
-compiler-db-load-file: forall r. Nat -> String -> [IO r, MVar, Diverge] CompilerDb
+compiler-db-load-file: forall r. Nat -> String -> [IO r, MVar] CompilerDb
 compiler-db-load-file lru-cap path = compiler-db-load-file-for-epoch compiler-epoch lru-cap path
 
-sync-files-from-disk: forall r. CompilerDb -> List String -> [IO r, MVar, Diverge] Result String Unit
+sync-files-from-disk: forall r. CompilerDb -> List String -> [IO r, MVar] Result String Unit
 sync-files-from-disk db paths = case paths of
   [] -> Ok ()
   p : rest ->
@@ -232,9 +232,9 @@ query-cache-build-module-for-epoch: forall r. String
   -> String
   -> List String
   -> LoweringScope
-  -> (String -> List String -> [MVar, Diverge] Result String String)
-  -> (LoweringScope -> String -> [MVar, Diverge] Result String String)
-  -> [IO r, MVar, Diverge] Result String String
+  -> (String -> List String -> [MVar] Result String String)
+  -> (LoweringScope -> String -> [MVar] Result String String)
+  -> [IO r, MVar] Result String String
 query-cache-build-module-for-epoch expected-epoch cache-path entry-file dep-files scope check-fn emit-fn =
   let db = compiler-db-load-file-for-epoch expected-epoch 4096 cache-path in
   case sync-files-from-disk db (entry-file : dep-files) of
@@ -257,8 +257,8 @@ query-cache-build-module: forall r. String
   -> String
   -> List String
   -> LoweringScope
-  -> (String -> List String -> [MVar, Diverge] Result String String)
-  -> (LoweringScope -> String -> [MVar, Diverge] Result String String)
-  -> [IO r, MVar, Diverge] Result String String
+  -> (String -> List String -> [MVar] Result String String)
+  -> (LoweringScope -> String -> [MVar] Result String String)
+  -> [IO r, MVar] Result String String
 query-cache-build-module cache-path entry-file dep-files scope check-fn emit-fn =
   query-cache-build-module-for-epoch compiler-epoch cache-path entry-file dep-files scope check-fn emit-fn

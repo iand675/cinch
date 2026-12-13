@@ -93,7 +93,7 @@ hash-str s = fnv-source-hash (string-to-bytes s)
 -- Checks the content hash BEFORE signaling cancellation so no-op saves and
 -- unchanged files hydrated after restore incur ZERO cancellation, ZERO
 -- revision bumps, and ZERO dirty writes.
-compiler-db-set-file: CompilerDb -> String -> String -> Durability -> [MVar, Diverge] Bool
+compiler-db-set-file: CompilerDb -> String -> String -> Durability -> [MVar] Bool
 compiler-db-set-file (MkCompilerDb qdb files projs _ _ _) file-id src dur =
   let h = hash-str src in
   let _ = cmap-insert files file-id src in
@@ -106,11 +106,11 @@ compiler-db-set-file (MkCompilerDb qdb files projs _ _ _) file-id src dur =
       let _ = query-db-clear-cancel qdb in
       changed
 
-compiler-db-get-file: CompilerDb -> String -> [MVar, Diverge] Option String
+compiler-db-get-file: CompilerDb -> String -> [MVar] Option String
 compiler-db-get-file (MkCompilerDb _ files _ _ _ _) file-id =
   cmap-get files file-id
 
-compiler-db-get-projection: CompilerDb -> String -> [MVar, Diverge] Option ModuleProjection
+compiler-db-get-projection: CompilerDb -> String -> [MVar] Option ModuleProjection
 compiler-db-get-projection (MkCompilerDb _ _ projs _ _ _) file-id =
   cmap-get projs file-id
 
@@ -123,7 +123,7 @@ parse-and-project-pure file-id src =
         [] -> None
     _ -> None
 
-ensure-projection: CompilerDb -> String -> [MVar, Diverge] Option ModuleProjection
+ensure-projection: CompilerDb -> String -> [MVar] Option ModuleProjection
 ensure-projection (MkCompilerDb _ files projs reparses _ _) file-id =
   case cmap-get projs file-id of
     Some proj -> Some proj
@@ -145,7 +145,7 @@ ensure-projection (MkCompilerDb _ files projs reparses _ _) file-id =
 -- Early cutoff: whitespace edits AND opaque `DFun` body edits produce the
 -- exact same `tree-hash`, so `changed_at` stays backdated and downstream
 -- dependents remain GREEN!
-compiler-db-item-tree-hash: CompilerDb -> String -> [MVar, Diverge] QueryOutcome String
+compiler-db-item-tree-hash: CompilerDb -> String -> [MVar] QueryOutcome String
 compiler-db-item-tree-hash (MkCompilerDb qdb files projs reparses _ _) file-id =
   let deps = [query-key-id (QSourceFile file-id)] in
   query-db-eval qdb [] (QItemTree file-id) (\_ ->
@@ -176,7 +176,7 @@ compiler-db-item-tree-hash (MkCompilerDb qdb files projs reparses _ _) file-id =
 -- | Salsa query: `QItemBodyAst file_id "$all"`.
 -- Returns the O(1) span-free hash of all opaque `DFun` bodies in `file_id`.
 -- Re-projects on demand if `projs` was empty (e.g. after on-disk restore).
-compiler-db-body-map-hash: CompilerDb -> String -> [MVar, Diverge] QueryOutcome String
+compiler-db-body-map-hash: CompilerDb -> String -> [MVar] QueryOutcome String
 compiler-db-body-map-hash db file-id =
   case db of
     MkCompilerDb qdb _ _ _ _ _ ->
@@ -193,7 +193,7 @@ compiler-db-body-map-hash db file-id =
                 (bh, bh, deps, DurLow))
 
 -- | Query the span-free body hash of a single `DefId` inside `file_id`.
-compiler-db-body-hash: CompilerDb -> String -> String -> [MVar, Diverge] QueryOutcome (Option String)
+compiler-db-body-hash: CompilerDb -> String -> String -> [MVar] QueryOutcome (Option String)
 compiler-db-body-hash db file-id def-name =
   case compiler-db-item-tree-hash db file-id of
     QueryCanceled -> QueryCanceled
@@ -206,7 +206,7 @@ compiler-db-body-hash db file-id def-name =
 -- Collect stale dependency `(file-id, src)` pairs whose `QItemTree` is not
 -- yet fresh at the current revision so multi-dep batches can parse in
 -- parallel via pure `parMap` with zero `MVar` lock contention.
-collect-stale-deps: CompilerDb -> List String -> List (String, String) -> [MVar, Diverge] List (String, String)
+collect-stale-deps: CompilerDb -> List String -> List (String, String) -> [MVar] List (String, String)
 collect-stale-deps db deps acc = case db of
   MkCompilerDb qdb files projs _ _ _ ->
     case deps of
@@ -221,7 +221,7 @@ collect-stale-deps db deps acc = case db of
               Some src -> collect-stale-deps db rest ((dep, src) : acc)
               None -> collect-stale-deps db rest acc
 
-store-parallel-projections: ConcurrentHashMap String ModuleProjection -> Atomic U64 -> List (String, Option ModuleProjection) -> [MVar, Diverge] Unit
+store-parallel-projections: ConcurrentHashMap String ModuleProjection -> Atomic U64 -> List (String, Option ModuleProjection) -> [MVar] Unit
 store-parallel-projections projs reparses items = case items of
   [] -> ()
   (file-id, opt-proj) : rest ->
@@ -231,7 +231,7 @@ store-parallel-projections projs reparses items = case items of
               None -> () in
     store-parallel-projections projs reparses rest
 
-preparse-stale-deps-par: CompilerDb -> List String -> [MVar, Diverge] Unit
+preparse-stale-deps-par: CompilerDb -> List String -> [MVar] Unit
 preparse-stale-deps-par db deps =
   case db of
     MkCompilerDb _ _ projs reparses _ _ ->
@@ -242,7 +242,7 @@ preparse-stale-deps-par db deps =
           let results = parMap (\(fid, src) -> (fid, parse-and-project-pure fid src)) stale in
           store-parallel-projections projs reparses results
 
-ensure-dep-item-trees-seq: CompilerDb -> List String -> List String -> [MVar, Diverge] QueryOutcome (List String)
+ensure-dep-item-trees-seq: CompilerDb -> List String -> List String -> [MVar] QueryOutcome (List String)
 ensure-dep-item-trees-seq db deps acc = case deps of
   [] -> QueryHitFast acc
   dep : rest ->
@@ -251,7 +251,7 @@ ensure-dep-item-trees-seq db deps acc = case deps of
       QueryCycle c -> QueryCycle c
       _ -> ensure-dep-item-trees-seq db rest (query-key-id (QItemTree dep) : acc)
 
-ensure-dep-item-trees: CompilerDb -> List String -> List String -> [MVar, Diverge] QueryOutcome (List String)
+ensure-dep-item-trees: CompilerDb -> List String -> List String -> [MVar] QueryOutcome (List String)
 ensure-dep-item-trees db deps acc =
   let _ = preparse-stale-deps-par db deps in
   ensure-dep-item-trees-seq db deps acc
@@ -263,7 +263,7 @@ ensure-dep-item-trees db deps acc =
 --   * `QItemTree dep` for every imported dependency `dep` (so opaque body
 --     edits in `dep` cut off completely and NEVER trigger re-checking `file_id`,
 --     while signature or `VisTransparent` edits in `dep` DO re-check `file_id`!)
-compiler-db-check-module: CompilerDb -> String -> List String -> (String -> List String -> [MVar, Diverge] Result String String) -> [MVar, Diverge] QueryOutcome String
+compiler-db-check-module: CompilerDb -> String -> List String -> (String -> List String -> [MVar] Result String String) -> [MVar] QueryOutcome String
 compiler-db-check-module db file-id dep-files check-fn =
   case db of
     MkCompilerDb qdb files _ _ rechecks _ ->
@@ -300,7 +300,7 @@ dep-file-keys deps = case deps of
 --     cause ZERO re-emissions of `file_id`!
 --   * `LoweringWhole`: also depends on `QSourceFile dep` so closed-world
 --     cross-module inlining/specialization stays sound.
-compiler-db-emit-ir: CompilerDb -> String -> List String -> LoweringScope -> (LoweringScope -> String -> [MVar, Diverge] Result String String) -> [MVar, Diverge] QueryOutcome String
+compiler-db-emit-ir: CompilerDb -> String -> List String -> LoweringScope -> (LoweringScope -> String -> [MVar] Result String String) -> [MVar] QueryOutcome String
 compiler-db-emit-ir db file-id dep-files scope emit-fn =
   case db of
     MkCompilerDb qdb files _ _ _ reemits ->
@@ -319,7 +319,7 @@ compiler-db-emit-ir db file-id dep-files scope emit-fn =
               Err err -> ("ERR:" <> err, hash-str ("err:" <> err), deps, DurLow))
         _ -> QueryCanceled
 
-compiler-db-stats: CompilerDb -> [MVar, Diverge] CompilerDbStats
+compiler-db-stats: CompilerDb -> [MVar] CompilerDbStats
 compiler-db-stats (MkCompilerDb qdb _ _ reparses rechecks reemits) =
   CompilerDbStats
     (query-db-revision qdb)
@@ -336,11 +336,11 @@ data CompilerDbSnapshot = {
   csnap-query: QueryDbSnapshot String,
 
 }
-compiler-db-snapshot: CompilerDb -> [MVar, Diverge] CompilerDbSnapshot
+compiler-db-snapshot: CompilerDb -> [MVar] CompilerDbSnapshot
 compiler-db-snapshot (MkCompilerDb qdb _ _ _ _ _) =
   CompilerDbSnapshot (query-db-snapshot qdb)
 
-compiler-db-restore: Nat -> CompilerDbSnapshot -> [MVar, Diverge] CompilerDb
+compiler-db-restore: Nat -> CompilerDbSnapshot -> [MVar] CompilerDb
 compiler-db-restore lru-cap snap =
   let qdb = query-db-restore lru-cap (snap.csnap-query) in
   MkCompilerDb

@@ -75,7 +75,7 @@ write-fd-loop fd buf i =
 write-stderr: forall r. String -> [IO r] Unit
 write-stderr text = write-fd-loop 2 (string-to-bytes text) 0
 
-env-model-fail-on-capped: forall r. [IO r, Diverge] Bool
+env-model-fail-on-capped: forall r. [IO r] Bool
 env-model-fail-on-capped u =
   case process-run (command (path-from-string "printenv") ["CINCH_MODEL_FAIL_ON_CAPPED"]) "" of
     Ok (0, out-bytes) -> case string-from-bytes out-bytes of
@@ -690,7 +690,7 @@ parse-inspect-args args file filter as-json fail-cap help = case args of
       (Some _, None) -> parse-inspect-args rest file (Some w) as-json fail-cap help
       (Some _, Some _) -> Err (2, "cinch model inspect: unexpected argument `" <> w <> "`")
 
-cli-inspect: forall r. Option String -> List String -> [IO r, Diverge] Int
+cli-inspect: forall r. Option String -> List String -> [IO r] Int
 cli-inspect manifest-opt args =
   case parse-inspect-args args None None False False False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -750,7 +750,7 @@ parse-trace-args args file mname state-id want-dead pred-src help = case args of
       (Some _, None) -> parse-trace-args rest file (Some w) state-id want-dead pred-src help
       (Some _, Some _) -> Err (2, "cinch model trace: unexpected argument `" <> w <> "`")
 
-cli-trace: forall r. Option String -> List String -> [IO r, Diverge] Int
+cli-trace: forall r. Option String -> List String -> [IO r] Int
 cli-trace manifest-opt args =
   case parse-trace-args args None None None False None False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -807,7 +807,7 @@ parse-dot-args args file mname out-path help = case args of
       (Some _, None) -> parse-dot-args rest file (Some w) out-path help
       (Some _, Some _) -> Err (2, "cinch model dot: unexpected argument `" <> w <> "`")
 
-cli-dot: forall r. Option String -> List String -> [IO r, Diverge] Int
+cli-dot: forall r. Option String -> List String -> [IO r] Int
 cli-dot manifest-opt args =
   case parse-dot-args args None None None False of
     Err (code, msg) -> let _ = write-stderr (msg <> "\n") in code
@@ -828,7 +828,7 @@ cli-dot manifest-opt args =
 
 -- ------------------------------------------------------------- entry point
 
-run-model-cli: forall r. Option String -> List String -> [IO r, Diverge] Int
+run-model-cli: forall r. Option String -> List String -> [IO r] Int
 run-model-cli manifest-opt raw-args =
   case extract-interfaces-opt manifest-opt raw-args [] of
     Err msg -> let _ = write-stderr (msg <> "\n") in 2

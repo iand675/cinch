@@ -13,12 +13,12 @@ use crate::sys::{self, flock_file, LOCK_EX, LOCK_SH};
 use crate::toml;
 
 pub const ENTRY: &[u8] =
-    b"module CinchBaseObject where\n  export marker\n  marker :: Unit -> Unit\n  marker unit = unit\n";
+    b"export marker\nmarker: Unit -> Unit\nmarker unit = unit\n";
 
 pub const ARTIFACT_ENTRY: &[u8] = concat!(
     "-- | Root a complete explicit base artifact without introducing an implementation override.\n",
-    "module CinchBaseObject where\n  export marker\n",
-    "  -- | Retain one closed executable artifact root.\n  marker :: Unit -> Unit\n  marker unit = unit\n",
+    "export marker\n",
+    "-- | Retain one closed executable artifact root.\nmarker: Unit -> Unit\nmarker unit = unit\n",
 )
 .as_bytes();
 
@@ -626,9 +626,11 @@ fn admit_artifact(
         .and_then(|v| v.as_array())
         .map(|arr| arr.iter().filter_map(|r| r.get_str("symbol")).collect())
         .unwrap_or_default();
-    if !units_set.contains("Data.String.string-repeat")
-        || !units_set.contains("Data.String.string-concat-all")
-    {
+    let has_new = units_set.contains("data/string.string-repeat")
+        && units_set.contains("data/string.string-concat-all");
+    let has_old = units_set.contains("Data.String.string-repeat")
+        && units_set.contains("Data.String.string-concat-all");
+    if !has_new && !has_old {
         return refuse("String construction bodies are absent from the object");
     }
     for module in modules {

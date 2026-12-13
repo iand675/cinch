@@ -19,7 +19,7 @@ import cinch/foreign (ForeignPlan, foreign-document, foreign-primitive-assumptio
 import cinch/prim-verify/types (prim-proof-fact-to-json)
 import cinch/export-nominal
 import cinch/load (LoadedInterface, nominal-owner)
-import cinch/interface (fnv-source-hash, iface-schema-version)
+import cinch/interface (fnv-source-hash, iface-schema-version, iface-hash-document)
 import cinch/runtime-abi (runtime-abi-int)
 import cinch/document
 import cinch/mutation-wire (native-declaration-document, native-sort-declarations, native-group-declarations)
@@ -553,9 +553,16 @@ source-hash source context = case (field "source_start" context, field "source_e
       if hi <= bytes-len source then Ok (fnv-source-hash (bytes-slice source (export-nat-to-u64 lo) (export-nat-to-u64 hi))) else Err "module source span leaves input bytes")
     else Err "invalid module source span"
   other -> Err "module source span is missing"
+-- The contract identity of a document this producer wrote. The rule lives
+-- with the reader (`cinch/interface.iface-hash-document`), which dispatches
+-- on the document's own `schema`: schema 12 projects structurally (dropping
+-- `provenance`, the declaration table's bodies, `typed_templates`,
+-- `prim_evidence`, `family_layout.units`, and reducing `call_summary` to its
+-- digest), while schema 10 blanks only `source_hash`, `compiler` and `units`.
+-- Sharing the one rule keeps the writer and every consumer from disagreeing
+-- about what the identity covers.
 interface-hash: Json -> String
-interface-hash doc = fnv-source-hash (canonical-bytes (set-field "units" JArrEnd
-  (set-field "compiler" (JStr "") (set-field "source_hash" (JStr "") doc))))
+interface-hash doc = iface-hash-document doc
 
 build-manifest: String -> Json -> List LoadedInterface -> List (String, Json) -> Json
 build-manifest entry provider interfaces rows =

@@ -910,13 +910,14 @@ impl BootstrapContext {
         }
         let epoch = sha256::digest(epoch_inputs.join("\n").as_bytes());
         let host_bytes = files.get("cinch/host.cinch").unwrap().clone();
-        let mut updated_host = replace_once_bytes(
+        let updated_host = replace_once_bytes(
             &host_bytes,
-            b"  export host-triple, host-os, host-arch, host-libc\n",
-            b"  export host-triple, host-os, host-arch, host-libc, compiler-epoch\n",
+            b"export host-triple, host-os, host-arch, host-libc\n",
+            b"export host-triple, host-os, host-arch, host-libc, compiler-epoch\n",
         );
+        let mut updated_host = updated_host;
         updated_host.extend_from_slice(
-            format!("  compiler-epoch :: String\n  compiler-epoch = \"{epoch}\"\n").as_bytes(),
+            format!("compiler-epoch: String\ncompiler-epoch = \"{epoch}\"\n").as_bytes(),
         );
         files.insert("cinch/host.cinch".into(), updated_host);
         Ok(files)
@@ -2211,12 +2212,12 @@ impl BootstrapContext {
             ("fib", &fib_src, Some(0)),
             (
                 "precedence",
-                "module Main where\n  main :: Int\n  main = 2 + 3 * 4\n",
+                "main: Int\nmain = 2 + 3 * 4\n",
                 Some(14),
             ),
             (
                 "refusal",
-                "module Main where\n  main :: Int\n  main = unknown-name\n",
+                "main: Int\nmain = unknown-name\n",
                 None,
             ),
         ];
@@ -2496,7 +2497,7 @@ impl BootstrapContext {
         let evidence = case.join("checked.json");
         let _ = fs::remove_file(&evidence);
         let source = case.join("Main.cinch");
-        fs::write(&source, "module Main where\n  main :: Int\n  main = True\n")
+        fs::write(&source, "main: Int\nmain = True\n")
             .map_err(|e| format!("write {}: {e}", source.display()))?;
         let exe = case.join("program");
         let ir = case.join("program.ll");
@@ -3569,16 +3570,15 @@ pub fn host_source(host: &Json) -> Result<Vec<u8>, String> {
          -- this module from the build host before hashing the complete sources,\n\
          -- because `--target` defaults to the host and a compiled program cannot\n\
          -- ask Rust for its own triple. Nothing derives the target from it.\n\
-         module Cinch.Host where\n\
-         \x20 export host-triple, host-os, host-arch, host-libc\n\
-         \x20 host-triple :: String\n\
-         \x20 host-triple = \"{arch}-{vendor}-{family}\"\n\
-         \x20 host-os :: String\n\
-         \x20 host-os = \"{os}\"\n\
-         \x20 host-arch :: String\n\
-         \x20 host-arch = \"{arch}\"\n\
-         \x20 host-libc :: String\n\
-         \x20 host-libc = \"{libc}\"\n"
+         export host-triple, host-os, host-arch, host-libc\n\
+         host-triple: String\n\
+         host-triple = \"{arch}-{vendor}-{family}\"\n\
+         host-os: String\n\
+         host-os = \"{os}\"\n\
+         host-arch: String\n\
+         host-arch = \"{arch}\"\n\
+         host-libc: String\n\
+         host-libc = \"{libc}\"\n"
     )
     .into_bytes())
 }
@@ -3627,16 +3627,15 @@ pub fn host_source_for_triple(triple: &str) -> Result<Vec<u8>, String> {
     };
     Ok(format!(
         "-- The machine this compiler was built for (cross-compiled target host).\n\
-         module Cinch.Host where\n\
-         \x20 export host-triple, host-os, host-arch, host-libc\n\
-         \x20 host-triple :: String\n\
-         \x20 host-triple = \"{triple}\"\n\
-         \x20 host-os :: String\n\
-         \x20 host-os = \"{os}\"\n\
-         \x20 host-arch :: String\n\
-         \x20 host-arch = \"{arch}\"\n\
-         \x20 host-libc :: String\n\
-         \x20 host-libc = \"{libc}\"\n"
+         export host-triple, host-os, host-arch, host-libc\n\
+         host-triple: String\n\
+         host-triple = \"{triple}\"\n\
+         host-os: String\n\
+         host-os = \"{os}\"\n\
+         host-arch: String\n\
+         host-arch = \"{arch}\"\n\
+         host-libc: String\n\
+         host-libc = \"{libc}\"\n"
     )
     .into_bytes())
 }
@@ -4532,14 +4531,14 @@ mod telemetry_tests {
     fn base_prelude_hash_invalidates_on_module_or_facade_edit() {
         let dir = sys::TempDir::new("base-prelude-hash-").unwrap();
         let prelude = dir.path().join("seed/prelude");
-        fs::create_dir_all(prelude.join("Data")).unwrap();
+        fs::create_dir_all(prelude.join("data")).unwrap();
         fs::write(
             prelude.join("package.toml"),
-            "schema = 2\nname = \"cinch/stdlib\"\nmodules = [{ name = \"Data.Core\", path = \"Data/Core.cinch\" }]\n",
+            "schema = 2\nname = \"cinch/stdlib\"\nmodules = [{ path = \"data/core.cinch\" }]\n",
         )
         .unwrap();
-        fs::write(prelude.join("Data/Core.cinch"), "module Data.Core where\n").unwrap();
-        fs::write(prelude.join("Prelude.cinch"), "module Prelude where\n").unwrap();
+        fs::write(prelude.join("data/core.cinch"), "x: Int\nx = 0\n").unwrap();
+        fs::write(prelude.join("Prelude.cinch"), "main: Int\nmain = 0\n").unwrap();
 
         let h1 = base_prelude_hash(dir.path()).unwrap().expect("hash present");
         let h1_again = base_prelude_hash(dir.path()).unwrap().unwrap();
@@ -4547,8 +4546,8 @@ mod telemetry_tests {
 
         // Editing a listed module changes the hash.
         fs::write(
-            prelude.join("Data/Core.cinch"),
-            "module Data.Core where\n  x = 1\n",
+            prelude.join("data/core.cinch"),
+            "x: Int\nx = 1\n",
         )
         .unwrap();
         let h2 = base_prelude_hash(dir.path()).unwrap().unwrap();
@@ -4557,7 +4556,7 @@ mod telemetry_tests {
         // Editing Prelude.cinch also changes the hash.
         fs::write(
             prelude.join("Prelude.cinch"),
-            "module Prelude where\n  import Data.Core\n",
+            "import data/core\nmain: Int\nmain = x\n",
         )
         .unwrap();
         let h3 = base_prelude_hash(dir.path()).unwrap().unwrap();

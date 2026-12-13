@@ -110,7 +110,7 @@ bump-durability (MkQueryDb _ low med high _ _ _ _ _ _) dur next-rev = case dur o
 
 -- | Mutate an input query key with content-hash deduplication and store `val`
 -- in the bounded payload cache.
-query-db-set-input: forall a. QueryDb a -> QueryKey -> Durability -> String -> a -> [MVar, Diverge] Bool
+query-db-set-input: forall a. QueryDb a -> QueryKey -> Durability -> String -> a -> [MVar] Bool
 query-db-set-input db key dur new-hash val =
   case db of
     MkQueryDb rev _ _ _ _ dirty _ metas payloads _ ->
@@ -138,7 +138,7 @@ query-db-set-input db key dur new-hash val =
 -- | Mutate an input query key's metadata ONLY (no payload slot consumed in
 -- the bounded LRU). Ideal for source files that already reside on disk and
 -- in `CompilerDb`'s dedicated file map.
-query-db-set-input-meta: forall a. QueryDb a -> QueryKey -> Durability -> String -> [MVar, Diverge] Bool
+query-db-set-input-meta: forall a. QueryDb a -> QueryKey -> Durability -> String -> [MVar] Bool
 query-db-set-input-meta db key dur new-hash =
   case db of
     MkQueryDb rev _ _ _ _ dirty _ metas _ _ ->
@@ -161,7 +161,7 @@ query-db-set-input-meta db key dur new-hash =
           let _ = mark-dirty dirty in
           True
 
-query-db-get-input-hash: forall a. QueryDb a -> QueryKey -> [MVar, Diverge] Option String
+query-db-get-input-hash: forall a. QueryDb a -> QueryKey -> [MVar] Option String
 query-db-get-input-hash (MkQueryDb _ _ _ _ _ _ _ metas _ _) key =
   case cmap-get metas (query-key-id key) of
     None -> None
@@ -169,7 +169,7 @@ query-db-get-input-hash (MkQueryDb _ _ _ _ _ _ _ metas _ _) key =
 
 -- | Check whether `key` is already green/fresh at the current revision
 -- (O(1) read-only check used to partition parallel work before parsing).
-query-db-is-fresh: forall a. QueryDb a -> QueryKey -> [MVar, Diverge] Bool
+query-db-is-fresh: forall a. QueryDb a -> QueryKey -> [MVar] Bool
 query-db-is-fresh db key = case db of
   MkQueryDb rev _ _ _ _ _ _ metas payloads _ ->
     let k = query-key-id key in
@@ -191,7 +191,7 @@ query-db-is-fresh db key = case db of
 
 -- | Check whether any recorded dependency key has changed since `verified-at`
 -- OR has not yet been verified at `cur-rev` (transitive red-green soundness).
-any-dep-changed: forall a. QueryDb a -> ConcurrentHashMap String MemoMeta -> U64 -> List String -> U64 -> [MVar, Diverge] Bool
+any-dep-changed: forall a. QueryDb a -> ConcurrentHashMap String MemoMeta -> U64 -> List String -> U64 -> [MVar] Bool
 any-dep-changed db metas cur-rev deps verified-at = case deps of
   [] -> False
   d : rest ->
@@ -219,7 +219,7 @@ has-string want xs = case xs of
 -- backdating.
 --
 -- `compute` returns `(value, value-hash, recorded-dep-keys, min-durability)`.
-query-db-eval: forall a. QueryDb a -> List String -> QueryKey -> ( [MVar, Diverge] (a, String, List String, Durability)) -> [MVar, Diverge] QueryOutcome a
+query-db-eval: forall a. QueryDb a -> List String -> QueryKey -> ( [MVar] (a, String, List String, Durability)) -> [MVar] QueryOutcome a
 query-db-eval db active-stack key compute =
   if query-db-is-canceled db then QueryCanceled
   else
@@ -262,8 +262,8 @@ recompute-singleflight: forall a.
   -> String
   -> U64
   -> Option MemoMeta
-  -> ( [MVar, Diverge] (a, String, List String, Durability))
-  -> [MVar, Diverge] QueryOutcome a
+  -> ( [MVar] (a, String, List String, Durability))
+  -> [MVar] QueryOutcome a
 recompute-singleflight dirty next-id metas payloads inflight k cur-rev prev compute =
   let my-id = atomic-fetch-add next-id (1: U64) Relaxed in
   let my-cell = mvar-new-empty () in
@@ -282,7 +282,7 @@ recompute-singleflight dirty next-id metas payloads inflight k cur-rev prev comp
     None ->
       recompute-and-backdate dirty metas payloads k cur-rev prev compute
 
-recompute-and-backdate: forall a. Atomic Bool -> ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> String -> U64 -> Option MemoMeta -> ( [MVar, Diverge] (a, String, List String, Durability)) -> [MVar, Diverge] QueryOutcome a
+recompute-and-backdate: forall a. Atomic Bool -> ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> String -> U64 -> Option MemoMeta -> ( [MVar] (a, String, List String, Durability)) -> [MVar] QueryOutcome a
 recompute-and-backdate dirty metas payloads k cur-rev prev compute =
   let (val, new-hash, deps, dur) = compute () in
   let _ = mark-dirty dirty in
@@ -302,10 +302,10 @@ recompute-and-backdate dirty metas payloads k cur-rev prev compute =
       let _ = lru-insert payloads k val in
       QueryRecomputed val
 
-query-db-meta-count: forall a. QueryDb a -> [MVar, Diverge] Nat
+query-db-meta-count: forall a. QueryDb a -> [MVar] Nat
 query-db-meta-count (MkQueryDb _ _ _ _ _ _ _ metas _ _) = cmap-size metas
 
-query-db-payload-count: forall a. QueryDb a -> [MVar, Diverge] Nat
+query-db-payload-count: forall a. QueryDb a -> [MVar] Nat
 query-db-payload-count (MkQueryDb _ _ _ _ _ _ _ _ payloads _) = lru-size payloads
 
 -- | Pure snapshot of a `QueryDb` for on-disk persistence across processes.
@@ -317,14 +317,14 @@ data QueryDbSnapshot a = {
   snap-entries: List (String, MemoMeta, Option a),
 
 }
-collect-snap-entries: forall a. ConcurrentLru String a -> List (String, MemoMeta) -> List (String, MemoMeta, Option a) -> [MVar, Diverge] List (String, MemoMeta, Option a)
+collect-snap-entries: forall a. ConcurrentLru String a -> List (String, MemoMeta) -> List (String, MemoMeta, Option a) -> [MVar] List (String, MemoMeta, Option a)
 collect-snap-entries payloads items acc = case items of
   [] -> acc
   (k, metadata) : rest ->
     let payload = lru-get payloads k in
     collect-snap-entries payloads rest ((k, metadata, payload) : acc)
 
-query-db-snapshot: forall a. QueryDb a -> [MVar, Diverge] QueryDbSnapshot a
+query-db-snapshot: forall a. QueryDb a -> [MVar] QueryDbSnapshot a
 query-db-snapshot (MkQueryDb rev d-low d-med d-high _ _ _ metas payloads _) =
   let r = atomic-load rev Acquire in
   let dl = atomic-load d-low Acquire in
@@ -333,7 +333,7 @@ query-db-snapshot (MkQueryDb rev d-low d-med d-high _ _ _ metas payloads _) =
   let entries = collect-snap-entries payloads (cmap-to-list metas) [] in
   QueryDbSnapshot r dl dm dh entries
 
-restore-snap-entries: forall a. ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> List (String, MemoMeta, Option a) -> [MVar, Diverge] Unit
+restore-snap-entries: forall a. ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> List (String, MemoMeta, Option a) -> [MVar] Unit
 restore-snap-entries metas payloads entries = case entries of
   [] -> ()
   (k, metadata, opt-val) : rest ->
@@ -343,7 +343,7 @@ restore-snap-entries metas payloads entries = case entries of
               None -> () in
     restore-snap-entries metas payloads rest
 
-query-db-restore: forall a. Nat -> QueryDbSnapshot a -> [MVar, Diverge] QueryDb a
+query-db-restore: forall a. Nat -> QueryDbSnapshot a -> [MVar] QueryDb a
 query-db-restore lru-cap snap =
   let metas = cmap-new () in
   let payloads = lru-new lru-cap in

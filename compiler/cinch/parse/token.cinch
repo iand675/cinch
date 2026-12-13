@@ -15,7 +15,7 @@ import data/option (Option, None, Some)
 import data/string
 import text/show (nat-to-string)
 import algebra/semigroup
-import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-size)
 import cinch/parse/type (is-punct-t, op-name-of)
 import cinch/parse/type (sp-of, with-dots)
 
@@ -135,25 +135,27 @@ run-span toks consumed = span-join (list-start-span toks) (list-end-span consume
 -- ------------------------------------------------------------------
 
 str-nat: String -> Nat
-str-nat s = str-nat-at s 0 0
+str-nat s = str-nat-at s 0 (string-length s) 0
 
-str-nat-at: String -> Nat -> Nat -> Nat
-str-nat-at s i acc = case string-char-at s i of
-  None -> acc
-  Some c -> case digit-value c of
-    Some d -> str-nat-at s (i + 1) (acc * 10 + d)
-    None -> acc
-
-last-dot-from: String -> Nat -> Option Nat -> Option Nat
-last-dot-from s i acc =
-  if nat-cmp i (string-length s) == 0 then acc
+str-nat-at: String -> Nat -> Nat -> Nat -> Nat
+str-nat-at s i n acc =
+  if i >= n then acc
   else case string-char-at s i of
-    Some c -> if eq-char c '.' then last-dot-from s (i + 1) (Some i)
-              else last-dot-from s (i + 1) acc
+    None -> acc
+    Some c -> case digit-value c of
+      Some d -> str-nat-at s (i + 1) n (acc * 10 + d)
+      None -> acc
+
+last-dot-from: String -> Nat -> Nat -> Option Nat -> Option Nat
+last-dot-from s i n acc =
+  if i >= n then acc
+  else case string-char-at s i of
+    Some c -> if eq-char c '.' then last-dot-from s (i + 1) n (Some i)
+              else last-dot-from s (i + 1) n acc
     None -> acc
 
 con-name-p: String -> Bool
-con-name-p s = case last-dot-from s 0 None of
+con-name-p s = case last-dot-from s 0 (string-length s) None of
   Some i -> upper-at s (i + 1)
   None -> upper-at s 0
 
@@ -240,17 +242,26 @@ named-fixes names fix = case names of
   [] -> []
   name : rest -> (name, fix) : (named-fixes rest fix)
 
+operator-decl-leaf: Decl -> List String
+operator-decl-leaf d = case d of
+  DEffect s name params ops -> operator-fields ops
+  DSig s name ty -> if is-operator-name name then [name] else []
+  DExternal s name kind scheme metadata -> if is-operator-name name then [name] else []
+  DFun s name clauses -> if is-operator-name name then [name] else []
+  DForeign s direction abi symbol name ty -> if direction == "import" && is-operator-name name then [name] else []
+  other -> []
+
+operator-decl-leaves: List Decl -> List String
+operator-decl-leaves ds = case ds of
+  [] -> []
+  d : rest -> operator-decl-leaf d <> operator-decl-leaves rest
+
 operator-declarations: List Decl -> List String
 operator-declarations ds = case ds of
   [] -> []
   d : rest -> (case d of
-    DClass s name params members -> operator-declarations (decls-of members)
-    DEffect s name params ops -> operator-fields ops
-    DSig s name ty -> if is-operator-name name then [name] else []
-    DExternal s name kind scheme metadata -> if is-operator-name name then [name] else []
-    DFun s name clauses -> if is-operator-name name then [name] else []
-    DForeign s direction abi symbol name ty -> if direction == "import" && is-operator-name name then [name] else []
-    other -> []) <> operator-declarations rest
+    DClass s name params members -> operator-decl-leaves (decls-of members)
+    other -> operator-decl-leaf other) <> operator-declarations rest
 
 operator-fields: List (String, TypeExpr) -> List String
 operator-fields fields = case fields of
@@ -304,22 +315,22 @@ data FixWalk = {
   fixes: List (String, Fix),
   cache: HashMap String (List (String, Fix)),
   cut: Bool,
-
 }
--- `first` then `second`, the second walk continuing with the first's cache.
-append-walk: FixWalk -> (HashMap String (List (String, Fix)) -> FixWalk) -> FixWalk
-append-walk first second = case first of
-  FixWalk fixes cache cut -> case second cache of
-    FixWalk more next later -> FixWalk (fixes <> more) next (cut || later)
 
-import-selected-fixes: Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-import-selected-fixes d modules seen cache = case d of
-  DImport s path mods alias members hidden args -> case members of
-    [] -> case module-fixes path modules seen cache of
-      FixWalk surface next cut -> FixWalk (without-fixes hidden surface) next cut
-    first : rest -> case module-fixes path modules seen cache of
-      FixWalk surface next cut -> FixWalk (select-fixes members surface) next cut
-  other -> FixWalk [] cache False
+fix-walk-fuel: HashMap String Module -> Nat
+fix-walk-fuel modules = (hash-map-size modules + 2) * 4096
+
+#[decreases(fuel)]
+import-selected-fixes: Nat -> Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+import-selected-fixes fuel d modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case d of
+    DImport s path mods alias members hidden args -> case members of
+      [] -> case module-fixes (fuel - 1) path modules seen cache of
+        FixWalk surface next cut -> FixWalk (without-fixes hidden surface) next cut
+      first : rest -> case module-fixes (fuel - 1) path modules seen cache of
+        FixWalk surface next cut -> FixWalk (select-fixes members surface) next cut
+    other -> FixWalk [] cache False
 
 -- A hidden operator takes its fixity with it: the chain it appears in
 -- must nest by whatever declaration remains in scope, not by the one the
@@ -330,40 +341,61 @@ without-fixes hidden surface = case surface of
   (name, fix) : rest -> if name-seen name hidden then without-fixes hidden rest
     else (name, fix) : (without-fixes hidden rest)
 
-import-bare-fixes: Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-import-bare-fixes d modules seen cache = case d of
-  DImport s path mods (Some alias) [] hidden args -> FixWalk [] cache False
-  other -> import-selected-fixes d modules seen cache
+#[decreases(fuel)]
+import-bare-fixes: Nat -> Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+import-bare-fixes fuel d modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case d of
+    DImport s path mods (Some alias) [] hidden args -> FixWalk [] cache False
+    other -> import-selected-fixes (fuel - 1) d modules seen cache
 
 -- Only the exported operator surface crosses an import. An absent
 -- fixity travels too, preventing an inherited fixity from being used
 -- for a different operator with the same spelling.
-module-fixes: String -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-module-fixes name modules seen cache = if name-seen name seen then FixWalk [] cache True else case hash-map-lookup name cache of
-  Some fixes -> FixWalk fixes cache False
-  None -> case hash-map-lookup name modules of
-    None -> FixWalk (external-fixes name) cache False
-    Some m -> case fix-export-items (module-decls m) of
-      [] -> let fixes = owned-fixes m in FixWalk fixes (hash-map-insert name fixes cache) False
-      items -> case private-module-fixes m modules (name : seen) cache of
-        FixWalk visible next cut -> case export-fixes items (module-decls m) visible modules (name : seen) next of
-          FixWalk fixes last later -> if cut || later then FixWalk fixes last True else FixWalk fixes (hash-map-insert name fixes last) False
+#[decreases(fuel)]
+module-fixes: Nat -> String -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+module-fixes fuel name modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else if name-seen name seen then FixWalk [] cache True
+  else case hash-map-lookup name cache of
+    Some fixes -> FixWalk fixes cache False
+    None -> case hash-map-lookup name modules of
+      None -> FixWalk (external-fixes name) cache False
+      Some m -> case fix-export-items (module-decls m) of
+        [] -> let fixes = owned-fixes m in FixWalk fixes (hash-map-insert name fixes cache) False
+        items -> case private-module-fixes (fuel - 1) m modules (name : seen) cache of
+          FixWalk visible next cut -> case export-fixes (fuel - 1) items (module-decls m) visible modules (name : seen) next of
+            FixWalk fixes last later -> if cut || later then FixWalk fixes last True else FixWalk fixes (hash-map-insert name fixes last) False
 
-private-module-fixes: Module -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-private-module-fixes m modules seen cache =
-  append-walk (append-walk (FixWalk (owned-fixes m) cache False) (\c -> imported-fixes (module-decls m) modules seen c)) (\c -> implicit-fixes modules seen c)
+#[decreases(fuel)]
+private-module-fixes: Nat -> Module -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+private-module-fixes fuel m modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else
+    let own-fixes = owned-fixes m in
+    case imported-fixes (fuel - 1) (module-decls m) modules seen cache of
+      FixWalk imp-fixes c1 cut1 -> case implicit-fixes (fuel - 1) modules seen c1 of
+        FixWalk impl-fixes c2 cut2 -> FixWalk (own-fixes <> imp-fixes <> impl-fixes) c2 (cut1 || cut2)
 
-implicit-fixes: HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-implicit-fixes modules seen cache = case hash-map-lookup "Prelude" modules of
-  None -> FixWalk prelude-fixes cache False
-  Some m -> case module-fixes "Prelude" modules seen cache of
-    FixWalk fixes next cut -> FixWalk (("$bootstrap-checked-prelude", Fix "marker" 0) : fixes) next cut
+#[decreases(fuel)]
+implicit-fixes: Nat -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+implicit-fixes fuel modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case hash-map-lookup "Prelude" modules of
+    None -> FixWalk prelude-fixes cache False
+    Some m -> case module-fixes (fuel - 1) "Prelude" modules seen cache of
+      FixWalk fixes next cut -> FixWalk (("$bootstrap-checked-prelude", Fix "marker" 0) : fixes) next cut
 
 -- The imports' fixities, the last import first.
-imported-fixes: List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-imported-fixes ds modules seen cache = case ds of
-  [] -> FixWalk [] cache False
-  d : rest -> append-walk (imported-fixes rest modules seen cache) (\c -> import-bare-fixes d modules seen c)
+#[decreases(fuel)]
+imported-fixes: Nat -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+imported-fixes fuel ds modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> case imported-fixes (fuel - 1) rest modules seen cache of
+      FixWalk f1 c1 cut1 -> case import-bare-fixes (fuel - 1) d modules seen c1 of
+        FixWalk f2 c2 cut2 -> FixWalk (f1 <> f2) c2 (cut1 || cut2)
 
 fix-export-items: List Decl -> List ExportItem
 fix-export-items ds = case ds of
@@ -380,25 +412,31 @@ qualifier-chars chars acc = case chars of
   [] -> reverse acc
   c : rest -> if char-code c == 46 then qualifier-chars rest [] else qualifier-chars rest (c : acc)
 
-export-member-fix: String -> String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-export-member-fix qualifier name ds modules seen cache = case ds of
-  [] -> FixWalk [] cache False
-  d : rest -> case d of
-    DImport s path mods alias members hidden args -> if qualifier == import-qualifier path alias then
-      (case import-selected-fixes d modules seen cache of
-        FixWalk surface next cut -> case find-fix name surface of
-          None -> FixWalk [] next cut
-          Some fix -> FixWalk ([(name, fix)]) next cut)
-      else export-member-fix qualifier name rest modules seen cache
-    other -> export-member-fix qualifier name rest modules seen cache
+#[decreases(fuel)]
+export-member-fix: Nat -> String -> String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+export-member-fix fuel qualifier name ds modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> case d of
+      DImport s path mods alias members hidden args -> if qualifier == import-qualifier path alias then
+        (case import-selected-fixes (fuel - 1) d modules seen cache of
+          FixWalk surface next cut -> case find-fix name surface of
+            None -> FixWalk [] next cut
+            Some fix -> FixWalk ([(name, fix)]) next cut)
+        else export-member-fix (fuel - 1) qualifier name rest modules seen cache
+      other -> export-member-fix (fuel - 1) qualifier name rest modules seen cache
 
-export-module-fix: String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-export-module-fix name ds modules seen cache = case ds of
-  [] -> FixWalk [] cache False
-  d : rest -> case d of
-    DImport s path mods alias members hidden args -> if name == path || name == import-qualifier path alias then import-selected-fixes d modules seen cache
-      else export-module-fix name rest modules seen cache
-    other -> export-module-fix name rest modules seen cache
+#[decreases(fuel)]
+export-module-fix: Nat -> String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+export-module-fix fuel name ds modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> case d of
+      DImport s path mods alias members hidden args -> if name == path || name == import-qualifier path alias then import-selected-fixes (fuel - 1) d modules seen cache
+        else export-module-fix (fuel - 1) name rest modules seen cache
+      other -> export-module-fix (fuel - 1) name rest modules seen cache
 
 export-name-tail: List String -> String
 export-name-tail names = case names of
@@ -412,13 +450,20 @@ export-name-prefix names = case names of
   [name] -> []
   name : rest -> name : (export-name-prefix rest)
 
-export-fixes: List ExportItem -> List Decl -> List (String, Fix) -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
-export-fixes items ds visible modules seen cache = case items of
-  [] -> FixWalk [] cache False
-  item : rest -> append-walk (case item of
-    ExportName s ([name]) -> FixWalk (case find-fix name visible of None -> []; Some fix -> [(name, fix)]) cache False
-    ExportName s parts -> export-member-fix (string-concat-all (with-dots (export-name-prefix parts) True)) (export-name-tail parts) ds modules seen cache
-    ExportModule s name -> export-module-fix name ds modules seen cache) (\c -> export-fixes rest ds visible modules seen c)
+#[decreases(fuel)]
+export-fixes: Nat -> List ExportItem -> List Decl -> List (String, Fix) -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+export-fixes fuel items ds visible modules seen cache =
+  if fuel == 0 then FixWalk [] cache False
+  else case items of
+    [] -> FixWalk [] cache False
+    item : rest ->
+      let head-walk = case item of
+            ExportName s ([name]) -> FixWalk (case find-fix name visible of None -> []; Some fix -> [(name, fix)]) cache False
+            ExportName s parts -> export-member-fix (fuel - 1) (string-concat-all (with-dots (export-name-prefix parts) True)) (export-name-tail parts) ds modules seen cache
+            ExportModule s name -> export-module-fix (fuel - 1) name ds modules seen cache in
+      case head-walk of
+        FixWalk f1 c1 cut1 -> case export-fixes (fuel - 1) rest ds visible modules seen c1 of
+          FixWalk f2 c2 cut2 -> FixWalk (f1 <> f2) c2 (cut1 || cut2)
 
 module-scope-fixes: String -> List Module -> List (String, Fix) -> List (String, Fix)
 module-scope-fixes name headers fallback = indexed-module-scope-fixes name (module-name-index headers) fallback
@@ -426,7 +471,7 @@ module-scope-fixes name headers fallback = indexed-module-scope-fixes name (modu
 indexed-module-scope-fixes: String -> HashMap String Module -> List (String, Fix) -> List (String, Fix)
 indexed-module-scope-fixes name headers fallback = case hash-map-lookup name headers of
   None -> fallback
-  Some m -> (private-module-fixes m headers ([name]) hash-map-empty).fixes
+  Some m -> (private-module-fixes (fix-walk-fuel headers) m headers ([name]) hash-map-empty).fixes
 
 -- Interface output uses the same defining facts as source parsing,
 -- including selected/renamed reexports and prefix-only shadowing.
@@ -434,11 +479,13 @@ indexed-module-scope-fixes name headers fallback = case hash-map-lookup name hea
 exported-fixities: String -> List Module -> List String -> List (String, String, Nat)
 exported-fixities name modules names = case exported-operators names of
   [] -> []
-  wanted -> exported-fixity-facts wanted ((module-fixes name (module-name-index modules) [] hash-map-empty).fixes)
+  wanted ->
+    let idx = module-name-index modules in
+    exported-fixity-facts wanted ((module-fixes (fix-walk-fuel idx) name idx [] hash-map-empty).fixes)
 indexed-exported-fixities: String -> HashMap String Module -> List String -> List (String, String, Nat)
 indexed-exported-fixities name modules names = case exported-operators names of
   [] -> []
-  wanted -> exported-fixity-facts wanted ((module-fixes name modules [] hash-map-empty).fixes)
+  wanted -> exported-fixity-facts wanted ((module-fixes (fix-walk-fuel modules) name modules [] hash-map-empty).fixes)
 exported-operators: List String -> List String
 exported-operators names = case names of
   [] -> []
@@ -617,19 +664,26 @@ split-module-header-end toks src-len = case toks of
     TPunct p | (p == "{") -> split-module-body-end rest src-len 1
     other -> split-module-header-end rest src-len
 
+#[decreases(fuel)]
+split-top-level-module-ranges-f: Nat -> List LToken -> Nat -> List (Nat, Nat, Nat) -> Option (List (Nat, Nat, Nat))
+split-top-level-module-ranges-f fuel toks src-len acc =
+  if fuel == 0 then None
+  else case toks of
+    [] -> Some (reverse acc)
+    t : rest -> case lt-token t of
+      TEOF -> Some (reverse acc)
+      TPunct p | (p == ";") -> split-top-level-module-ranges-f (fuel - 1) rest src-len acc
+      other ->
+        let sp = sp-of t in
+        if is-word-t (lt-token t) "module" && eq-u64 (span-col sp) 1 then
+          case split-module-header-end rest src-len of
+            Some (finish, more) -> split-top-level-module-ranges-f (fuel - 1) more src-len ((parse-tok-u64-to-nat (span-start sp), finish, parse-tok-u64-to-nat (span-line sp)) : acc)
+            None -> None
+        else None
+
 split-top-level-module-ranges: List LToken -> Nat -> List (Nat, Nat, Nat) -> Option (List (Nat, Nat, Nat))
-split-top-level-module-ranges toks src-len acc = case toks of
-  [] -> Some (reverse acc)
-  t : rest -> case lt-token t of
-    TEOF -> Some (reverse acc)
-    TPunct p | (p == ";") -> split-top-level-module-ranges rest src-len acc
-    other ->
-      let sp = sp-of t in
-      if is-word-t (lt-token t) "module" && eq-u64 (span-col sp) 1 then
-        case split-module-header-end rest src-len of
-          Some (finish, more) -> split-top-level-module-ranges more src-len ((parse-tok-u64-to-nat (span-start sp), finish, parse-tok-u64-to-nat (span-line sp)) : acc)
-          None -> None
-      else None
+split-top-level-module-ranges toks src-len acc =
+  split-top-level-module-ranges-f (list-length toks + 1) toks src-len acc
 
 parse-pool-size-digits: List Char -> Nat -> (Nat, List Char)
 parse-pool-size-digits chars acc = case chars of
@@ -724,11 +778,16 @@ strip-quotes-opt raw =
   else None
 
 all-ascii-digits: String -> Nat -> Bool
-all-ascii-digits s i = case string-char-at s i of
-  None -> i > 0
-  Some c ->
-    let cp = char-code c in
-    (48 <= cp && cp <= 57) && all-ascii-digits s (i + 1)
+all-ascii-digits s i = all-ascii-digits-to s i (string-length s)
+
+all-ascii-digits-to: String -> Nat -> Nat -> Bool
+all-ascii-digits-to s i n =
+  if i >= n then i > 0
+  else case string-char-at s i of
+    None -> i > 0
+    Some c ->
+      let cp = char-code c in
+      (48 <= cp && cp <= 57) && all-ascii-digits-to s (i + 1) n
 
 parse-hotpatch-kv: List String -> HotpatchSpec -> Result String HotpatchSpec
 parse-hotpatch-kv items hspec = case items of

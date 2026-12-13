@@ -172,7 +172,7 @@ link-only-and-report input output report = case fs-read input of
       Ok _ -> if code == 0 then exit-ok else exit-clang-failed
 
 -- Read, link, run and report both exit codes for the original ladder.
-link-and-report: forall r. Path -> Path -> Path -> [IO r, Diverge] Int
+link-and-report: forall r. Path -> Path -> Path -> [IO r] Int
 link-and-report input output report = case fs-read input of
   Err _ -> exit-read-failed
   Ok ir -> case spawn-clang ir output of
@@ -185,7 +185,7 @@ link-and-report input output report = case fs-read input of
           Ok _ -> exit-ok
 
 -- The rung's whole behaviour: parse the words, then drive the link.
-driver-run: forall r. List String -> [IO r, Diverge] Int
+driver-run: forall r. List String -> [IO r] Int
 driver-run argv = case driver-args argv of
   Err d -> do
     _ <- ioWrite (string-to-bytes (render-diagnostic d))

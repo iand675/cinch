@@ -138,17 +138,17 @@ pub fn module_graph(files: BTreeMap<String, Vec<u8>>) -> Result<Graph, String> {
         .map(|(name, data)| {
             let found: BTreeSet<_> = String::from_utf8_lossy(data)
                 .lines()
-                .filter(|l| l.starts_with(char::is_whitespace))
+                .filter(|l| !l.trim_start().starts_with("--"))
                 .filter_map(|l| {
                     let mut w = l.split_whitespace();
                     if w.next() != Some("import") {
                         return None;
                     }
                     let dep = w.next()?;
-                    if dep.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                    if dep.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
                         && dep
                             .chars()
-                            .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                            .all(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == '/' || c == '-')
                         && dep != name
                         && sources.contains_key(dep)
                     {
@@ -2257,8 +2257,8 @@ mod tests {
     #[test]
     fn frontend_key_is_independent_of_opt_clang_and_pgo_flags() {
         let graph = module_graph(BTreeMap::from([
-            ("A.cinch".into(), b"module A where\n".to_vec()),
-            ("B.cinch".into(), b"module B where\n  import A\n".to_vec()),
+            ("A.cinch".into(), b"\n".to_vec()),
+            ("B.cinch".into(), b"import A\n".to_vec()),
         ]))
         .unwrap();
         let base = Base {
@@ -2408,8 +2408,8 @@ mod tests {
         fs::create_dir_all(mods.join("Main")).unwrap();
         fs::create_dir_all(mods.join("DeletedMod")).unwrap();
         let graph = module_graph(BTreeMap::from([
-            ("Keep.cinch".into(), b"module Keep where\n".to_vec()),
-            ("Main.cinch".into(), b"module Main where\n  import Keep\n".to_vec()),
+            ("Keep.cinch".into(), b"\n".to_vec()),
+            ("Main.cinch".into(), b"import Keep\n".to_vec()),
         ]))
         .unwrap();
         let removed = sweep_orphaned_module_dirs(tmp.path(), &graph);
@@ -2422,8 +2422,8 @@ mod tests {
     #[test]
     fn dependency_source_bodies_do_not_invalidate_contract_keys() {
         let graph = module_graph(BTreeMap::from([
-            ("A.cinch".into(), b"module A where\n".to_vec()),
-            ("B.cinch".into(), b"module B where\n  import A\n".to_vec()),
+            ("A.cinch".into(), b"\n".to_vec()),
+            ("B.cinch".into(), b"import A\n".to_vec()),
         ]))
         .unwrap();
         let base = Base {
@@ -2566,20 +2566,20 @@ mod tests {
             s.into_bytes()
         };
         let sources = BTreeMap::from([
-            ("Root.cinch".into(), pad("module Root where\n", 40)),
+            ("Root.cinch".into(), pad("-- Root\n", 40)),
             (
                 "Heavy.cinch".into(),
-                pad("module Heavy where\n  import Root\n", 200),
+                pad("import Root\n", 200),
             ),
             (
                 "Light.cinch".into(),
-                pad("module Light where\n  import Root\n", 50),
+                pad("import Root\n", 50),
             ),
             (
                 "Leaf.cinch".into(),
-                pad("module Leaf where\n  import Heavy\n  import Light\n", 60),
+                pad("import Heavy\nimport Light\n", 60),
             ),
-            ("Alone.cinch".into(), pad("module Alone where\n", 90)),
+            ("Alone.cinch".into(), pad("-- Alone\n", 90)),
         ]);
         let graph = module_graph(sources).unwrap();
         let weights = critical_path_weights(&graph);

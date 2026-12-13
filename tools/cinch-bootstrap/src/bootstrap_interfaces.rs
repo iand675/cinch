@@ -319,7 +319,7 @@ pub fn validate_contract(doc: &Json, runtime_abi: i64) -> Result<(), String> {
             }
         }
     }
-    if map.get("schema").and_then(|v| v.as_i64()) != Some(10) {
+    if !matches!(map.get("schema").and_then(|v| v.as_i64()), Some(10 | 12)) {
         return Err("wrong interface schema".into());
     }
     if map.get("runtime_abi").and_then(|v| v.as_i64()) != Some(runtime_abi) {

@@ -59,7 +59,7 @@ parse-range-chunk src lex-src headers ranges acc = case ranges of
   [] -> Some (reverse acc)
   (start, finish, line) : rest -> case lex-source-slice lex-src (parse-nat-to-u64 start) (parse-nat-to-u64 finish) (parse-nat-to-u64 line) of
     LexedFail sp k -> None
-    LexedTokens toks -> case parse-module toks src headers [] of
+    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) toks src headers [] of
       POk m tail -> parse-range-chunk src lex-src headers rest (m : acc)
       PBad -> None
 collect-parsed-chunks: List (Option (List Module)) -> List (List Module) -> Option (List Module)
@@ -84,6 +84,7 @@ parse-modules-parallel tuning src lex-src toks headers =
           collect-parsed-chunks parsed []
         _ -> None
 
+#[decreases(bytes-len bs - i)]
 bytes-all-ascii: Bytes -> Nat -> Bool
 bytes-all-ascii bs i =
   if i < bytes-len bs then
@@ -171,12 +172,12 @@ parse-program-with-index-tuned tuning name raw-src interfaces =
   case lex-source lex-src of
   LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
   LexedTokens toks ->
-    case parse-modules toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
+    case parse-modules (list-length toks * 4 + 64) toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
       POk headers rest ->
         let indexed = index-module-names (reverse headers) interfaces in
         case parse-modules-parallel tuning src lex-src toks indexed of
           Some ms -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
-          None -> case parse-modules toks src indexed [] [] of
+          None -> case parse-modules (list-length toks * 4 + 64) toks src indexed [] [] of
             POk ms tail -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
             PBad -> Parsed (Program (Span 0 0 1 1) []) []
       PBad -> Parsed (Program (Span 0 0 1 1) []) []
@@ -186,93 +187,114 @@ program-span-of ms = case ms of
   m : rest -> m.span
   [] -> Span 0 0 1 1
 
-parse-modules: List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
-parse-modules toks src headers fix acc = case toks of
-  t : rest -> case lt-token t of
-    TEOF -> POk (reverse acc) toks
-    TPunct p ->
-      if p == ";" then parse-modules rest src headers fix acc
-      else if p == "}" then POk (reverse acc) rest
-      else module-step toks src headers fix acc
-    _ -> module-step toks src headers fix acc
-  [] -> POk (reverse acc) []
+#[decreases(fuel)]
+parse-modules: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
+parse-modules fuel toks src headers fix acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> case lt-token t of
+      TEOF -> POk (reverse acc) toks
+      TPunct p ->
+        if p == ";" then parse-modules (fuel - 1) rest src headers fix acc
+        else if p == "}" then POk (reverse acc) rest
+        else module-step (fuel - 1) toks src headers fix acc
+      _ -> module-step (fuel - 1) toks src headers fix acc
+    [] -> POk (reverse acc) []
 
-module-step: List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
-module-step toks src headers fix acc = case parse-module toks src headers fix of
-  POk m rest -> parse-modules rest src headers fix (m : acc)
-  PBad -> case take-bal toks 0 [] of
-    consumed ->
-      let sp = run-span toks consumed in
-      let m = Module sp "(unparsed)" (decl-spine sp ([DUnmodeled sp (slice-src src sp)])) in
-      POk (reverse (m : acc)) (drop-toks toks (list-length consumed))
+#[decreases(fuel)]
+module-step: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
+module-step fuel toks src headers fix acc =
+  if fuel == 0 then PBad
+  else case parse-module (fuel - 1) toks src headers fix of
+    POk m rest -> parse-modules (fuel - 1) rest src headers fix (m : acc)
+    PBad -> case take-bal toks 0 [] of
+      consumed ->
+        let sp = run-span toks consumed in
+        let m = Module sp "(unparsed)" (decl-spine sp ([DUnmodeled sp (slice-src src sp)])) in
+        POk (reverse (m : acc)) (drop-toks toks (list-length consumed))
 
-parse-module: List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
-parse-module toks src headers fix = parse-module-attrs toks src headers fix []
+#[decreases(fuel)]
+parse-module: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
+parse-module fuel toks src headers fix =
+  if fuel == 0 then PBad
+  else parse-module-attrs (fuel - 1) toks src headers fix []
 
-parse-module-attrs: List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Decl -> Ps Module
-parse-module-attrs toks src headers fix profiles = case toks of
-  t : rest -> case lt-token t of
-    TAttr text ->
-      let next-profiles = case profile-attribute text of
-            Some prof -> (DModuleProfile (sp-of t) prof) : profiles
-            None -> case hotpatch-attribute text of
-              Some hp -> (DHotpatch (sp-of t) hp) : profiles
-              None -> profiles in
-      parse-module-attrs (field-attribute-tail rest) src headers fix next-profiles
-    TPunct ";" -> parse-module-attrs rest src headers fix profiles
-    other ->
-      if is-word-t (lt-token t) "module" then parse-module-rest (sp-of t) (reverse profiles) rest src headers fix
-      else PBad
-  [] -> PBad
-
-parse-module-rest: Span -> List Decl -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
-parse-module-rest start profiles toks src headers fix = case parse-path toks of
-  POk name rest1 -> case rest1 of
-    w : rest3 ->
-      if is-word-t (lt-token w) "where" then
-        case parse-module-block name rest3 src headers fix of
-          POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
-            POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
-          PBad -> PBad
-      else PBad
+#[decreases(fuel)]
+parse-module-attrs: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Decl -> Ps Module
+parse-module-attrs fuel toks src headers fix profiles =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> case lt-token t of
+      TAttr text ->
+        let next-profiles = case profile-attribute text of
+              Some prof -> (DModuleProfile (sp-of t) prof) : profiles
+              None -> case hotpatch-attribute text of
+                Some hp -> (DHotpatch (sp-of t) hp) : profiles
+                None -> profiles in
+        parse-module-attrs (fuel - 1) (field-attribute-tail rest) src headers fix next-profiles
+      TPunct ";" -> parse-module-attrs (fuel - 1) rest src headers fix profiles
+      other ->
+        if is-word-t (lt-token t) "module" then parse-module-rest (fuel - 1) (sp-of t) (reverse profiles) rest src headers fix
+        else PBad
     [] -> PBad
-  PBad -> PBad
+
+#[decreases(fuel)]
+parse-module-rest: Nat -> Span -> List Decl -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
+parse-module-rest fuel start profiles toks src headers fix =
+  if fuel == 0 then PBad
+  else case parse-path toks of
+    POk name rest1 -> case rest1 of
+      w : rest3 ->
+        if is-word-t (lt-token w) "where" then
+          case parse-module-block (fuel - 1) name rest3 src headers fix of
+            POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
+              POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
+            PBad -> PBad
+        else PBad
+      [] -> PBad
+    PBad -> PBad
 
 -- The first pass supplies operator owners, fixities, imports and exports
 -- to the second. An ordinary identifier's signature or equation cannot
 -- contribute one of those facts. Skip its balanced tokens without building
 -- the pattern, type and expression trees that the second pass will produce.
-parse-module-block: String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps (List Decl)
-parse-module-block name toks src headers fix = case (fix, toks) of
-  ((marker, entry) : more, t : rest) | (marker == "$bootstrap-header") && is-punct-t (lt-token t) "{" ->
-    case header-decls rest src fix [] of
-      POk ds tail -> POk (expand-module-deriving name ds) tail
-      PBad -> PBad
-  other ->
-    case parse-block toks src (indexed-module-scope-fixes name headers fix) of
-      POk ds tail -> POk (expand-module-deriving name ds) tail
-      PBad -> PBad
+#[decreases(fuel)]
+parse-module-block: Nat -> String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps (List Decl)
+parse-module-block fuel name toks src headers fix =
+  if fuel == 0 then PBad
+  else case (fix, toks) of
+    ((marker, entry) : more, t : rest) | (marker == "$bootstrap-header") && is-punct-t (lt-token t) "{" ->
+      case header-decls (fuel - 1) rest src fix [] of
+        POk ds tail -> POk (expand-module-deriving name ds) tail
+        PBad -> PBad
+    other ->
+      case parse-block toks src (indexed-module-scope-fixes name headers fix) of
+        POk ds tail -> POk (expand-module-deriving name ds) tail
+        PBad -> PBad
 
-header-decls: List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
-header-decls toks src fix acc = case toks of
-  [] -> POk (reverse acc) []
-  t : rest -> case lt-token t of
-    TPunct p | (p == ";") -> header-decls rest src fix acc
-    TPunct p | (p == "}") -> POk (reverse acc) rest
-    TEOF -> POk (reverse acc) toks
-    TVar name | (name /= "when") && not (is-operator-name name) ->
-      if is-meta-head name then
-        (case parse-decl-recover toks src fix of
-          POk d tail -> header-decls tail src fix (d : acc)
-          PBad -> POk (reverse acc) toks)
-      else header-decls (skip-header-body rest 0) src fix acc
-    TWord name -> (case parse-decl-recover toks src fix of
-      POk d tail -> header-decls tail src fix (d : acc)
-      PBad -> POk (reverse acc) toks)
-    TAttr text -> decls-loop toks src fix acc
-    other -> (case parse-decl-recover toks src fix of
-      POk d tail -> header-decls tail src fix (d : acc)
-      PBad -> POk (reverse acc) toks)
+#[decreases(fuel)]
+header-decls: Nat -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+header-decls fuel toks src fix acc =
+  if fuel == 0 then PBad
+  else case toks of
+    [] -> POk (reverse acc) []
+    t : rest -> case lt-token t of
+      TPunct p | (p == ";") -> header-decls (fuel - 1) rest src fix acc
+      TPunct p | (p == "}") -> POk (reverse acc) rest
+      TEOF -> POk (reverse acc) toks
+      TVar name | (name /= "when") && not (is-operator-name name) ->
+        if is-meta-head name then
+          (case parse-decl-recover toks src fix of
+            POk d tail -> header-decls (fuel - 1) tail src fix (d : acc)
+            PBad -> POk (reverse acc) toks)
+        else header-decls (fuel - 1) (skip-header-body rest 0) src fix acc
+      TWord name -> (case parse-decl-recover toks src fix of
+        POk d tail -> header-decls (fuel - 1) tail src fix (d : acc)
+        PBad -> POk (reverse acc) toks)
+      TAttr text -> decls-loop toks src fix acc
+      other -> (case parse-decl-recover toks src fix of
+        POk d tail -> header-decls (fuel - 1) tail src fix (d : acc)
+        PBad -> POk (reverse acc) toks)
 
 -- The contextual heads whose declarations the prescan must build rather
 -- than skip: a meta form carries no fixity, but its body is a term the
@@ -602,80 +624,101 @@ derive-is-option-type ty = case ty of
   TApp _ (TName _ h) _ -> derive-last-segment h == "Option"
   _ -> False
 
-derive-format-type-args: List TypeExpr -> String
-derive-format-type-args xs = case xs of
-  [] -> ""
-  [a] ->
-    let s = derive-format-type-text a in
-    case a of
-      TApp _ _ _ -> "(" <> s <> ")"
-      TFun _ _ _ -> "(" <> s <> ")"
-      _ -> s
-  a : rest ->
-    let s = derive-format-type-text a in
-    let wrapped = (case a of TApp _ _ _ -> "(" <> s <> ")"; TFun _ _ _ -> "(" <> s <> ")"; _ -> s) in
-    wrapped <> " " <> derive-format-type-args rest
+#[decreases(fuel)]
+derive-format-type-args: Nat -> List TypeExpr -> String
+derive-format-type-args fuel xs =
+  if fuel == 0 then "_"
+  else case xs of
+    [] -> ""
+    [a] ->
+      let s = derive-format-type-text-f (fuel - 1) a in
+      case a of
+        TApp _ _ _ -> "(" <> s <> ")"
+        TFun _ _ _ -> "(" <> s <> ")"
+        _ -> s
+    a : rest ->
+      let s = derive-format-type-text-f (fuel - 1) a in
+      let wrapped = (case a of TApp _ _ _ -> "(" <> s <> ")"; TFun _ _ _ -> "(" <> s <> ")"; _ -> s) in
+      wrapped <> " " <> derive-format-type-args (fuel - 1) rest
 
-derive-format-tuple-args: List TypeExpr -> String
-derive-format-tuple-args xs = case xs of
-  [] -> ""
-  [a] -> derive-format-type-text a
-  a : rest -> derive-format-type-text a <> ", " <> derive-format-tuple-args rest
+#[decreases(fuel)]
+derive-format-tuple-args: Nat -> List TypeExpr -> String
+derive-format-tuple-args fuel xs =
+  if fuel == 0 then "_"
+  else case xs of
+    [] -> ""
+    [a] -> derive-format-type-text-f (fuel - 1) a
+    a : rest -> derive-format-type-text-f (fuel - 1) a <> ", " <> derive-format-tuple-args (fuel - 1) rest
 
 derive-format-type-text: TypeExpr -> String
-derive-format-type-text ty = case ty of
-  TName _ n -> n
-  TApp _ h args -> derive-format-type-text h <> " " <> derive-format-type-args (type-args-of args)
-  TFun _ a b ->
-    let sa = derive-format-type-text a in
-    let lhs = (case a of TFun _ _ _ -> "(" <> sa <> ")"; _ -> sa) in
-    lhs <> " -> " <> derive-format-type-text b
-  TTuple _ xs -> "(" <> derive-format-tuple-args (type-args-of xs) <> ")"
-  TList _ x -> "[" <> derive-format-type-text x <> "]"
-  _ -> "_"
+derive-format-type-text ty = derive-format-type-text-f 1024 ty
 
-derive-collect-free-tvars: TypeExpr -> List String -> List String
-derive-collect-free-tvars ty bound = case ty of
-  TName _ n ->
-    case string-char-at n 0 of
-      Some ch ->
-        let c = char-code ch in
-        if c >= 97 && c <= 122 && not (derive-str-in n bound) then [n] else []
-      None -> []
-  TApp _ h args ->
-    derive-collect-free-tvars h bound <> derive-collect-free-list (type-args-of args) bound
-  TFun _ a b -> derive-collect-free-tvars a bound <> derive-collect-free-tvars b bound
-  TFunEff _ a _ b -> derive-collect-free-tvars a bound <> derive-collect-free-tvars b bound
-  TUsageArrow _ _ inner -> derive-collect-free-tvars inner bound
-  TTuple _ xs -> derive-collect-free-list (type-args-of xs) bound
-  TList _ x -> derive-collect-free-tvars x bound
-  TRefined _ _ carrier -> derive-collect-free-tvars carrier bound
-  TSigma _ n dom cod -> derive-collect-free-tvars dom bound <> derive-collect-free-tvars cod (n : bound)
-  TForall _ qs body ->
-    let qnames = derive-forall-names (forall-params-of qs) in
-    derive-collect-free-tvars body (qnames <> bound)
-  TUsing _ bs body ->
-    let btvs = derive-collect-free-bounds (type-bounds-of bs) bound in
-    btvs <> derive-collect-free-tvars body bound
-  TEvidenceField _ _ inner -> derive-collect-free-tvars inner bound
-  TUnpackField _ _ inner -> derive-collect-free-tvars inner bound
-  TVia _ base _ -> derive-collect-free-tvars base bound
-  _ -> []
+#[decreases(fuel)]
+derive-format-type-text-f: Nat -> TypeExpr -> String
+derive-format-type-text-f fuel ty =
+  if fuel == 0 then "_"
+  else case ty of
+    TName _ n -> n
+    TApp _ h args -> derive-format-type-text-f (fuel - 1) h <> " " <> derive-format-type-args (fuel - 1) (type-args-of args)
+    TFun _ a b ->
+      let sa = derive-format-type-text-f (fuel - 1) a in
+      let lhs = (case a of TFun _ _ _ -> "(" <> sa <> ")"; _ -> sa) in
+      lhs <> " -> " <> derive-format-type-text-f (fuel - 1) b
+    TTuple _ xs -> "(" <> derive-format-tuple-args (fuel - 1) (type-args-of xs) <> ")"
+    TList _ x -> "[" <> derive-format-type-text-f (fuel - 1) x <> "]"
+    _ -> "_"
+
+#[decreases(fuel)]
+derive-collect-free-tvars: Nat -> TypeExpr -> List String -> List String
+derive-collect-free-tvars fuel ty bound =
+  if fuel == 0 then []
+  else case ty of
+    TName _ n ->
+      case string-char-at n 0 of
+        Some ch ->
+          let c = char-code ch in
+          if c >= 97 && c <= 122 && not (derive-str-in n bound) then [n] else []
+        None -> []
+    TApp _ h args ->
+      derive-collect-free-tvars (fuel - 1) h bound <> derive-collect-free-list (fuel - 1) (type-args-of args) bound
+    TFun _ a b -> derive-collect-free-tvars (fuel - 1) a bound <> derive-collect-free-tvars (fuel - 1) b bound
+    TFunEff _ a _ b -> derive-collect-free-tvars (fuel - 1) a bound <> derive-collect-free-tvars (fuel - 1) b bound
+    TUsageArrow _ _ inner -> derive-collect-free-tvars (fuel - 1) inner bound
+    TTuple _ xs -> derive-collect-free-list (fuel - 1) (type-args-of xs) bound
+    TList _ x -> derive-collect-free-tvars (fuel - 1) x bound
+    TRefined _ _ carrier -> derive-collect-free-tvars (fuel - 1) carrier bound
+    TSigma _ n dom cod -> derive-collect-free-tvars (fuel - 1) dom bound <> derive-collect-free-tvars (fuel - 1) cod (n : bound)
+    TForall _ qs body ->
+      let qnames = derive-forall-names (forall-params-of qs) in
+      derive-collect-free-tvars (fuel - 1) body (qnames <> bound)
+    TUsing _ bs body ->
+      let btvs = derive-collect-free-bounds (fuel - 1) (type-bounds-of bs) bound in
+      btvs <> derive-collect-free-tvars (fuel - 1) body bound
+    TEvidenceField _ _ inner -> derive-collect-free-tvars (fuel - 1) inner bound
+    TUnpackField _ _ inner -> derive-collect-free-tvars (fuel - 1) inner bound
+    TVia _ base _ -> derive-collect-free-tvars (fuel - 1) base bound
+    _ -> []
 
 derive-forall-names: List TypeParam -> List String
 derive-forall-names ps = case ps of
   [] -> []
   (TypeParam _ n _ _) : rest -> n : (derive-forall-names rest)
 
-derive-collect-free-bounds: List (String, TypeExpr) -> List String -> List String
-derive-collect-free-bounds bs bound = case bs of
-  [] -> []
-  (_, t) : rest -> derive-collect-free-tvars t bound <> derive-collect-free-bounds rest bound
+#[decreases(fuel)]
+derive-collect-free-bounds: Nat -> List (String, TypeExpr) -> List String -> List String
+derive-collect-free-bounds fuel bs bound =
+  if fuel == 0 then []
+  else case bs of
+    [] -> []
+    (_, t) : rest -> derive-collect-free-tvars (fuel - 1) t bound <> derive-collect-free-bounds (fuel - 1) rest bound
 
-derive-collect-free-list: List TypeExpr -> List String -> List String
-derive-collect-free-list tys bound = case tys of
-  [] -> []
-  t : rest -> derive-collect-free-tvars t bound <> derive-collect-free-list rest bound
+#[decreases(fuel)]
+derive-collect-free-list: Nat -> List TypeExpr -> List String -> List String
+derive-collect-free-list fuel tys bound =
+  if fuel == 0 then []
+  else case tys of
+    [] -> []
+    t : rest -> derive-collect-free-tvars (fuel - 1) t bound <> derive-collect-free-list (fuel - 1) rest bound
 
 data DeriveField
   | MkDeriveField: Option String -> TypeExpr -> String -> Bool -> DeriveField
@@ -807,7 +850,7 @@ derive-shape-from-decl d is-transparent = case d of
 derive-used-params-fields: List DeriveField -> List String
 derive-used-params-fields fs = case fs of
   [] -> []
-  (MkDeriveField _ fty _ _) : rest -> derive-collect-free-tvars fty [] <> derive-used-params-fields rest
+  (MkDeriveField _ fty _ _) : rest -> derive-collect-free-tvars 1024 fty [] <> derive-used-params-fields rest
 
 derive-used-params-ctors: List DeriveCtor -> List String
 derive-used-params-ctors cs = case cs of
@@ -1485,6 +1528,6 @@ parse-stage-declarations mod-name source fix =
   let bytes = string-to-bytes wrapped in
   case lex-source bytes of
     LexedFail _ kind -> Err ("Syntax.parseDeclarations lex error: " <> lex-error-message kind)
-    LexedTokens toks -> case parse-module toks bytes hash-map-empty fix of
+    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) toks bytes hash-map-empty fix of
       POk m _ -> Ok (module-decls m)
       PBad -> Err "Syntax.parseDeclarations parse error"

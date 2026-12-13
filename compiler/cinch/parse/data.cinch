@@ -21,9 +21,10 @@ import data/option (Option, None, Some)
 import data/string
 import algebra/semigroup
 import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
-  , parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
+  , parse-params, parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
 import cinch/parse/pattern (expect-word-t, parse-value-name)
+import cinch/parse/expr (at-boundary)
 import text/scan (string-strip)
 
 export parse-codata, parse-data-decl, parse-extend, parse-open-data, parse-opaque
@@ -62,16 +63,14 @@ parse-attr-texts toks acc = case toks of
 -- A constructor's type: the GADT form `C: T` (a tight colon after the
 -- name) or the ADT shorthand `C T1 ... Tn`, which becomes
 -- `T1 -> ... -> Tn -> Head p1 ... pn`.
-pipe-ctor-type: String -> List TypeParam -> Span -> List LToken -> Bytes -> Ps (TypeExpr, List LToken)
+pipe-ctor-type: String -> List TypeParam -> Span -> List LToken -> Bytes -> Ps TypeExpr
 pipe-ctor-type name params pspan toks src = case toks of
-  colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
-    POk ty tail -> POk (ty, tail)
-    PBad -> PBad
+  colon : rest | is-colon-t (lt-token colon) -> parse-type rest src
   other ->
     case parse-type-atom-list other src [] of
       POk args rest2 ->
         let head = data-result-type name params pspan in
-        POk (fold-arg-arrows pspan args head, rest2)
+        POk (fold-arg-arrows pspan args head) rest2
       PBad -> PBad
 
 -- `Head p1 ... pn`: the result type of an ADT shorthand constructor.
@@ -97,14 +96,20 @@ fold-arg-arrows sp args res = case args of
   a : rest -> TFun sp a (fold-arg-arrows sp rest res)
 
 parse-type-atom-list: List LToken -> Bytes -> List TypeExpr -> Ps (List TypeExpr)
-parse-type-atom-list toks src acc = case toks of
-  t : rest ->
-    if starts-type-atom (lt-token t) then
-      case parse-type-atom toks src of
-        POk arg tail -> parse-type-atom-list tail src (arg : acc)
-        PBad -> POk (reverse acc) toks
-    else POk (reverse acc) toks
-  [] -> POk (reverse acc) []
+parse-type-atom-list toks src acc = parse-type-atom-list-f (list-length toks + 1) toks src acc
+
+#[decreases(fuel)]
+parse-type-atom-list-f: Nat -> List LToken -> Bytes -> List TypeExpr -> Ps (List TypeExpr)
+parse-type-atom-list-f fuel toks src acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest ->
+      if starts-type-atom (lt-token t) then
+        case parse-type-atom toks src of
+          POk arg tail -> parse-type-atom-list-f (fuel - 1) tail src (arg : acc)
+          PBad -> POk (reverse acc) toks
+      else POk (reverse acc) toks
+    [] -> POk (reverse acc) []
 
 -- ------------------------------------------------------------------
 -- Constructors.
@@ -113,18 +118,24 @@ parse-type-atom-list toks src acc = case toks of
 -- `| C p1 ... pn | D: T | ...`: the constructors of a `data`, `open
 -- data` or `extend` declaration. The accumulator reverses once.
 parse-pipe-ctors: List LToken -> Bytes -> String -> List TypeParam -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
-parse-pipe-ctors toks src head params acc = case toks of
-  t : rest ->
-    if is-punct-t (lt-token t) "|" then
-      (case parse-attr-texts rest [] of
-        POk attrs after-attrs -> case parse-ctor-name after-attrs of
-          POk name after-name -> case pipe-ctor-type name params (sp-of t) after-name src of
-            POk (ty, tail) -> parse-pipe-ctors tail src head params ((name, ty) : acc)
+parse-pipe-ctors toks src head params acc = parse-pipe-ctors-f (list-length toks + 1) toks src head params acc
+
+#[decreases(fuel)]
+parse-pipe-ctors-f: Nat -> List LToken -> Bytes -> String -> List TypeParam -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+parse-pipe-ctors-f fuel toks src head params acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "|" then
+        (case parse-attr-texts rest [] of
+          POk attrs after-attrs -> case parse-ctor-name after-attrs of
+            POk name after-name -> case pipe-ctor-type name params (sp-of t) after-name src of
+              POk ty tail -> parse-pipe-ctors-f (fuel - 1) tail src head params ((name, ty) : acc)
+              PBad -> PBad
             PBad -> PBad
-          PBad -> PBad
-        PBad -> PBad)
-    else POk (reverse acc) toks
-  [] -> POk (reverse acc) []
+          PBad -> PBad)
+      else POk (reverse acc) toks
+    [] -> POk (reverse acc) []
 
 -- ------------------------------------------------------------------
 -- Fields.
@@ -174,29 +185,35 @@ string-strip-attr text = string-strip text
 parse-field-list: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
 parse-field-list toks src acc = case toks of
   t : rest ->
-    if is-punct-t (lt-token t) "{" then fields-loop rest src acc
+    if is-punct-t (lt-token t) "{" then fields-loop (list-length rest + 1) rest src acc
     else PBad
   [] -> PBad
 
-fields-loop: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
-fields-loop toks src acc = case toks of
-  t : rest -> case lt-token t of
-    TPunct p ->
-      if p == ";" || p == "," then fields-loop rest src acc
-      else if p == "}" then POk (reverse acc) rest
-      else field-step toks src acc
-    TEOF -> POk (reverse acc) toks
-    _ -> field-step toks src acc
-  [] -> POk (reverse acc) []
+#[decreases(fuel)]
+fields-loop: Nat -> List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+fields-loop fuel toks src acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" || p == "," then fields-loop (fuel - 1) rest src acc
+        else if p == "}" then POk (reverse acc) rest
+        else field-step (fuel - 1) toks src acc
+      TEOF -> POk (reverse acc) toks
+      _ -> field-step (fuel - 1) toks src acc
+    [] -> POk (reverse acc) []
 
-field-step: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
-field-step toks src acc = case parse-record-field toks src of
-  POk f rest -> fields-loop rest src (f : acc)
-  PBad -> case take-balanced toks 0 [] of
-    consumed ->
-      let sp = run-span toks consumed in
-      fields-loop (drop-toks toks (list-length consumed)) src
-        (("", TUnmodeled sp (slice-src src sp)) : acc)
+#[decreases(fuel)]
+field-step: Nat -> List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+field-step fuel toks src acc =
+  if fuel == 0 then PBad
+  else case parse-record-field toks src of
+    POk f rest -> fields-loop (fuel - 1) rest src (f : acc)
+    PBad -> case take-balanced toks 0 [] of
+      consumed ->
+        let sp = run-span toks consumed in
+        fields-loop (fuel - 1) (drop-toks toks (list-length consumed)) src
+          (("", TUnmodeled sp (slice-src src sp)) : acc)
 
 -- Consume a balanced token run to the next field separator.
 take-balanced: List LToken -> Nat -> List LToken -> List LToken
@@ -206,7 +223,9 @@ take-balanced toks depth acc = case toks of
     let k = lt-token t in
     if depth == 0 && (is-punct-t k "," || is-punct-t k ";" || is-punct-t k "}") then reverse acc
     else if is-open-tok k then take-balanced rest (depth + 1) (t : acc)
-    else if is-close-tok k then take-balanced rest (depth - 1) (t : acc)
+    else if is-close-tok k then
+      if 1 <= depth then take-balanced rest (depth - 1) (t : acc)
+      else take-balanced rest 0 (t : acc)
     else take-balanced rest depth (t : acc)
 
 is-open-tok: Token -> Bool
@@ -440,35 +459,44 @@ parse-extend sp toks src = case parse-path toks of
 
 -- `deriving (A, B)` or `deriving A`, zero or more times.
 parse-deriving-clauses: List LToken -> List String -> Ps (List String)
-parse-deriving-clauses toks acc = case toks of
-  t : rest -> case lt-token t of
-    TVar w ->
-      if w == "deriving" then
-        (case parse-deriving-class-list rest [] of
-          POk more tail -> parse-deriving-clauses tail (acc <> more)
-          PBad -> PBad)
-      else POk acc toks
-    _ -> POk acc toks
-  [] -> POk acc []
+parse-deriving-clauses toks acc = parse-deriving-clauses-f (list-length toks + 1) toks acc
+
+#[decreases(fuel)]
+parse-deriving-clauses-f: Nat -> List LToken -> List String -> Ps (List String)
+parse-deriving-clauses-f fuel toks acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> case lt-token t of
+      TVar w ->
+        if w == "deriving" then
+          (case parse-deriving-class-list rest [] of
+            POk more tail -> parse-deriving-clauses-f (fuel - 1) tail (acc <> more)
+            PBad -> PBad)
+        else POk acc toks
+      _ -> POk acc toks
+    [] -> POk acc []
 
 parse-deriving-class-list: List LToken -> List String -> Ps (List String)
 parse-deriving-class-list toks acc = case toks of
   t : rest ->
-    if is-punct-t (lt-token t) "(" then deriving-items rest acc
+    if is-punct-t (lt-token t) "(" then deriving-items (list-length rest + 1) rest acc
     else case parse-path toks of
       POk cls tail -> POk [cls] tail
       PBad -> PBad
   [] -> PBad
 
-deriving-items: List LToken -> List String -> Ps (List String)
-deriving-items toks acc = case toks of
-  t : rest ->
-    if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
-    else if is-punct-t (lt-token t) "," then deriving-items rest acc
-    else case parse-path toks of
-      POk cls tail -> deriving-items tail (cls : acc)
-      PBad -> PBad
-  [] -> PBad
+#[decreases(fuel)]
+deriving-items: Nat -> List LToken -> List String -> Ps (List String)
+deriving-items fuel toks acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) ")" then POk (reverse acc) rest
+      else if is-punct-t (lt-token t) "," then deriving-items (fuel - 1) rest acc
+      else case parse-path toks of
+        POk cls tail -> deriving-items (fuel - 1) tail (cls : acc)
+        PBad -> PBad
+    [] -> PBad
 
 parse-trailing-deriving: List LToken -> Ps (List String)
 parse-trailing-deriving toks = case toks of
