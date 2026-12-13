@@ -12965,6 +12965,20 @@ impl Checker {
     /// Mutual SCCs whose members all carry `#[decreases(...)]` are checked
     /// pairwise inside `verify_decreases_attribute`; mixed SCCs (where some
     /// members carry `#[decreases]` and others do not) are rejected.
+    fn mark_uncancellable_def(&mut self, id: &GlobalId) {
+        self.reaches_uncancellable_diverges.insert(id.0.to_string());
+        self.diverges_has_cancel.remove(id.0.as_str());
+        self.uni.unregister_promoted_fn(id.0.as_str());
+        self.erasure_bodies.remove(id);
+        self.erasure_type_params.remove(id);
+        let facts = self.safety_facts.entry(id.0.to_string()).or_default();
+        facts.retain(|f| f != "diverges=cancellable");
+        if !facts.iter().any(|f| f == "diverges=uncancellable") {
+            facts.push("diverges=uncancellable".to_string());
+            facts.sort();
+        }
+    }
+
     fn check_runtime_cycles(&mut self) -> Result<()> {
         if !self.runtime_refs_dirty {
             return Ok(());
@@ -13001,6 +13015,21 @@ impl Checker {
                     .collect()
             })
             .collect();
+        let mut to_mark_uncancellable: Vec<GlobalId> = Vec::new();
+        for (i, targets) in edges.iter().enumerate() {
+            if targets.contains(&i) {
+                let id = fn_id(&names[i].0, &names[i].1);
+                if self.diverges_defs.contains(id.0.as_str())
+                    && (!self.defs_with_cancel_checkpoint.contains(id.0.as_str())
+                        || self.unguarded_div_refs.contains(&(names[i].clone(), names[i].clone())))
+                {
+                    to_mark_uncancellable.push(id);
+                }
+            }
+        }
+        for id in to_mark_uncancellable {
+            self.mark_uncancellable_def(&id);
+        }
         let mut sccs: Vec<Vec<usize>> = crate::core::strongly_connected(&edges)
             .into_iter()
             .filter(|members| members.len() > 1)
@@ -13015,6 +13044,41 @@ impl Checker {
                 })
                 .collect();
             if div_flags.iter().all(|&d| d) {
+                // Bug 5A-1: an all-`#[diverges]` SCC (e.g., via class method dispatch)
+                // is only cancellable if every cycle in the SCC passes through a `Cancel` checkpoint.
+                let sub_index: HashMap<usize, usize> =
+                    members.iter().enumerate().map(|(k, &m)| (m, k)).collect();
+                let mut sub_edges: Vec<Vec<usize>> = Vec::with_capacity(members.len());
+                let mut has_self_unguarded = false;
+                for &u_global in &members {
+                    let u_id = fn_id(&names[u_global].0, &names[u_global].1);
+                    let u_has_ckpt = self.defs_with_cancel_checkpoint.contains(u_id.0.as_str());
+                    let mut row = Vec::new();
+                    for &v_global in &edges[u_global] {
+                        let Some(&v_sub) = sub_index.get(&v_global) else { continue };
+                        let unguarded = !u_has_ckpt
+                            || self.unguarded_div_refs.contains(&(names[u_global].clone(), names[v_global].clone()));
+                        if unguarded {
+                            if u_global == v_global {
+                                has_self_unguarded = true;
+                            }
+                            if !row.contains(&v_sub) {
+                                row.push(v_sub);
+                            }
+                        }
+                    }
+                    sub_edges.push(row);
+                }
+                let has_unguarded_cycle = has_self_unguarded
+                    || crate::core::strongly_connected(&sub_edges)
+                        .into_iter()
+                        .any(|sub_scc| sub_scc.len() > 1);
+                if has_unguarded_cycle {
+                    for &m in &members {
+                        let id = fn_id(&names[m].0, &names[m].1);
+                        self.mark_uncancellable_def(&id);
+                    }
+                }
                 continue;
             }
             if let Some(&div_m) = members.iter().find(|&&m| {
@@ -13287,7 +13351,9 @@ impl Checker {
         jpl_keys.sort();
         for cid in &jpl_keys {
             if let Some((owner, name)) = cid.rsplit_once('.') {
-                if !self.logical.contains(&(owner.to_owned(), name.to_owned())) && self.jpl_for(owner) {
+                let in_jpl = self.jpl_for(owner)
+                    || owner.rsplit_once('.').is_some_and(|(m, _)| self.jpl_for(m));
+                if !self.logical.contains(&(owner.to_owned(), name.to_owned())) && in_jpl {
                     return Err(Error::plain(format!(
                         "`#[profile \"jpl\"]` forbids `{name}` in `{owner}` from reaching uncancellable `#[diverges]`"
                     )));
@@ -13305,6 +13371,22 @@ impl Checker {
                         "cannot run `{callee_id}` inside `{scope_kind}`: `{callee_id}` reaches uncancellable `#[diverges]`"
                     ),
                 ));
+            }
+        }
+        for &(span, ref class, slot) in &self.cancellable_scope_classes {
+            for (owner, member) in self.all_class_methods(class, slot.as_ref().map(std::slice::from_ref)) {
+                let callee_id = fn_id(&owner, &member);
+                if self.reaches_uncancellable_diverges.contains(callee_id.0.as_str())
+                    && !self.diverges_has_cancel.contains(callee_id.0.as_str())
+                {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "cannot run `{}` inside `cancellable scope`: `{}` reaches uncancellable `#[diverges]`",
+                            callee_id.0, callee_id.0
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -13327,11 +13409,7 @@ impl Checker {
             1 => crate::sct::SizeRel::Le,
             _ => crate::sct::SizeRel::None,
         };
-        for fact in &iface.dispatch {
-            let key = match fact.name.rsplit_once('.') {
-                Some((inst, method)) => (format!("{}.{}", iface.module, inst), method.to_string()),
-                None => (iface.module.clone(), fact.name.clone()),
-            };
+        let mut register_dispatch = |key: (String, String), fact: &crate::interface::DispatchFact| {
             if fact.callee_arity > 0 {
                 self.imported_dispatch_arity.insert(key.clone(), fact.callee_arity as usize);
             }
@@ -13371,6 +13449,25 @@ impl Checker {
                     class: fact.class.clone(),
                     slots: decoded_sites,
                 }),
+            }
+        };
+        for fact in &iface.dispatch {
+            let key = match fact.name.rsplit_once('.') {
+                Some((inst, method)) => (format!("{}.{}", iface.module, inst), method.to_string()),
+                None => (iface.module.clone(), fact.name.clone()),
+            };
+            register_dispatch(key.clone(), fact);
+            if !fact.name.contains('.') {
+                for v in &iface.exports.values {
+                    if v.name == fact.name && !v.symbol.is_empty() {
+                        if let Some((sm, sn)) = v.symbol.rsplit_once('.') {
+                            let sym_key = (sm.to_string(), sn.to_string());
+                            if sym_key != key {
+                                register_dispatch(sym_key, fact);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -17927,6 +18024,7 @@ impl Checker {
             self.safety_attrs.get(id.0.as_str()).and_then(|s| s.diverges),
         );
         let outer_cancel_branch = std::mem::replace(&mut self.branch_has_cancel_checkpoint, false);
+        let outer_def_saw_cancel = std::mem::replace(&mut self.cur_def_saw_cancel_checkpoint, false);
         let outer_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
         let outer_reaches = std::mem::replace(&mut self.cur_reaches_uncancellable_diverges, false);
         let outer_raw_blocking = std::mem::take(&mut self.cur_raw_blocking_sites);
@@ -17985,6 +18083,10 @@ impl Checker {
         let my_run_blocking = std::mem::replace(&mut self.cur_run_blocking_sites, outer_run_blocking);
         let my_run_abandon = std::mem::replace(&mut self.cur_run_blocking_abandon_sites, outer_run_abandon);
         self.branch_has_cancel_checkpoint = outer_cancel_branch;
+        let my_saw_cancel = std::mem::replace(&mut self.cur_def_saw_cancel_checkpoint, outer_def_saw_cancel);
+        if my_saw_cancel {
+            self.defs_with_cancel_checkpoint.insert(id.0.to_string());
+        }
         self.cur_def_name = outer_def_name;
         self.cur_def_diverges_span = outer_diverges_span;
         self.cur_scc_peers = outer_scc_peers;
@@ -18815,11 +18917,14 @@ impl Checker {
                 })
                 .collect()
         };
-        let mut seen_subs: Vec<((String, String), (String, String), usize, DictActual)> = Vec::new();
+        let mut seen_subs: Vec<((String, String), (String, String), usize, DictActual, Option<ast::Span>)> = Vec::new();
         loop {
             let summary = self.param_dispatch.borrow().clone();
             let mut changed = false;
             let mut added: Vec<((String, String), (String, String), Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = Vec::new();
+            let mut new_unguarded: Vec<((String, String), (String, String))> = Vec::new();
+            let mut new_cancel_callees: Vec<(ast::Span, String)> = Vec::new();
+            let mut new_cancel_params: Vec<((String, String), usize, ast::Span)> = Vec::new();
             let mut supplied_sites: Vec<((String, String), LogicalCallSite)> = Vec::new();
             for (caller, (_, sites)) in self.runtime_call_sites.iter().chain(self.logical_call_sites.iter()) {
                 for site in sites {
@@ -18836,7 +18941,7 @@ impl Checker {
                     if !covered && !supplied_sites.iter().any(|(c, s)| c == caller && s.callee == *callee && s.span == *span) {
                         supplied_sites.push((
                             caller.clone(),
-                            LogicalCallSite { callee: callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: *span },
+                            LogicalCallSite { callee: callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: *span, in_cancellable_scope: None },
                         ));
                     }
                 }
@@ -18847,15 +18952,17 @@ impl Checker {
                 (String, String),
                 usize,
                 DictActual,
+                Option<ast::Span>,
             )> = std::collections::VecDeque::new();
             let enqueue_subs = |sub_work: &mut std::collections::VecDeque<_>,
                                 seen_subs: &mut Vec<_>,
                                 caller: &(String, String),
                                 outer_to_m: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
                                 method_unit: &(String, String),
-                                subs: &[DictActual]| {
+                                subs: &[DictActual],
+                                cancel_span: Option<ast::Span>| {
                 for (sub_i, sub) in subs.iter().enumerate() {
-                    let seen_key = (caller.clone(), method_unit.clone(), sub_i, sub.clone());
+                    let seen_key = (caller.clone(), method_unit.clone(), sub_i, sub.clone(), cancel_span);
                     if !seen_subs.contains(&seen_key) {
                         seen_subs.push(seen_key);
                         sub_work.push_back((
@@ -18864,23 +18971,69 @@ impl Checker {
                             method_unit.clone(),
                             sub_i,
                             sub.clone(),
+                            cancel_span,
                         ));
                     }
                 }
+            };
+            let record_opaque_class = |table: &mut HashMap<(String, String), Vec<crate::check::ParamDispatch>>,
+                                       caller_key: &(String, String),
+                                       class: &str,
+                                       slots: &[usize]| -> bool {
+                let target = table.entry(caller_key.clone()).or_default();
+                let mut mutated = false;
+                match target.iter_mut().find(|d| d.position == usize::MAX && d.class == class) {
+                    Some(d) => {
+                        for &slot in slots {
+                            if !d.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                                d.slots.push((slot, Vec::new()));
+                                mutated = true;
+                            }
+                        }
+                    }
+                    None => {
+                        target.push(crate::check::ParamDispatch {
+                            binder: LocalId(usize::MAX),
+                            position: usize::MAX,
+                            class: class.to_string(),
+                            slots: slots.iter().map(|&s| (s, Vec::new())).collect(),
+                        });
+                        mutated = true;
+                    }
+                }
+                mutated
             };
             let fail_closed_class = |src_unit: &(String, String),
                                      class: &str,
                                      slots: Option<&[usize]>,
                                      caller: &(String, String),
+                                     cancel_span: Option<ast::Span>,
                                      sub_work: &mut std::collections::VecDeque<_>,
                                      seen_subs: &mut Vec<_>,
-                                     added: &mut Vec<_>| {
+                                     added: &mut Vec<_>,
+                                     new_unguarded: &mut Vec<((String, String), (String, String))>,
+                                     new_cancel_callees: &mut Vec<(ast::Span, String)>| {
+                let caller_id = fn_id(&caller.0, &caller.1);
+                let src_id = fn_id(&src_unit.0, &src_unit.1);
+                let caller_unguarded = self.unguarded_div_refs.contains(&(caller.clone(), src_unit.clone()))
+                    || (self.diverges_defs.contains(caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(caller_id.0.as_str()));
+                let src_unguarded = !self.defs_with_cancel_checkpoint.contains(src_id.0.as_str());
                 for method_unit in self.all_class_methods(class, slots) {
+                    if caller_unguarded {
+                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                    }
+                    if src_unguarded {
+                        new_unguarded.push((src_unit.clone(), method_unit.clone()));
+                    }
+                    if let Some(sp) = cancel_span {
+                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                    }
                     added.push((src_unit.clone(), method_unit.clone(), Vec::new()));
                     let sub_count = self.instance_sub_dict_count(&method_unit);
                     if sub_count > 0 {
                         let unknowns = vec![DictActual::Unknown; sub_count];
-                        enqueue_subs(sub_work, seen_subs, caller, &[], &method_unit, &unknowns);
+                        enqueue_subs(sub_work, seen_subs, caller, &[], &method_unit, &unknowns, cancel_span);
                     }
                 }
             };
@@ -18888,13 +19041,28 @@ impl Checker {
                 let actuals = self.site_actuals(caller, site);
                 let callee_arity = self.unit_arity(&site.callee);
                 let dispatch = summary.get(&site.callee);
+                let site_cancel = site.in_cancellable_scope;
+                let caller_id = fn_id(&caller.0, &caller.1);
+                let callee_id = fn_id(&site.callee.0, &site.callee.1);
+                let caller_unguarded = self.unguarded_div_refs.contains(&(caller.clone(), site.callee.clone()))
+                    || (self.diverges_defs.contains(caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(caller_id.0.as_str()));
+                let callee_unguarded = !self.defs_with_cancel_checkpoint.contains(callee_id.0.as_str());
                 if let Some(list) = dispatch {
                     for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
                         let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
-                        fail_closed_class(&site.callee, &opaque_entry.class, Some(&slot_ids), caller, &mut sub_work, &mut seen_subs, &mut added);
+                        fail_closed_class(&site.callee, &opaque_entry.class, Some(&slot_ids), caller, site_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &opaque_entry.class, &slot_ids) {
+                            changed = true;
+                        }
                     }
                 }
                 for (position, actual) in actuals {
+                    let cancel_span = site_cancel.or_else(|| {
+                        self.cancellable_param_dispatches
+                            .get(&site.callee)
+                            .and_then(|v| v.iter().find(|(p, _)| *p == position).map(|(_, sp)| *sp))
+                    });
                     let entry = dispatch.and_then(|list| list.iter().find(|d| d.position == position));
                     let Some(entry) = entry else {
                         if !self.is_imported_unit(&site.callee) {
@@ -18905,18 +19073,35 @@ impl Checker {
                                 let subs = actual.subs();
                                 for (owner, member) in self.instance_methods(&actual) {
                                     let method_unit = (owner, member);
+                                    if caller_unguarded {
+                                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                                    }
+                                    if callee_unguarded {
+                                        new_unguarded.push((site.callee.clone(), method_unit.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                                    }
                                     added.push((site.callee.clone(), method_unit.clone(), Vec::new()));
                                     if !subs.is_empty() {
-                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &[], &method_unit, subs);
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &[], &method_unit, subs, cancel_span);
                                     }
                                 }
                             }
                             DictActual::Opaque(ref cls) => {
-                                fail_closed_class(&site.callee, cls, None, caller, &mut sub_work, &mut seen_subs, &mut added);
+                                fail_closed_class(&site.callee, cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                                let all_slots = self.every_slot(cls);
+                                if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, cls, &all_slots) {
+                                    changed = true;
+                                }
                             }
                             DictActual::Unknown => {
                                 if let Some(cls) = self.callee_dict_class(&site.callee, position) {
-                                    fail_closed_class(&site.callee, &cls, None, caller, &mut sub_work, &mut seen_subs, &mut added);
+                                    fail_closed_class(&site.callee, &cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                                    let all_slots = self.every_slot(&cls);
+                                    if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &cls, &all_slots) {
+                                        changed = true;
+                                    }
                                 }
                             }
                             DictActual::Binder(local) => {
@@ -18936,6 +19121,9 @@ impl Checker {
                                         })
                                     });
                                 if let Some((pos_here, class)) = info {
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_params.push((caller.clone(), pos_here, sp));
+                                    }
                                     let every = self.every_slot(&class);
                                     match target.iter_mut().find(|d| d.binder == local && d.class == class) {
                                         Some(own) => {
@@ -18976,6 +19164,9 @@ impl Checker {
                                 .get(caller)
                                 .and_then(|order| order.iter().position(|(l, _)| *l == local))
                                 .unwrap_or(0);
+                            if let Some(sp) = cancel_span {
+                                new_cancel_params.push((caller.clone(), position_here, sp));
+                            }
                             match target.iter_mut().find(|d| d.binder == local && d.class == entry.class) {
                                 Some(d) => {
                                     for item in composed_slots {
@@ -19007,29 +19198,55 @@ impl Checker {
                                 };
                                 for (owner, member) in self.instance_methods_at_slot(&actual, &entry.class, *slot) {
                                     let method_unit = (owner.clone(), member.clone());
+                                    if caller_unguarded {
+                                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                                    }
+                                    if callee_unguarded {
+                                        new_unguarded.push((site.callee.clone(), method_unit.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                                    }
                                     added.push((site.callee.clone(), method_unit.clone(), padded.clone()));
                                     if !subs.is_empty() {
-                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &outer_to_m, &method_unit, subs);
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &outer_to_m, &method_unit, subs, cancel_span);
                                     }
                                 }
                             }
                         }
                         DictActual::Opaque(_) | DictActual::Unknown => {
                             let slot_ids: Vec<usize> = entry.slots.iter().map(|(s, _)| *s).collect();
-                            fail_closed_class(&site.callee, &entry.class, Some(&slot_ids), caller, &mut sub_work, &mut seen_subs, &mut added);
+                            fail_closed_class(&site.callee, &entry.class, Some(&slot_ids), caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                            if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &entry.class, &slot_ids) {
+                                changed = true;
+                            }
                         }
                     }
                 }
             }
-            while let Some((outer_caller, outer_to_m_args, m_unit, sub_i, sub_actual)) = sub_work.pop_front() {
+            while let Some((outer_caller, outer_to_m_args, m_unit, sub_i, sub_actual, sub_cancel)) = sub_work.pop_front() {
                 let m_arity = self.unit_arity(&m_unit);
                 let m_dispatch = summary.get(&m_unit);
+                let outer_caller_id = fn_id(&outer_caller.0, &outer_caller.1);
+                let m_id = fn_id(&m_unit.0, &m_unit.1);
+                let outer_unguarded = self.unguarded_div_refs.contains(&(outer_caller.clone(), m_unit.clone()))
+                    || (self.diverges_defs.contains(outer_caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(outer_caller_id.0.as_str()));
+                let m_unguarded = !self.defs_with_cancel_checkpoint.contains(m_id.0.as_str());
                 if let Some(list) = m_dispatch {
                     for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
                         let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
-                        fail_closed_class(&m_unit, &opaque_entry.class, Some(&slot_ids), &outer_caller, &mut sub_work, &mut seen_subs, &mut added);
+                        fail_closed_class(&m_unit, &opaque_entry.class, Some(&slot_ids), &outer_caller, sub_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &opaque_entry.class, &slot_ids) {
+                            changed = true;
+                        }
                     }
                 }
+                let eff_cancel = sub_cancel.or_else(|| {
+                    self.cancellable_param_dispatches
+                        .get(&m_unit)
+                        .and_then(|v| v.iter().find(|(p, _)| *p == sub_i).map(|(_, sp)| *sp))
+                });
                 let m_entry = m_dispatch.and_then(|list| list.iter().find(|d| d.position == sub_i));
                 match (m_entry, &sub_actual) {
                     (Some(sub_entry), DictActual::Instance(_, _)) => {
@@ -19043,9 +19260,18 @@ impl Checker {
                             };
                             for (sub_owner, sub_member) in self.instance_methods_at_slot(&sub_actual, &sub_entry.class, *sub_slot) {
                                 let sub_method = (sub_owner.clone(), sub_member.clone());
+                                if outer_unguarded {
+                                    new_unguarded.push((outer_caller.clone(), sub_method.clone()));
+                                }
+                                if m_unguarded {
+                                    new_unguarded.push((m_unit.clone(), sub_method.clone()));
+                                }
+                                if let Some(sp) = eff_cancel {
+                                    new_cancel_callees.push((sp, fn_id(&sub_method.0, &sub_method.1).0.to_string()));
+                                }
                                 added.push((m_unit.clone(), sub_method.clone(), padded_sub.clone()));
                                 if !next_subs.is_empty() {
-                                    enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &next_outer, &sub_method, next_subs);
+                                    enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &next_outer, &sub_method, next_subs, eff_cancel);
                                 }
                             }
                         }
@@ -19054,22 +19280,42 @@ impl Checker {
                         let next_subs = sub_actual.subs();
                         for (sub_owner, sub_member) in self.instance_methods(&sub_actual) {
                             let sub_method = (sub_owner, sub_member);
+                            if outer_unguarded {
+                                new_unguarded.push((outer_caller.clone(), sub_method.clone()));
+                            }
+                            if m_unguarded {
+                                new_unguarded.push((m_unit.clone(), sub_method.clone()));
+                            }
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_callees.push((sp, fn_id(&sub_method.0, &sub_method.1).0.to_string()));
+                            }
                             added.push((m_unit.clone(), sub_method.clone(), Vec::new()));
                             if !next_subs.is_empty() {
-                                enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &[], &sub_method, next_subs);
+                                enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &[], &sub_method, next_subs, eff_cancel);
                             }
                         }
                     }
                     (Some(sub_entry), DictActual::Opaque(_) | DictActual::Unknown) => {
                         let slot_ids: Vec<usize> = sub_entry.slots.iter().map(|(s, _)| *s).collect();
-                        fail_closed_class(&m_unit, &sub_entry.class, Some(&slot_ids), &outer_caller, &mut sub_work, &mut seen_subs, &mut added);
+                        fail_closed_class(&m_unit, &sub_entry.class, Some(&slot_ids), &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &sub_entry.class, &slot_ids) {
+                            changed = true;
+                        }
                     }
                     (None, DictActual::Opaque(cls)) if self.is_imported_unit(&m_unit) => {
-                        fail_closed_class(&m_unit, cls, None, &outer_caller, &mut sub_work, &mut seen_subs, &mut added);
+                        fail_closed_class(&m_unit, cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                        let all_slots = self.every_slot(cls);
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, cls, &all_slots) {
+                            changed = true;
+                        }
                     }
                     (None, DictActual::Unknown) if self.is_imported_unit(&m_unit) => {
                         if let Some(cls) = self.callee_dict_class(&m_unit, sub_i) {
-                            fail_closed_class(&m_unit, &cls, None, &outer_caller, &mut sub_work, &mut seen_subs, &mut added);
+                            fail_closed_class(&m_unit, &cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_cancel_callees);
+                            let all_slots = self.every_slot(&cls);
+                            if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &cls, &all_slots) {
+                                changed = true;
+                            }
                         }
                     }
                     (Some(sub_entry), DictActual::Binder(local)) => {
@@ -19085,6 +19331,9 @@ impl Checker {
                             .get(&outer_caller)
                             .and_then(|order| order.iter().position(|(l, _)| l == local))
                             .unwrap_or(0);
+                        if let Some(sp) = eff_cancel {
+                            new_cancel_params.push((outer_caller.clone(), position_here, sp));
+                        }
                         match target.iter_mut().find(|d| d.binder == *local && d.class == sub_entry.class) {
                             Some(d) => {
                                 for item in composed_slots {
@@ -19122,6 +19371,9 @@ impl Checker {
                                 })
                             });
                         if let Some((pos_here, class)) = info {
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_params.push((outer_caller.clone(), pos_here, sp));
+                            }
                             let every = self.every_slot(&class);
                             match target.iter_mut().find(|d| d.binder == *local && d.class == class) {
                                 Some(own) => {
@@ -19148,11 +19400,28 @@ impl Checker {
                     _ => {}
                 }
             }
+            for edge in new_unguarded {
+                if self.unguarded_div_refs.insert(edge) {
+                    changed = true;
+                }
+            }
+            for (sp, cid) in new_cancel_callees {
+                if !self.cancellable_scope_callees.iter().any(|(s, c, _)| *s == sp && *c == cid) {
+                    self.cancellable_scope_callees.push((sp, cid, "cancellable scope"));
+                }
+            }
+            for (c_key, pos, sp) in new_cancel_params {
+                let entry = self.cancellable_param_dispatches.entry(c_key).or_default();
+                if !entry.iter().any(|(p, _)| *p == pos) {
+                    entry.push((pos, sp));
+                    changed = true;
+                }
+            }
             for (src_unit, callee, args) in added {
                 if self.logical.contains(&src_unit) {
                     if let Some((_, sites)) = self.logical_call_sites.get_mut(&src_unit) {
                         if !sites.iter().any(|site| site.callee == callee && site.args == args) {
-                            sites.push(LogicalCallSite { callee: callee.clone(), args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                            sites.push(LogicalCallSite { callee: callee.clone(), args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: None });
                             changed = true;
                         }
                     }
@@ -19171,7 +19440,7 @@ impl Checker {
                 }
                 if let Some((_, sites)) = self.runtime_call_sites.get_mut(&src_unit) {
                     if !sites.iter().any(|site| site.callee == callee && site.args == args) {
-                        sites.push(LogicalCallSite { callee, args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                        sites.push(LogicalCallSite { callee, args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: None });
                         changed = true;
                     }
                 } else {
@@ -19511,7 +19780,7 @@ impl Checker {
                 // this descent-less one would let a cycle that turns on the
                 // member's call pass. A duplicate descent-less site is
                 // harmless; a missing one is not.
-                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: site.in_cancellable_scope });
             }
             ids.push(mid.clone());
             arities.push(prefix + mparams.len());
@@ -20423,6 +20692,7 @@ impl Checker {
             group: &[(GlobalId, Vec<LocalId>, usize)],
             offset: usize,
             pending_span: Option<ast::Span>,
+            in_cancel_scope: Option<ast::Span>,
             self_graphs: &mut Vec<SizeGraph>,
             peer_calls: &mut Vec<LogicalCallSite>,
             bad: &mut Vec<String>,
@@ -20452,7 +20722,7 @@ impl Checker {
                         {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
-                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                         }
                     }
                 }
@@ -20463,6 +20733,32 @@ impl Checker {
                     // dictionary want is matched to its own call.
                     let call_span = pending_span;
                     let (head, arguments) = flatten_app(e);
+                    if let ECore::Prim(crate::core::PrimOp::Conc(op)) = head {
+                        let scope_span = call_span.unwrap_or_else(|| ast::Span::new(0, 0));
+                        match op {
+                            crate::core::ConcOp::Spawn | crate::core::ConcOp::Timeout if arguments.len() >= 2 => {
+                                walk(checker, arguments[0], id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                for a in &arguments[1..] {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            crate::core::ConcOp::WithBackground if arguments.len() >= 2 => {
+                                walk(checker, arguments[0], id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                for a in &arguments[1..] {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            crate::core::ConcOp::Race => {
+                                for a in &arguments {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
                     // Higher-order structural descent through `map`/`foldr`/`foldl`:
                     // elements visited from a collection `xs` are strictly smaller
                     // than `xs`'s enclosing container.
@@ -20496,10 +20792,10 @@ impl Checker {
                                 let elem_origins = strictify_origins(&xs_origins);
                                 if let Some((lam_origins, lam_body)) = bind_lam_element(func_arg, elem_pos, &elem_origins, origins) {
                                     for a in extra_args {
-                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                     }
-                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
-                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                     return;
                                 }
                                 // Eta-reduced `map f xs` or `map (f prefix...) xs` where `f` is a direct SCC callee.
@@ -20520,12 +20816,12 @@ impl Checker {
                                                 }
                                                 self_graphs.push(graph);
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         } else if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
@@ -20541,14 +20837,14 @@ impl Checker {
                                                     })
                                                     .collect();
                                                 recorded.push((false, elem_origins));
-                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         }
@@ -20585,7 +20881,7 @@ impl Checker {
                                 self_graphs.push(graph);
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                             }
                         } else if let Some((m, n)) = g.0.rsplit_once('.') {
                             // A direct application of any unit is a call into
@@ -20610,7 +20906,7 @@ impl Checker {
                                         term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
                                     )
                                 }));
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                             } else if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
                                 let recorded = arguments
                                     .iter()
@@ -20634,14 +20930,14 @@ impl Checker {
                                         ),
                                     }
                                 }
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals, dict_wants, span: call_span });
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals, dict_wants, span: call_span, in_cancellable_scope: in_cancel_scope });
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                             }
                         } else {
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                             }
                         }
                     } else if let ECore::DictProj(dict, slot, _, _) = head {
@@ -20680,21 +20976,21 @@ impl Checker {
                                 let args = pad_subdict_args(sub_count, &recorded);
                                 peer_calls.push(LogicalCallSite {
                                     callee: (m.to_string(), n.to_string()),
-                                    args, dict_actuals, dict_wants, span: call_span });
+                                    args, dict_actuals, dict_wants, span: call_span, in_cancellable_scope: in_cancel_scope });
                             }
                         }
                         // Walk the dictionary, not the projection: this call
                         // already recorded its site with the real arguments,
                         // and walking the projection would add a descent-less
                         // site for the same callee.
-                        walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         }
                     } else {
-                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         }
                     }
                 }
@@ -20709,18 +21005,18 @@ impl Checker {
                         if let Some((m, n)) = unit.0.rsplit_once('.') {
                             peer_calls.push(LogicalCallSite {
                                 callee: (m.to_string(), n.to_string()),
-                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None });
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                         }
                     }
-                    walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                    walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::At(span, d) => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, Some(*span), self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, Some(*span), in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::LitFold { body: d, .. }
                 | ECore::WithRepr { body: d, .. }
                 | ECore::PolyIntro { body: d, .. } => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, pending_span, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, pending_span, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Proj(d, ..)
                 | ECore::Demand(d, _)
@@ -20728,11 +21024,11 @@ impl Checker {
                 | ECore::BoxClear(d, _)
                 | ECore::RefSet(_, d, _)
                 | ECore::BoxInit(_, d, _) => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::InstDict(_, args, _, _) => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::MkClos { fn_id, env } => {
@@ -20750,19 +21046,19 @@ impl Checker {
                         {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
-                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None,
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope,
                             });
                         }
                     }
                     for a in env {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::Lam { body, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Let(l, v, b) => {
-                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
                     let mut nested_ctors = ctors.clone();
@@ -20776,35 +21072,35 @@ impl Checker {
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
-                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
                     for arg in args {
-                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::If(c, t, f) => {
-                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let (pos_then, pos_else) = extract_nat_guards(checker, c, aliases);
                     let mut then_pos = positive_vars.clone();
                     then_pos.extend(pos_then);
                     let mut else_pos = positive_vars.clone();
                     else_pos.extend(pos_else);
-                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, group, offset, None, self_graphs, peer_calls, bad);
-                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::LazyInit(_, t) => {
-                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
-                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 // An evidence-passing handler runs its body under the handler,
                 // and a perform site runs the operation's arguments: both are
@@ -20812,19 +21108,19 @@ impl Checker {
                 // call. Without these arms a loop that recurses through an
                 // effectful call is invisible to the reader.
                 ECore::HandleEvidence { handler, body, .. } => {
-                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::Perform { args, .. } => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::EffCheck(inner, _) => {
-                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Case { scrut, alts } => {
-                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
                     let scrut_inline = if scrut_origins.is_empty() {
                         inline_ctor_components(checker, scrut, origins, aliases, ctors, positive_vars, 0)
@@ -20873,7 +21169,7 @@ impl Checker {
                             }
                             CPat::Wild => {}
                         }
-                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
@@ -20901,6 +21197,7 @@ impl Checker {
             params,
             group,
             offset,
+            None,
             None,
             &mut self_graphs,
             &mut peer_calls,
@@ -31229,15 +31526,17 @@ fn check_local_knot_cycles(
         Unit(GlobalId),
     }
 
-    fn collect_inits<'a>(e: &'a ECore, out: &mut Vec<(LocalId, &'a ECore, bool)>) {
+    fn collect_inits<'a>(checker: &Checker, e: &'a ECore, out: &mut Vec<(LocalId, &'a ECore, bool)>) {
         match e {
             ECore::BoxInit(slot, init, _) => {
-                out.push((*slot, init, true));
-                collect_inits(init, out);
+                if !checker.later_fix_boxes.contains(slot) {
+                    out.push((*slot, init, true));
+                }
+                collect_inits(checker, init, out);
             }
             ECore::LazyInit(slot, init) => {
                 out.push((*slot, init, false));
-                collect_inits(init, out);
+                collect_inits(checker, init, out);
             }
             ECore::LitFold { body, .. }
             | ECore::WithRepr { body, .. }
@@ -31250,50 +31549,63 @@ fn check_local_knot_cycles(
             | ECore::BoxGet(body, _)
             | ECore::BoxClear(body, _)
             | ECore::RefSet(_, body, _)
-            | ECore::DictProj(body, ..) => collect_inits(body, out),
+            | ECore::DictProj(body, ..) => collect_inits(checker, body, out),
             ECore::App(f, args) => {
-                collect_inits(f, out);
-                for a in args { collect_inits(a, out); }
+                collect_inits(checker, f, out);
+                for a in args { collect_inits(checker, a, out); }
             }
             ECore::InstDict(_, args, ..) | ECore::MkClos { env: args, .. } | ECore::Jump { args, .. } => {
-                for a in args { collect_inits(a, out); }
+                for a in args { collect_inits(checker, a, out); }
             }
             ECore::Let(_, v, b) | ECore::Join { body: v, rest: b, .. } => {
-                collect_inits(v, out);
-                collect_inits(b, out);
+                collect_inits(checker, v, out);
+                collect_inits(checker, b, out);
             }
             ECore::If(c, t, f) => {
-                collect_inits(c, out);
-                collect_inits(&t.body, out);
-                collect_inits(&f.body, out);
+                collect_inits(checker, c, out);
+                collect_inits(checker, &t.body, out);
+                collect_inits(checker, &f.body, out);
             }
             ECore::Case { scrut, alts } => {
-                collect_inits(scrut, out);
-                for a in alts { collect_inits(&a.body, out); }
+                collect_inits(checker, scrut, out);
+                for a in alts { collect_inits(checker, &a.body, out); }
             }
             ECore::HandleEvidence { handler, body, .. } => {
-                collect_inits(handler, out);
-                collect_inits(body, out);
+                collect_inits(checker, handler, out);
+                collect_inits(checker, body, out);
             }
             ECore::Perform { args, .. } => {
-                for a in args { collect_inits(a, out); }
+                for a in args { collect_inits(checker, a, out); }
             }
             ECore::Quote { holes, body, .. } => {
-                for h in holes { collect_inits(h, out); }
-                collect_inits(body, out);
+                for h in holes { collect_inits(checker, h, out); }
+                collect_inits(checker, body, out);
             }
             ECore::DeclsQuote { holes, .. } => {
-                for h in holes { collect_inits(h, out); }
+                for h in holes { collect_inits(checker, h, out); }
             }
             _ => {}
         }
     }
 
     fn ty_may_carry_callable(checker: &Checker, ty: &Ty) -> bool {
-        !matches!(
-            checker.uni.zonk(ty),
+        let tz = checker.uni.zonk(ty);
+        if matches!(
+            tz,
             Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_)
-        )
+        ) {
+            return false;
+        }
+        if let Ty::Meta(m) = tz {
+            if checker
+                .literal_pends
+                .iter()
+                .any(|lit| matches!(checker.uni.zonk(&lit.ty), Ty::Meta(lm) if lm == m))
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn unwrap_simple<'a>(mut e: &'a ECore) -> &'a ECore {
@@ -31387,10 +31699,11 @@ fn check_local_knot_cycles(
             ECore::App(head, args) => {
                 let hw = unwrap_simple(head);
                 if matches!(hw, ECore::Prim(PrimOp::Delay)) {
+                    let mut out = HashSet::new();
                     for a in args {
-                        walk_init(checker, a, taint, src_node, unit_set, slot_set, edges);
+                        out.extend(walk_init(checker, a, taint, src_node, unit_set, slot_set, edges));
                     }
-                    return HashSet::new();
+                    return out;
                 }
                 let ht = walk_init(checker, head, taint, src_node, unit_set, slot_set, edges);
                 let arg_ts: Vec<HashSet<KnotNode>> = args
@@ -31398,15 +31711,16 @@ fn check_local_knot_cycles(
                     .map(|a| walk_init(checker, a, taint, src_node, unit_set, slot_set, edges))
                     .collect();
                 match hw {
-                    ECore::Prim(PrimOp::Force) => {
+                    ECore::Prim(_) => {
+                        let mut out = HashSet::new();
                         for at in arg_ts {
                             if !at.is_empty() {
-                                edges.entry(src_node.clone()).or_default().extend(at);
+                                edges.entry(src_node.clone()).or_default().extend(at.iter().cloned());
+                                out.extend(at);
                             }
                         }
-                        HashSet::new()
+                        out
                     }
-                    ECore::Prim(_) => HashSet::new(),
                     ECore::Ctor(..) => {
                         let mut out = HashSet::new();
                         for (arg, at) in args.iter().zip(arg_ts) {
@@ -31550,9 +31864,9 @@ fn check_local_knot_cycles(
     }
 
     let mut inits = Vec::new();
-    collect_inits(root, &mut inits);
+    collect_inits(checker, root, &mut inits);
     for (_, mbody) in &rewritten_members {
-        collect_inits(mbody, &mut inits);
+        collect_inits(checker, mbody, &mut inits);
     }
     if inits.is_empty() {
         return None;
@@ -37512,34 +37826,32 @@ impl Checker {
                         // of its dictionary parameters. A source-removed
                         // dependency needs it so a caller can tell a descending
                         // instance from a diverging one.
-                        if d.module == module {
-                            if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
-                                let callee_arity = self
-                                    .runtime_call_sites
-                                    .get(&(d.module.clone(), d.name.clone()))
-                                    .or_else(|| self.logical_call_sites.get(&(d.module.clone(), d.name.clone())))
-                                    .map(|(a, _)| *a as u32)
-                                    .unwrap_or_else(|| {
-                                        self.top_schemes
-                                            .get(&(d.module.clone(), d.name.clone()))
-                                            .map(|scheme| {
-                                                let mut n = scheme.ctx.len() + scheme.val_params.len();
-                                                let mut cur = &scheme.ty;
-                                                loop {
-                                                    match cur {
-                                                        Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
-                                                            n += 1;
-                                                            cur = cod;
-                                                        }
-                                                        _ => break,
+                        if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
+                            let callee_arity = self
+                                .runtime_call_sites
+                                .get(&(d.module.clone(), d.name.clone()))
+                                .or_else(|| self.logical_call_sites.get(&(d.module.clone(), d.name.clone())))
+                                .map(|(a, _)| *a as u32)
+                                .unwrap_or_else(|| {
+                                    self.top_schemes
+                                        .get(&(d.module.clone(), d.name.clone()))
+                                        .map(|scheme| {
+                                            let mut n = scheme.ctx.len() + scheme.val_params.len();
+                                            let mut cur = &scheme.ty;
+                                            loop {
+                                                match cur {
+                                                    Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                                        n += 1;
+                                                        cur = cod;
                                                     }
+                                                    _ => break,
                                                 }
-                                                n as u32
-                                            })
-                                            .unwrap_or(0)
-                                    });
-                                self.push_dispatch_facts(&local, callee_arity, dispatch, &mut iface);
-                            }
+                                            }
+                                            n as u32
+                                        })
+                                        .unwrap_or(0)
+                                });
+                            self.push_dispatch_facts(&local, callee_arity, dispatch, &mut iface);
                         }
                         if let Some(facts) =
                             self.safety_facts.get(fn_id(&d.module, &d.name).0.as_str())

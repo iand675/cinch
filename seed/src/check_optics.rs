@@ -1715,6 +1715,10 @@ impl Checker {
                             method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.in_blocking_discharge
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         let over_want = self.want_counter;
                         self.want_counter += 1;
@@ -1727,6 +1731,10 @@ impl Checker {
                             method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.in_blocking_discharge
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         ix_tys.push(i_ty.clone());
                         steps.push(OpticStep::ClassEach {
@@ -1812,6 +1820,10 @@ impl Checker {
                             method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.in_blocking_discharge
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         let o_want = self.want_counter;
                         self.want_counter += 1;
@@ -1824,6 +1836,10 @@ impl Checker {
                             method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.in_blocking_discharge
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         ix_tys.push(self.uni.zonk(&key_ty));
                         steps.push(OpticStep::ClassIx {
@@ -3598,6 +3614,10 @@ impl Checker {
                 method_slot: None,
                 evidence_index: None,
                 solved: None,
+                in_cancellable_scope: self.cancellable_scope_depth > 0,
+                unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                    && !self.in_blocking_discharge
+                    && !self.branch_has_cancel_checkpoint,
             });
             dict_args.push((w_id, c.clone()));
         }
@@ -4976,6 +4996,10 @@ impl Checker {
                 method_slot: None,
                 evidence_index: None,
                 solved: None,
+                in_cancellable_scope: self.cancellable_scope_depth > 0,
+                unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                    && !self.in_blocking_discharge
+                    && !self.branch_has_cancel_checkpoint,
             });
             wants.push((wid, c.clone()));
         }

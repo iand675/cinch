@@ -1484,6 +1484,58 @@ main = with (dict = Step_Loop) in step T0 0
 }
 
 #[test]
+fn a_source_removed_dependency_indirect_opaque_with_dispatch_fails_closed() {
+    let util = "\
+export Step, step, T, T0, call-middle
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-outer: Bool -> T -> Nat -> Int
+call-outer flag t n =
+  let chosen = if flag then Step_Ok else Step_Ok
+  in with (dict = chosen) in step t n
+
+call-middle: T -> Nat -> Int
+call-middle t n = call-outer True t n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Step, step, T, T0, call-middle)
+named instance Step_Loop: Step T
+  step t n = call-middle t n
+main: Int
+main = with (dict = Step_Loop) in step T0 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "cross-module indirect opaque with-dispatch must fail closed and refuse cycle; stderr:\n{stderr}"
+    );
+}
+
+#[test]
 fn a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges() {
     let util_manifest = "\
 schema = 2

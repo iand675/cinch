@@ -3286,3 +3286,259 @@ main x =
         "participates in a cycle with `#[diverges]`",
     );
 }
+
+#[test]
+fn delay_and_erased_param_local_knots_and_clocked_later_fix_force_are_refused() {
+    for (tag, source, needle) in [
+        (
+            "delay-returning-tainted-knot-fn",
+            r#"
+main: Int
+main =
+  letrec
+    r: (Int, Unit -> Int)
+    r = (0, \() ->
+      let th = delay (\() -> case r of (_, f) -> f)
+      in (force th) ())
+  in case r of (_, f) -> f ()
+"#,
+            "not proved terminating",
+        ),
+        (
+            "erased-param-knot-fn",
+            r#"
+main: Int
+main =
+  letrec
+    r: (Int, Nat %0 -> Int)
+    r = (0, \_ -> case r of (_, f) -> f 0)
+  in case r of (_, f) -> f 0
+"#,
+            "region escape",
+        ),
+        (
+            "erased-param-curried-knot-fn",
+            r#"
+main: Int
+main =
+  letrec
+    r: (Int, Nat %0 -> Unit -> Int)
+    r = (0, \_ -> \() -> case r of (_, f) -> (f 0) ())
+  in case r of (_, f) -> (f 0) ()
+"#,
+            "region escape",
+        ),
+        (
+            "direct-thunk-knot-force",
+            r#"
+main: Int
+main =
+  letrec
+    th: [] Int
+    th = delay (\() -> force th)
+  in force th
+"#,
+            "multiplicity %aff",
+        ),
+        (
+            "delay-let-force-tainted-knot-fn",
+            r#"
+main: Int
+main =
+  letrec
+    r: (Int, Unit -> Int)
+    r = (0, \() ->
+      let th = delay (\() -> case r of (_, f) -> f)
+      in let f = force th
+      in f ())
+  in case r of (_, f) -> f ()
+"#,
+            "not proved terminating",
+        ),
+        (
+            "laterfix-unguarded-force-value",
+            r#"
+spin: Int
+spin = laterFix (\x -> force x)
+
+main: Int
+main = 0
+"#,
+            "clocked `Later k a`",
+        ),
+        (
+            "laterfix-unguarded-force-closure",
+            r#"
+spinFn: Unit -> Int
+spinFn = laterFix (\f -> \() -> (force f) ())
+
+main: Int
+main = 0
+"#,
+            "clocked `Later k a`",
+        ),
+    ] {
+        rejects(tag, source, needle);
+    }
+}
+
+#[test]
+fn class_method_diverges_cycles_decl_order_and_spawn_dispatch_are_refused() {
+    for (tag, source) in [
+        (
+            "pure-diverges-class-cycle-jpl",
+            r#"
+#![profile "jpl"]
+export main
+
+signature Step a
+  step: a -> Nat -> Nat
+
+data T | T0: T
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+f: Nat -> Nat
+f n = step T0 n
+
+instance Step_T: Step T
+  #[diverges]
+  #[recursion "tail"]
+  #[stack "constant"]
+  step _ n = f n
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0
+"#,
+        ),
+        (
+            "pure-diverges-class-cycle-timeout",
+            r#"
+signature Step a
+  step: a -> Nat -> [IO r] Nat
+
+data T | T0: T
+
+#[diverges]
+f: Nat -> [IO r] Nat
+f n = step T0 n
+
+instance Step_T: Step T
+  #[diverges]
+  step _ n = f n
+
+main: [IO r] Int
+main = case timeout 100 (let _ = f 0 in 0) of
+  None -> 0
+  Some x -> x
+"#,
+        ),
+        (
+            "decl-order-cancellable-calling-unannotated-helper-then-uncancellable",
+            r#"
+#[diverges]
+f: Runtime r => Nat -> [Cancel r] Nat
+f n = if poll-cancel () then 0 else u n
+
+u: Nat -> Nat
+u n = w n
+
+#[diverges]
+w: Nat -> Nat
+w n = w (n + 1)
+
+main: [IO r] Int
+main = with-background (let _ = f 0 in ()) 0
+"#,
+        ),
+        (
+            "with-background-direct-instance-method-uncancellable-diverges",
+            r#"
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = with-background (let _ = div-m T0 in ()) 0
+"#,
+        ),
+        (
+            "timeout-polymorphic-helper-instance-method-uncancellable-diverges",
+            r#"
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+poly: Div a => a -> Unit
+poly x = div-m x
+
+main: [IO r] Int
+main = case timeout 100 (let _ = poly T0 in 0) of
+  None -> 0
+  Some x -> x
+"#,
+        ),
+        (
+            "caller-polymorphic-with-background-wrapper-instance-method-diverges",
+            r#"
+signature Div a
+  div-m: a -> Unit
+
+data T | T0: T
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_T: Div T
+  div-m _ = spin ()
+
+wrap-bg: (Div a, Runtime r) => a -> [Async r, Cancel r] Int
+wrap-bg x = with-background (let _ = div-m x in ()) 0
+
+main: [IO r] Int
+main = wrap-bg T0
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("diverges"),
+            "{tag}: expected diverges diagnostic (not syntax/type error); stderr:\n{stderr}",
+        );
+    }
+}

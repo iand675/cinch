@@ -5857,6 +5857,10 @@ struct Want {
     evidence_index: Option<ITerm>,
     /// A closed dictionary already selected once at its original producer.
     solved: Option<DictExpr>,
+    /// M1.2c: captured inside a cancellable scope (`spawn`/`with-background`/`timeout`/`race`).
+    in_cancellable_scope: bool,
+    /// M1.2c: captured inside a `#[diverges]` body without a preceding `Cancel` checkpoint.
+    unguarded_in_diverges: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7025,6 +7029,9 @@ struct LogicalCallSite {
     /// attached to the one site whose span is its own, so two calls to the
     /// same callee in one definition do not exchange dictionaries.
     span: Option<ast::Span>,
+    /// Span of the enclosing cancellable scope (`spawn`/`with-background`/`timeout`/`race`),
+    /// if this call occurs inside one.
+    in_cancellable_scope: Option<ast::Span>,
 }
 
 #[derive(Clone, Debug)]
@@ -8203,6 +8210,19 @@ struct Checker {
     /// M1.2c: callees invoked inside cancellable scopes (`spawn`/`with-background`/`timeout`/`race`)
     /// checked post-propagation against `reaches_uncancellable_diverges`: `(span, callee_id, scope_kind)`.
     cancellable_scope_callees: Vec<(ast::Span, String, &'static str)>,
+    /// M1.2c: whether any `Cancel` checkpoint (`poll-cancel`/`sleep-or-cancel`/`recv-or-cancel`/`run-blocking-with-cancel`)
+    /// appeared in the current definition body (across any branch).
+    cur_def_saw_cancel_checkpoint: bool,
+    /// M1.2c: definitions whose body contained at least one `Cancel` checkpoint.
+    defs_with_cancel_checkpoint: HashSet<String>,
+    /// M1.2c: call edges originating from a `#[diverges]` body without a preceding `Cancel` checkpoint.
+    unguarded_div_refs: HashSet<((String, String), (String, String))>,
+    /// M1.2c: class-wide opaque dispatches inside cancellable scopes: `(span, class, slot)`.
+    cancellable_scope_classes: Vec<(ast::Span, String, Option<usize>)>,
+    /// M1.2c: dictionary parameters of a caller forwarded into a cancellable scope: `(dict_pos, span)`.
+    cancellable_param_dispatches: HashMap<(String, String), Vec<(usize, ast::Span)>>,
+    /// Boxes synthesized by `laterFix` (guarded under `Delay` + clocked `Later k`).
+    later_fix_boxes: HashSet<LocalId>,
     /// M1.3a: relational metaprogramming collected declarations, tables, sinks, and provenance.
     meta_state: crate::meta_driver::MetaState,
     /// M1.3b: v11 per-module exported meta payloads & Step 3 lemma/proof/call-summary facts.
@@ -8932,6 +8952,12 @@ impl Checker {
             runtime_refs_dirty: false,
             entry_modules: HashSet::new(),
             cancellable_scope_callees: Vec::new(),
+            cur_def_saw_cancel_checkpoint: false,
+            defs_with_cancel_checkpoint: HashSet::new(),
+            unguarded_div_refs: HashSet::new(),
+            cancellable_scope_classes: Vec::new(),
+            cancellable_param_dispatches: HashMap::new(),
+            later_fix_boxes: HashSet::new(),
             meta_state: crate::meta_driver::MetaState::default(),
             meta_exported_schemas: HashMap::new(),
             meta_exported_facts: HashMap::new(),
@@ -9355,6 +9381,7 @@ impl Checker {
         let saved_transfer_obligs_len = self.transfer_obligs.borrow().len();
         let saved_transfer_seen = self.transfer_seen.borrow().clone();
         let saved_branch_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_saw_cancel = self.cur_def_saw_cancel_checkpoint;
         let saved_cur_reaches = self.cur_reaches_uncancellable_diverges;
         let saved_unguarded_len = self.cur_unguarded_cancel_calls.len();
         let saved_raw_blocking_len = self.cur_raw_blocking_sites.len();
@@ -9364,6 +9391,7 @@ impl Checker {
         let saved_ctor_allocs_len = self.cur_constructor_allocations.len();
         let saved_decreases_calls_len = self.cur_decreases_calls.len();
         let saved_cancellable_callees_len = self.cancellable_scope_callees.len();
+        let saved_cancellable_classes_len = self.cancellable_scope_classes.len();
         let saved_proof_value_scopes = self.proof_value_scopes.clone();
         let saved_comparison_facts = self.comparison_facts.clone();
         let saved_col_readings = self.col_readings.clone();
@@ -9452,6 +9480,7 @@ impl Checker {
         self.transfer_obligs.borrow_mut().truncate(saved_transfer_obligs_len);
         *self.transfer_seen.borrow_mut() = saved_transfer_seen;
         self.branch_has_cancel_checkpoint = saved_branch_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_saw_cancel;
         self.cur_reaches_uncancellable_diverges = saved_cur_reaches;
         self.cur_unguarded_cancel_calls.truncate(saved_unguarded_len);
         self.cur_raw_blocking_sites.truncate(saved_raw_blocking_len);
@@ -9461,6 +9490,7 @@ impl Checker {
         self.cur_constructor_allocations.truncate(saved_ctor_allocs_len);
         self.cur_decreases_calls.truncate(saved_decreases_calls_len);
         self.cancellable_scope_callees.truncate(saved_cancellable_callees_len);
+        self.cancellable_scope_classes.truncate(saved_cancellable_classes_len);
         self.proof_value_scopes = saved_proof_value_scopes;
         self.comparison_facts = saved_comparison_facts;
         self.col_readings = saved_col_readings;
@@ -18773,13 +18803,15 @@ impl Checker {
 
     fn record_method_dispatch(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
         let caller = self.current_declaration.clone();
+        let caller_is_diverges = self.diverges_defs.contains(caller.as_str());
         let resolved_wants = self.walk_resolved_wants.borrow().clone();
         let mut sites = Vec::with_capacity(wants.len());
-        let mut edges: Vec<(usize, (String, String), (String, String), bool, Vec<DictActual>)> = Vec::new();
+        let mut edges: Vec<(usize, (String, String), (String, String), bool, Vec<DictActual>, Option<ast::Span>)> = Vec::new();
         for want in wants.iter().filter(|want| want.method) {
             enum Target {
                 One(GlobalId, Vec<DictActual>),
                 AllOfClass(String),
+                Param(LocalId, String),
                 None,
             }
             let (instance, target) = match solutions.get(&want.id) {
@@ -18795,6 +18827,7 @@ impl Checker {
                         (Some(id.clone()), Target::One(id.clone(), subs.clone()))
                     }
                     Some(DictActual::Opaque(class)) => (None, Target::AllOfClass(class.clone())),
+                    None => (None, Target::Param(*local, want.class.class.clone())),
                     _ => (None, Target::None),
                 },
                 _ => (None, Target::None),
@@ -18802,6 +18835,7 @@ impl Checker {
             if let (Some(slot), Some((caller_module, caller_name))) = (want.method_slot, caller.rsplit_once('.')) {
                 let caller_key = (caller_module.to_string(), caller_name.to_string());
                 let is_logical = self.logical.contains(&caller_key);
+                let cancel_span = want.in_cancellable_scope.then_some(want.span);
                 match target {
                     Target::One(inst, sub_actuals) => {
                         if let Some(info) = self.instance_header(&inst) {
@@ -18816,12 +18850,24 @@ impl Checker {
                             if let Some(method_name) = method_name {
                                 let unit = format!("{}.{}.{method_name}", info.module, info.name);
                                 if let Some((owner, member)) = unit.rsplit_once('.') {
+                                    let method_key = (owner.to_string(), member.to_string());
+                                    if want.unguarded_in_diverges {
+                                        self.unguarded_div_refs.insert((caller_key.clone(), method_key.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        self.cancellable_scope_callees.push((
+                                            sp,
+                                            fn_id(owner, member).0.to_string(),
+                                            "cancellable scope",
+                                        ));
+                                    }
                                     edges.push((
                                         want.id,
                                         caller_key,
-                                        (owner.to_string(), member.to_string()),
+                                        method_key,
                                         is_logical,
                                         sub_actuals,
+                                        cancel_span,
                                     ));
                                 }
                             }
@@ -18847,6 +18893,9 @@ impl Checker {
                                 }),
                             }
                         }
+                        if let Some(sp) = cancel_span {
+                            self.cancellable_scope_classes.push((sp, class.clone(), Some(slot)));
+                        }
                         // A computed `with` dictionary whose target instance is statically unknown
                         // fails closed: add a descent-less edge to every declared instance of `class`,
                         // preserving positional `Unknown` placeholders for any parameterized sub-dicts.
@@ -18861,15 +18910,62 @@ impl Checker {
                             for info in self.instance_list.iter().filter(|info| info.target.class == class) {
                                 let unit = format!("{}.{}.{method_name}", info.module, info.name);
                                 if let Some((owner, member)) = unit.rsplit_once('.') {
+                                    let method_key = (owner.to_string(), member.to_string());
+                                    if want.unguarded_in_diverges {
+                                        self.unguarded_div_refs.insert((caller_key.clone(), method_key.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        self.cancellable_scope_callees.push((
+                                            sp,
+                                            fn_id(owner, member).0.to_string(),
+                                            "cancellable scope",
+                                        ));
+                                    }
                                     let sub_count = InstCtx::dicts(&info.ctx).len();
                                     edges.push((
                                         want.id,
                                         caller_key.clone(),
-                                        (owner.to_string(), member.to_string()),
+                                        method_key,
                                         is_logical,
                                         vec![DictActual::Unknown; sub_count],
+                                        cancel_span,
                                     ));
                                 }
+                            }
+                        }
+                    }
+                    Target::Param(local, class) => {
+                        if let Some(sp) = cancel_span {
+                            let position = self
+                                .param_dictionary_order
+                                .get(&caller_key)
+                                .and_then(|order| order.iter().position(|(l, _)| *l == local))
+                                .unwrap_or(0);
+                            let entry = self.cancellable_param_dispatches.entry(caller_key.clone()).or_default();
+                            if !entry.iter().any(|(p, _)| *p == position) {
+                                entry.push((position, sp));
+                            }
+                        }
+                        if caller_is_diverges {
+                            let position = self
+                                .param_dictionary_order
+                                .get(&caller_key)
+                                .and_then(|order| order.iter().position(|(l, _)| *l == local))
+                                .unwrap_or(0);
+                            let mut table = self.param_dispatch.borrow_mut();
+                            let entry = table.entry(caller_key.clone()).or_default();
+                            match entry.iter_mut().find(|d| d.binder == local && d.class == class) {
+                                Some(d) => {
+                                    if !d.slots.iter().any(|(s, prev)| *s == slot && prev.is_empty()) {
+                                        d.slots.push((slot, Vec::new()));
+                                    }
+                                }
+                                None => entry.push(ParamDispatch {
+                                    binder: local,
+                                    position,
+                                    class,
+                                    slots: vec![(slot, Vec::new())],
+                                }),
                             }
                         }
                     }
@@ -18882,7 +18978,7 @@ impl Checker {
             .entry(self.current_module.clone())
             .or_default()
             .extend(sites);
-        for (want_id, caller, callee, is_logical, dict_actuals) in edges {
+        for (want_id, caller, callee, is_logical, dict_actuals, cancel_span) in edges {
             if is_logical {
                 let row = self.logical_refs.entry(caller.clone()).or_default();
                 if !row.contains(&callee) {
@@ -18890,7 +18986,7 @@ impl Checker {
                 }
                 if !resolved_wants.contains(&want_id) {
                     if let Some((_, sites)) = self.logical_call_sites.get_mut(&caller) {
-                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None });
+                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None, in_cancellable_scope: cancel_span });
                     }
                 }
                 self.logical_refs_dirty = true;
@@ -18900,7 +18996,7 @@ impl Checker {
                 continue;
             }
             if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
-                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None });
+                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None, in_cancellable_scope: cancel_span });
             } else {
                 if !dict_actuals.is_empty() {
                     let applied = self.applied_dict_actuals.entry(caller.clone()).or_default();
@@ -22516,7 +22612,8 @@ impl Checker {
             ITerm::Force(inner) => {
                 let inner_ty = self.length_index_type(inner, None, env, uni, span)?;
                 match uni.zonk(&inner_ty) {
-                    Ty::Later { inner, .. } => Ok(*inner),
+                    Ty::Later { clock: None, inner } => Ok(*inner),
+                    Ty::Later { clock: Some(_), .. } => Err(Error::at(span, "byte-length index `force` cannot eliminate a clocked `Later k a`")),
                     other => Err(Error::at(span, crate::diagnostic!("byte-length index `force` expects `Later`, got `{}`", other))),
                 }
             }
@@ -23245,6 +23342,8 @@ impl Checker {
                 method: want.method, method_slot: want.method_slot,
                 evidence_index: want.evidence_index.as_ref().map(|index| rename.index(index)),
                 solved: want.solved.clone(),
+                in_cancellable_scope: want.in_cancellable_scope,
+                unguarded_in_diverges: want.unguarded_in_diverges,
             }).collect();
             let indices: Vec<_> = parts.indices.iter().map(|index| {
                 let pending = &self.idx_pends[*index];
@@ -23554,6 +23653,10 @@ impl Checker {
             method_slot: None,
             evidence_index: None,
             solved: None,
+            in_cancellable_scope: self.cancellable_scope_depth > 0,
+            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                && !self.in_blocking_discharge
+                && !self.branch_has_cancel_checkpoint,
         });
         id
     }

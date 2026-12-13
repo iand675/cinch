@@ -782,6 +782,7 @@ impl Checker {
                     env,
                 );
                 self.branch_has_cancel_checkpoint = true;
+                self.cur_def_saw_cancel_checkpoint = true;
                 self.perform(&EffRow {
                     labels: vec![
                         EffLabel::with_arg("Async", r.clone()),
@@ -847,6 +848,7 @@ impl Checker {
                 );
                 self.cur_run_blocking_abandon_sites.push(span);
                 self.branch_has_cancel_checkpoint = true;
+                self.cur_def_saw_cancel_checkpoint = true;
                 self.perform(&EffRow {
                     labels: vec![
                         EffLabel::with_arg("Async", r.clone()),
@@ -1685,10 +1687,21 @@ impl Checker {
         if self.cancellable_scope_depth > 0
             && !self.in_blocking_discharge
             && !is_self_or_scc
-            && !self.diverges_has_cancel.contains(callee_id.as_str())
             && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
         {
             self.cancellable_scope_callees.push((full_span, callee_id.as_str().to_string(), "cancellable scope"));
+        }
+        if self.cur_def_diverges_span.is_some()
+            && !self.in_blocking_discharge
+            && !self.branch_has_cancel_checkpoint
+            && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
+        {
+            if let Some((cm, cn)) = self.cur_def_name.rsplit_once('.') {
+                self.unguarded_div_refs.insert((
+                    (cm.to_string(), cn.to_string()),
+                    (v.module.clone(), v.name.clone()),
+                ));
+            }
         }
         // A recursive cycle inside a cancellable task must pass a `Cancel r`
         // checkpoint only when it is unbounded (`#[diverges]`): a total cycle
@@ -1709,6 +1722,7 @@ impl Checker {
             ))
         ) {
             self.branch_has_cancel_checkpoint = true;
+            self.cur_def_saw_cancel_checkpoint = true;
         }
         let result = self.value_use_with_insts_caps(&v, insts, full_span, env, pre_caps)?;
         self.capture_mutation_global(env, &ast::Term::Var(p.clone()), &result.0, &result.1, fn_id(&v.module, &v.name));
@@ -5416,6 +5430,7 @@ impl Checker {
                 let f_core = self.check(env, &args[0], &fty)?;
                 let a_zonked = self.uni.zonk(&a);
                 let box_l = self.fresh_local();
+                self.later_fix_boxes.insert(box_l);
                 self.note_local_ty(box_l, &a_zonked);
                 let unit_l = self.fresh_local();
                 self.note_local_ty(unit_l, &Ty::Unit);
@@ -5510,8 +5525,14 @@ impl Checker {
             }
             "force" => {
                 let (arg, ty) = self.infer_raw(env, &args[0])?;
-                if let Ty::Later { inner, .. } = self.uni.zonk(&ty) {
-                    // Forcing a `Later` is the next tick of the guarded
+                if let Ty::Later { clock, inner } = self.uni.zonk(&ty) {
+                    if clock.is_some() {
+                        return Err(Error::at(
+                            args[0].span(),
+                            "`force` cannot eliminate a clocked `Later k a`; use `forceClock` on a clock-polymorphic `(forall k. Later k a)`",
+                        ));
+                    }
+                    // Forcing an unclocked `Later` (codata observation) is the next tick of the guarded
                     // observation: it runs the guard body and performs no
                     // effects beyond what the body does (core language
                     // specification section 9).
@@ -21514,6 +21535,7 @@ impl Checker {
                         }
                         if label.head.as_str() == "Cancel" {
                             self.branch_has_cancel_checkpoint = true;
+                            self.cur_def_saw_cancel_checkpoint = true;
                         }
                         let row = EffRow {
                             labels: vec![label.clone()],
