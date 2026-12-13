@@ -12906,12 +12906,18 @@ impl Checker {
             let mut graphs = Vec::new();
             let mut sct_ok = true;
             'collect: for (src_idx, &m) in members.iter().enumerate() {
+                let mut covered_dsts: HashSet<usize> = HashSet::new();
                 let src_arity = arities[src_idx];
                 let sites = &self.logical_call_sites[names[m]].1;
                 for site in sites {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
                     };
+                    if site.args.is_empty() {
+                        sct_ok = false;
+                        break 'collect;
+                    }
+                    covered_dsts.insert(dst_idx);
                     let dst_arity = arities[dst_idx];
                     let prefix = site.args.len().saturating_sub(dst_arity);
                     if site.args.len() < dst_arity
@@ -12927,6 +12933,15 @@ impl Checker {
                         }
                     }
                     graphs.push(g);
+                }
+                if let Some(callees) = self.logical_refs.get(names[m]) {
+                    if callees
+                        .iter()
+                        .any(|c| scc_index.get(c).is_some_and(|&dst| dst != src_idx && !covered_dsts.contains(&dst)))
+                    {
+                        sct_ok = false;
+                        break 'collect;
+                    }
                 }
             }
             if !sct_ok {
@@ -13099,6 +13114,7 @@ impl Checker {
                     Some((_, sites)) => sites,
                     None => &[],
                 };
+                let mut covered_dsts: HashSet<usize> = HashSet::new();
                 for site in sites {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
@@ -13111,6 +13127,7 @@ impl Checker {
                         sct_ok = false;
                         break 'collect;
                     }
+                    covered_dsts.insert(dst_idx);
                     let dst_arity = arities[dst_idx];
                     let prefix = site.args.len().saturating_sub(dst_arity);
                     if site.args.len() < dst_arity
@@ -13126,6 +13143,15 @@ impl Checker {
                         }
                     }
                     graphs.push(g);
+                }
+                if let Some(callees) = self.runtime_refs.get(&names[m]) {
+                    if callees
+                        .iter()
+                        .any(|c| scc_index.get(c).is_some_and(|&dst| dst != src_idx && !covered_dsts.contains(&dst)))
+                    {
+                        sct_ok = false;
+                        break 'collect;
+                    }
                 }
             }
             if !sct_ok {
@@ -13155,18 +13181,29 @@ impl Checker {
     /// scope callees do not reach uncancellable divergence.
     fn propagate_uncancellable_diverges(&mut self) -> Result<()> {
         loop {
+            let is_uncancellable = |callee: &(String, String)| {
+                let cid = fn_id(&callee.0, &callee.1);
+                self.reaches_uncancellable_diverges.contains(cid.0.as_str())
+                    && !self.diverges_has_cancel.contains(cid.0.as_str())
+            };
             let mut newly_added: Vec<String> = Vec::new();
             for ((caller_mod, caller_name), callees) in &self.runtime_refs {
                 let caller_id = fn_id(caller_mod, caller_name);
                 if self.reaches_uncancellable_diverges.contains(caller_id.0.as_str()) {
                     continue;
                 }
-                let reaches = callees.iter().any(|(cm, cn)| {
-                    let cid = fn_id(cm, cn);
-                    self.reaches_uncancellable_diverges.contains(cid.0.as_str())
-                        && !self.diverges_has_cancel.contains(cid.0.as_str())
-                });
-                if reaches {
+                if callees.iter().any(&is_uncancellable) {
+                    newly_added.push(caller_id.0.to_string());
+                }
+            }
+            for ((caller_mod, caller_name), (_, sites)) in &self.runtime_call_sites {
+                let caller_id = fn_id(caller_mod, caller_name);
+                if self.reaches_uncancellable_diverges.contains(caller_id.0.as_str())
+                    || newly_added.iter().any(|c| c == caller_id.0.as_str())
+                {
+                    continue;
+                }
+                if sites.iter().any(|site| is_uncancellable(&site.callee)) {
                     newly_added.push(caller_id.0.to_string());
                 }
             }
@@ -13198,14 +13235,23 @@ impl Checker {
                     "`{n}` in `{m}` is logical (`proof`/`spec`) and cannot reach uncancellable `#[diverges]`"
                 )));
             }
+            let check_ref = |cm: &str, cn: &str| -> Result<()> {
+                let cid = fn_id(cm, cn);
+                if self.reaches_uncancellable_diverges.contains(cid.0.as_str()) {
+                    return Err(Error::plain(format!(
+                        "`{n}` in `{m}` cannot reference `{cn}` which reaches uncancellable `#[diverges]`"
+                    )));
+                }
+                Ok(())
+            };
             if let Some(callees) = self.logical_refs.get(&(m.clone(), n.clone())) {
                 for (cm, cn) in callees {
-                    let cid = fn_id(cm, cn);
-                    if self.reaches_uncancellable_diverges.contains(cid.0.as_str()) {
-                        return Err(Error::plain(format!(
-                            "`{n}` in `{m}` cannot reference `{cn}` which reaches uncancellable `#[diverges]`"
-                        )));
-                    }
+                    check_ref(cm, cn)?;
+                }
+            }
+            if let Some((_, sites)) = self.logical_call_sites.get(&(m.clone(), n.clone())) {
+                for site in sites {
+                    check_ref(&site.callee.0, &site.callee.1)?;
                 }
             }
         }
@@ -13255,7 +13301,10 @@ impl Checker {
             _ => crate::sct::SizeRel::None,
         };
         for fact in &iface.dispatch {
-            let key = (iface.module.clone(), fact.name.clone());
+            let key = match fact.name.rsplit_once('.') {
+                Some((inst, method)) => (format!("{}.{}", iface.module, inst), method.to_string()),
+                None => (iface.module.clone(), fact.name.clone()),
+            };
             if fact.callee_arity > 0 {
                 self.imported_dispatch_arity.insert(key.clone(), fact.callee_arity as usize);
             }
@@ -13291,6 +13340,63 @@ impl Checker {
                     slots: decoded_sites,
                 }),
             }
+        }
+    }
+
+    fn push_dispatch_facts(
+        &self,
+        export_name: &str,
+        callee_arity: u32,
+        dispatch: &[crate::check::ParamDispatch],
+        iface: &mut crate::interface::Iface,
+    ) {
+        for entry in dispatch.iter() {
+            let (position, class, slots) = (entry.position, &entry.class, &entry.slots);
+            let mut slot_ids: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
+            slot_ids.sort_unstable();
+            slot_ids.dedup();
+            let mut sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)> = slots
+                .iter()
+                .map(|(slot, args)| {
+                    let encoded_args = args
+                        .iter()
+                        .map(|(erased, o)| {
+                            (*erased, o.iter().map(|(src, rel)| (*src as u32, *rel as u8)).collect())
+                        })
+                        .collect();
+                    (*slot as u32, encoded_args)
+                })
+                .collect();
+            sites.sort_unstable();
+            sites.dedup();
+            let class_parts = class.rsplit_once('.');
+            let arity = class_parts
+                .and_then(|(m, n)| self.qualified_sigs.get(&(m.to_string(), n.to_string())))
+                .and_then(|sig| slot_ids.first().and_then(|s| sig.methods.get(*s as usize)))
+                .map(|(_, scheme)| {
+                    let mut n = 0;
+                    let mut cur = &scheme.ty;
+                    loop {
+                        match cur {
+                            Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                n += 1;
+                                cur = cod;
+                            }
+                            _ => break,
+                        }
+                    }
+                    n as u32
+                })
+                .unwrap_or(0);
+            iface.dispatch.push(crate::interface::DispatchFact {
+                name: export_name.to_string(),
+                position: position as u32,
+                class: class.clone(),
+                slots: slot_ids,
+                sites,
+                arity,
+                callee_arity,
+            });
         }
     }
 
@@ -18084,18 +18190,13 @@ impl Checker {
                     // partial application still has fewer arguments than
                     // that arity and stays refused.
                     let (term_params, term_body) = if param_ids.is_empty() {
-                        let mut lambda_params = Vec::new();
-                        let mut inner = &body;
-                        while let ECore::Lam { params, body: lambda_body } = inner {
-                            lambda_params.extend(params.iter().copied());
-                            inner = lambda_body;
-                        }
-                        (lambda_params, inner)
+                        peel_ecore_lams(&body)
                     } else {
                         (param_ids.clone(), &body)
                     };
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span)?;
+                        self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span)?;
                     } else {
                         match self.check_termination_with_group(id, &term_params, term_body, eqs[0].span, name, false, &local_rec_members) {
                             Ok(calls) => {
@@ -18125,7 +18226,9 @@ impl Checker {
                                         )
                                         .is_ok()
                                     });
-                                if !fallback_ok {
+                                if fallback_ok {
+                                    self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span)?;
+                                } else {
                                     // A nullary value that refers to itself
                                     // outside any lambda loops while it
                                     // initializes: that is the eager reference
@@ -18169,22 +18272,29 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
+                let (log_params, log_body) = if value_params.is_empty() {
+                    peel_ecore_lams(&body)
+                } else {
+                    (value_params.clone(), &body)
+                };
                 // A logical definition's local `letrec` group is part of its
                 // body: a loop that lives inside the group would inhabit a
                 // `Prop` just as one in the body would, so the group is
                 // checked here too.
                 let calls = self.check_termination_with_group(
-                    id, &value_params, &body, eqs[0].span, name, true, &local_rec_members,
+                    id, &log_params, log_body, eqs[0].span, name, true, &local_rec_members,
                 )?;
-                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls.clone()));
+                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (log_params.len(), calls.clone()));
                 self.check_local_recursion_group(
-                    id, name, value_params.len(), &calls, &local_rec_members, eqs[0].span,
+                    id, name, log_params.len(), &calls, &local_rec_members, eqs[0].span,
                 )?;
             }
-            self.logical_refs.insert(
-                (self.current_module.clone(), name.to_string()),
-                std::mem::take(&mut self.pending_refs),
-            );
+            let log_refs = self.logical_refs.entry((self.current_module.clone(), name.to_string())).or_default();
+            for reference in std::mem::take(&mut self.pending_refs) {
+                if !log_refs.contains(&reference) {
+                    log_refs.push(reference);
+                }
+            }
             self.logical_refs_dirty = true;
             self.current_logical = None;
             self.cur_tparams = tparams;
@@ -18307,6 +18417,120 @@ impl Checker {
     /// a loop that lives entirely inside the group is a cycle among those units
     /// and never appears in the definition's body. Every member is a node, and
     /// every member's body is walked with the whole group visible, so a member
+    /// Check local `letrec` / boxed-knot termination and collect peer call sites
+    /// after `#[decreases(...)]` or an AST fallback prover already proved the
+    /// definition's own direct self-calls.
+    fn verify_local_cycles_after_self_proof(
+        &mut self,
+        id: &GlobalId,
+        name: &str,
+        params: &[LocalId],
+        body: &ECore,
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> Result<()> {
+        if let Some(msg) = check_box_knot_cycles(self, body) {
+            return Err(Error::at(span, format!("`{name}` is not proved terminating: {msg}")));
+        }
+        let resolved_body;
+        let rewritten_body = if members.is_empty() {
+            body
+        } else {
+            let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+            collect_local_units(body, &mut units);
+            let mut rewritten = body.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            resolved_body = rewritten;
+            &resolved_body
+        };
+        let group = member_shapes(members);
+        let mut ignored_bad = Vec::new();
+        let (_, calls) = self.termination_sites_in_group(
+            id, params, rewritten_body, id, &group, 0, &mut ignored_bad,
+        )?;
+        let self_key = id.0.rsplit_once('.').map(|(m, n)| (m.to_string(), n.to_string()));
+        let peer_calls: Vec<LogicalCallSite> = calls
+            .into_iter()
+            .filter(|site| self_key.as_ref().is_none_or(|sk| site.callee != *sk))
+            .collect();
+        if let Some((owner, member)) = id.0.rsplit_once('.') {
+            self.runtime_call_sites.insert(
+                (owner.to_owned(), member.to_owned()),
+                (params.len(), peer_calls.clone()),
+            );
+        }
+        self.check_local_recursion_group(id, name, params.len(), &peer_calls, members, span)
+    }
+
+    fn is_imported_unit(&self, unit: &(String, String)) -> bool {
+        self.imported_modules.contains(&unit.0)
+            || unit.0.rsplit_once('.').is_some_and(|(m, _)| self.imported_modules.contains(m))
+    }
+
+    fn unit_arity(&self, unit: &(String, String)) -> Option<usize> {
+        self.runtime_call_sites
+            .get(unit)
+            .or_else(|| self.logical_call_sites.get(unit))
+            .map(|(a, _)| *a)
+            .or_else(|| self.imported_dispatch_arity.get(unit).copied())
+            .or_else(|| self.method_unit_arity(unit))
+            .or_else(|| {
+                self.top_schemes
+                    .get(unit)
+                    .map(|s| s.ctx.len() + s.val_params.len() + s.ty.arity())
+            })
+    }
+
+    fn all_class_methods(&self, class: &str, slots: Option<&[usize]>) -> Vec<(String, String)> {
+        let Some(class_parts) = class.rsplit_once('.') else { return Vec::new() };
+        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for info in self.instance_list.iter().filter(|info| info.target.class == class) {
+            for (slot_idx, (method, _)) in sig.methods.iter().enumerate() {
+                if slots.is_some_and(|allowed| !allowed.contains(&slot_idx)) {
+                    continue;
+                }
+                let unit = format!("{}.{}.{}", info.module, info.name, method);
+                if let Some((owner, member)) = unit.rsplit_once('.') {
+                    let pair = (owner.to_string(), member.to_string());
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn callee_dict_class(&self, unit: &(String, String), position: usize) -> Option<String> {
+        if let Some(cls) = self
+            .param_dictionary_order
+            .get(unit)
+            .and_then(|o| o.get(position))
+            .map(|(_, c)| c.clone())
+            .or_else(|| {
+                self.top_schemes
+                    .get(unit)
+                    .and_then(|s| s.ctx.get(position))
+                    .map(|(_, c)| c.class.clone())
+            })
+        {
+            return Some(cls);
+        }
+        let full = format!("{}.{}", unit.0, unit.1);
+        for info in &self.instance_list {
+            let prefix = format!("{}.{}.", info.module, info.name);
+            if full.starts_with(&prefix) {
+                return InstCtx::dicts(&info.ctx)
+                    .get(position)
+                    .map(|(_, c)| c.class.clone());
+            }
+        }
+        None
+    }
+
     /// calling a sibling records that edge.
     fn check_local_recursion_group(
         &self,
@@ -18477,11 +18701,21 @@ impl Checker {
             }
         };
         let compose_args = |caller_args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
-                            callee_args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)]|
+                            callee_args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+                            callee_arity: Option<usize>|
          -> Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> {
             if callee_args.is_empty() {
                 return Vec::new();
             }
+            let prefix = match callee_arity {
+                Some(arity)
+                    if caller_args.len() > arity
+                        && caller_args[..caller_args.len() - arity].iter().all(|(e, _)| *e) =>
+                {
+                    caller_args.len() - arity
+                }
+                _ => 0,
+            };
             callee_args
                 .iter()
                 .map(|(erased, c_origins)| {
@@ -18493,7 +18727,7 @@ impl Checker {
                     }
                     let mut best: std::collections::BTreeMap<usize, crate::sct::SizeRel> = std::collections::BTreeMap::new();
                     for &(callee_col, r2) in c_origins {
-                        let Some((_, outer_origins)) = caller_args.get(callee_col) else {
+                        let Some((_, outer_origins)) = caller_args.get(prefix + callee_col) else {
                             continue;
                         };
                         for &(caller_col, r1) in outer_origins {
@@ -18508,12 +18742,13 @@ impl Checker {
                 })
                 .collect()
         };
+        let mut seen_subs: Vec<((String, String), (String, String), usize, DictActual)> = Vec::new();
         loop {
             let summary = self.param_dispatch.borrow().clone();
             let mut changed = false;
             let mut added: Vec<((String, String), (String, String), Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = Vec::new();
             let mut supplied_sites: Vec<((String, String), LogicalCallSite)> = Vec::new();
-            for (caller, (_, sites)) in &self.runtime_call_sites {
+            for (caller, (_, sites)) in self.runtime_call_sites.iter().chain(self.logical_call_sites.iter()) {
                 for site in sites {
                     supplied_sites.push((caller.clone(), site.clone()));
                 }
@@ -18521,6 +18756,8 @@ impl Checker {
             for (caller, entries) in &self.applied_dict_actuals {
                 for (callee, span, _, _) in entries {
                     let covered = self.runtime_call_sites.get(caller).is_some_and(|(_, sites)| {
+                        sites.iter().any(|s| s.callee == *callee && (span.is_none() || s.span == *span))
+                    }) || self.logical_call_sites.get(caller).is_some_and(|(_, sites)| {
                         sites.iter().any(|s| s.callee == *callee && (span.is_none() || s.span == *span))
                     });
                     if !covered && !supplied_sites.iter().any(|(c, s)| c == caller && s.callee == *callee && s.span == *span) {
@@ -18538,20 +18775,57 @@ impl Checker {
                 usize,
                 DictActual,
             )> = std::collections::VecDeque::new();
-            let mut seen_subs: Vec<((String, String), (String, String), usize, DictActual)> = Vec::new();
+            let enqueue_subs = |sub_work: &mut std::collections::VecDeque<_>,
+                                seen_subs: &mut Vec<_>,
+                                caller: &(String, String),
+                                outer_to_m: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+                                method_unit: &(String, String),
+                                subs: &[DictActual]| {
+                for (sub_i, sub) in subs.iter().enumerate() {
+                    let seen_key = (caller.clone(), method_unit.clone(), sub_i, sub.clone());
+                    if !seen_subs.contains(&seen_key) {
+                        seen_subs.push(seen_key);
+                        sub_work.push_back((
+                            caller.clone(),
+                            outer_to_m.to_vec(),
+                            method_unit.clone(),
+                            sub_i,
+                            sub.clone(),
+                        ));
+                    }
+                }
+            };
             for (caller, site) in &supplied_sites {
                 let actuals = self.site_actuals(caller, site);
+                let callee_arity = self.unit_arity(&site.callee);
                 let dispatch = summary.get(&site.callee);
                 for (position, actual) in actuals {
                     let entry = dispatch.and_then(|list| list.iter().find(|d| d.position == position));
                     let Some(entry) = entry else {
-                        if !self.imported_modules.contains(&site.callee.0) {
+                        if !self.is_imported_unit(&site.callee) {
                             continue;
                         }
                         match actual {
                             DictActual::Instance(_, _) => {
+                                let subs = actual.subs();
                                 for (owner, member) in self.instance_methods(&actual) {
-                                    added.push((site.callee.clone(), (owner, member), Vec::new()));
+                                    let method_unit = (owner, member);
+                                    added.push((site.callee.clone(), method_unit.clone(), Vec::new()));
+                                    if !subs.is_empty() {
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &[], &method_unit, subs);
+                                    }
+                                }
+                            }
+                            DictActual::Opaque(ref cls) => {
+                                for method_unit in self.all_class_methods(cls, None) {
+                                    added.push((site.callee.clone(), method_unit, Vec::new()));
+                                }
+                            }
+                            DictActual::Unknown => {
+                                if let Some(cls) = self.callee_dict_class(&site.callee, position) {
+                                    for method_unit in self.all_class_methods(&cls, None) {
+                                        added.push((site.callee.clone(), method_unit, Vec::new()));
+                                    }
                                 }
                             }
                             DictActual::Binder(local) => {
@@ -18602,7 +18876,7 @@ impl Checker {
                             let composed_slots: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = entry
                                 .slots
                                 .iter()
-                                .map(|(slot, c_args)| (*slot, compose_args(&site.args, c_args)))
+                                .map(|(slot, c_args)| (*slot, compose_args(&site.args, c_args, callee_arity)))
                                 .collect();
                             let mut table = self.param_dispatch.borrow_mut();
                             let target = table.entry(caller.clone()).or_default();
@@ -18632,72 +18906,88 @@ impl Checker {
                             }
                         }
                         DictActual::Instance(_, _) => {
+                            let subs = actual.subs();
                             for (slot, origins) in &entry.slots {
+                                let padded = pad_subdict_args(subs.len(), origins);
+                                let outer_to_m = if subs.is_empty() {
+                                    Vec::new()
+                                } else {
+                                    compose_args(&site.args, &padded, callee_arity)
+                                };
                                 for (owner, member) in self.instance_methods_at_slot(&actual, &entry.class, *slot) {
                                     let method_unit = (owner.clone(), member.clone());
-                                    added.push((site.callee.clone(), method_unit.clone(), origins.clone()));
-                                    let subs = actual.subs();
+                                    added.push((site.callee.clone(), method_unit.clone(), padded.clone()));
                                     if !subs.is_empty() {
-                                        let outer_to_m = compose_args(&site.args, origins);
-                                        for (sub_i, sub) in subs.iter().enumerate() {
-                                            let seen_key = (caller.clone(), method_unit.clone(), sub_i, sub.clone());
-                                            if !seen_subs.contains(&seen_key) {
-                                                seen_subs.push(seen_key);
-                                                sub_work.push_back((
-                                                    caller.clone(),
-                                                    outer_to_m.clone(),
-                                                    method_unit.clone(),
-                                                    sub_i,
-                                                    sub.clone(),
-                                                ));
-                                            }
-                                        }
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &outer_to_m, &method_unit, subs);
                                     }
                                 }
+                            }
+                        }
+                        DictActual::Opaque(_) | DictActual::Unknown => {
+                            let slot_ids: Vec<usize> = entry.slots.iter().map(|(s, _)| *s).collect();
+                            for method_unit in self.all_class_methods(&entry.class, Some(&slot_ids)) {
+                                added.push((site.callee.clone(), method_unit, Vec::new()));
                             }
                         }
                     }
                 }
             }
             while let Some((outer_caller, outer_to_m_args, m_unit, sub_i, sub_actual)) = sub_work.pop_front() {
+                let m_arity = self.unit_arity(&m_unit);
                 let m_dispatch = summary.get(&m_unit);
                 let m_entry = m_dispatch.and_then(|list| list.iter().find(|d| d.position == sub_i));
                 match (m_entry, &sub_actual) {
                     (Some(sub_entry), DictActual::Instance(_, _)) => {
+                        let next_subs = sub_actual.subs();
                         for (sub_slot, sub_origins) in &sub_entry.slots {
+                            let padded_sub = pad_subdict_args(next_subs.len(), sub_origins);
+                            let next_outer = if next_subs.is_empty() {
+                                Vec::new()
+                            } else {
+                                compose_args(&outer_to_m_args, &padded_sub, m_arity)
+                            };
                             for (sub_owner, sub_member) in self.instance_methods_at_slot(&sub_actual, &sub_entry.class, *sub_slot) {
                                 let sub_method = (sub_owner.clone(), sub_member.clone());
-                                added.push((m_unit.clone(), sub_method.clone(), sub_origins.clone()));
-                                let next_subs = sub_actual.subs();
+                                added.push((m_unit.clone(), sub_method.clone(), padded_sub.clone()));
                                 if !next_subs.is_empty() {
-                                    let next_outer = compose_args(&outer_to_m_args, sub_origins);
-                                    for (next_i, next_sub) in next_subs.iter().enumerate() {
-                                        let seen_key = (outer_caller.clone(), sub_method.clone(), next_i, next_sub.clone());
-                                        if !seen_subs.contains(&seen_key) {
-                                            seen_subs.push(seen_key);
-                                            sub_work.push_back((
-                                                outer_caller.clone(),
-                                                next_outer.clone(),
-                                                sub_method.clone(),
-                                                next_i,
-                                                next_sub.clone(),
-                                            ));
-                                        }
-                                    }
+                                    enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &next_outer, &sub_method, next_subs);
                                 }
                             }
                         }
                     }
-                    (None, DictActual::Instance(_, _)) if self.imported_modules.contains(&m_unit.0) => {
+                    (None, DictActual::Instance(_, _)) if self.is_imported_unit(&m_unit) => {
+                        let next_subs = sub_actual.subs();
                         for (sub_owner, sub_member) in self.instance_methods(&sub_actual) {
-                            added.push((m_unit.clone(), (sub_owner, sub_member), Vec::new()));
+                            let sub_method = (sub_owner, sub_member);
+                            added.push((m_unit.clone(), sub_method.clone(), Vec::new()));
+                            if !next_subs.is_empty() {
+                                enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &[], &sub_method, next_subs);
+                            }
+                        }
+                    }
+                    (Some(sub_entry), DictActual::Opaque(_) | DictActual::Unknown) => {
+                        let slot_ids: Vec<usize> = sub_entry.slots.iter().map(|(s, _)| *s).collect();
+                        for sub_method in self.all_class_methods(&sub_entry.class, Some(&slot_ids)) {
+                            added.push((m_unit.clone(), sub_method, Vec::new()));
+                        }
+                    }
+                    (None, DictActual::Opaque(cls)) if self.is_imported_unit(&m_unit) => {
+                        for sub_method in self.all_class_methods(cls, None) {
+                            added.push((m_unit.clone(), sub_method, Vec::new()));
+                        }
+                    }
+                    (None, DictActual::Unknown) if self.is_imported_unit(&m_unit) => {
+                        if let Some(cls) = self.callee_dict_class(&m_unit, sub_i) {
+                            for sub_method in self.all_class_methods(&cls, None) {
+                                added.push((m_unit.clone(), sub_method, Vec::new()));
+                            }
                         }
                     }
                     (Some(sub_entry), DictActual::Binder(local)) => {
                         let composed_slots: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = sub_entry
                             .slots
                             .iter()
-                            .map(|(slot, s_args)| (*slot, compose_args(&outer_to_m_args, s_args)))
+                            .map(|(slot, s_args)| (*slot, compose_args(&outer_to_m_args, s_args, m_arity)))
                             .collect();
                         let mut table = self.param_dispatch.borrow_mut();
                         let target = table.entry(outer_caller.clone()).or_default();
@@ -18726,7 +19016,7 @@ impl Checker {
                             }
                         }
                     }
-                    (None, DictActual::Binder(local)) if self.imported_modules.contains(&m_unit.0) => {
+                    (None, DictActual::Binder(local)) if self.is_imported_unit(&m_unit) => {
                         let mut table = self.param_dispatch.borrow_mut();
                         let target = table.entry(outer_caller.clone()).or_default();
                         let info = target
@@ -18770,6 +19060,21 @@ impl Checker {
                 }
             }
             for (src_unit, callee, args) in added {
+                if self.logical.contains(&src_unit) {
+                    if let Some((_, sites)) = self.logical_call_sites.get_mut(&src_unit) {
+                        if !sites.iter().any(|site| site.callee == callee && site.args == args) {
+                            sites.push(LogicalCallSite { callee: callee.clone(), args, dict_actuals: Vec::new(), span: None });
+                            changed = true;
+                        }
+                    }
+                    let row = self.logical_refs.entry(src_unit).or_default();
+                    if !row.contains(&callee) {
+                        row.push(callee);
+                        changed = true;
+                    }
+                    self.logical_refs_dirty = true;
+                    continue;
+                }
                 if !self.runtime_call_sites.contains_key(&src_unit) {
                     if let Some(&arity) = self.imported_dispatch_arity.get(&src_unit) {
                         self.runtime_call_sites.insert(src_unit.clone(), (arity, Vec::new()));
@@ -18818,7 +19123,15 @@ impl Checker {
             }
             if !by_position.is_empty() {
                 by_position.sort_by_key(|(position, _)| *position);
-                by_position.dedup_by_key(|(position, _)| *position);
+                let mut seen: Vec<(usize, DictActual)> = Vec::new();
+                by_position.retain(|item| {
+                    if seen.contains(item) {
+                        false
+                    } else {
+                        seen.push(item.clone());
+                        true
+                    }
+                });
                 return by_position;
             }
         }
@@ -18957,7 +19270,7 @@ impl Checker {
                     _ => break,
                 }
             }
-            return Some(arity);
+            return Some(InstCtx::dicts(&info.ctx).len() + scheme.ctx.len().saturating_sub(1) + scheme.val_params.len() + arity);
         }
         None
     }
@@ -19779,51 +20092,94 @@ impl Checker {
         /// resolution tree before lowering. An instance that requires
         /// `Run a` to provide `Run (List a)` receives that sub-dictionary
         /// here; the instance's method dispatches through it.
-        fn ecore_dict_actual(sub: &ECore) -> Option<DictActual> {
-            match sub {
+        fn ecore_dict_actual(checker: &Checker, sub: &ECore) -> Option<DictActual> {
+            match identity_let_value(sub) {
                 ECore::InstDict(id, subs, ..) => Some(DictActual::Instance(
                     id.clone(),
-                    subs.iter().filter_map(ecore_dict_actual).collect(),
+                    subs.iter()
+                        .map(|s| ecore_dict_actual(checker, s).unwrap_or(DictActual::Unknown))
+                        .collect(),
                 )),
-                ECore::Var(local) => Some(DictActual::Binder(*local)),
+                ECore::Var(local) => Some(
+                    checker
+                        .supplied_dicts
+                        .get(local)
+                        .cloned()
+                        .unwrap_or(DictActual::Binder(*local)),
+                ),
                 _ => None,
             }
         }
 
-        fn dict_expr_actual(sub: &DictExpr) -> Option<DictActual> {
+        fn dict_expr_actual(checker: &Checker, sub: &DictExpr) -> Option<DictActual> {
             match sub {
                 DictExpr::Instance(id, subs, _) => Some(DictActual::Instance(
                     id.clone(),
-                    subs.iter().filter_map(dict_expr_actual).collect(),
+                    subs.iter()
+                        .map(|s| dict_expr_actual(checker, s).unwrap_or(DictActual::Unknown))
+                        .collect(),
                 )),
-                DictExpr::Binder(local) => Some(DictActual::Binder(*local)),
+                DictExpr::Binder(local) => Some(
+                    checker
+                        .supplied_dicts
+                        .get(local)
+                        .cloned()
+                        .unwrap_or(DictActual::Binder(*local)),
+                ),
                 _ => None,
             }
         }
 
         fn sub_dict_actuals(checker: &Checker, dict: &ECore) -> Vec<DictActual> {
-            match dict {
-                ECore::InstDict(_, subs, _, _) => subs.iter().filter_map(ecore_dict_actual).collect(),
+            match identity_let_value(dict) {
+                ECore::InstDict(_, subs, _, _) => subs
+                    .iter()
+                    .map(|s| ecore_dict_actual(checker, s).unwrap_or(DictActual::Unknown))
+                    .collect(),
+                ECore::Var(local) => checker
+                    .supplied_dicts
+                    .get(local)
+                    .map(|a| a.subs().to_vec())
+                    .unwrap_or_default(),
                 ECore::Hole(want_id) => {
                     let Some(want) = checker.wants.iter().find(|w| w.id == *want_id).cloned() else {
                         return Vec::new();
                     };
-                    let Some(DictExpr::Instance(_, subs, _)) = checker.live_dispatch_dict_expr(&want) else {
-                        return Vec::new();
-                    };
-                    subs.iter().filter_map(dict_expr_actual).collect()
+                    match checker.live_dispatch_dict_expr(&want) {
+                        Some(DictExpr::Instance(_, subs, _)) => subs
+                            .iter()
+                            .map(|s| dict_expr_actual(checker, s).unwrap_or(DictActual::Unknown))
+                            .collect(),
+                        Some(DictExpr::Binder(local)) => checker
+                            .supplied_dicts
+                            .get(&local)
+                            .map(|a| a.subs().to_vec())
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    }
                 }
                 _ => Vec::new(),
             }
         }
 
         fn selected_concrete_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
-            let instance = match dict {
+            let instance = match identity_let_value(dict) {
                 ECore::InstDict(id, ..) => id.clone(),
+                ECore::Var(local) => checker.supplied_dicts.get(local)?.instance()?.clone(),
                 ECore::Hole(want_id) => {
                     let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
-                    if matches!(want.solved, Some(DictExpr::Binder(_))) {
-                        return None;
+                    if let Some(DictExpr::Binder(local)) = &want.solved {
+                        return checker
+                            .supplied_dicts
+                            .get(local)
+                            .and_then(|a| a.instance())
+                            .and_then(|inst| {
+                                let info = checker.instance_header(inst)?;
+                                let class = info.target.class.rsplit_once('.')?;
+                                let sig = checker.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+                                let (method, _) = sig.methods.get(slot)?;
+                                Some(GlobalId(format!("{}.{}.{method}", info.module, info.name).into()))
+                            });
                     }
                     checker.live_dispatch(&want)?.base_id.clone()
                 }
@@ -19846,32 +20202,40 @@ impl Checker {
             slot: usize,
             origins: Option<&[(bool, Vec<(usize, SizeRel)>)]>,
         ) -> Option<GlobalId> {
-            let instance = match dict {
+            let instance = match identity_let_value(dict) {
                 ECore::InstDict(id, ..) => id.clone(),
+                ECore::Var(local) => match checker.supplied_dicts.get(local) {
+                    Some(DictActual::Instance(id, _)) => id.clone(),
+                    _ => return None,
+                },
                 ECore::Hole(want_id) => {
                     let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
-                    // A want a *parameter* answers (its dictionary is a context
-                    // binder or a `with` supply) selects no concrete instance
-                    // here: the caller chooses it. Record the slot the
-                    // definition dispatches through that parameter, so the
-                    // caller's edge can be added where the instance is known.
                     if let Some(DictExpr::Binder(local)) = &want.solved {
-                        checker.record_param_dispatch(
-                            *local, &want.class.class, slot,
-                            origins.unwrap_or_default().to_vec(),
-                        );
-                        return None;
-                    }
-                    match checker.live_dispatch(&want) {
-                        Some(selected) => selected.base_id.clone(),
-                        None => {
-                            if let Some(local) = checker.live_dispatch_dict(&want) {
+                        match checker.supplied_dicts.get(local) {
+                            Some(DictActual::Instance(id, _)) => id.clone(),
+                            Some(DictActual::Opaque(_)) => return None,
+                            _ => {
                                 checker.record_param_dispatch(
-                                    local, &want.class.class, slot,
+                                    *local, &want.class.class, slot,
                                     origins.unwrap_or_default().to_vec(),
                                 );
+                                return None;
                             }
-                            return None;
+                        }
+                    } else {
+                        match checker.live_dispatch(&want) {
+                            Some(selected) => selected.base_id.clone(),
+                            None => {
+                                if let Some(local) = checker.live_dispatch_dict(&want) {
+                                    if !matches!(checker.supplied_dicts.get(&local), Some(DictActual::Opaque(_))) {
+                                        checker.record_param_dispatch(
+                                            local, &want.class.class, slot,
+                                            origins.unwrap_or_default().to_vec(),
+                                        );
+                                    }
+                                }
+                                return None;
+                            }
                         }
                     }
                 }
@@ -19963,6 +20327,7 @@ impl Checker {
             params: &[LocalId],
             group: &[(GlobalId, Vec<LocalId>, usize)],
             offset: usize,
+            pending_span: Option<ast::Span>,
             self_graphs: &mut Vec<SizeGraph>,
             peer_calls: &mut Vec<LogicalCallSite>,
             bad: &mut Vec<String>,
@@ -20001,10 +20366,7 @@ impl Checker {
                     // indices. Audit the complete spine once. A call wrapped in
                     // `At` carries its source span, which is how a resolved
                     // dictionary want is matched to its own call.
-                    let call_span = match e {
-                        ECore::At(span, _) => Some(*span),
-                        _ => None,
-                    };
+                    let call_span = pending_span;
                     let (head, arguments) = flatten_app(e);
                     // Higher-order structural descent through `map`/`foldr`/`foldl`:
                     // elements visited from a collection `xs` are strictly smaller
@@ -20013,20 +20375,23 @@ impl Checker {
                         let val_args: Vec<&ECore> = arguments
                             .iter()
                             .copied()
-                            .filter(|a| !is_erased_prefix_arg(a))
+                            .skip_while(|a| is_erased_prefix_arg(a))
                             .collect();
                         let (func_arg, extra_args, xs_arg, elem_pos): (Option<&ECore>, Vec<&ECore>, Option<&ECore>, usize) = match kind {
                             "map" if val_args.len() >= 2 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 2]), val_args[..n - 2].to_vec(), Some(val_args[n - 1]), 0)
+                                (Some(val_args[0]), val_args[2..].to_vec(), Some(val_args[1]), 0)
                             }
                             "foldr" if val_args.len() >= 3 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 0)
+                                let extras = std::iter::once(val_args[1])
+                                    .chain(val_args[3..].iter().copied())
+                                    .collect();
+                                (Some(val_args[0]), extras, Some(val_args[2]), 0)
                             }
                             "foldl" if val_args.len() >= 3 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 1)
+                                let extras = std::iter::once(val_args[1])
+                                    .chain(val_args[3..].iter().copied())
+                                    .collect();
+                                (Some(val_args[0]), extras, Some(val_args[2]), 1)
                             }
                             _ => (None, Vec::new(), None, 0),
                         };
@@ -20036,10 +20401,10 @@ impl Checker {
                                 let elem_origins = strictify_origins(&xs_origins);
                                 if let Some((lam_origins, lam_body)) = bind_lam_element(func_arg, elem_pos, &elem_origins, origins) {
                                     for a in extra_args {
-                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                     }
-                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
-                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                     return;
                                 }
                                 // Eta-reduced `map f xs` or `map (f prefix...) xs` where `f` is a direct SCC callee.
@@ -20066,12 +20431,12 @@ impl Checker {
                                                 }
                                                 self_graphs.push(graph);
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         } else if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
@@ -20089,12 +20454,12 @@ impl Checker {
                                                 recorded.push((false, elem_origins));
                                                 peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), span: None });
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         }
@@ -20136,7 +20501,7 @@ impl Checker {
                                 self_graphs.push(graph);
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                             }
                         } else if let Some((m, n)) = g.0.rsplit_once('.') {
                             // A direct application of any unit is a call into
@@ -20172,27 +20537,18 @@ impl Checker {
                                         )
                                     })
                                     .collect();
-                                // The concrete instance each erased dictionary
-                                // argument names, so a callee that dispatches
-                                // through a parameter dictionary can be read
-                                // as the instance this call supplies.
-                                // The dictionary this call passes at each
-                                // parameterized position: a concrete
-                                // instance, or a binder forwarded from the
-                                // caller's own parameter (which a chain of
-                                // forwarding definitions can follow).
                                 let dict_actuals = arguments
                                     .iter()
-                                    .filter_map(|arg| ecore_dict_actual(arg))
+                                    .map(|arg| ecore_dict_actual(checker, arg).unwrap_or(DictActual::Unknown))
                                     .collect();
                                 peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals, span: call_span });
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                             }
                         } else {
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                             }
                         }
                     } else if let ECore::DictProj(dict, slot, _, _) = head {
@@ -20215,23 +20571,24 @@ impl Checker {
                             }
                             if let Some((m, n)) = unit.0.rsplit_once('.') {
                                 let dict_actuals = sub_dict_actuals(checker, dict);
+                                let args = pad_subdict_args(dict_actuals.len(), &recorded);
                                 peer_calls.push(LogicalCallSite {
                                     callee: (m.to_string(), n.to_string()),
-                                    args: recorded, dict_actuals, span: None });
+                                    args, dict_actuals, span: None });
                             }
                         }
                         // Walk the dictionary, not the projection: this call
                         // already recorded its site with the real arguments,
                         // and walking the projection would add a descent-less
                         // site for the same callee.
-                        walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                         }
                     } else {
-                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                         }
                     }
                 }
@@ -20239,9 +20596,8 @@ impl Checker {
                 // (`apply run t n`, `let f = run`, a tuple field) still
                 // reaches the selected instance's unit: whatever holds it can
                 // apply it, at a size this reference says nothing about. A
-                // descent-less site is the honest record, exactly as for a
-                // bare `Global` reference, and a cycle that turns on one is
-                // refused.
+                // descent-less site is the honest record, and a cycle
+                // that turns on one is refused.
                 ECore::DictProj(dict, slot, _, _) => {
                     if let Some(unit) = selected_method_unit(checker, dict, *slot) {
                         if let Some((m, n)) = unit.0.rsplit_once('.') {
@@ -20250,30 +20606,57 @@ impl Checker {
                                 args: Vec::new(), dict_actuals: Vec::new(), span: None });
                         }
                     }
-                    walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
+                    walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
+                }
+                ECore::At(span, d) => {
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, Some(*span), self_graphs, peer_calls, bad)
+                }
+                ECore::LitFold { body: d, .. }
+                | ECore::WithRepr { body: d, .. }
+                | ECore::PolyIntro { body: d, .. } => {
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, pending_span, self_graphs, peer_calls, bad)
                 }
                 ECore::Proj(d, ..)
                 | ECore::Demand(d, _)
                 | ECore::BoxGet(d, _)
                 | ECore::BoxClear(d, _)
                 | ECore::RefSet(_, d, _)
-                | ECore::LitFold { body: d, .. }
-                | ECore::WithRepr { body: d, .. }
-                | ECore::At(_, d)
-                | ECore::PolyIntro { body: d, .. }
                 | ECore::BoxInit(_, d, _) => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
                 }
-                ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
+                ECore::InstDict(_, args, _, _) => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    }
+                }
+                ECore::MkClos { fn_id, env } => {
+                    if fn_id == id {
+                        if params.is_empty() {
+                            self_graphs.push(SizeGraph::new(0, 0, 0, 0));
+                        } else {
+                            bad.push("a recursive closure value with no decreasing argument".to_string());
+                        }
+                    } else if let Some((m, n)) = fn_id.0.rsplit_once('.') {
+                        let key = (m.to_string(), n.to_string());
+                        if group.iter().any(|(mid, _, _)| mid == fn_id)
+                            || checker.logical.contains(&key)
+                            || checker.top_schemes.contains_key(&key)
+                        {
+                            peer_calls.push(LogicalCallSite {
+                                callee: key,
+                                args: Vec::new(), dict_actuals: Vec::new(), span: None,
+                            });
+                        }
+                    }
+                    for a in env {
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::Lam { body, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
                 }
                 ECore::Let(l, v, b) => {
-                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
                     let mut nested_ctors = ctors.clone();
@@ -20287,35 +20670,35 @@ impl Checker {
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
-                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
                     for arg in args {
-                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::If(c, t, f) => {
-                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     let (pos_then, pos_else) = extract_nat_guards(checker, c, aliases);
                     let mut then_pos = positive_vars.clone();
                     then_pos.extend(pos_then);
                     let mut else_pos = positive_vars.clone();
                     else_pos.extend(pos_else);
-                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, group, offset, self_graphs, peer_calls, bad);
-                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, group, offset, None, self_graphs, peer_calls, bad);
                 }
                 ECore::LazyInit(_, t) => {
-                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
+                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
-                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     }
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                 }
                 // An evidence-passing handler runs its body under the handler,
                 // and a perform site runs the operation's arguments: both are
@@ -20323,19 +20706,19 @@ impl Checker {
                 // call. Without these arms a loop that recurses through an
                 // effectful call is invisible to the reader.
                 ECore::HandleEvidence { handler, body, .. } => {
-                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                 }
                 ECore::Perform { args, .. } => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::EffCheck(inner, _) => {
-                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
+                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad)
                 }
                 ECore::Case { scrut, alts } => {
-                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
                     let scrut_inline = if scrut_origins.is_empty() {
                         inline_ctor_components(checker, scrut, origins, aliases, ctors, positive_vars, 0)
@@ -20384,7 +20767,7 @@ impl Checker {
                             }
                             CPat::Wild => {}
                         }
-                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
@@ -20412,10 +20795,14 @@ impl Checker {
             params,
             group,
             offset,
+            None,
             &mut self_graphs,
             &mut peer_calls,
             bad,
         );
+        if let Some(msg) = check_box_knot_cycles(self, body) {
+            bad.push(msg);
+        }
         Ok((self_graphs, peer_calls))
     }
 
@@ -30704,6 +31091,319 @@ fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
     }
 }
 
+fn peel_ecore_lams<'a>(mut inner: &'a ECore) -> (Vec<LocalId>, &'a ECore) {
+    let mut lambda_params = Vec::new();
+    while let ECore::Lam { params, body: lambda_body } = inner {
+        lambda_params.extend(params.iter().copied());
+        inner = lambda_body;
+    }
+    (lambda_params, inner)
+}
+
+fn pad_subdict_args(
+    k: usize,
+    args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+) -> Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> {
+    if args.is_empty() {
+        return Vec::new();
+    }
+    if k == 0 {
+        return args.to_vec();
+    }
+    let mut padded = vec![(true, Vec::new()); k];
+    padded.extend_from_slice(args);
+    padded
+}
+
+fn check_box_knot_cycles(checker: &Checker, root: &ECore) -> Option<String> {
+    fn collect_inits<'a>(e: &'a ECore, out: &mut Vec<(LocalId, &'a ECore)>) {
+        match e {
+            ECore::BoxInit(slot, init, _) => {
+                out.push((*slot, init));
+                collect_inits(init, out);
+            }
+            ECore::LitFold { body, .. }
+            | ECore::WithRepr { body, .. }
+            | ECore::At(_, body)
+            | ECore::PolyIntro { body, .. }
+            | ECore::Lam { body, .. }
+            | ECore::EffCheck(body, _)
+            | ECore::Proj(body, ..)
+            | ECore::Demand(body, _)
+            | ECore::BoxGet(body, _)
+            | ECore::BoxClear(body, _)
+            | ECore::RefSet(_, body, _)
+            | ECore::LazyInit(_, body)
+            | ECore::DictProj(body, ..) => collect_inits(body, out),
+            ECore::App(f, args) => {
+                collect_inits(f, out);
+                for a in args { collect_inits(a, out); }
+            }
+            ECore::InstDict(_, args, ..) | ECore::MkClos { env: args, .. } | ECore::Jump { args, .. } => {
+                for a in args { collect_inits(a, out); }
+            }
+            ECore::Let(_, v, b) | ECore::Join { body: v, rest: b, .. } => {
+                collect_inits(v, out);
+                collect_inits(b, out);
+            }
+            ECore::If(c, t, f) => {
+                collect_inits(c, out);
+                collect_inits(&t.body, out);
+                collect_inits(&f.body, out);
+            }
+            ECore::Case { scrut, alts } => {
+                collect_inits(scrut, out);
+                for a in alts { collect_inits(&a.body, out); }
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                collect_inits(handler, out);
+                collect_inits(body, out);
+            }
+            ECore::Perform { args, .. } => {
+                for a in args { collect_inits(a, out); }
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes { collect_inits(h, out); }
+                collect_inits(body, out);
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes { collect_inits(h, out); }
+            }
+            _ => {}
+        }
+    }
+
+    fn ty_may_carry_callable(checker: &Checker, ty: &Ty) -> bool {
+        !matches!(
+            checker.uni.zonk(ty),
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_)
+        )
+    }
+
+    fn unwrap_simple<'a>(mut e: &'a ECore) -> &'a ECore {
+        loop {
+            match e {
+                ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
+                _ => return e,
+            }
+        }
+    }
+
+    fn expr_may_carry_callable(checker: &Checker, e: &ECore) -> bool {
+        match unwrap_simple(e) {
+            ECore::Var(l) => checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t)),
+            ECore::BoxGet(_, ty) => ty_may_carry_callable(checker, ty),
+            _ => true,
+        }
+    }
+
+    #[crate::grows_stack]
+    fn walk_init(
+        checker: &Checker,
+        e: &ECore,
+        taint: &HashMap<LocalId, HashSet<LocalId>>,
+        src_box: LocalId,
+        edges: &mut HashMap<LocalId, HashSet<LocalId>>,
+    ) -> HashSet<LocalId> {
+        match e {
+            ECore::Var(l) => taint.get(l).cloned().unwrap_or_default(),
+            ECore::BoxGet(inner, ty) => {
+                let mut res = walk_init(checker, inner, taint, src_box, edges);
+                if let ECore::Var(b) = unwrap_simple(inner) {
+                    if ty_may_carry_callable(checker, ty) {
+                        res.insert(*b);
+                    }
+                }
+                res
+            }
+            ECore::WithRepr { body, .. }
+            | ECore::LitFold { body, .. }
+            | ECore::At(_, body)
+            | ECore::PolyIntro { body, .. }
+            | ECore::EffCheck(body, _) => walk_init(checker, body, taint, src_box, edges),
+            ECore::Proj(d, _, fty, _) => {
+                let t = walk_init(checker, d, taint, src_box, edges);
+                if ty_may_carry_callable(checker, fty) { t } else { HashSet::new() }
+            }
+            ECore::Demand(d, _) | ECore::DictProj(d, ..) => {
+                let t = walk_init(checker, d, taint, src_box, edges);
+                if !t.is_empty() {
+                    edges.entry(src_box).or_default().extend(t);
+                }
+                HashSet::new()
+            }
+            ECore::App(head, args) => {
+                let hw = unwrap_simple(head);
+                if matches!(hw, ECore::Prim(PrimOp::Delay)) {
+                    for a in args {
+                        walk_init(checker, a, taint, src_box, edges);
+                    }
+                    return HashSet::new();
+                }
+                let ht = walk_init(checker, head, taint, src_box, edges);
+                let arg_ts: Vec<HashSet<LocalId>> = args
+                    .iter()
+                    .map(|a| walk_init(checker, a, taint, src_box, edges))
+                    .collect();
+                match hw {
+                    ECore::Prim(PrimOp::Force) => {
+                        for at in arg_ts {
+                            if !at.is_empty() {
+                                edges.entry(src_box).or_default().extend(at);
+                            }
+                        }
+                        HashSet::new()
+                    }
+                    ECore::Prim(_) => HashSet::new(),
+                    ECore::Ctor(..) => {
+                        let mut out = HashSet::new();
+                        for (arg, at) in args.iter().zip(arg_ts) {
+                            if !at.is_empty() && expr_may_carry_callable(checker, arg) {
+                                out.extend(at);
+                            }
+                        }
+                        out
+                    }
+                    _ => {
+                        if !ht.is_empty() {
+                            edges.entry(src_box).or_default().extend(ht);
+                        }
+                        for (arg, at) in args.iter().zip(arg_ts) {
+                            if !at.is_empty() && expr_may_carry_callable(checker, arg) {
+                                edges.entry(src_box).or_default().extend(at);
+                            }
+                        }
+                        HashSet::new()
+                    }
+                }
+            }
+            ECore::Lam { params, body } => {
+                let mut scoped = taint.clone();
+                for p in params {
+                    scoped.remove(p);
+                }
+                walk_init(checker, body, &scoped, src_box, edges);
+                HashSet::new()
+            }
+            ECore::Let(l, v, b) => {
+                let vt = walk_init(checker, v, taint, src_box, edges);
+                let mut next = taint.clone();
+                if !vt.is_empty()
+                    && checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t))
+                {
+                    next.insert(*l, vt);
+                } else {
+                    next.remove(l);
+                }
+                walk_init(checker, b, &next, src_box, edges)
+            }
+            ECore::If(c, t, f) => {
+                walk_init(checker, c, taint, src_box, edges);
+                let mut res = walk_init(checker, &t.body, taint, src_box, edges);
+                res.extend(walk_init(checker, &f.body, taint, src_box, edges));
+                res
+            }
+            ECore::Case { scrut, alts } => {
+                let st = walk_init(checker, scrut, taint, src_box, edges);
+                let mut res = HashSet::new();
+                for alt in alts {
+                    let mut next = taint.clone();
+                    match &alt.pat {
+                        CPat::Var(l, _) => {
+                            if !st.is_empty()
+                                && checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t))
+                            {
+                                next.insert(*l, st.clone());
+                            } else {
+                                next.remove(l);
+                            }
+                        }
+                        CPat::Con { fields, .. } => {
+                            for f in fields {
+                                if !st.is_empty()
+                                    && checker.local_tys.get(f).is_none_or(|t| ty_may_carry_callable(checker, t))
+                                {
+                                    next.insert(*f, st.clone());
+                                } else {
+                                    next.remove(f);
+                                }
+                            }
+                        }
+                        CPat::Wild => {}
+                    }
+                    res.extend(walk_init(checker, &alt.body, &next, src_box, edges));
+                }
+                res
+            }
+            ECore::BoxInit(_, body, _)
+            | ECore::BoxClear(body, _)
+            | ECore::RefSet(_, body, _)
+            | ECore::LazyInit(_, body) => {
+                walk_init(checker, body, taint, src_box, edges);
+                HashSet::new()
+            }
+            ECore::InstDict(_, args, ..) | ECore::MkClos { env: args, .. } | ECore::Jump { args, .. } => {
+                for a in args { walk_init(checker, a, taint, src_box, edges); }
+                HashSet::new()
+            }
+            ECore::Join { params, body, rest, .. } => {
+                let mut scoped = taint.clone();
+                for (p, _) in params {
+                    scoped.remove(p);
+                }
+                walk_init(checker, body, &scoped, src_box, edges);
+                walk_init(checker, rest, taint, src_box, edges);
+                HashSet::new()
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                walk_init(checker, handler, taint, src_box, edges);
+                walk_init(checker, body, taint, src_box, edges);
+                HashSet::new()
+            }
+            ECore::Perform { args, .. } => {
+                for a in args { walk_init(checker, a, taint, src_box, edges); }
+                HashSet::new()
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes { walk_init(checker, h, taint, src_box, edges); }
+                walk_init(checker, body, taint, src_box, edges);
+                HashSet::new()
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes { walk_init(checker, h, taint, src_box, edges); }
+                HashSet::new()
+            }
+            _ => HashSet::new(),
+        }
+    }
+
+    let mut inits = Vec::new();
+    collect_inits(root, &mut inits);
+    if inits.is_empty() {
+        return None;
+    }
+    let mut edges: HashMap<LocalId, HashSet<LocalId>> = HashMap::new();
+    for &(box_l, init) in &inits {
+        let empty = HashMap::new();
+        walk_init(checker, init, &empty, box_l, &mut edges);
+    }
+    for &(start, _) in &inits {
+        let mut stack: Vec<LocalId> = edges.get(&start).into_iter().flatten().copied().collect();
+        let mut seen: HashSet<LocalId> = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == start {
+                return Some("a recursive value knot invokes itself without a termination proof".to_string());
+            }
+            if seen.insert(cur) {
+                if let Some(nexts) = edges.get(&cur) {
+                    stack.extend(nexts.iter().copied());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether `next` is strictly below `cur` because it is `cur` divided by a
 /// constant `k >= 2` under `cur >= 1`.
 ///
@@ -36621,77 +37321,33 @@ impl Checker {
                         // of its dictionary parameters. A source-removed
                         // dependency needs it so a caller can tell a descending
                         // instance from a diverging one.
-                        if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
-                            let callee_arity = self
-                                .runtime_call_sites
-                                .get(&(d.module.clone(), d.name.clone()))
-                                .map(|(a, _)| *a as u32)
-                                .unwrap_or_else(|| {
-                                    self.top_schemes
-                                        .get(&(d.module.clone(), d.name.clone()))
-                                        .map(|scheme| {
-                                            let mut n = scheme.ctx.len() + scheme.val_params.len();
-                                            let mut cur = &scheme.ty;
-                                            loop {
-                                                match cur {
-                                                    Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
-                                                        n += 1;
-                                                        cur = cod;
+                        if d.module == module {
+                            if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
+                                let callee_arity = self
+                                    .runtime_call_sites
+                                    .get(&(d.module.clone(), d.name.clone()))
+                                    .or_else(|| self.logical_call_sites.get(&(d.module.clone(), d.name.clone())))
+                                    .map(|(a, _)| *a as u32)
+                                    .unwrap_or_else(|| {
+                                        self.top_schemes
+                                            .get(&(d.module.clone(), d.name.clone()))
+                                            .map(|scheme| {
+                                                let mut n = scheme.ctx.len() + scheme.val_params.len();
+                                                let mut cur = &scheme.ty;
+                                                loop {
+                                                    match cur {
+                                                        Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                                            n += 1;
+                                                            cur = cod;
+                                                        }
+                                                        _ => break,
                                                     }
-                                                    _ => break,
                                                 }
-                                            }
-                                            n as u32
-                                        })
-                                        .unwrap_or(0)
-                                });
-                            for entry in dispatch.iter() {
-                                let (position, class, slots) = (entry.position, &entry.class, &entry.slots);
-                                let mut slot_ids: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
-                                slot_ids.sort_unstable();
-                                slot_ids.dedup();
-                                let mut sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)> = slots
-                                    .iter()
-                                    .map(|(slot, args)| {
-                                        let encoded_args = args
-                                            .iter()
-                                            .map(|(erased, o)| {
-                                                (*erased, o.iter().map(|(src, rel)| (*src as u32, *rel as u8)).collect())
+                                                n as u32
                                             })
-                                            .collect();
-                                        (*slot as u32, encoded_args)
-                                    })
-                                    .collect();
-                                sites.sort_unstable();
-                                sites.dedup();
-                                // The dispatched method's arity, so a caller
-                                // places the edge without guessing.
-                                let class_parts = class.rsplit_once('.');
-                                let arity = class_parts
-                                    .and_then(|(m, n)| self.qualified_sigs.get(&(m.to_string(), n.to_string())))
-                                    .and_then(|sig| slot_ids.first().and_then(|s| sig.methods.get(*s as usize)))
-                                    .map(|(_, scheme)| {
-                                        let mut n = 0;
-                                        let mut cur = &scheme.ty;
-                                        loop {
-                                            match cur {
-                                                Ty::Fun(_, _, _, cod) => { n += 1; cur = cod; }
-                                                Ty::Pi { cod, .. } => { n += 1; cur = cod; }
-                                                _ => break,
-                                            }
-                                        }
-                                        n as u32
-                                    })
-                                    .unwrap_or(0);
-                                iface.dispatch.push(crate::interface::DispatchFact {
-                                    name: local.clone(),
-                                    position: position as u32,
-                                    class: class.clone(),
-                                    slots: slot_ids,
-                                    sites,
-                                    arity,
-                                    callee_arity,
-                                });
+                                            .unwrap_or(0)
+                                    });
+                                self.push_dispatch_facts(&local, callee_arity, dispatch, &mut iface);
                             }
                         }
                         if let Some(facts) =
@@ -37024,6 +37680,21 @@ impl Checker {
                     .unwrap_or_default(),
                 implicit: i.implicit,
             });
+            if let Some(definition) = definition {
+                for method_gid in &definition.methods {
+                    let Some((owner, method_name)) = method_gid.0.rsplit_once('.') else { continue };
+                    let unit_key = (owner.to_string(), method_name.to_string());
+                    if let Some(dispatch) = self.param_dispatch.borrow().get(&unit_key) {
+                        let callee_arity = self
+                            .runtime_call_sites
+                            .get(&unit_key)
+                            .map(|(a, _)| *a as u32)
+                            .unwrap_or_else(|| self.method_unit_arity(&unit_key).unwrap_or(0) as u32);
+                        let export_name = format!("{}.{}", i.name, method_name);
+                        self.push_dispatch_facts(&export_name, callee_arity, dispatch, &mut iface);
+                    }
+                }
+            }
         }
         // A value may require a private class without exporting any of
         // its methods. Retain that class's full dictionary contract and
@@ -39681,6 +40352,8 @@ fn check_program_multi_full_prepared_core(
     // pass saw. One final pass judges them.
     c.runtime_refs_dirty = true;
     c.check_runtime_cycles()?;
+    c.logical_refs_dirty = true;
+    c.check_logical_cycles()?;
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {

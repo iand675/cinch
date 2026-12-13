@@ -6979,6 +6979,13 @@ pub(crate) enum DictActual {
     Instance(crate::core::GlobalId, Vec<DictActual>),
     /// A dictionary forwarded from the caller's own parameter local.
     Binder(LocalId),
+    /// A computed or `with`-bound non-syntactic dictionary value whose target
+    /// instance could not be statically extracted; carries the class name so
+    /// solve-time dispatch can fail closed across all instances of that class.
+    Opaque(String),
+    /// Positional placeholder for non-dictionary or unresolved arguments so
+    /// sub-dictionary / parameter positions never shift.
+    Unknown,
 }
 
 impl DictActual {
@@ -6986,7 +6993,7 @@ impl DictActual {
     pub(crate) fn instance(&self) -> Option<&crate::core::GlobalId> {
         match self {
             DictActual::Instance(id, _) => Some(id),
-            DictActual::Binder(_) => None,
+            DictActual::Binder(_) | DictActual::Opaque(_) | DictActual::Unknown => None,
         }
     }
     /// The sub-dictionaries this actual passes to the instance's own
@@ -6994,7 +7001,7 @@ impl DictActual {
     pub(crate) fn subs(&self) -> &[DictActual] {
         match self {
             DictActual::Instance(_, subs) => subs,
-            DictActual::Binder(_) => &[],
+            DictActual::Binder(_) | DictActual::Opaque(_) | DictActual::Unknown => &[],
         }
     }
 }
@@ -7294,7 +7301,7 @@ struct Checker {
     method_dispatch: HashMap<String, Vec<(ast::Span, Option<GlobalId>)>>,
     /// The named instance a `with` supply binds to each local (`with (sub
     /// = WrappingSubI64) in ...`), by its dictionary's unit.
-    supplied_dicts: HashMap<LocalId, GlobalId>,
+    supplied_dicts: HashMap<LocalId, DictActual>,
     /// For each definition, the method slots it dispatches through a
     /// dictionary *parameter* (a `Run a =>` context binder or a `with`-bound
     /// parameter), keyed by that parameter's local and by the class it is a
@@ -18614,7 +18621,7 @@ impl Checker {
         };
         match dictionary {
             DictExpr::Instance(id, ..) => self.instance_header(id),
-            DictExpr::Binder(local) => self.instance_header(self.supplied_dicts.get(local)?),
+            DictExpr::Binder(local) => self.instance_header(self.supplied_dicts.get(local)?.instance()?),
             _ => None,
         }
     }
@@ -18658,7 +18665,7 @@ impl Checker {
             }
         }
         let mut entries: Vec<((String, String), Option<ast::Span>, usize, DictActual)> = Vec::new();
-        let mut used_slots: Vec<((String, String), Option<ast::Span>, usize)> = Vec::new();
+        let mut used_slots: Vec<((String, String), ast::Span, usize)> = Vec::new();
         for want in wants.iter().filter(|want| !want.method) {
             let Some(dictionary) = solutions.get(&want.id) else { continue };
             let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else { continue };
@@ -18672,25 +18679,31 @@ impl Checker {
                             .get(callee)
                             .map(|scheme| scheme.ctx.iter().map(|(_, c)| c.class.clone()).collect())
                     });
-                match classes {
-                    None => {
-                        // An imported callee without a visible scheme has no parameter order here;
-                        // its dictionary actual is still what this call supplies at position 0.
-                        if span.map(|span| span == want.span).unwrap_or(true) {
-                            entries.push((callee.clone(), *span, 0, actual.clone()));
+                match (classes, span) {
+                    (None, Some(s)) if *s == want.span => {
+                        entries.push((callee.clone(), Some(*s), 0, actual.clone()));
+                    }
+                    (None, None) => {
+                        entries.push((callee.clone(), None, 0, actual.clone()));
+                    }
+                    (Some(classes), Some(s)) if *s == want.span => {
+                        if let Some(position) = classes.iter().enumerate().position(|(idx, class)| {
+                            *class == want.class.class && !used_slots.contains(&(callee.clone(), *s, idx))
+                        }) {
+                            used_slots.push((callee.clone(), *s, position));
+                            entries.push((callee.clone(), Some(*s), position, actual.clone()));
                         }
                     }
-                    Some(classes) => {
-                        let by_span = span.map(|span| span == want.span).unwrap_or(false);
-                        if by_span || span.is_none() {
-                            if let Some(position) = classes.iter().enumerate().position(|(idx, class)| {
-                                *class == want.class.class && !used_slots.contains(&(callee.clone(), *span, idx))
-                            }) {
-                                used_slots.push((callee.clone(), *span, position));
-                                entries.push((callee.clone(), *span, position, actual.clone()));
+                    (Some(classes), None) => {
+                        // Rowless / spanless call site: attach cleanly to every matching
+                        // class slot without blocking sibling calls or repeated callees.
+                        for (pos, class) in classes.iter().enumerate() {
+                            if *class == want.class.class {
+                                entries.push((callee.clone(), None, pos, actual.clone()));
                             }
                         }
                     }
+                    _ => {}
                 }
             }
         }
@@ -18702,14 +18715,16 @@ impl Checker {
     /// The resolution tree of one dictionary, as a transportable actual: a
     /// concrete instance with its sub-dictionaries, or a forwarded binder
     /// (resolved through `supplied_dicts` when it names a `with` instance).
-    fn dict_actual(dictionary: &DictExpr, supplied: &HashMap<LocalId, GlobalId>) -> Option<DictActual> {
+    fn dict_actual(dictionary: &DictExpr, supplied: &HashMap<LocalId, DictActual>) -> Option<DictActual> {
         match dictionary {
             DictExpr::Instance(id, subs, _) => Some(DictActual::Instance(
                 id.clone(),
-                subs.iter().filter_map(|sub| Self::dict_actual(sub, supplied)).collect(),
+                subs.iter()
+                    .map(|sub| Self::dict_actual(sub, supplied).unwrap_or(DictActual::Unknown))
+                    .collect(),
             )),
             DictExpr::Binder(local) => match supplied.get(local) {
-                Some(id) => Some(DictActual::Instance(id.clone(), Vec::new())),
+                Some(actual) => Some(actual.clone()),
                 None => Some(DictActual::Binder(*local)),
             },
             _ => None,
@@ -18720,44 +18735,64 @@ impl Checker {
         let caller = self.current_declaration.clone();
         let resolved_wants = self.walk_resolved_wants.borrow().clone();
         let mut sites = Vec::with_capacity(wants.len());
-        let mut edges: Vec<(usize, (String, String), (String, String))> = Vec::new();
+        let mut edges: Vec<(usize, (String, String), (String, String), bool)> = Vec::new();
         for want in wants.iter().filter(|want| want.method) {
-            let instance = match solutions.get(&want.id) {
-                Some(DictExpr::Instance(id, ..)) => Some(id.clone()),
-                Some(DictExpr::Binder(local)) => self.supplied_dicts.get(local).cloned(),
-                _ => None,
+            enum Target {
+                One(GlobalId),
+                AllOfClass(String),
+                None,
+            }
+            let (instance, target) = match solutions.get(&want.id) {
+                Some(DictExpr::Instance(id, ..)) => (Some(id.clone()), Target::One(id.clone())),
+                Some(DictExpr::Binder(local)) => match self.supplied_dicts.get(local) {
+                    Some(DictActual::Instance(id, _)) => (Some(id.clone()), Target::One(id.clone())),
+                    Some(DictActual::Opaque(class)) => (None, Target::AllOfClass(class.clone())),
+                    _ => (None, Target::None),
+                },
+                _ => (None, Target::None),
             };
-            // A method call is a call: the definition checking now reaches
-            // the selected instance's own method unit. The unit's name is the
-            // instance plus the method's declared name, so it is known from
-            // the instance header and the class signature, both of which exist
-            // before any body is checked (the instance's own bodies come
-            // later). A dictionary a caller passes in selects no instance here
-            // and adds no edge; its back edge appears where it is supplied.
-            if let (Some(instance), Some(slot), Some((caller_module, caller_name))) =
-                (&instance, want.method_slot, caller.rsplit_once('.'))
-            {
-                if let Some(info) = self.instance_header(instance) {
-                    let class = info.target.class.clone();
-                    let method_name = class
-                        .rsplit_once('.')
-                        .and_then(|(module, name)| {
-                            self.qualified_sigs.get(&(module.to_string(), name.to_string()))
-                        })
-                        .and_then(|sig| sig.methods.get(slot))
-                        .map(|(method, _)| method.clone());
-                    if let Some(method_name) = method_name {
-                        let caller = (caller_module.to_string(), caller_name.to_string());
-                        if !self.logical.contains(&caller) {
-                            // Instance method units are keyed by their
-                            // defining unit, split at the last dot, exactly as
-                            // `runtime_call_sites` and the walk key them.
-                            let unit = format!("{}.{}.{method_name}", info.module, info.name);
-                            if let Some((owner, member)) = unit.rsplit_once('.') {
-                                edges.push((want.id, caller.clone(), (owner.to_string(), member.to_string())));
+            if let (Some(slot), Some((caller_module, caller_name))) = (want.method_slot, caller.rsplit_once('.')) {
+                let caller_key = (caller_module.to_string(), caller_name.to_string());
+                let is_logical = self.logical.contains(&caller_key);
+                match target {
+                    Target::One(inst) => {
+                        if let Some(info) = self.instance_header(&inst) {
+                            let class = info.target.class.clone();
+                            let method_name = class
+                                .rsplit_once('.')
+                                .and_then(|(module, name)| {
+                                    self.qualified_sigs.get(&(module.to_string(), name.to_string()))
+                                })
+                                .and_then(|sig| sig.methods.get(slot))
+                                .map(|(method, _)| method.clone());
+                            if let Some(method_name) = method_name {
+                                let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                                if let Some((owner, member)) = unit.rsplit_once('.') {
+                                    edges.push((want.id, caller_key, (owner.to_string(), member.to_string()), is_logical));
+                                }
                             }
                         }
                     }
+                    Target::AllOfClass(class) => {
+                        // A computed `with` dictionary whose target instance is statically unknown
+                        // fails closed: add a descent-less edge to every declared instance of `class`.
+                        let method_name = class
+                            .rsplit_once('.')
+                            .and_then(|(module, name)| {
+                                self.qualified_sigs.get(&(module.to_string(), name.to_string()))
+                            })
+                            .and_then(|sig| sig.methods.get(slot))
+                            .map(|(method, _)| method.clone());
+                        if let Some(method_name) = method_name {
+                            for info in self.instance_list.iter().filter(|info| info.target.class == class) {
+                                let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                                if let Some((owner, member)) = unit.rsplit_once('.') {
+                                    edges.push((want.id, caller_key.clone(), (owner.to_string(), member.to_string()), is_logical));
+                                }
+                            }
+                        }
+                    }
+                    Target::None => {}
                 }
             }
             sites.push((want.span, instance));
@@ -18766,22 +18801,26 @@ impl Checker {
             .entry(self.current_module.clone())
             .or_default()
             .extend(sites);
-        for (want_id, caller, callee) in edges {
-            // Skip only a want the walk already resolved: that call's site
-            // carries the descent, and this one would duplicate it. A want
-            // the walk could not resolve (a free metavariable then) has no
-            // site of its own, so its descent-less site is added even when
-            // another call to the same unit was resolved.
+        for (want_id, caller, callee, is_logical) in edges {
+            if is_logical {
+                let row = self.logical_refs.entry(caller.clone()).or_default();
+                if !row.contains(&callee) {
+                    row.push(callee.clone());
+                }
+                if !resolved_wants.contains(&want_id) {
+                    if let Some((_, sites)) = self.logical_call_sites.get_mut(&caller) {
+                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
+                    }
+                }
+                self.logical_refs_dirty = true;
+                continue;
+            }
             if resolved_wants.contains(&want_id) {
                 continue;
             }
             if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
                 sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
             } else {
-                // A caller with no row (`#[decreases]`, `corec`, a `$`
-                // definition) still reaches the method: record it in the
-                // reference graph, which needs no arity, so the cycle forms
-                // and the mixed-`#[decreases]` refusal can see it.
                 let row = self.runtime_refs.entry(caller).or_default();
                 if !row.contains(&callee) {
                     row.push(callee);

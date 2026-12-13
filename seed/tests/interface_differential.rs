@@ -1361,3 +1361,75 @@ main = run T0 (Ps Pz)
         "forwarded wrapper growing argument across interface must be refused; stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles() {
+    let util = "\
+export Peano, Pz, Ps, List, Nil, Cons, Run, run, poly
+
+data Peano | Pz | Ps Peano
+
+data List a
+  | Nil
+  | Cons a (List a)
+
+signature Run a
+  run: a -> Peano -> Int
+
+poly: Run a => a -> Peano -> Int
+poly x n = run (Cons x Nil) n
+
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y rest -> run y n + run rest n
+";
+    let build_and_check = |tag: &str, main_src: &str, expect_ok: bool| {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = build_util(&package, &cinch::core::TargetProfile::native());
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if expect_ok {
+            assert_eq!(result.status.code(), Some(0), "{tag}: descending parameterized instance across interface must be admitted; stderr:\n{stderr}");
+        } else {
+            assert_ne!(result.status.code(), Some(0), "{tag}: non-descending parameterized instance cycle across interface must be refused; stderr:\n{stderr}");
+        }
+    };
+
+    build_and_check(
+        "param-inst-iface-descending",
+        "\
+import text/util (Peano, Pz, Ps, Run, run, poly)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        true,
+    );
+
+    build_and_check(
+        "param-inst-iface-diverging",
+        "\
+import text/util (Peano, Pz, Ps, Run, run, poly)
+data T | T0: T
+instance Run_T: Run T
+  run t p = poly t p
+main: Int
+main = run T0 Pz
+",
+        false,
+    );
+}

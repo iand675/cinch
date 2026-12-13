@@ -2802,3 +2802,199 @@ main = run T0 (Ps Pz)
         "not proved terminating",
     );
 }
+
+#[test]
+fn a_parameterized_instance_descending_through_sub_dict_is_admitted() {
+    accepts(
+        "dispatch-param-inst-descending",
+        r#"
+data Peano | Pz | Ps Peano
+data List a | Nil | Cons a (List a)
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> Int
+poly x p = run (Cons x Nil) p
+instance Run_Peano: Run Peano
+  run t p = case p of
+    Pz -> 0
+    Ps q -> poly t q
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y rest -> case run y n of _ -> run rest n
+main: Int
+main = run Pz (Ps Pz)
+"#,
+    );
+}
+
+#[test]
+fn a_computed_with_dictionary_in_a_cycle_fails_closed() {
+    rejects(
+        "with-computed-opaque-dict-cycle",
+        r#"
+signature Step a
+  step: a -> Nat -> Int
+data T | T0: T
+named instance Step_Loop: Step T
+  step t n = outer True t n
+named instance Step_Leaf: Step T
+  step _ _ = 0
+outer: Bool -> T -> Nat -> Int
+outer flag t n =
+  let d = if flag then Step_Loop else Step_Leaf
+  in with (dict = d) in step t n
+main: Int
+main = outer True T0 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn calling_a_polymorphic_helper_twice_with_distinct_instances_catches_diverging_second() {
+    rejects(
+        "distinct-instances-same-callee",
+        r#"
+signature Run a
+  run: a -> Nat -> Nat
+call-run: Run a => a -> Nat -> Nat
+call-run x n = run x n
+data Leaf | L0: Leaf
+data Loop | Lo0: Loop
+instance Run_Leaf: Run Leaf
+  run _ _ = 0
+instance Run_Loop: Run Loop
+  run t n = caller t n
+caller: Loop -> Nat -> Nat
+caller t n = call-run L0 n + call-run t n
+main: Nat
+main = caller Lo0 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops() {
+    let dir = scratch("foldr-foldl-excess-args");
+    let base_dir = dir.join("base");
+    std::fs::create_dir_all(base_dir.join("data")).expect("create custom base dir");
+    std::fs::copy(fixture_base().join("package.toml"), base_dir.join("package.toml")).expect("copy base toml");
+    std::fs::copy(fixture_base().join("prelude.cinch"), base_dir.join("prelude.cinch")).expect("copy prelude");
+    std::fs::write(
+        base_dir.join("package.toml"),
+        "schema = 2\nname = \"cinch/stdlib\"\nversion = \"0.1.0\"\n\n[[modules]]\nname = \"prelude\"\npath = \"prelude.cinch\"\nfacade = true\n\n[[modules]]\nname = \"data/list\"\npath = \"data/list.cinch\"\n",
+    )
+    .expect("write manifest with data/list");
+    std::fs::write(
+        base_dir.join("data/list.cinch"),
+        "export List, Nil, Cons, foldr, foldl\n\
+         data List a | Nil | Cons a (List a)\n\
+         foldr: (a -> b -> b) -> b -> List a -> b\n\
+         foldr f z xs = case xs of Nil -> z; Cons x rest -> f x (foldr f z rest)\n\
+         foldl: (b -> a -> b) -> b -> List a -> b\n\
+         foldl f z xs = case xs of Nil -> z; Cons x rest -> foldl f (f z x) rest\n",
+    )
+    .expect("write data/list");
+
+    for (tag, body) in [
+        (
+            "foldr-cps-loop",
+            "bad: List Nat -> Nat -> Int\n\
+             bad xs k = foldr (\\x rec acc -> bad xs (acc + 1)) (\\acc -> acc) xs k\n",
+        ),
+        (
+            "foldl-cps-loop",
+            "bad: List Nat -> Nat -> Int\n\
+             bad xs k = foldl (\\rec x acc -> bad xs (acc + 1)) (\\acc -> acc) xs k\n",
+        ),
+    ] {
+        let entry = dir.join(format!("{tag}.cinch"));
+        std::fs::write(
+            &entry,
+            format!("import data/list (List, Nil, Cons, foldr, foldl)\n{body}main: Int\nmain = 0\n"),
+        )
+        .expect("write entry");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .env("CINCH_BASE", &base_dir)
+            .env("CINCH_STDLIB", &base_dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch");
+        assert!(
+            !out.status.success(),
+            "{tag}: excess-argument foldr/foldl must still audit callback and reject non-descending cycle"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn non_is_fun_letrec_value_knot_and_escaped_closure_loops_are_refused() {
+    for (tag, source, needle) in [
+        (
+            "letrec-box-lam-loop",
+            "main: Int\n\
+             main = letrec f: Nat -> Int; f = let x = 0 in \\n -> f n in f 1\n",
+            "not proved terminating",
+        ),
+        (
+            "letrec-box-tuple-loop",
+            "main: Int\n\
+             main = letrec r: (Int, Unit -> Int); r = (0, \\() -> case r of (_, f) -> f ()) in case r of (_, f) -> f ()\n",
+            "not proved terminating",
+        ),
+        (
+            "letrec-box-ctor-case-loop",
+            "main: Int\n\
+             main = letrec f: Nat -> Int; f = let x = 0 in \\n -> case (0, f) of (_, g) -> g n in f 1\n",
+            "not proved terminating",
+        ),
+        (
+            "letrec-mkclos-alias-escape",
+            "foo: Nat -> Int\n\
+             foo n = letrec g: Nat -> Int; g x = g x in let h = g in h n\n\
+             main: Int\n\
+             main = 0\n",
+            "not proved terminating",
+        ),
+        (
+            "decreases-with-local-letrec-loop",
+            "#[decreases(n)]\n\
+             foo: Nat -> Nat\n\
+             foo n = letrec go: Nat -> Nat; go k = go k in if 0 < n then foo (n - 1) else go n\n\
+             main: Int\n\
+             main = 0\n",
+            "not proved terminating",
+        ),
+        (
+            "logical-lambda-value-loop",
+            "spec va: Nat -> Int\n\
+             va = \\n -> va (n + 1)\n\
+             main: Int\n\
+             main = 0\n",
+            "is a `spec`/`proof` definition and must terminate",
+        ),
+    ] {
+        rejects(tag, source, needle);
+    }
+}
+
+#[test]
+fn logical_lambda_value_descending_structurally_is_admitted() {
+    accepts(
+        "logical-lambda-value-descending",
+        r#"
+data Peano | Pz | Ps Peano
+spec vd: Peano -> Int
+vd = \p -> case p of
+  Pz -> 0
+  Ps q -> vd q
+main: Int
+main = 0
+"#,
+    );
+}

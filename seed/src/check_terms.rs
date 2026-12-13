@@ -23822,12 +23822,25 @@ impl Checker {
                 self.note_local_ty(local, &z);
                 self.bind_syntax_local(env, &name, local, Scheme::mono(z.clone()), Some(Mult::Many), span)?;
                 env.dicts.push((local, ClassApp { class: class.clone().to_string(), args: args.clone() }));
-                // A named instance elaborates to its dictionary
-                // (`named_instance_value`); any other supplied value is
-                // opaque to the termination readers.
-                if let ECore::InstDict(id, ..) = &core {
-                    self.supplied_dicts.insert(local, id.clone());
+                fn ecore_supplied_dict(sub: &ECore, supplied: &HashMap<LocalId, DictActual>, class_hint: Option<&str>) -> DictActual {
+                    let unwrapped = identity_let_value(sub);
+                    match unwrapped {
+                        ECore::InstDict(id, subs, ..) => DictActual::Instance(
+                            id.clone(),
+                            subs.iter().map(|s| ecore_supplied_dict(s, supplied, None)).collect(),
+                        ),
+                        ECore::Var(src) => supplied.get(src).cloned().unwrap_or_else(|| match class_hint {
+                            Some(cls) => DictActual::Opaque(cls.to_string()),
+                            None => DictActual::Binder(*src),
+                        }),
+                        _ => match class_hint {
+                            Some(cls) => DictActual::Opaque(cls.to_string()),
+                            None => DictActual::Unknown,
+                        },
+                    }
                 }
+                let supplied = ecore_supplied_dict(&core, &self.supplied_dicts, Some(class.as_str()));
+                self.supplied_dicts.insert(local, supplied);
                 if let Some(binding) = name.local_binding() {
                     env.syntax_dictionaries.insert(binding.clone(), local);
                 }
