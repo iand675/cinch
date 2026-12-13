@@ -2998,3 +2998,291 @@ main = 0
 "#,
     );
 }
+
+#[test]
+fn over_applied_calls_do_not_strip_leading_arguments_into_descent() {
+    for (tag, source, needle) in [
+        (
+            "over-applied-unit-runtime",
+            "data Peano | Pz | Ps Peano\n\
+             loop-fn: Unit -> Peano -> (Peano -> Int)\n\
+             loop-fn _ p = \\k -> case p of Pz -> 0; Ps q -> loop-fn () (Ps p) q\n\
+             main: Int\n\
+             main = loop-fn () (Ps Pz) Pz\n",
+            "not proved terminating",
+        ),
+        (
+            "over-applied-unit-spec",
+            "data Peano | Pz | Ps Peano\n\
+             spec loop-spec: Unit -> Peano -> (Peano -> Int)\n\
+             loop-spec _ p = \\k -> case p of Pz -> 0; Ps q -> loop-spec () (Ps p) q\n\
+             main: Int\n\
+             main = 0\n",
+            "is a `spec`/`proof` definition and must terminate",
+        ),
+        (
+            "over-applied-dict-mutual",
+            r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> (Peano -> Int)
+poly x p = \_ -> run x p
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t (Ps p) q
+main: Int
+main = run T0 (Ps Pz)
+"#,
+            "not proved terminating",
+        ),
+    ] {
+        rejects(tag, source, needle);
+    }
+
+    // Eta-reduced `map` over-application (`map (bad () (Node ts)) ts`) must not strip `()`.
+    let dir = scratch("over-applied-map");
+    let base_dir = dir.join("base");
+    std::fs::create_dir_all(base_dir.join("data")).expect("create custom base dir");
+    std::fs::copy(fixture_base().join("prelude.cinch"), base_dir.join("prelude.cinch")).expect("copy prelude");
+    std::fs::write(
+        base_dir.join("package.toml"),
+        "schema = 2\nname = \"cinch/stdlib\"\nversion = \"0.1.0\"\n\n[[modules]]\nname = \"prelude\"\npath = \"prelude.cinch\"\nfacade = true\n\n[[modules]]\nname = \"data/list\"\npath = \"data/list.cinch\"\n",
+    )
+    .expect("write manifest with data/list");
+    std::fs::write(
+        base_dir.join("data/list.cinch"),
+        "export List, Nil, Cons, map\n\
+         data List a | Nil | Cons a (List a)\n\
+         map: (a -> b) -> List a -> List b\n\
+         map f xs = case xs of Nil -> Nil; Cons x rest -> Cons (f x) (map f rest)\n",
+    )
+    .expect("write data/list");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(
+        &entry,
+        "import data/list (List, Nil, Cons, map)\n\
+         data Tree | Leaf | Node (List Tree)\n\
+         bad: Unit -> Tree -> (Tree -> Int)\n\
+         bad _ t = \\k -> case t of Leaf -> 0; Node ts -> case map (bad () (Node ts)) ts of _ -> 0\n\
+         main: Int\n\
+         main = 0\n",
+    )
+    .expect("write entry");
+    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .env("CINCH_BASE", &base_dir)
+        .env("CINCH_STDLIB", &base_dir)
+        .arg("check")
+        .arg(&entry)
+        .output()
+        .expect("run cinch");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!out.status.success(), "over-applied eta-reduced map must be refused");
+}
+
+#[test]
+fn method_with_own_constraint_still_receives_instance_sub_dictionary() {
+    rejects(
+        "method-own-constraint-and-subdict",
+        r#"
+data Box a | MkBox a
+data T | T0: T
+signature Show b
+  show-b: b -> Int
+instance Show_Int: Show Int
+  show-b x = x
+signature Run a
+  run: Show b => a -> b -> Int
+instance Run_Box: Run a => Run (Box a)
+  run (MkBox y) b = run y b
+instance Run_T: Run T
+  run t b = run (MkBox t) b
+main: Int
+main = run T0 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn computed_with_dictionary_through_parameterized_instance_fails_closed() {
+    rejects(
+        "computed-with-param-inst-cycle",
+        r#"
+data Box a | MkBox a
+data T | T0: T
+signature Step a
+  step: a -> Nat -> Int
+named instance Step_Box: Step a => Step (Box a)
+  step (MkBox y) n = step y n
+named instance Step_Box2: Step a => Step (Box a)
+  step (MkBox y) n = step y n
+instance Step_T: Step T
+  step t n = outer True (MkBox t) n
+outer: Bool -> Box T -> Nat -> Int
+outer flag b n =
+  let d = if flag then Step_Box else Step_Box2
+  in with (dict = d) in step b n
+main: Int
+main = outer True (MkBox T0) 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn emit_ir_preserves_polymorphic_want_resolution() {
+    let dir = scratch("emit-ir-wants");
+    let base = fixture_base();
+    let ok_file = dir.join("Ok.cinch");
+    std::fs::write(
+        &ok_file,
+        r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> Int
+poly x p = run x p
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t q
+main: Int
+main = run T0 (Ps Pz)
+"#,
+    )
+    .expect("write Ok.cinch");
+    let ok_ir = dir.join("Ok.ll");
+    let ok_out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .env("CINCH_BASE", base)
+        .env("CINCH_STDLIB", base)
+        .args(["emit-ir", ok_file.to_str().unwrap(), "-o", ok_ir.to_str().unwrap()])
+        .output()
+        .expect("run cinch emit-ir on ok");
+    assert!(
+        ok_out.status.success(),
+        "emit-ir must admit descending polymorphic call across Span/At; stderr:\n{}",
+        String::from_utf8_lossy(&ok_out.stderr)
+    );
+
+    let bad_file = dir.join("Bad.cinch");
+    std::fs::write(
+        &bad_file,
+        r#"
+signature Run a
+  run: a -> Nat -> Int
+call-run: Run a => a -> Nat -> Int
+call-run x n = run x n
+data Leaf | L0: Leaf
+data Loop | Lo0: Loop
+instance Run_Leaf: Run Leaf
+  run _ _ = 0
+instance Run_Loop: Run Loop
+  run t n = caller t n
+caller: Loop -> Nat -> Int
+caller t n = case call-run L0 n of _ -> call-run t n
+main: Int
+main = caller Lo0 0
+"#,
+    )
+    .expect("write Bad.cinch");
+    let bad_ir = dir.join("Bad.ll");
+    let bad_out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .env("CINCH_BASE", base)
+        .env("CINCH_STDLIB", base)
+        .args(["emit-ir", bad_file.to_str().unwrap(), "-o", bad_ir.to_str().unwrap()])
+        .output()
+        .expect("run cinch emit-ir on bad");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !bad_out.status.success(),
+        "emit-ir must refuse diverging polymorphic second call"
+    );
+}
+
+#[test]
+fn mixed_letrec_value_knot_lambda_return_taint_and_memo_knot_are_refused() {
+    for (tag, source) in [
+        (
+            "mixed-is-fun-and-boxed-knot",
+            r#"
+main: Int
+main =
+  letrec
+    g: Unit -> Int
+    g u = case r of (_, f) -> f ()
+    r: (Int, Unit -> Int)
+    r = (0, \() -> g ())
+  in case r of (_, f) -> f ()
+"#,
+        ),
+        (
+            "lam-returning-tainted-knot-fn",
+            r#"
+main: Int
+main =
+  letrec
+    r: (Int, Unit -> Int)
+    r = (0, \() -> ((\() -> case r of (_, f) -> f) ()) ())
+  in case r of (_, f) -> f ()
+"#,
+        ),
+    ] {
+        rejects(tag, source, "not proved terminating");
+    }
+
+    // 4c: recursive `~` memo knot invoking its own delayed closure (`(demand x) ()`).
+    let dir = scratch("lazy-memo-knot");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(
+        &entry,
+        "loop: forall r. [Eval r] Int\n\
+         loop =\n\
+           letrec ~ x: Unit -> [Eval r] Int; ~ x = \\() -> (demand x) ()\n\
+           in (demand x) ()\n\
+         main: Int\n\
+         main = 0\n",
+    )
+    .expect("write memo knot");
+    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .arg("check")
+        .arg(&entry)
+        .output()
+        .expect("run cinch on real stdlib");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        !out.status.success(),
+        "recursive ~ memo closure cycle must be refused by termination checker; stderr:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn mutual_cycle_mixing_cancellable_diverges_and_unannotated_helper_is_refused() {
+    rejects(
+        "mixed-cancellable-diverges-unannotated-jpl",
+        r#"
+#![profile "jpl"]
+export main
+
+#[diverges]
+#[recursion "tail"]
+#[stack "constant"]
+f: Nat -> Nat
+f n = g n
+
+g: Nat -> Nat
+g n = 1 + f n
+
+main: Nat -> Nat
+main x =
+  let _ = decide (x < 100)
+  in let _ = decide (0 < x)
+  in 0
+"#,
+        "participates in a cycle with `#[diverges]`",
+    );
+}

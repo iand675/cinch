@@ -7018,6 +7018,9 @@ struct LogicalCallSite {
     /// binder forwarded from the caller's own parameter, so a chain of
     /// forwarding definitions can be followed.
     dict_actuals: Vec<DictActual>,
+    /// `(dict_position, want_id)` for dictionary holes resolved directly
+    /// against `solutions` so span mismatches (`emit-ir`/`At`) never drop wants.
+    dict_wants: Vec<(usize, usize)>,
     /// The source span of the call's head. A resolved dictionary want is
     /// attached to the one site whose span is its own, so two calls to the
     /// same callee in one definition do not exchange dictionaries.
@@ -18649,11 +18652,45 @@ impl Checker {
         let caller = self.current_declaration.clone();
         let Some((module, name)) = caller.rsplit_once('.') else { return };
         let key = (module.to_string(), name.to_string());
-        // The callees this definition calls: its row when it has one, and the
-        // references it has recorded so far. A rowless supplier (`#[decreases]`,
-        // `corec`, `$`) still records each referenced unit as it elaborates
-        // the body, and the dictionary it supplies to that unit is what the
-        // callee's dispatch needs, so those references are the callees here.
+        let mut claimed_wants: HashSet<usize> = HashSet::new();
+        for sites in [
+            self.runtime_call_sites.get_mut(&key).map(|(_, s)| s),
+            self.logical_call_sites.get_mut(&key).map(|(_, s)| s),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for site in sites.iter_mut() {
+                for &(pos, want_id) in &site.dict_wants {
+                    let Some(dictionary) = solutions.get(&want_id) else { continue };
+                    let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else {
+                        continue;
+                    };
+                    if site.dict_actuals.len() <= pos {
+                        site.dict_actuals.resize(pos + 1, DictActual::Unknown);
+                    }
+                    site.dict_actuals[pos] = actual;
+                    claimed_wants.insert(want_id);
+                }
+            }
+        }
+        let instance_sub_dicts: HashMap<(String, String), usize> = self
+            .instance_list
+            .iter()
+            .map(|info| {
+                (
+                    (info.module.clone(), info.name.clone()),
+                    InstCtx::dicts(&info.ctx).len(),
+                )
+            })
+            .collect();
+        let method_sub_count = |callee: &(String, String)| -> usize {
+            let Some((inst_mod, inst_name)) = callee.0.rsplit_once('.') else { return 0 };
+            instance_sub_dicts
+                .get(&(inst_mod.to_string(), inst_name.to_string()))
+                .copied()
+                .unwrap_or(0)
+        };
         let mut callees: Vec<((String, String), Option<ast::Span>)> = self
             .runtime_call_sites
             .get(&key)
@@ -18666,10 +18703,11 @@ impl Checker {
         }
         let mut entries: Vec<((String, String), Option<ast::Span>, usize, DictActual)> = Vec::new();
         let mut used_slots: Vec<((String, String), ast::Span, usize)> = Vec::new();
-        for want in wants.iter().filter(|want| !want.method) {
+        for want in wants.iter().filter(|want| !want.method && !claimed_wants.contains(&want.id)) {
             let Some(dictionary) = solutions.get(&want.id) else { continue };
             let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else { continue };
             for (callee, span) in &callees {
+                let sub_offset = method_sub_count(callee);
                 let classes: Option<Vec<String>> = self
                     .param_dictionary_order
                     .get(callee)
@@ -18681,14 +18719,16 @@ impl Checker {
                     });
                 match (classes, span) {
                     (None, Some(s)) if *s == want.span => {
-                        entries.push((callee.clone(), Some(*s), 0, actual.clone()));
+                        entries.push((callee.clone(), Some(*s), sub_offset, actual.clone()));
                     }
                     (None, None) => {
-                        entries.push((callee.clone(), None, 0, actual.clone()));
+                        entries.push((callee.clone(), None, sub_offset, actual.clone()));
                     }
                     (Some(classes), Some(s)) if *s == want.span => {
                         if let Some(position) = classes.iter().enumerate().position(|(idx, class)| {
-                            *class == want.class.class && !used_slots.contains(&(callee.clone(), *s, idx))
+                            idx >= sub_offset
+                                && *class == want.class.class
+                                && !used_slots.contains(&(callee.clone(), *s, idx))
                         }) {
                             used_slots.push((callee.clone(), *s, position));
                             entries.push((callee.clone(), Some(*s), position, actual.clone()));
@@ -18698,7 +18738,7 @@ impl Checker {
                         // Rowless / spanless call site: attach cleanly to every matching
                         // class slot without blocking sibling calls or repeated callees.
                         for (pos, class) in classes.iter().enumerate() {
-                            if *class == want.class.class {
+                            if pos >= sub_offset && *class == want.class.class {
                                 entries.push((callee.clone(), None, pos, actual.clone()));
                             }
                         }
@@ -18735,17 +18775,25 @@ impl Checker {
         let caller = self.current_declaration.clone();
         let resolved_wants = self.walk_resolved_wants.borrow().clone();
         let mut sites = Vec::with_capacity(wants.len());
-        let mut edges: Vec<(usize, (String, String), (String, String), bool)> = Vec::new();
+        let mut edges: Vec<(usize, (String, String), (String, String), bool, Vec<DictActual>)> = Vec::new();
         for want in wants.iter().filter(|want| want.method) {
             enum Target {
-                One(GlobalId),
+                One(GlobalId, Vec<DictActual>),
                 AllOfClass(String),
                 None,
             }
             let (instance, target) = match solutions.get(&want.id) {
-                Some(DictExpr::Instance(id, ..)) => (Some(id.clone()), Target::One(id.clone())),
+                Some(DictExpr::Instance(id, subs, _)) => {
+                    let sub_actuals = subs
+                        .iter()
+                        .map(|s| Self::dict_actual(s, &self.supplied_dicts).unwrap_or(DictActual::Unknown))
+                        .collect();
+                    (Some(id.clone()), Target::One(id.clone(), sub_actuals))
+                }
                 Some(DictExpr::Binder(local)) => match self.supplied_dicts.get(local) {
-                    Some(DictActual::Instance(id, _)) => (Some(id.clone()), Target::One(id.clone())),
+                    Some(DictActual::Instance(id, subs)) => {
+                        (Some(id.clone()), Target::One(id.clone(), subs.clone()))
+                    }
                     Some(DictActual::Opaque(class)) => (None, Target::AllOfClass(class.clone())),
                     _ => (None, Target::None),
                 },
@@ -18755,7 +18803,7 @@ impl Checker {
                 let caller_key = (caller_module.to_string(), caller_name.to_string());
                 let is_logical = self.logical.contains(&caller_key);
                 match target {
-                    Target::One(inst) => {
+                    Target::One(inst, sub_actuals) => {
                         if let Some(info) = self.instance_header(&inst) {
                             let class = info.target.class.clone();
                             let method_name = class
@@ -18768,14 +18816,40 @@ impl Checker {
                             if let Some(method_name) = method_name {
                                 let unit = format!("{}.{}.{method_name}", info.module, info.name);
                                 if let Some((owner, member)) = unit.rsplit_once('.') {
-                                    edges.push((want.id, caller_key, (owner.to_string(), member.to_string()), is_logical));
+                                    edges.push((
+                                        want.id,
+                                        caller_key,
+                                        (owner.to_string(), member.to_string()),
+                                        is_logical,
+                                        sub_actuals,
+                                    ));
                                 }
                             }
                         }
                     }
                     Target::AllOfClass(class) => {
+                        // Record an opaque class-wide dispatch on the caller so `.iface`
+                        // preserves fail-closed cross-module dispatch even when 0 instances exist here.
+                        {
+                            let mut table = self.param_dispatch.borrow_mut();
+                            let entry = table.entry(caller_key.clone()).or_default();
+                            match entry.iter_mut().find(|d| d.position == usize::MAX && d.class == class) {
+                                Some(d) => {
+                                    if !d.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                                        d.slots.push((slot, Vec::new()));
+                                    }
+                                }
+                                None => entry.push(ParamDispatch {
+                                    binder: LocalId(usize::MAX),
+                                    position: usize::MAX,
+                                    class: class.clone(),
+                                    slots: vec![(slot, Vec::new())],
+                                }),
+                            }
+                        }
                         // A computed `with` dictionary whose target instance is statically unknown
-                        // fails closed: add a descent-less edge to every declared instance of `class`.
+                        // fails closed: add a descent-less edge to every declared instance of `class`,
+                        // preserving positional `Unknown` placeholders for any parameterized sub-dicts.
                         let method_name = class
                             .rsplit_once('.')
                             .and_then(|(module, name)| {
@@ -18787,7 +18861,14 @@ impl Checker {
                             for info in self.instance_list.iter().filter(|info| info.target.class == class) {
                                 let unit = format!("{}.{}.{method_name}", info.module, info.name);
                                 if let Some((owner, member)) = unit.rsplit_once('.') {
-                                    edges.push((want.id, caller_key.clone(), (owner.to_string(), member.to_string()), is_logical));
+                                    let sub_count = InstCtx::dicts(&info.ctx).len();
+                                    edges.push((
+                                        want.id,
+                                        caller_key.clone(),
+                                        (owner.to_string(), member.to_string()),
+                                        is_logical,
+                                        vec![DictActual::Unknown; sub_count],
+                                    ));
                                 }
                             }
                         }
@@ -18801,7 +18882,7 @@ impl Checker {
             .entry(self.current_module.clone())
             .or_default()
             .extend(sites);
-        for (want_id, caller, callee, is_logical) in edges {
+        for (want_id, caller, callee, is_logical, dict_actuals) in edges {
             if is_logical {
                 let row = self.logical_refs.entry(caller.clone()).or_default();
                 if !row.contains(&callee) {
@@ -18809,7 +18890,7 @@ impl Checker {
                 }
                 if !resolved_wants.contains(&want_id) {
                     if let Some((_, sites)) = self.logical_call_sites.get_mut(&caller) {
-                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
+                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None });
                     }
                 }
                 self.logical_refs_dirty = true;
@@ -18819,8 +18900,14 @@ impl Checker {
                 continue;
             }
             if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
-                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new(), span: None });
+                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals, dict_wants: Vec::new(), span: None });
             } else {
+                if !dict_actuals.is_empty() {
+                    let applied = self.applied_dict_actuals.entry(caller.clone()).or_default();
+                    for (sub_i, sub_actual) in dict_actuals.into_iter().enumerate() {
+                        applied.push((callee.clone(), None, sub_i, sub_actual));
+                    }
+                }
                 let row = self.runtime_refs.entry(caller).or_default();
                 if !row.contains(&callee) {
                     row.push(callee);

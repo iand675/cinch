@@ -1433,3 +1433,158 @@ main = run T0 Pz
         false,
     );
 }
+
+#[test]
+fn a_source_removed_dependency_opaque_with_dispatch_fails_closed() {
+    let util = "\
+export Step, step, T, T0, call-opaque
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-opaque: Bool -> Step T -> T -> Nat -> Int
+call-opaque flag d t n =
+  let chosen = if flag then d else Step_Ok
+  in with (dict = chosen) in step t n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Step, step, T, T0, call-opaque)
+named instance Step_Loop: Step T
+  step t n = call-opaque True Step_Loop t n
+main: Int
+main = with (dict = Step_Loop) in step T0 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "cross-module opaque with-dispatch must fail closed and refuse cycle; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges() {
+    let util_manifest = "\
+schema = 2
+name = \"acme/util\"
+version = \"0.1.0\"
+
+modules = [
+  { path = \"text/inner.cinch\" },
+  { path = \"text/util.cinch\" },
+]
+";
+    let inner = "\
+export spin
+
+#[diverges]
+spin: Nat -> Nat
+spin n = spin (n + 1)
+";
+    let util = "\
+import text/inner (spin)
+export Div, div-m, T, T0, Div_T, spin
+
+signature Div a
+  div-m: a -> Nat
+
+data T | T0: T
+
+#[diverges]
+spin-impl: Nat -> Nat
+spin-impl n = spin-impl (n + 1)
+
+instance Div_T: Div T
+  div-m _ = spin-impl 0
+";
+    for (tag, main_src) in [
+        (
+            "instance-method-uncancellable-diverges-from-spec",
+            "\
+import text/util (Div, div-m, T0)
+spec bad: Nat -> Nat
+bad _ = div-m T0
+main: Int
+main = 0
+",
+        ),
+        (
+            "reexport-uncancellable-diverges-from-jpl",
+            "\
+#![profile \"jpl\"]
+import text/util (spin)
+export main
+
+bad: Nat -> Nat
+bad n = spin n
+
+main: Int
+main =
+  let x = 42
+  in let _ = decide (x > 0)
+  in let _ = decide (x < 100)
+  in x
+",
+        ),
+    ] {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", util_manifest),
+            ("vendor/acme/util/0.1.0/text/inner.cinch", inner),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = package.join("util.o");
+        let mut options = cinch::driver::DriverOptions::default();
+        options.emit_modules = vec!["text/inner".to_string(), "text/util".to_string()];
+        let code = cinch::driver::driver_with_profile_opts(
+            cinch::driver::Mode::EmitObject,
+            cinch::driver::StageMode::Refresh,
+            &package.join("text/util.cinch"),
+            Some(&object),
+            &cinch::core::TargetProfile::native(),
+            &options,
+        )
+        .expect("build dependency package object");
+        assert_eq!(code, 0);
+        std::fs::remove_file(package.join("text/inner.cinch")).expect("remove inner source");
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: uncancellable diverges across interface must be refused; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverges"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+}
