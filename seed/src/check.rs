@@ -6859,6 +6859,8 @@ fn all_regions(ty: &Ty, out: &mut Vec<String>) {
             all_regions(input, out);
             all_regions(output, out);
         }
+        Ty::Idx(term) => term.visit_types(&mut |t| all_regions(t, out)),
+        Ty::Prp(prop) => prop.visit_types(&mut |t| all_regions(t, out)),
         _ => {}
     }
 }
@@ -7265,6 +7267,10 @@ struct CallArgReach {
     sub_opaque_classes: Vec<(String, Option<usize>)>,
     sub_want_methods: Vec<(usize, usize)>,
     sub_dict_params: Vec<(usize, usize)>,
+    sub_fn_offsets: Vec<(String, usize)>,
+    callee_want_method: Option<(usize, usize)>,
+    callee_class_method: Option<(String, usize)>,
+    callee_param_fn: Option<usize>,
 }
 
 #[derive(crate::Snap)]
@@ -18812,15 +18818,68 @@ impl Checker {
         let mut want_method_updates: Vec<(
             usize,
             Vec<String>,
+            Vec<LogicalCallSite>,
             Vec<(String, Option<usize>)>,
             Vec<(usize, usize)>,
             Vec<usize>,
         )> = Vec::new();
+        let mut callee_method_updates: Vec<(
+            usize,
+            Option<(String, String)>,
+            usize,
+            Option<(String, usize)>,
+            usize,
+        )> = Vec::new();
         for (idx, reach) in self.call_arg_reaches.iter().enumerate() {
-            if reach.caller != key || reach.sub_want_methods.is_empty() {
+            if reach.caller != key {
+                continue;
+            }
+            if let Some((want_id, slot)) = reach.callee_want_method {
+                if let Some(dictionary) = solutions.get(&want_id) {
+                    if let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) {
+                        match actual {
+                            DictActual::Instance(inst, _) => {
+                                if let Some(info) = self.instance_header(&inst) {
+                                    if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
+                                        if let Some(method_name) = self
+                                            .qualified_sigs
+                                            .get(&(cmod.to_string(), cname.to_string()))
+                                            .and_then(|sig| sig.methods.get(slot))
+                                            .map(|(m, _)| m)
+                                        {
+                                            let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                                            if let Some((owner, member)) = unit.rsplit_once('.') {
+                                                let sub_count = InstCtx::dicts(&info.ctx).len();
+                                                callee_method_updates.push((
+                                                    idx,
+                                                    Some((owner.to_string(), member.to_string())),
+                                                    sub_count,
+                                                    None,
+                                                    want_id,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            DictActual::Opaque(cls) => {
+                                callee_method_updates.push((idx, None, 0, Some((cls, slot)), want_id));
+                            }
+                            DictActual::Binder(local) => {
+                                if let Some((_, cls)) = param_order.iter().find(|(l, _)| *l == local) {
+                                    callee_method_updates.push((idx, None, 0, Some((cls.clone(), slot)), want_id));
+                                }
+                            }
+                            DictActual::Unknown => {}
+                        }
+                    }
+                }
+            }
+            if reach.sub_want_methods.is_empty() {
                 continue;
             }
             let mut add_cids = Vec::new();
+            let mut add_sites = Vec::new();
             let mut add_opaque = Vec::new();
             let mut add_dict_params = Vec::new();
             let mut solved_wants = Vec::new();
@@ -18830,7 +18889,7 @@ impl Checker {
                     continue;
                 };
                 match actual {
-                    DictActual::Instance(inst, _) => {
+                    DictActual::Instance(inst, subs) => {
                         if let Some(info) = self.instance_header(&inst) {
                             if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
                                 if let Some(method_name) = self
@@ -18839,10 +18898,20 @@ impl Checker {
                                     .and_then(|sig| sig.methods.get(slot))
                                     .map(|(m, _)| m)
                                 {
-                                    let cid = fn_id(&info.module, &format!("{}.{method_name}", info.name))
-                                        .0
-                                        .to_string();
-                                    add_cids.push(cid);
+                                    let unit = format!("{}.{}.{method_name}", info.module, info.name);
+                                    add_cids.push(unit.clone());
+                                    if !subs.is_empty() {
+                                        if let Some((owner, member)) = unit.rsplit_once('.') {
+                                            add_sites.push(LogicalCallSite {
+                                                callee: (owner.to_string(), member.to_string()),
+                                                args: Vec::new(),
+                                                dict_actuals: subs,
+                                                dict_wants: Vec::new(),
+                                                span: Some(reach.span),
+                                                in_cancellable_scope: Some(reach.span),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -18860,18 +18929,40 @@ impl Checker {
                 solved_wants.push(want_id);
             }
             if !add_cids.is_empty()
+                || !add_sites.is_empty()
                 || !add_opaque.is_empty()
                 || !add_dict_params.is_empty()
                 || !solved_wants.is_empty()
             {
-                want_method_updates.push((idx, add_cids, add_opaque, add_dict_params, solved_wants));
+                want_method_updates.push((idx, add_cids, add_sites, add_opaque, add_dict_params, solved_wants));
             }
         }
-        for (idx, add_cids, add_opaque, add_dict_params, solved_wants) in want_method_updates {
+        for (idx, callee_opt, sub_count, class_method_opt, want_id) in callee_method_updates {
+            let reach = &mut self.call_arg_reaches[idx];
+            if let Some(callee) = callee_opt {
+                reach.callee = callee;
+                reach.arg_pos += sub_count;
+            }
+            if let Some(cm) = class_method_opt {
+                reach.callee_class_method = Some(cm);
+            }
+            reach.callee_want_method = None;
+            claimed_wants.insert(want_id);
+        }
+        for (idx, add_cids, add_sites, add_opaque, add_dict_params, solved_wants) in want_method_updates {
             let reach = &mut self.call_arg_reaches[idx];
             for cid in add_cids {
                 if !reach.cids.contains(&cid) {
                     reach.cids.push(cid);
+                }
+            }
+            for site in add_sites {
+                if !reach.sub_sites.iter().any(|s| {
+                    s.callee == site.callee
+                        && s.dict_actuals == site.dict_actuals
+                        && s.dict_wants == site.dict_wants
+                }) {
+                    reach.sub_sites.push(site);
                 }
             }
             for item in add_opaque {

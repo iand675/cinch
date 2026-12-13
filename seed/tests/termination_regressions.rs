@@ -3640,18 +3640,16 @@ main = badPerformKnot
         (
             "effrow-region-skolem-escape",
             r#"
+run-eff: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) -> Unit
+run-eff _ = ()
+
 badEffSkolem: Unit -> Unit
-badEffSkolem _ =
-  let leak = \f ->
-    let p: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) = \g ->
-      let _ = f g in ()
-    in f
-  in ()
+badEffSkolem _ = (\f -> run-eff (\g -> let _ = f g in ())) (\_ -> ())
 
 main: Int
 main = 0
 "#,
-            "escape",
+            "would escape its",
         ),
     ] {
         rejects(tag, source, needle);
@@ -4116,4 +4114,279 @@ main = run-bg (\() -> ())
         "total closure passed to HOF with-background must be admitted; stderr:\n{}",
         String::from_utf8_lossy(&out.stderr),
     );
+}
+
+#[test]
+fn round7_method_hof_subdict_letrec_curried_erased_nonzero_and_skolem_escapes() {
+    for (tag, source, needle) in [
+        (
+            "method-hof-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner (r: Region)
+  run-m: (Unit -> Unit) -> [Async r, Cancel r] Int
+
+instance Runner_R: Runtime r => Runner r
+  run-m g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-m (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "hof-subdict-method-dispatch",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Inner a
+  inner-m: a -> Unit
+signature Outer a
+  outer-m: a -> Unit
+
+data Bad | Bad0: Bad
+data Wrap a | Wrap a
+
+instance Inner_Bad: Inner Bad
+  inner-m _ = spin ()
+instance Outer_Wrap: Inner a => Outer (Wrap a)
+  outer-m (Wrap x) = inner-m x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg (\() -> outer-m (Wrap Bad0))
+"#,
+            "diverges",
+        ),
+        (
+            "letrec-hof-member-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main =
+  letrec
+    f = \g -> with-background (g ()) 0
+    h = \u -> f (\() -> spin ())
+  in h ()
+"#,
+            "diverges",
+        ),
+        (
+            "curried-local-lam-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = (\_ -> \g -> with-background (g ()) 0) () (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "let-before-lam-hof-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg-let: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg-let = let zero = 0 in \g -> with-background (g ()) zero
+
+main: [IO r] Int
+main = run-bg-let (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "erased-param-hof-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg-erased: Runtime r => Int %0 -> (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg-erased _ g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg-erased 42 (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "hof-as-arg-apply-to-spin",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+apply-to-spin: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+apply-to-spin h = h (\() -> spin ())
+
+main: [IO r] Int
+main = apply-to-spin run-bg
+"#,
+            "diverges",
+        ),
+        (
+            "record-field-hof-with-background",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data Wrap (r: Region) = {
+  f: (Unit -> Unit) -> [Async r, Cancel r] Int,
+}
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = let w = Wrap { f = run-bg } in w.f (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "sct-user-defined-tuple-ctor",
+            r#"
+data TupleFake | TupleFake Nat Nat
+
+loop-tuple-fake: Nat -> TupleFake -> Nat
+loop-tuple-fake n p = case p of
+  TupleFake a b ->
+    if n == 0 then 0 else loop-tuple-fake a (TupleFake (n + 1) b)
+
+main: Int
+main = 0
+"#,
+            "not proved terminating",
+        ),
+        (
+            "idx-tyfamily-skolem-escape",
+            r#"
+type family Rank (a: Type): Nat {
+  Rank Int = 0;
+}
+
+data V (n: Nat) | V: V n
+
+run-idx: (forall a. V (Rank a) -> Unit) -> Unit
+run-idx _ = ()
+
+badIdxSkolem: Unit -> Unit
+badIdxSkolem _ = (\f -> run-idx (\g -> let _ = f g in ())) (\_ -> ())
+
+main: Int
+main = 0
+"#,
+            "would escape its",
+        ),
+        (
+            "row-param-skolem-escape",
+            r#"
+run-row: (forall (e: Row). (Unit -> [..e] Unit) -> Unit) -> Unit
+run-row _ = ()
+
+badRowSkolem: Unit -> Unit
+badRowSkolem _ = (\f -> run-row (\g -> let _ = f g in ())) (\_ -> ())
+
+main: Int
+main = 0
+"#,
+            "would escape its",
+        ),
+        (
+            "bind-row-region-skolem-escape",
+            r#"
+run-eff: (forall (r: Region). (Unit -> [IO r] Unit) -> Unit) -> Unit
+run-eff _ = ()
+
+keep-snd: forall a b. a -> b -> b
+keep-snd _ y = y
+
+badBindRowSkolem: Unit -> Unit
+badBindRowSkolem _ = (\f -> keep-snd (\h -> let _ = h () in f h) (run-eff (\g -> let _ = f g in ()))) (\_ -> ())
+
+main: Int
+main = 0
+"#,
+            "would escape its",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    for (tag, source) in [
+        (
+            "method-hof-total-ok",
+            r#"
+signature Runner (r: Region)
+  run-m: (Unit -> Unit) -> [Async r, Cancel r] Int
+
+instance Runner_R: Runtime r => Runner r
+  run-m g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-m (\() -> ())
+"#,
+        ),
+        (
+            "erased-param-hof-total-ok",
+            r#"
+run-bg-erased: Runtime r => Int %0 -> (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg-erased _ g = with-background (g ()) 0
+
+main: [IO r] Int
+main = run-bg-erased 42 (\() -> ())
+"#,
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: total HOF call must be admitted; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
 }

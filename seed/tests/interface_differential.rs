@@ -1644,7 +1644,7 @@ main =
 #[test]
 fn a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class() {
     let util = "\
-export Div, div-m, wrap-bg, wrap-opaque, run-bg
+export Div, div-m, wrap-bg, wrap-opaque, run-bg, Runner, run-m, Runner_R
 
 signature Div a
   div-m: a -> Unit
@@ -1676,6 +1676,12 @@ wrap-opaque b =
 
 run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
 run-bg g = with-background (g ()) 0
+
+signature Runner (r: Region)
+  run-m: (Unit -> Unit) -> [Async r, Cancel r] Int
+
+instance Runner_R: Runtime r => Runner r
+  run-m g = with-background (g ()) 0
 ";
     for (tag, main_src) in [
         (
@@ -1725,6 +1731,19 @@ spin u = spin u
 
 main: [IO r] Int
 main = run-bg (\\() -> spin ())
+",
+        ),
+        (
+            "iface-cancellable-method-hof",
+            "\
+import text/util (Runner, run-m)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = run-m (\\() -> spin ())
 ",
         ),
     ] {

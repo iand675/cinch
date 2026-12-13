@@ -3707,6 +3707,11 @@ impl Checker {
                 scope_skolems.push(sk.to_string());
             }
         }
+        for r in &scheme.row_params {
+            if let Some(crate::types::RowTail::Rigid(sk)) = bindings.rows.get(r) {
+                scope_skolems.push(sk.to_string());
+            }
+        }
         let mark = self.uni.enter_skolems(scope_skolems);
         let tparams_before = self.body_tparams.len();
         self.body_tparams.extend(skolems.iter().cloned());

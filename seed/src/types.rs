@@ -4569,7 +4569,14 @@ impl Ty {
                 dom.free_metas(out);
                 cod.free_metas(out);
             }
-            Ty::Forall(scheme) => scheme.ty.free_metas(out),
+            Ty::Forall(scheme) => {
+                for (_, c) in &scheme.ctx {
+                    for a in &c.args {
+                        a.free_metas(out);
+                    }
+                }
+                scheme.ty.free_metas(out);
+            }
             Ty::Qual(ctx, body) => {
                 for (_, c) in ctx { for a in &c.args { a.free_metas(out); } }
                 body.free_metas(out);
@@ -5107,6 +5114,16 @@ impl Ty {
                     .iter()
                     .any(|(_, c)| c.args.iter().any(|a| a.mentions_skolem(name)))
                     || scheme.ty.mentions_skolem(name)
+            }
+            Ty::Idx(term) => {
+                let mut found = false;
+                term.visit_types(&mut |t| found |= t.mentions_skolem(name));
+                found
+            }
+            Ty::Prp(prop) => {
+                let mut found = false;
+                prop.visit_types(&mut |t| found |= t.mentions_skolem(name));
+                found
             }
             _ => {
                 let mut found = false;
@@ -5705,12 +5722,13 @@ pub struct Unifier {
     undo: Vec<Undo>,
     /// Number of snapshots taken and not yet rolled back or committed.
     open_snapshots: usize,
-    /// Skolem scopes now open, innermost last: polytype comparisons and
-    /// generalisation sites. A metavariable created before a scope opened
-    /// (its id is below the scope's watermark) may not be bound to a type
-    /// mentioning that scope's skolems (design/rank-n-polymorphism.md
+    /// Skolem scopes now open, innermost last: `(scope_id, subst_wm, row_wm, names)`.
+    /// A metavariable created before a scope opened may not be bound to a type or
+    /// effect row mentioning that scope's skolems (design/rank-n-polymorphism.md
     /// section 3).
-    skolem_scopes: Vec<(usize, Vec<String>)>,
+    skolem_scopes: Vec<(usize, usize, usize, Vec<String>)>,
+    /// Strictly monotonic identifier assigned to each `enter_skolems` call.
+    next_skolem_scope_id: usize,
     /// Names the next polytype comparison's skolems.
     forall_counter: usize,
     /// Metavariables promoted to an older level: binding an outer
@@ -5718,6 +5736,9 @@ pub struct Unifier {
     /// as old as the outer, so it cannot later carry a skolem out by the
     /// back door (level adjustment, as in OCaml's generalisation).
     level_floor: HashMap<usize, usize>,
+    /// Earliest constraining skolem `scope_id` for promoted type/row metavariables.
+    type_scope_floor: HashMap<usize, usize>,
+    row_scope_floor: HashMap<usize, usize>,
     /// Compiled rewrite rules for closed and open type families (both
     /// `Type`-returning and `Nat`/index-returning). Shared by `Arc` so
     /// cloning a `Unifier` is O(1).
@@ -6271,6 +6292,8 @@ impl<T: Clone> std::ops::IndexMut<usize> for ChunkVec<T> {
 enum Undo {
     /// A metavariable's level before a skolem-scope promotion.
     Promote(usize, Option<usize>),
+    PromoteTypeScope(usize, Option<usize>),
+    PromoteRowScope(usize, Option<usize>),
     Provisional(bool),
     NewType,
     BindType(usize, Option<Ty>),
@@ -6313,6 +6336,14 @@ impl Unifier {
                 Undo::Promote(id, old) => match old {
                     Some(level) => { self.level_floor.insert(id, level); }
                     None => { self.level_floor.remove(&id); }
+                },
+                Undo::PromoteTypeScope(id, old) => match old {
+                    Some(scope_id) => { self.type_scope_floor.insert(id, scope_id); }
+                    None => { self.type_scope_floor.remove(&id); }
+                },
+                Undo::PromoteRowScope(id, old) => match old {
+                    Some(scope_id) => { self.row_scope_floor.insert(id, scope_id); }
+                    None => { self.row_scope_floor.remove(&id); }
                 },
                 Undo::NewType => { self.subst.pop(); }
                 Undo::BindType(id, old) => { self.set_type(id, old); }
@@ -6372,7 +6403,12 @@ impl Unifier {
             Undo::BindType(id, old) => old.is_none()
                 && (*id >= solver_types || owned.iter().any(|range| range.contains(id))),
             Undo::BindIndex(id, old) => old.is_none() && evidence_index == Some(*id),
-            Undo::Promote(..) | Undo::Provisional(_) | Undo::NewRow | Undo::BindRow(..)
+            Undo::Promote(..)
+            | Undo::PromoteTypeScope(..)
+            | Undo::PromoteRowScope(..)
+            | Undo::Provisional(_)
+            | Undo::NewRow
+            | Undo::BindRow(..)
             | Undo::NewIndex | Undo::NewProp | Undo::BindProp(..) | Undo::PushLacks
             | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq => false,
         })
@@ -6508,7 +6544,7 @@ impl Unifier {
     fn region_skolem_escapes(&self, flex_depth: usize, rigid: Interned) -> Option<String> {
         let start = flex_depth.min(self.skolem_scopes.len());
         let target = rigid.as_str();
-        for (_, names) in &self.skolem_scopes[start..] {
+        for (_, _, _, names) in &self.skolem_scopes[start..] {
             if names.iter().any(|k| k == target) {
                 return Some(format!(
                     "the region/clock variable `{}` would escape its `forall`",
@@ -7308,6 +7344,8 @@ impl Unifier {
         self.prop_subst.truncate(wm.prop_subst);
         self.lacks.retain(|(id, _)| id.0 < wm.row_subst);
         self.level_floor.retain(|&id, _| id < wm.subst);
+        self.type_scope_floor.retain(|&id, _| id < wm.subst);
+        self.row_scope_floor.retain(|&id, _| id < wm.row_subst);
         if wm.flex_regions < self.flex_regions.len() {
             for (r, _) in self.flex_regions.drain(wm.flex_regions..) {
                 self.region_subst.remove(&r);
@@ -7753,11 +7791,36 @@ impl Unifier {
         }
     }
 
-    /// Bind a row metavariable to a row, enforcing lacks constraints.
+    /// Bind a row metavariable to a row, enforcing lacks and skolem-escape constraints.
     fn bind_row(&mut self, id: RowMetaId, row: EffRow) -> std::result::Result<(), String> {
         let row = self.resolve_row(&row);
         if self.row_occurs(id, &row) {
             return Err("cannot construct infinite effect row".to_string());
+        }
+        if !self.skolem_scopes.is_empty() {
+            let floor = self.row_scope_floor.get(&id.0).copied();
+            if let Some(start_idx) = self
+                .skolem_scopes
+                .iter()
+                .position(|(scope_id, _, row_wm, _)| {
+                    id.0 < *row_wm || floor.is_some_and(|f| f <= *scope_id)
+                })
+            {
+                let z = self.zonk(&Ty::Row(row.clone()));
+                if let Some(skolem) = self.skolem_scopes[start_idx..]
+                    .iter()
+                    .flat_map(|(_, _, _, names)| names)
+                    .find(|k| z.mentions_skolem(k))
+                {
+                    return Err(crate::diagnostic!(
+                        "the polymorphic effect/region variable `{}` would escape its `forall` (through {})",
+                        skolem_spelling(skolem),
+                        z
+                    ));
+                }
+                let min_scope_id = self.skolem_scopes[start_idx].0;
+                self.promote_metas_scope(&z, min_scope_id, None);
+            }
         }
         // Pushes below append past `existing`, so only the constraints
         // present on entry are visited.
@@ -8100,30 +8163,67 @@ impl Unifier {
             return Ok(());
         }
         let level = self.level_floor.get(&m.0).copied().unwrap_or(m.0);
-        if !self.skolem_scopes.iter().any(|(watermark, _)| level < *watermark) {
+        let floor = self.type_scope_floor.get(&m.0).copied();
+        let Some(start_idx) = self
+            .skolem_scopes
+            .iter()
+            .position(|(scope_id, subst_wm, _, _)| {
+                level < *subst_wm || floor.is_some_and(|f| f <= *scope_id)
+            })
+        else {
             return Ok(());
-        }
+        };
         let z = self.zonk(t);
-        let outer = self.skolem_scopes.iter().filter(|(watermark, _)| level < *watermark);
-        if let Some(skolem) = outer.flat_map(|(_, names)| names).find(|k| z.mentions_skolem(k)) {
+        if let Some(skolem) = self.skolem_scopes[start_idx..]
+            .iter()
+            .flat_map(|(_, _, _, names)| names)
+            .find(|k| z.mentions_skolem(k))
+        {
             return Err(crate::diagnostic!(
                 "the polymorphic type variable `{}` would escape its `forall` (through {})",
                 skolem_spelling(skolem),
                 z
             ));
         }
+        let min_scope_id = self.skolem_scopes[start_idx].0;
+        self.promote_metas_scope(&z, min_scope_id, Some(level));
+        Ok(())
+    }
+
+    fn promote_metas_scope(&mut self, z: &Ty, min_scope_id: usize, level_opt: Option<usize>) {
         let mut metas = Vec::new();
         z.free_metas(&mut metas);
         for meta in metas {
-            if let EitherMeta::Type(n) = meta {
-                let current = self.level_floor.get(&n.0).copied().unwrap_or(n.0);
-                if current > level {
-                    let old = self.level_floor.insert(n.0, level);
-                    self.log(|| Undo::Promote(n.0, old));
+            match meta {
+                EitherMeta::Type(n) => {
+                    if let Some(level) = level_opt {
+                        let current = self.level_floor.get(&n.0).copied().unwrap_or(n.0);
+                        if current > level {
+                            let old = self.level_floor.insert(n.0, level);
+                            self.log(|| Undo::Promote(n.0, old));
+                        }
+                    }
+                    let should_update = self
+                        .type_scope_floor
+                        .get(&n.0)
+                        .is_none_or(|&cur| min_scope_id < cur);
+                    if should_update {
+                        let old = self.type_scope_floor.insert(n.0, min_scope_id);
+                        self.log(|| Undo::PromoteTypeScope(n.0, old));
+                    }
+                }
+                EitherMeta::Row(rm) => {
+                    let should_update = self
+                        .row_scope_floor
+                        .get(&rm.0)
+                        .is_none_or(|&cur| min_scope_id < cur);
+                    if should_update {
+                        let old = self.row_scope_floor.insert(rm.0, min_scope_id);
+                        self.log(|| Undo::PromoteRowScope(rm.0, old));
+                    }
                 }
             }
         }
-        Ok(())
     }
 
     /// Two polytypes are equal when their binders agree in number, order,
@@ -8184,9 +8284,11 @@ impl Unifier {
                         skolems.push(k);
                     }
                     QuantSlot::Row(_) => {
-                        let k: Interned = format!("$q{base}.row{i}").into();
+                        let k_str = format!("$q{base}.row{i}");
+                        let k: Interned = k_str.clone().into();
                         r1.rows.insert(q1.name.clone(), k.clone());
                         r2.rows.insert(q2.name.clone(), k);
+                        skolems.push(k_str);
                     }
                     QuantSlot::Region(_) => {
                         let k_str = format!("$q{base}.region{i}");
@@ -8207,9 +8309,11 @@ impl Unifier {
                 skolems.push(k);
             }
             for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
-                let k: Interned = format!("$q{base}.row{i}").into();
+                let k_str = format!("$q{base}.row{i}");
+                let k: Interned = k_str.clone().into();
                 r1.rows.insert(x.clone(), k.clone());
                 r2.rows.insert(y.clone(), k);
+                skolems.push(k_str);
             }
             for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
                 let k_str = format!("$q{base}.region{i}");
@@ -8229,7 +8333,10 @@ impl Unifier {
     /// not be bound to a type mentioning them until [`Self::exit_skolems`].
     pub fn enter_skolems(&mut self, names: Vec<String>) -> usize {
         let mark = self.skolem_scopes.len();
-        self.skolem_scopes.push((self.subst.len(), names));
+        let scope_id = self.next_skolem_scope_id;
+        self.next_skolem_scope_id += 1;
+        self.skolem_scopes
+            .push((scope_id, self.subst.len(), self.row_subst.len(), names));
         mark
     }
 
