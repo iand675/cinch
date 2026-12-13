@@ -347,7 +347,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             ));
         }
         cx.callback(&symbol, &f.function, &f.params, &f.result, &f.effects)?;
-        let (args, values) = cpp_arguments(&f.params)?;
+        let (args, _values) = cpp_arguments(&f.params)?;
         if f.symbol.is_none() {
             let body = cpp_callback(&symbol, &[], &f.params, &f.result, b.godot.is_some());
             bodies.push_str(&format!(
@@ -490,7 +490,7 @@ pub fn generate(b: &Bindings) -> Result<Generated> {
             let mut params = vec![borrowed.clone()];
             params.extend(m.params.clone());
             cx.callback(&symbol, &m.function, &params, &m.result, &m.effects)?;
-            let (args, values) = cpp_arguments(&m.params)?;
+            let (args, _values) = cpp_arguments(&m.params)?;
             let body = cpp_callback(&symbol, &["this"], &m.params, &m.result, b.godot.is_some());
             methods.push_str(&format!(
                 "  {} {}({}) noexcept{} {{ {body} }}\n",

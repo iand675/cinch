@@ -125,3 +125,7 @@ The incremental module signature now excludes ordinary bodies. A provider edit r
 
 - The seed now checks bare `quote-value` elements against the expected list element type. Keep the positive and negative cases in `meta_quote_capabilities` for Stage 3.
 - The seed retains the body when uses select `Code`, and checks untyped syntax where it lands. `eval_executes_the_deferred_hole_body` exercises the runtime program, not just template splicing. Preserve this distinction in the self-hosted evaluator.
+
+## lane/termination-sound (dictionary dispatch and termination soundness)
+
+Merged Rounds 5–17 (`b47c2486`) into `lane/integrate`: bounded higher-order cancellability flow interpreter, indirect `run-blocking`/`run-blocking-with-cancel` tracking, applied cancel checkpoint isolation across quotations/handlers/lazy memos/`handle`/`do`/CPS, dictionary-dispatch origins/arity across interfaces, and `interface_differential` / `termination_regressions` suites.

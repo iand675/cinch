@@ -420,6 +420,50 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
         h
     }
     #[crate::grows_stack]
+    fn canon_eff_row(eff: &EffRow, out: &mut String) {
+        out.push('[');
+        for (i, l) in eff.labels.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(l.head.as_str());
+            if let Some(a) = &l.arg {
+                out.push(' ');
+                out.push_str(a.as_str());
+            } else if let Some(t) = &l.ty_arg {
+                out.push(' ');
+                canon_ty(t, out);
+            }
+        }
+        match &eff.tail {
+            RowTail::Closed => {}
+            RowTail::Meta(m) => {
+                if !eff.labels.is_empty() {
+                    out.push_str(", ");
+                }
+                use std::fmt::Write;
+                let _ = write!(out, "..?r{}", m.0);
+            }
+            RowTail::Rigid(r) => {
+                if !eff.labels.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str("..");
+                out.push_str(r.as_str());
+            }
+        }
+        out.push(']');
+    }
+    #[crate::grows_stack]
+    fn canon_mult(m: Mult, out: &mut String) {
+        if let Some(sp) = m.spelling() {
+            if !matches!(m, Mult::Many) {
+                out.push(' ');
+                out.push_str(sp);
+            }
+        }
+    }
+    #[crate::grows_stack]
     fn canon_ty(ty: &Ty, out: &mut String) {
         match ty {
             Ty::Int => out.push_str("Int"),
@@ -444,6 +488,124 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
                     if i > 0 { out.push(','); }
                     canon_ty(it, out);
                 }
+                out.push(')');
+            }
+            Ty::App(h, args) => {
+                out.push_str("App(");
+                canon_ty(h, out);
+                for a in args {
+                    out.push(' ');
+                    canon_ty(a, out);
+                }
+                out.push(')');
+            }
+            Ty::Fun(a, m, e, b) => {
+                out.push_str("Fun(");
+                canon_ty(a, out);
+                canon_mult(*m, out);
+                if !e.is_pure() {
+                    out.push(' ');
+                    canon_eff_row(e, out);
+                }
+                out.push_str("->");
+                canon_ty(b, out);
+                out.push(')');
+            }
+            Ty::Pi { var, dom, mult, eff, cod } => {
+                out.push_str("Pi(");
+                out.push_str(var.as_str());
+                out.push(':');
+                canon_ty(dom, out);
+                canon_mult(*mult, out);
+                if !eff.is_pure() {
+                    out.push(' ');
+                    canon_eff_row(eff, out);
+                }
+                out.push_str("->");
+                canon_ty(cod, out);
+                out.push(')');
+            }
+            Ty::Sigma { var, dom, cod } => {
+                out.push_str("Sigma(");
+                out.push_str(var.as_str());
+                out.push(':');
+                canon_ty(dom, out);
+                out.push(',');
+                canon_ty(cod, out);
+                out.push(')');
+            }
+            Ty::Thunk { eff, inner } => {
+                out.push_str("Thunk(");
+                canon_eff_row(eff, out);
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Lazy { eff, region, inner } => {
+                out.push_str("Lazy(");
+                canon_eff_row(eff, out);
+                out.push(' ');
+                out.push_str(region.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Row(eff) => canon_eff_row(eff, out),
+            Ty::Later { clock, inner } => {
+                out.push_str("Later(");
+                if let Some(c) = clock {
+                    out.push_str(c.as_str());
+                    out.push(' ');
+                }
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Ref(r, inner) => {
+                out.push_str("Ref(");
+                out.push_str(r.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Mut(r, inner) => {
+                out.push_str("Mut(");
+                out.push_str(r.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Via(inner, inst) => {
+                out.push_str("Via(");
+                canon_ty(inner, out);
+                out.push(' ');
+                out.push_str(inst.as_str());
+                out.push(')');
+            }
+            Ty::Ptr { role, pointee } => {
+                use std::fmt::Write;
+                let _ = write!(out, "Ptr({role} ");
+                canon_ty(pointee, out);
+                out.push(')');
+            }
+            Ty::Handler { label, input, output, eff, resumption } => {
+                out.push_str("Handler(");
+                out.push_str(label.head.as_str());
+                if let Some(a) = &label.arg {
+                    out.push(' ');
+                    out.push_str(a.as_str());
+                } else if let Some(t) = &label.ty_arg {
+                    out.push(' ');
+                    canon_ty(t, out);
+                }
+                out.push(' ');
+                canon_ty(input, out);
+                out.push_str("=>");
+                canon_ty(output, out);
+                if !eff.is_pure() {
+                    out.push(' ');
+                    canon_eff_row(eff, out);
+                }
+                canon_mult(*resumption, out);
                 out.push(')');
             }
             other => {
@@ -998,6 +1160,49 @@ impl ITerm {
             ITerm::TyFamily(_, args) => {
                 for ty in args {
                     ty.free_idx_metas(out);
+                }
+            }
+        }
+    }
+
+    #[crate::grows_stack]
+    pub fn collect_idx_prop_metas(&self, idx_out: &mut Vec<usize>, prop_out: &mut Vec<usize>) {
+        match self {
+            ITerm::MVar(m) => {
+                if !idx_out.contains(m) {
+                    idx_out.push(*m);
+                }
+            }
+            ITerm::Var(_) | ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::Fn(_) => {}
+            ITerm::Inst(call) => {
+                for ty in call.embedded_types() {
+                    ty.collect_idx_prop_metas(idx_out, prop_out);
+                }
+                for term in call.terms() {
+                    term.collect_idx_prop_metas(idx_out, prop_out);
+                }
+            }
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => {
+                body.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            ITerm::Codata(_, fields) => {
+                for (_, v) in fields {
+                    v.collect_idx_prop_metas(idx_out, prop_out);
+                }
+            }
+            ITerm::App(f, args) => {
+                f.collect_idx_prop_metas(idx_out, prop_out);
+                for a in args {
+                    a.collect_idx_prop_metas(idx_out, prop_out);
+                }
+            }
+            ITerm::Bin(_, a, b) => {
+                a.collect_idx_prop_metas(idx_out, prop_out);
+                b.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            ITerm::TyFamily(_, args) => {
+                for ty in args {
+                    ty.collect_idx_prop_metas(idx_out, prop_out);
                 }
             }
         }
@@ -3126,7 +3331,7 @@ fn lin_refute(rows: &mut Vec<LinStep>, diseqs: &[(DiffWhy, LinLe, LinLe)], depth
         let (on, lt, gt) = diseqs[k].clone();
         let rest: Vec<(DiffWhy, LinLe, LinLe)> =
             diseqs.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, d)| d.clone()).collect();
-        let mut side = |le: LinLe, rows: &mut Vec<LinStep>| {
+        let side = |le: LinLe, rows: &mut Vec<LinStep>| {
             rows.push(LinStep { le, why: DiffWhy::Case(depth) });
             let c = lin_refute(rows, &rest, depth + 1);
             rows.pop();
@@ -3697,6 +3902,42 @@ impl PTerm {
                 }
             }
             PTerm::Pred(_, a) => a.free_mvars(out),
+        }
+    }
+
+    #[crate::grows_stack]
+    pub fn collect_idx_prop_metas(&self, idx_out: &mut Vec<usize>, prop_out: &mut Vec<usize>) {
+        match self {
+            PTerm::MVar(m) => {
+                if !prop_out.contains(m) {
+                    prop_out.push(*m);
+                }
+            }
+            PTerm::Lit(_) | PTerm::Var(_) => {}
+            PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+                a.collect_idx_prop_metas(idx_out, prop_out);
+                b.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            PTerm::Bisim(ty, a, b) => {
+                ty.collect_idx_prop_metas(idx_out, prop_out);
+                a.collect_idx_prop_metas(idx_out, prop_out);
+                b.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            PTerm::Not(p) => p.collect_idx_prop_metas(idx_out, prop_out),
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+                a.collect_idx_prop_metas(idx_out, prop_out);
+                b.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            PTerm::Forall(_, ty, body) | PTerm::Exists(_, ty, body) => {
+                ty.collect_idx_prop_metas(idx_out, prop_out);
+                body.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            PTerm::App(_, args) => {
+                for a in args {
+                    a.collect_idx_prop_metas(idx_out, prop_out);
+                }
+            }
+            PTerm::Pred(_, a) => a.collect_idx_prop_metas(idx_out, prop_out),
         }
     }
 
@@ -4569,7 +4810,14 @@ impl Ty {
                 dom.free_metas(out);
                 cod.free_metas(out);
             }
-            Ty::Forall(scheme) => scheme.ty.free_metas(out),
+            Ty::Forall(scheme) => {
+                for (_, c) in &scheme.ctx {
+                    for a in &c.args {
+                        a.free_metas(out);
+                    }
+                }
+                scheme.ty.free_metas(out);
+            }
             Ty::Qual(ctx, body) => {
                 for (_, c) in ctx { for a in &c.args { a.free_metas(out); } }
                 body.free_metas(out);
@@ -4598,6 +4846,122 @@ impl Ty {
                 h.free_metas(out);
                 for a in args {
                     a.free_metas(out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[crate::grows_stack]
+    pub fn collect_idx_prop_metas(&self, idx_out: &mut Vec<usize>, prop_out: &mut Vec<usize>) {
+        match self {
+            Ty::Idx(term) => term.collect_idx_prop_metas(idx_out, prop_out),
+            Ty::Prp(prop) => prop.collect_idx_prop_metas(idx_out, prop_out),
+            Ty::Forall(scheme) => {
+                for (_, c) in &scheme.ctx {
+                    for a in &c.args {
+                        a.collect_idx_prop_metas(idx_out, prop_out);
+                    }
+                }
+                scheme.ty.collect_idx_prop_metas(idx_out, prop_out);
+            }
+            _ => self.visit_shallow(&mut |inner| inner.collect_idx_prop_metas(idx_out, prop_out)),
+        }
+    }
+
+    #[crate::grows_stack]
+    pub(crate) fn collect_regions(&self, out: &mut Vec<Interned>) {
+        fn push_region(out: &mut Vec<Interned>, r: Interned) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        fn walk_row(r: &EffRow, out: &mut Vec<Interned>) {
+            for l in &r.labels {
+                if let Some(a) = &l.arg {
+                    push_region(out, a.clone());
+                }
+                if let Some(t) = &l.ty_arg {
+                    t.collect_regions(out);
+                }
+            }
+        }
+        match self {
+            Ty::Region(r) => push_region(out, *r),
+            Ty::Ref(r, inner) | Ty::Mut(r, inner) => {
+                push_region(out, *r);
+                inner.collect_regions(out);
+            }
+            Ty::Lazy { eff, region, inner } => {
+                walk_row(eff, out);
+                push_region(out, *region);
+                inner.collect_regions(out);
+            }
+            Ty::Later { clock, inner } => {
+                if let Some(k) = clock {
+                    push_region(out, *k);
+                }
+                inner.collect_regions(out);
+            }
+            Ty::Handler { label, input, output, eff, .. } => {
+                if let Some(a) = &label.arg {
+                    push_region(out, a.clone());
+                }
+                if let Some(t) = &label.ty_arg {
+                    t.collect_regions(out);
+                }
+                walk_row(eff, out);
+                input.collect_regions(out);
+                output.collect_regions(out);
+            }
+            Ty::Thunk { eff, inner } => {
+                walk_row(eff, out);
+                inner.collect_regions(out);
+            }
+            Ty::Row(eff) => walk_row(eff, out),
+            Ty::Fun(a, _, eff, b) | Ty::Pi { dom: a, eff, cod: b, .. } => {
+                a.collect_regions(out);
+                walk_row(eff, out);
+                b.collect_regions(out);
+            }
+            Ty::Sigma { dom, cod, .. } => {
+                dom.collect_regions(out);
+                cod.collect_regions(out);
+            }
+            Ty::Adt(_, args) | Ty::Tuple(args) => {
+                for a in args {
+                    a.collect_regions(out);
+                }
+            }
+            Ty::App(h, args) => {
+                h.collect_regions(out);
+                for a in args {
+                    a.collect_regions(out);
+                }
+            }
+            Ty::Via(inner, _) | Ty::Ptr { pointee: inner, .. } => inner.collect_regions(out),
+            Ty::Idx(term) => term.visit_types(&mut |ty| ty.collect_regions(out)),
+            Ty::Prp(prop) => prop.visit_types(&mut |ty| ty.collect_regions(out)),
+            Ty::Qual(ctx, body) => {
+                for (_, c) in ctx {
+                    for a in &c.args {
+                        a.collect_regions(out);
+                    }
+                }
+                body.collect_regions(out);
+            }
+            Ty::Forall(scheme) => {
+                let mut inner = Vec::new();
+                for (_, c) in &scheme.ctx {
+                    for a in &c.args {
+                        a.collect_regions(&mut inner);
+                    }
+                }
+                scheme.ty.collect_regions(&mut inner);
+                for r in inner {
+                    if !scheme.region_params.iter().any(|p| p == r.as_str()) {
+                        push_region(out, r);
+                    }
                 }
             }
             _ => {}
@@ -5065,19 +5429,58 @@ impl Ty {
     /// Whether a rigid type or region skolem of this name occurs free.
     #[crate::grows_stack]
     pub fn mentions_skolem(&self, name: &str) -> bool {
+        let row_mentions = |row: &EffRow| -> bool {
+            matches!(&row.tail, RowTail::Rigid(r) if r.as_str() == name)
+                || row.labels.iter().any(|l| {
+                    l.arg.as_ref().is_some_and(|r| r.as_str() == name)
+                        || l.ty_arg.as_ref().is_some_and(|t| t.mentions_skolem(name))
+                })
+        };
         match self {
             Ty::Param(p) => p.as_str() == name,
             Ty::Region(r) => r.as_str() == name,
             Ty::Ref(r, inner) | Ty::Mut(r, inner) => r.as_str() == name || inner.mentions_skolem(name),
-            Ty::Lazy { region, inner, .. } => region.as_str() == name || inner.mentions_skolem(name),
+            Ty::Fun(a, _, eff, b) | Ty::Pi { dom: a, eff, cod: b, .. } => {
+                a.mentions_skolem(name) || row_mentions(eff) || b.mentions_skolem(name)
+            }
+            Ty::Thunk { eff, inner } => row_mentions(eff) || inner.mentions_skolem(name),
+            Ty::Lazy { eff, region, inner } => {
+                region.as_str() == name || row_mentions(eff) || inner.mentions_skolem(name)
+            }
             Ty::Later { clock, inner } => {
                 clock.as_ref().is_some_and(|c| c.as_str() == name) || inner.mentions_skolem(name)
             }
+            Ty::Row(eff) => row_mentions(eff),
+            Ty::Handler { label, input, output, eff, .. } => {
+                label.arg.as_ref().is_some_and(|r| r.as_str() == name)
+                    || label.ty_arg.as_ref().is_some_and(|t| t.mentions_skolem(name))
+                    || row_mentions(eff)
+                    || input.mentions_skolem(name)
+                    || output.mentions_skolem(name)
+            }
             Ty::Forall(scheme)
                 if scheme.params.iter().any(|p| p == name)
-                    || scheme.region_params.iter().any(|r| r == name) =>
+                    || scheme.region_params.iter().any(|r| r == name)
+                    || scheme.row_params.iter().any(|r| r == name) =>
             {
                 false
+            }
+            Ty::Forall(scheme) => {
+                scheme
+                    .ctx
+                    .iter()
+                    .any(|(_, c)| c.args.iter().any(|a| a.mentions_skolem(name)))
+                    || scheme.ty.mentions_skolem(name)
+            }
+            Ty::Idx(term) => {
+                let mut found = false;
+                term.visit_types(&mut |t| found |= t.mentions_skolem(name));
+                found
+            }
+            Ty::Prp(prop) => {
+                let mut found = false;
+                prop.visit_types(&mut |t| found |= t.mentions_skolem(name));
+                found
             }
             _ => {
                 let mut found = false;
@@ -5649,6 +6052,18 @@ pub(crate) struct MetaWatermarks {
     pub flex_regions: usize,
 }
 
+#[derive(Clone, Debug)]
+#[derive(crate::Snap)]
+pub(crate) struct SkolemScope {
+    id: usize,
+    depth: usize,
+    subst_wm: usize,
+    row_wm: usize,
+    idx_wm: usize,
+    prop_wm: usize,
+    names: Vec<String>,
+}
+
 #[derive(Clone, Default)]
 #[derive(crate::Snap)]
 pub struct Unifier {
@@ -5660,8 +6075,10 @@ pub struct Unifier {
     /// Region-name substitution: a flexible name (created when a scheme
     /// is instantiated) may be identified with one rigid region.
     region_subst: HashMap<Interned, Interned>,
-    /// Region names that may still be identified with another region.
-    flex_regions: Vec<Interned>,
+    /// Region names that may still be identified with another region, along
+    /// with `skolem_scopes` stack depth when noted (outer flex regions cannot
+    /// capture inner region skolems).
+    flex_regions: Vec<(Interned, usize)>,
     /// Inference variables for index values (implicit index arguments).
     idx_subst: ChunkVec<Option<ITerm>>,
     /// Inference variables for propositions (implicit evidence types).
@@ -5674,12 +6091,16 @@ pub struct Unifier {
     undo: Vec<Undo>,
     /// Number of snapshots taken and not yet rolled back or committed.
     open_snapshots: usize,
-    /// Skolem scopes now open, innermost last: polytype comparisons and
-    /// generalisation sites. A metavariable created before a scope opened
-    /// (its id is below the scope's watermark) may not be bound to a type
-    /// mentioning that scope's skolems (design/rank-n-polymorphism.md
+    /// Skolem scopes now open, innermost last. A metavariable created before a
+    /// scope opened may not be bound to a type, effect row, index, or
+    /// proposition mentioning that scope's skolems (design/rank-n-polymorphism.md
     /// section 3).
-    skolem_scopes: Vec<(usize, Vec<String>)>,
+    skolem_scopes: Vec<SkolemScope>,
+    /// Closed skolem scopes within the current definition, retained until
+    /// deferred constraint solving (`finish_fn`) verifies no skolem escaped.
+    closed_skolem_scopes: Vec<SkolemScope>,
+    /// Strictly monotonic identifier assigned to each `enter_skolems` call.
+    next_skolem_scope_id: usize,
     /// Names the next polytype comparison's skolems.
     forall_counter: usize,
     /// Metavariables promoted to an older level: binding an outer
@@ -5687,6 +6108,12 @@ pub struct Unifier {
     /// as old as the outer, so it cannot later carry a skolem out by the
     /// back door (level adjustment, as in OCaml's generalisation).
     level_floor: HashMap<usize, usize>,
+    /// Earliest constraining skolem `scope_id` for promoted type/row/index/prop
+    /// metavariables.
+    type_scope_floor: HashMap<usize, usize>,
+    row_scope_floor: HashMap<usize, usize>,
+    idx_scope_floor: HashMap<usize, usize>,
+    prop_scope_floor: HashMap<usize, usize>,
     /// Compiled rewrite rules for closed and open type families (both
     /// `Type`-returning and `Nat`/index-returning). Shared by `Arc` so
     /// cloning a `Unifier` is O(1).
@@ -6240,6 +6667,11 @@ impl<T: Clone> std::ops::IndexMut<usize> for ChunkVec<T> {
 enum Undo {
     /// A metavariable's level before a skolem-scope promotion.
     Promote(usize, Option<usize>),
+    PromoteTypeScope(usize, Option<usize>),
+    PromoteRowScope(usize, Option<usize>),
+    PromoteIdxScope(usize, Option<usize>),
+    PromotePropScope(usize, Option<usize>),
+    PromoteFlexRegion(usize, usize),
     Provisional(bool),
     NewType,
     BindType(usize, Option<Ty>),
@@ -6254,6 +6686,7 @@ enum Undo {
     BindRegion(Interned, Option<Interned>),
     NewFlexRegion,
     PushFamilyEq,
+    PushClosedSkolemScope,
 }
 
 /// An open speculation scope on a `Unifier`. It must be closed exactly
@@ -6283,6 +6716,25 @@ impl Unifier {
                     Some(level) => { self.level_floor.insert(id, level); }
                     None => { self.level_floor.remove(&id); }
                 },
+                Undo::PromoteTypeScope(id, old) => match old {
+                    Some(scope_id) => { self.type_scope_floor.insert(id, scope_id); }
+                    None => { self.type_scope_floor.remove(&id); }
+                },
+                Undo::PromoteRowScope(id, old) => match old {
+                    Some(scope_id) => { self.row_scope_floor.insert(id, scope_id); }
+                    None => { self.row_scope_floor.remove(&id); }
+                },
+                Undo::PromoteIdxScope(id, old) => match old {
+                    Some(scope_id) => { self.idx_scope_floor.insert(id, scope_id); }
+                    None => { self.idx_scope_floor.remove(&id); }
+                },
+                Undo::PromotePropScope(id, old) => match old {
+                    Some(scope_id) => { self.prop_scope_floor.insert(id, scope_id); }
+                    None => { self.prop_scope_floor.remove(&id); }
+                },
+                Undo::PromoteFlexRegion(idx, old_depth) => {
+                    self.flex_regions[idx].1 = old_depth;
+                }
                 Undo::NewType => { self.subst.pop(); }
                 Undo::BindType(id, old) => { self.set_type(id, old); }
                 Undo::NewRow => { self.row_subst.pop(); }
@@ -6299,6 +6751,7 @@ impl Unifier {
                 },
                 Undo::NewFlexRegion => { self.flex_regions.pop(); }
                 Undo::PushFamilyEq => { self.pending_family_eqs.pop(); }
+                Undo::PushClosedSkolemScope => { self.closed_skolem_scopes.pop(); }
             }
         }
         self.open_snapshots -= 1;
@@ -6341,9 +6794,18 @@ impl Unifier {
             Undo::BindType(id, old) => old.is_none()
                 && (*id >= solver_types || owned.iter().any(|range| range.contains(id))),
             Undo::BindIndex(id, old) => old.is_none() && evidence_index == Some(*id),
-            Undo::Promote(..) | Undo::Provisional(_) | Undo::NewRow | Undo::BindRow(..)
+            Undo::Promote(..)
+            | Undo::PromoteTypeScope(..)
+            | Undo::PromoteRowScope(..)
+            | Undo::PromoteIdxScope(..)
+            | Undo::PromotePropScope(..)
+            | Undo::PromoteFlexRegion(..)
+            | Undo::Provisional(_)
+            | Undo::NewRow
+            | Undo::BindRow(..)
             | Undo::NewIndex | Undo::NewProp | Undo::BindProp(..) | Undo::PushLacks
-            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq => false,
+            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq
+            | Undo::PushClosedSkolemScope => false,
         })
     }
 
@@ -6451,8 +6913,8 @@ impl Unifier {
     /// the rigid region they are used at; rigid names never merge.
     pub fn note_flex_region(&mut self, name: impl Into<Interned>) {
         let name = name.into();
-        if !self.flex_regions.contains(&name) {
-            self.flex_regions.push(name);
+        if !self.flex_regions.iter().any(|(n, _)| *n == name) {
+            self.flex_regions.push((name, self.skolem_scopes.len()));
             self.log(|| Undo::NewFlexRegion);
         }
     }
@@ -6461,7 +6923,7 @@ impl Unifier {
     /// rigid identity?
     pub fn is_flex_region(&self, name: impl Into<Interned>) -> bool {
         let r = self.resolve_region(name.into());
-        self.flex_regions.contains(&r)
+        self.flex_regions.iter().any(|(n, _)| *n == r)
     }
 
     /// Follow the region-name substitution.
@@ -6474,6 +6936,20 @@ impl Unifier {
         }
     }
 
+    fn region_skolem_escapes(&self, flex_depth: usize, rigid: Interned) -> Option<String> {
+        let start = flex_depth.min(self.skolem_scopes.len());
+        let target = rigid.as_str();
+        for scope in &self.skolem_scopes[start..] {
+            if scope.names.iter().any(|k| k == target) {
+                return Some(format!(
+                    "the region/clock variable `{}` would escape its `forall`",
+                    skolem_spelling(target)
+                ));
+            }
+        }
+        None
+    }
+
     /// Identify two region names. Equal names agree; a flexible name takes
     /// the other side's identity; two distinct rigid names (scope regions,
     /// memo groups, signature binders) never meet.
@@ -6483,16 +6959,32 @@ impl Unifier {
         if ra == rb {
             return Ok(());
         }
-        let a_flex = self.flex_regions.contains(&ra);
-        let b_flex = self.flex_regions.contains(&rb);
-        if a_flex {
-            self.bind_region(ra, rb);
-            Ok(())
-        } else if b_flex {
-            self.bind_region(rb, ra);
-            Ok(())
-        } else {
-            Err(format!("regions do not match: {ra} vs {rb}"))
+        let a_depth = self.flex_regions.iter().find(|(n, _)| *n == ra).map(|(_, d)| *d);
+        let b_depth = self.flex_regions.iter().find(|(n, _)| *n == rb).map(|(_, d)| *d);
+        match (a_depth, b_depth) {
+            (Some(da), Some(db)) => {
+                if da <= db {
+                    self.bind_region(rb, ra);
+                } else {
+                    self.bind_region(ra, rb);
+                }
+                Ok(())
+            }
+            (Some(da), None) => {
+                if let Some(msg) = self.region_skolem_escapes(da, rb) {
+                    return Err(msg);
+                }
+                self.bind_region(ra, rb);
+                Ok(())
+            }
+            (None, Some(db)) => {
+                if let Some(msg) = self.region_skolem_escapes(db, ra) {
+                    return Err(msg);
+                }
+                self.bind_region(rb, ra);
+                Ok(())
+            }
+            (None, None) => Err(format!("regions do not match: {ra} vs {rb}")),
         }
     }
 
@@ -6972,6 +7464,28 @@ impl Unifier {
                 "cannot construct infinite index: ?i{} in {}", id, t
             ));
         }
+        if !self.skolem_scopes.is_empty() {
+            let floor = self.idx_scope_floor.get(&id).copied();
+            if let Some(start_idx) = self
+                .skolem_scopes
+                .iter()
+                .position(|scope| id < scope.idx_wm || floor.is_some_and(|f| f <= scope.id))
+            {
+                let z = self.zonk(&Ty::Idx(Box::new(t.clone())));
+                if let Some(skolem) = self.skolem_scopes[start_idx..]
+                    .iter()
+                    .flat_map(|scope| &scope.names)
+                    .find(|k| z.mentions_skolem(k))
+                {
+                    return Err(crate::diagnostic!(
+                        "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                        skolem_spelling(skolem),
+                        z
+                    ));
+                }
+                self.promote_metas_scope(&z, start_idx, None);
+            }
+        }
         let old = self.set_index(id, Some(t));
         self.log(|| Undo::BindIndex(id, old));
         Ok(())
@@ -6988,6 +7502,28 @@ impl Unifier {
             return Err(crate::diagnostic!(
                 "cannot construct infinite proposition: ?p{} in {}", id, p
             ));
+        }
+        if !self.skolem_scopes.is_empty() {
+            let floor = self.prop_scope_floor.get(&id).copied();
+            if let Some(start_idx) = self
+                .skolem_scopes
+                .iter()
+                .position(|scope| id < scope.prop_wm || floor.is_some_and(|f| f <= scope.id))
+            {
+                let z = self.zonk(&Ty::Prp(Box::new(p.clone())));
+                if let Some(skolem) = self.skolem_scopes[start_idx..]
+                    .iter()
+                    .flat_map(|scope| &scope.names)
+                    .find(|k| z.mentions_skolem(k))
+                {
+                    return Err(crate::diagnostic!(
+                        "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                        skolem_spelling(skolem),
+                        z
+                    ));
+                }
+                self.promote_metas_scope(&z, start_idx, None);
+            }
         }
         let old = self.set_prop(id, Some(p));
         self.log(|| Undo::BindProp(id, old));
@@ -7238,7 +7774,11 @@ impl Unifier {
     /// Reclaim metavariables allocated after `wm` once no surviving type,
     /// scheme, or constraint references them.
     pub(crate) fn reclaim_to(&mut self, wm: &MetaWatermarks) {
-        if self.open_snapshots > 0 || self.pending_bindings > 0 || !self.skolem_scopes.is_empty() {
+        if self.open_snapshots > 0
+            || self.pending_bindings > 0
+            || !self.skolem_scopes.is_empty()
+            || !self.closed_skolem_scopes.is_empty()
+        {
             return;
         }
         self.subst.truncate(wm.subst);
@@ -7247,15 +7787,15 @@ impl Unifier {
         self.prop_subst.truncate(wm.prop_subst);
         self.lacks.retain(|(id, _)| id.0 < wm.row_subst);
         self.level_floor.retain(|&id, _| id < wm.subst);
+        self.type_scope_floor.retain(|&id, _| id < wm.subst);
+        self.row_scope_floor.retain(|&id, _| id < wm.row_subst);
+        self.idx_scope_floor.retain(|&id, _| id < wm.idx_subst);
+        self.prop_scope_floor.retain(|&id, _| id < wm.prop_subst);
         if wm.flex_regions < self.flex_regions.len() {
-            for r in self.flex_regions.drain(wm.flex_regions..) {
+            for (r, _) in self.flex_regions.drain(wm.flex_regions..) {
                 self.region_subst.remove(&r);
             }
         }
-    }
-
-    pub(crate) fn owns_type_metas(&self, ty: &Ty) -> bool {
-        self.owns_type_metas_before(ty, &self.watermarks())
     }
 
     pub(crate) fn owns_type_metas_before(&self, ty: &Ty, wm: &MetaWatermarks) -> bool {
@@ -7692,11 +8232,33 @@ impl Unifier {
         }
     }
 
-    /// Bind a row metavariable to a row, enforcing lacks constraints.
+    /// Bind a row metavariable to a row, enforcing lacks and skolem-escape constraints.
     fn bind_row(&mut self, id: RowMetaId, row: EffRow) -> std::result::Result<(), String> {
         let row = self.resolve_row(&row);
         if self.row_occurs(id, &row) {
             return Err("cannot construct infinite effect row".to_string());
+        }
+        if !self.skolem_scopes.is_empty() {
+            let floor = self.row_scope_floor.get(&id.0).copied();
+            if let Some(start_idx) = self
+                .skolem_scopes
+                .iter()
+                .position(|scope| id.0 < scope.row_wm || floor.is_some_and(|f| f <= scope.id))
+            {
+                let z = self.zonk(&Ty::Row(row.clone()));
+                if let Some(skolem) = self.skolem_scopes[start_idx..]
+                    .iter()
+                    .flat_map(|scope| &scope.names)
+                    .find(|k| z.mentions_skolem(k))
+                {
+                    return Err(crate::diagnostic!(
+                        "the polymorphic effect/region variable `{}` would escape its `forall` (through {})",
+                        skolem_spelling(skolem),
+                        z
+                    ));
+                }
+                self.promote_metas_scope(&z, start_idx, None);
+            }
         }
         // Pushes below append past `existing`, so only the constraints
         // present on entry are visited.
@@ -7757,29 +8319,27 @@ impl Unifier {
         if a.head != b.head {
             return false;
         }
+        let snap = self.snapshot();
         let arg_ok = match (&a.arg, &b.arg) {
             (None, None) => true,
-            // A failed region unification changes nothing, so no trial
-            // scope is needed.
             (Some(x), Some(y)) => self.unify_regions(x, y).is_ok(),
             _ => false,
         };
         if !arg_ok {
+            self.rollback_to(snap);
             return false;
         }
-        match (&a.ty_arg, &b.ty_arg) {
+        let ty_ok = match (&a.ty_arg, &b.ty_arg) {
             (None, None) => true,
-            (Some(x), Some(y)) => {
-                let snap = self.snapshot();
-                if self.unify(x, y).is_ok() {
-                    self.commit(snap);
-                    true
-                } else {
-                    self.rollback_to(snap);
-                    false
-                }
-            }
+            (Some(x), Some(y)) => self.unify(x, y).is_ok(),
             _ => false,
+        };
+        if ty_ok {
+            self.commit(snap);
+            true
+        } else {
+            self.rollback_to(snap);
+            false
         }
     }
 
@@ -8039,30 +8599,101 @@ impl Unifier {
             return Ok(());
         }
         let level = self.level_floor.get(&m.0).copied().unwrap_or(m.0);
-        if !self.skolem_scopes.iter().any(|(watermark, _)| level < *watermark) {
+        let floor = self.type_scope_floor.get(&m.0).copied();
+        let Some(start_idx) = self
+            .skolem_scopes
+            .iter()
+            .position(|scope| {
+                level < scope.subst_wm || floor.is_some_and(|f| f <= scope.id)
+            })
+        else {
             return Ok(());
-        }
+        };
         let z = self.zonk(t);
-        let outer = self.skolem_scopes.iter().filter(|(watermark, _)| level < *watermark);
-        if let Some(skolem) = outer.flat_map(|(_, names)| names).find(|k| z.mentions_skolem(k)) {
+        if let Some(skolem) = self.skolem_scopes[start_idx..]
+            .iter()
+            .flat_map(|scope| &scope.names)
+            .find(|k| z.mentions_skolem(k))
+        {
             return Err(crate::diagnostic!(
                 "the polymorphic type variable `{}` would escape its `forall` (through {})",
                 skolem_spelling(skolem),
                 z
             ));
         }
+        self.promote_metas_scope(&z, start_idx, Some(level));
+        Ok(())
+    }
+
+    fn promote_metas_scope(&mut self, z: &Ty, start_idx: usize, level_opt: Option<usize>) {
+        let min_scope_id = self.skolem_scopes[start_idx].id;
         let mut metas = Vec::new();
         z.free_metas(&mut metas);
         for meta in metas {
-            if let EitherMeta::Type(n) = meta {
-                let current = self.level_floor.get(&n.0).copied().unwrap_or(n.0);
-                if current > level {
-                    let old = self.level_floor.insert(n.0, level);
-                    self.log(|| Undo::Promote(n.0, old));
+            match meta {
+                EitherMeta::Type(n) => {
+                    if let Some(level) = level_opt {
+                        let current = self.level_floor.get(&n.0).copied().unwrap_or(n.0);
+                        if current > level {
+                            let old = self.level_floor.insert(n.0, level);
+                            self.log(|| Undo::Promote(n.0, old));
+                        }
+                    }
+                    let should_update = self
+                        .type_scope_floor
+                        .get(&n.0)
+                        .is_none_or(|&cur| min_scope_id < cur);
+                    if should_update {
+                        let old = self.type_scope_floor.insert(n.0, min_scope_id);
+                        self.log(|| Undo::PromoteTypeScope(n.0, old));
+                    }
+                }
+                EitherMeta::Row(rm) => {
+                    let should_update = self
+                        .row_scope_floor
+                        .get(&rm.0)
+                        .is_none_or(|&cur| min_scope_id < cur);
+                    if should_update {
+                        let old = self.row_scope_floor.insert(rm.0, min_scope_id);
+                        self.log(|| Undo::PromoteRowScope(rm.0, old));
+                    }
                 }
             }
         }
-        Ok(())
+        let (mut idx_metas, mut prop_metas) = (Vec::new(), Vec::new());
+        z.collect_idx_prop_metas(&mut idx_metas, &mut prop_metas);
+        for im in idx_metas {
+            let should_update = self
+                .idx_scope_floor
+                .get(&im)
+                .is_none_or(|&cur| min_scope_id < cur);
+            if should_update {
+                let old = self.idx_scope_floor.insert(im, min_scope_id);
+                self.log(|| Undo::PromoteIdxScope(im, old));
+            }
+        }
+        for pm in prop_metas {
+            let should_update = self
+                .prop_scope_floor
+                .get(&pm)
+                .is_none_or(|&cur| min_scope_id < cur);
+            if should_update {
+                let old = self.prop_scope_floor.insert(pm, min_scope_id);
+                self.log(|| Undo::PromotePropScope(pm, old));
+            }
+        }
+        let mut regions = Vec::new();
+        z.collect_regions(&mut regions);
+        for r in regions {
+            let r_res = self.resolve_region(r);
+            if let Some(flex_idx) = self.flex_regions.iter().position(|(n, _)| *n == r_res) {
+                let cur_depth = self.flex_regions[flex_idx].1;
+                if cur_depth > start_idx {
+                    self.flex_regions[flex_idx].1 = start_idx;
+                    self.log(|| Undo::PromoteFlexRegion(flex_idx, cur_depth));
+                }
+            }
+        }
     }
 
     /// Two polytypes are equal when their binders agree in number, order,
@@ -8123,14 +8754,18 @@ impl Unifier {
                         skolems.push(k);
                     }
                     QuantSlot::Row(_) => {
-                        let k: Interned = format!("$q{base}.row{i}").into();
+                        let k_str = format!("$q{base}.row{i}");
+                        let k: Interned = k_str.clone().into();
                         r1.rows.insert(q1.name.clone(), k.clone());
                         r2.rows.insert(q2.name.clone(), k);
+                        skolems.push(k_str);
                     }
                     QuantSlot::Region(_) => {
-                        let k: Interned = format!("$q{base}.region{i}").into();
+                        let k_str = format!("$q{base}.region{i}");
+                        let k: Interned = k_str.clone().into();
                         r1.regions.insert(q1.name.clone(), k.clone());
                         r2.regions.insert(q2.name.clone(), k);
+                        skolems.push(k_str);
                     }
                     _ => {}
                 }
@@ -8144,14 +8779,18 @@ impl Unifier {
                 skolems.push(k);
             }
             for (i, (x, y)) in s1.row_params.iter().zip(&s2.row_params).enumerate() {
-                let k: Interned = format!("$q{base}.row{i}").into();
+                let k_str = format!("$q{base}.row{i}");
+                let k: Interned = k_str.clone().into();
                 r1.rows.insert(x.clone(), k.clone());
                 r2.rows.insert(y.clone(), k);
+                skolems.push(k_str);
             }
             for (i, (x, y)) in s1.region_params.iter().zip(&s2.region_params).enumerate() {
-                let k: Interned = format!("$q{base}.region{i}").into();
+                let k_str = format!("$q{base}.region{i}");
+                let k: Interned = k_str.clone().into();
                 r1.regions.insert(x.clone(), k.clone());
                 r2.regions.insert(y.clone(), k);
+                skolems.push(k_str);
             }
         }
         let mark = self.enter_skolems(skolems);
@@ -8164,12 +8803,117 @@ impl Unifier {
     /// not be bound to a type mentioning them until [`Self::exit_skolems`].
     pub fn enter_skolems(&mut self, names: Vec<String>) -> usize {
         let mark = self.skolem_scopes.len();
-        self.skolem_scopes.push((self.subst.len(), names));
+        let id = self.next_skolem_scope_id;
+        self.next_skolem_scope_id += 1;
+        self.skolem_scopes.push(SkolemScope {
+            id,
+            depth: mark,
+            subst_wm: self.subst.len(),
+            row_wm: self.row_subst.len(),
+            idx_wm: self.idx_subst.len(),
+            prop_wm: self.prop_subst.len(),
+            names,
+        });
         mark
     }
 
     pub fn exit_skolems(&mut self, mark: usize) {
-        self.skolem_scopes.truncate(mark);
+        let drained: Vec<SkolemScope> = self.skolem_scopes.drain(mark..).collect();
+        for scope in drained {
+            self.closed_skolem_scopes.push(scope);
+            self.log(|| Undo::PushClosedSkolemScope);
+        }
+    }
+
+    pub(crate) fn take_closed_skolem_scopes(&mut self) -> Vec<SkolemScope> {
+        std::mem::take(&mut self.closed_skolem_scopes)
+    }
+
+    pub(crate) fn restore_closed_skolem_scopes(&mut self, prev: Vec<SkolemScope>) {
+        self.closed_skolem_scopes = prev;
+    }
+
+    pub(crate) fn check_closed_skolem_escapes(&mut self) -> std::result::Result<(), String> {
+        let scopes = std::mem::take(&mut self.closed_skolem_scopes);
+        for scope in scopes {
+            for m in 0..self.subst.len() {
+                if self.subst[m].is_none() {
+                    continue;
+                }
+                let level = self.level_floor.get(&m).copied().unwrap_or(m);
+                let floor = self.type_scope_floor.get(&m).copied();
+                if level < scope.subst_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Meta(MetaId(m)));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for r in 0..self.row_subst.len() {
+                if self.row_subst[r].is_none() {
+                    continue;
+                }
+                let floor = self.row_scope_floor.get(&r).copied();
+                if r < scope.row_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Row(EffRow { labels: Vec::new(), tail: RowTail::Meta(RowMetaId(r)) }));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic effect/region variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for i in 0..self.idx_subst.len() {
+                if self.idx_subst[i].is_none() {
+                    continue;
+                }
+                let floor = self.idx_scope_floor.get(&i).copied();
+                if i < scope.idx_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Idx(Box::new(ITerm::MVar(i))));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for p in 0..self.prop_subst.len() {
+                if self.prop_subst[p].is_none() {
+                    continue;
+                }
+                let floor = self.prop_scope_floor.get(&p).copied();
+                if p < scope.prop_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Prp(Box::new(PTerm::MVar(p))));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for &(r, depth) in &self.flex_regions {
+                if depth <= scope.depth {
+                    let resolved = self.resolve_region(r);
+                    if let Some(skolem) = scope.names.iter().find(|k| k.as_str() == resolved.as_str()) {
+                        return Err(format!(
+                            "the region/clock variable `{}` would escape its `forall`",
+                            skolem_spelling(skolem)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[crate::grows_stack]

@@ -665,11 +665,11 @@ pub struct ResolvedPackage {
 impl LinkSpec {
     /// Parse a `link` object. Unknown keys are refused: a typo in a link
     /// field would otherwise silently drop a requirement.
-    pub fn parse(v: &crate::interface::JsonValue) -> Result<LinkSpec> {
+    pub(crate) fn parse(v: &crate::interface::JsonValue) -> Result<LinkSpec> {
         let wrap = |e: crate::interface::ParseError| Error::plain(format!("package manifest: link: {e}"));
         let obj = v.as_object().map_err(wrap)?;
         let mut none = LinkSpec::default();
-        let mut strings = |key: &str| -> Result<Vec<String>> {
+        let strings = |key: &str| -> Result<Vec<String>> {
             match obj.get(key) {
                 None => Ok(Vec::new()),
                 Some(v) => {
@@ -813,12 +813,12 @@ impl When {
     /// Parse a `when` object. An unknown key is an error: a misspelled
     /// condition would otherwise match everything and silently select a
     /// platform branch.
-    pub fn parse(v: &crate::interface::JsonValue) -> Result<When> {
+    pub(crate) fn parse(v: &crate::interface::JsonValue) -> Result<When> {
         let wrap = |e: crate::interface::ParseError| Error::plain(format!("package manifest: when: {e}"));
         let obj = v.as_object().map_err(wrap)?;
         let mut when = When::default();
         for (key, value) in obj {
-            let mut list = |value: &crate::interface::JsonValue| -> Result<Vec<String>> {
+            let list = |value: &crate::interface::JsonValue| -> Result<Vec<String>> {
                 match value.as_str() {
                     Ok(s) => Ok(vec![s.to_string()]),
                     Err(_) => {
@@ -2432,8 +2432,6 @@ struct Project {
     /// Module to the package that declares it. A module outside every
     /// manifest has no owner, which keeps single-file projects working.
     owner: HashMap<String, String>,
-    /// Modules another package may import (section 4.2).
-    exposed: HashMap<String, bool>,
     /// Per-package preludes: a module whose package names one sees that
     /// module injected instead of the default facade (section 3).
     module_preludes: HashMap<String, String>,
@@ -3790,7 +3788,6 @@ fn load_project_importing(
         sccs,
         packages,
         owner,
-        exposed,
         module_preludes,
         availability,
         host_only,
@@ -6233,10 +6230,6 @@ pub(crate) fn ensure_runtime() -> Result<std::path::PathBuf> {
             "libcinchruntime.a not found after building the runtime",
         ))
     }
-}
-
-fn link(ir_path: &Path, out: &Path) -> Result<()> {
-    link_with(ir_path, out, &[], &LinkPlan::default())
 }
 
 /// How a link reaches a runnable artifact, which is decided by what the

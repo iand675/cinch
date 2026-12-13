@@ -6,7 +6,7 @@
 
 use crate::{Error, Result};
 use serde_json::{json, Value};
-use sha2::{Digest as _, Sha256};
+use sha2::Digest as _;
 
 pub const STATEMENT_TYPE: &str = "https://in-toto.io/Statement/v1";
 pub const PREDICATE_TYPE: &str = "https://slsa.dev/provenance/v1";

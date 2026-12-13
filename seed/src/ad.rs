@@ -853,11 +853,6 @@ impl AdContext {
         }
     }
 
-    fn wrap_some_obj(&mut self, val: Core) -> Core {
-        let (_, some_id) = self.ensure_option_ctors(Class::Obj);
-        Core::App(Box::new(Core::Ctor(some_id, Vec::new())), vec![val])
-    }
-
     /// Build a zero tangent / cotangent matching the shape of `primal`.
     #[crate::grows_stack]
     fn zero_like(&mut self, primal: Core, ty: &AdType, next_local: &mut usize) -> Core {

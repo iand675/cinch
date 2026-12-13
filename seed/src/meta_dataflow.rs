@@ -9,10 +9,10 @@ use crate::interface::FlowEdgeExport;
 use crate::meta_driver::{CollectedMetaFact, CollectedMetaRule, MetaState, UseMetaEntry};
 use crate::meta_eval::{FactRef, MetaEngine, MetaFnEvaluator};
 use crate::meta_tables::{
-    meta_symbol, split_meta_symbol, ColumnSchema, MetaColType, MetaScope, MetaValue, PopulationMode,
+    meta_symbol, split_meta_symbol, ColumnSchema, MetaColType, MetaValue, PopulationMode,
     TableId, TableKind, TableSchema, TableStep,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 pub const DEFAULT_ACCESS_PATH_K: usize = 3;
 

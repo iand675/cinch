@@ -510,7 +510,7 @@ module main
         let profile = crate::core::TargetProfile::native();
         let mut staging = crate::check::StagingCx::default();
         staging.entry_modules = vec!["main".into()];
-        let (mut checked, _, _, _, _) = crate::check::check_program_multi_full_prepared(
+        let (checked, _, _, _, _) = crate::check::check_program_multi_full_prepared(
             &prelude.modules, &modules, &HashMap::new(), &staging, &[], &profile, None, &mut Vec::new(),
         ).unwrap();
         let harness = prepare(&modules, |module, function| checked.mutation_test_scheme(module, function)).unwrap();

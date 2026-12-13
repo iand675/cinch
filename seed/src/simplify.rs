@@ -817,8 +817,8 @@ impl IntDomain {
     }
 
     fn normalize(mut self) -> Option<Self> {
-        let opts = SimplifyOptions::default();
-        let mut fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
+        let _opts = SimplifyOptions::default();
+        let _fresh = Fresh { local: 100, join: 0, projection: None, unit: None };
         for _ in 0..2 {
             if (self.bits.zeros & self.bits.ones) != 0
                 || self.smin > self.smax
@@ -4717,7 +4717,7 @@ fn pat_binders(p: &CPat) -> Vec<(LocalId, Class)> {
 /// Rename a pattern's binders to fresh locals, returning this copy's binder
 /// list. The body must be renamed with the same pairs.
 fn rename_pat(pat: &mut CPat, fresh: &mut Fresh, renames: &mut Vec<(LocalId, LocalId)>) {
-    let mut fresh_for = |x: &mut LocalId, fresh: &mut Fresh, renames: &mut Vec<(LocalId, LocalId)>| {
+    let fresh_for = |x: &mut LocalId, fresh: &mut Fresh, renames: &mut Vec<(LocalId, LocalId)>| {
         let n = fresh.local();
         renames.push((*x, n));
         *x = n;
@@ -5958,7 +5958,7 @@ fn split_func_branches_in(
         return;
     }
     match e {
-        Core::Let(h, cls, value, body) => {
+        Core::Let(h, _cls, value, body) => {
             split_func_branches_in(value, local_env, candidates, tables, shapes, fresh, budget, t);
             let split_ok = if *budget > 0 {
                 if let Core::If(_, then_b, else_b) = &**value {
@@ -7025,7 +7025,6 @@ struct SpecTarget {
     arity: usize,
     /// Parameters worth cloning on: counted, mentioned, and not linear.
     wants: Vec<bool>,
-    nodes: usize,
     index: usize,
 }
 
@@ -7197,7 +7196,7 @@ fn spec_target_for(index: usize, f: &FnDef, main: Option<crate::core::InternedSt
         })
         .collect::<Vec<_>>();
     if wants.iter().any(|w| *w) {
-        Some(SpecTarget { arity: n, wants, nodes: size, index })
+        Some(SpecTarget { arity: n, wants, index })
     } else {
         None
     }
@@ -7641,10 +7640,8 @@ pub(crate) fn simplify_with_foreign_and_projection(
 /// is worth 7/8 of a size unit and a primitive 3/8, so deleting an
 /// allocation buys more growth than deleting a primitive does.
 const BENEFIT_CALL: usize = 5;
-const BENEFIT_ALLOCATION: usize = 7;
 const BENEFIT_PRIMITIVE: usize = 3;
 const BENEFIT_BRANCH: usize = 5;
-const BENEFIT_INDIRECT: usize = 4;
 
 /// The site decisions of the benefit model, one bucket per outcome. Every
 /// call site the sweep considers lands in exactly one bucket, so `inlined`
@@ -7697,49 +7694,7 @@ impl BenefitTally {
     }
 }
 
-/// Why the benefit model left a site alone. One variant per
-/// [`BenefitTally`] bucket, so the tally and the trace cannot disagree.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Refusal {
-    Large,
-    Size,
-    Recursive,
-    Value,
-    Scope,
-    Fold,
-    Chain,
-    Budget,
-}
-
-impl Refusal {
-    fn name(self) -> &'static str {
-        match self {
-            Refusal::Large => "large",
-            Refusal::Size => "size",
-            Refusal::Recursive => "recursive",
-            Refusal::Value => "value",
-            Refusal::Scope => "scope",
-            Refusal::Fold => "fold",
-            Refusal::Chain => "chain",
-            Refusal::Budget => "budget",
-        }
-    }
-
-    fn count(self, tally: &mut BenefitTally) {
-        match self {
-            Refusal::Large => tally.refused_large += 1,
-            Refusal::Size => tally.refused_size += 1,
-            Refusal::Recursive => tally.refused_recursive += 1,
-            Refusal::Value => tally.refused_value += 1,
-            Refusal::Scope => tally.refused_scope += 1,
-            Refusal::Fold => tally.refused_fold += 1,
-            Refusal::Chain => tally.refused_chain += 1,
-            Refusal::Budget => tally.refused_budget += 1,
-        }
-    }
-}
-
-/// The instruction count a node's code costs, in Flambda 2's units
+/// Every call site the sweep considers lands in exactly one bucket, so `inlined`
 /// (`terms/code_size_v1.ml`): an allocation 5 plus one per field, a direct
 /// call 4, an indirect call 6, a C call 10, a primitive 1, a switch 5 per
 /// arm, a projection 1, a closure 5 plus its environment. A literal, a
@@ -8013,9 +7968,6 @@ struct InlineBody {
     /// recursive body to the table (its size is what a site test needs) and
     /// refuses it at the site.
     recursive: bool,
-    /// Whether the callee is used as a value somewhere in the program, so a
-    /// copy is not a replacement for every reference.
-    valued: bool,
     /// CPU ISA bitmask required by this callee (SIGILL soundness guard: never
     /// inline into a caller whose `required_isa` does not cover these bits).
     required_isa: u64,
@@ -8162,7 +8114,6 @@ fn inline_table(
                 case_fold_benefit: admitted.case_fold_benefit,
                 sites,
                 recursive: admitted.recursive,
-                valued: admitted.valued,
                 required_isa: f.hints.required_isa,
             },
         ))
@@ -8200,8 +8151,6 @@ enum Refused {
     /// A value use: the unit is named somewhere that is not a saturated
     /// call, so a copy would not replace it everywhere.
     Value,
-    /// In a recursive group, or a loop breaker of one.
-    Recursive,
     /// An open parameter class the collector did not resolve.
     Open,
     /// Carries a quotation or a join, whose binding scope is its own.
@@ -8211,8 +8160,6 @@ enum Refused {
     /// Called at no site, or at more than one with a body the multi-site
     /// rule does not admit.
     Sites,
-    /// The multi-site rule's body test: it calls, allocates or quotes.
-    Costly,
 }
 
 impl Refused {
@@ -8220,12 +8167,10 @@ impl Refused {
         match self {
             Refused::Entry => "entry",
             Refused::Value => "value",
-            Refused::Recursive => "recursive",
             Refused::Open => "open",
             Refused::Scope => "scope",
             Refused::Large => "large",
             Refused::Sites => "sites",
-            Refused::Costly => "costly",
         }
     }
 }
@@ -8265,8 +8210,6 @@ struct Admitted {
     /// threshold model refuses it at admission; the benefit model admits the
     /// body (its size is what the site test reads) and refuses every site.
     recursive: bool,
-    /// The callee is used as a value somewhere in the program.
-    valued: bool,
 }
 
 /// Recognize a single constructor-field read without calls, computed
@@ -8337,7 +8280,6 @@ fn candidate(
             case_fold_benefit: 0,
             folds: false,
             recursive: false,
-            valued: false,
         });
     }
     let params = || {
@@ -8370,7 +8312,6 @@ fn candidate(
                         case_fold_benefit: 0,
                         folds: false,
                         recursive: is_recursive,
-                        valued,
                     });
                 }
             } else if n <= opts.inline_unfold_case {
@@ -8393,7 +8334,6 @@ fn candidate(
                     case_fold_benefit: 0,
                     folds: fold,
                     recursive: is_recursive,
-                    valued,
                 });
             }
         }
@@ -8416,7 +8356,6 @@ fn candidate(
             case_fold_benefit: 0,
             folds: false,
             recursive: false,
-            valued: false,
         });
     }
     let hint_inline = f.hints.inline == Some(crate::core::InlineHint::Inline);
@@ -8441,7 +8380,6 @@ fn candidate(
                 case_fold_benefit: 0,
                 folds: false,
                 recursive: is_recursive,
-                valued,
             })
         }
         // Flambda 2's definition-level classes
@@ -8485,7 +8423,6 @@ fn candidate(
                 case_fold_benefit,
                 folds,
                 recursive: is_recursive,
-                valued,
             })
         }
     }
@@ -10027,7 +9964,7 @@ pub fn prune_excluding(program: &mut Program, keep: &[String], excluded: &HashSe
     let present: HashSet<&str> = program.fns.iter().map(|f| f.id.0.as_str()).collect();
     let mut live: HashSet<String> = HashSet::new();
     let mut work: Vec<String> = Vec::new();
-    let mut root = |name: &str, live: &mut HashSet<String>, work: &mut Vec<String>| {
+    let root = |name: &str, live: &mut HashSet<String>, work: &mut Vec<String>| {
         if present.contains(name) && live.insert(name.to_string()) {
             work.push(name.to_string());
         }

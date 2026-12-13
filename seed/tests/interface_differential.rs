@@ -1941,3 +1941,1433 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
     built(run(&build, "source"), "source build");
     interface("warm");
 }
+
+/// A dependency whose constrained helper dispatches a method through its
+/// dictionary parameter, so a program instance that hands itself to it can be
+/// called back. This is the shape a source-removed import must still check.
+const DISPATCH_UTIL: &str = "\
+export Run, run, call-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+call-through: Run a => a -> Nat -> Int
+call-through x n = run x n
+";
+
+/// The dependency that dispatches back into the program is linked as a
+/// package object with its source removed; the program's instance hands
+/// itself to `call-through`, which dispatches `run` on it.
+#[test]
+fn a_source_removed_dependency_dispatching_through_a_dictionary_is_a_cycle() {
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, call-through)
+data T | T0: T
+instance Run_T: Run T
+  run t n = call-through t n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    // The source is gone: only the package object and its interfaces remain,
+    // so the program is checked against the compiled dependency.
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "the program hands its instance to a source-removed dependency that dispatches back through the dictionary, so it must be refused; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("not proved terminating"),
+        "the refusal must name the termination failure, got:\n{stderr}"
+    );
+}
+
+/// The same dependency with a structurally total instance: the recursion
+/// descends over the instance's own argument, so it is admitted. This is the
+/// positive half, and it must not be refused by the fail-closed rule.
+#[test]
+fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted() {
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, call-through)
+data Peano | Pz | Ps Peano
+instance Run_Peano: Run Peano
+  run p n = case p of Pz -> 0; Ps q -> call-through q n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", DISPATCH_UTIL),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "a descending instance reached through a source-removed dependency's dictionary must be admitted; stderr:\n{stderr}"
+    );
+}
+
+/// A source-removed dependency whose constrained helper *grows* its argument
+/// before dispatching (`run x (Ps p)`). The imported summary must record the
+/// proven origin of that argument, so the caller reads the growth as no
+/// descent, not as an identity. Diverges, so it is refused.
+#[test]
+fn a_source_removed_dependency_that_grows_the_dispatch_argument_is_a_cycle() {
+    let util = "\
+export Run, run, grow-through
+
+signature Run a
+  run: a -> Peano -> Int
+
+grow-through: Run a => a -> Peano -> Int
+grow-through x p = run x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, grow-through, Peano, Pz, Ps)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> grow-through t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "the dependency grows the argument before dispatching, so the cycle has no descent and must be refused; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_forwarded_chain_preserves_descent() {
+    let util = "\
+export Run, run, forward-through
+
+signature Run a
+  run: a -> Nat -> Int
+
+leaf: Run a => a -> Nat -> Int
+leaf x n = run x n
+
+forward-through: Run a => a -> Nat -> Int
+forward-through x n = leaf x n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, forward-through)
+data Peano | Pz | Ps Peano
+instance Run_Peano: Run Peano
+  run p n = case p of Pz -> 0; Ps q -> forward-through q n
+main: Int
+main = 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        result.status.code(),
+        Some(0),
+        "forwarded dispatch chain preserving descent across interface must be admitted; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_forwarded_wrapper_growing_arg_is_a_cycle() {
+    let util = "\
+export Run, run, forward-grow
+
+signature Run a
+  run: a -> Peano -> Int
+
+leaf: Run a => a -> Peano -> Int
+leaf x p = run x p
+
+forward-grow: Run a => a -> Peano -> Int
+forward-grow x p = leaf x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, forward-grow, Peano, Pz, Ps)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> forward-grow t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "forwarded wrapper growing argument across interface must be refused; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_with_parameterized_instance_checks_descent_and_cycles() {
+    let util = "\
+export Peano, Pz, Ps, List, Nil, Cons, Run, run, poly
+
+data Peano | Pz | Ps Peano
+
+data List a
+  | Nil
+  | Cons a (List a)
+
+signature Run a
+  run: a -> Peano -> Int
+
+poly: Run a => a -> Peano -> Int
+poly x n = run (Cons x Nil) n
+
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of
+    Nil -> 0
+    Cons y rest -> run y n + run rest n
+";
+    let build_and_check = |tag: &str, main_src: &str, expect_ok: bool| {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = build_util(&package, &cinch::core::TargetProfile::native());
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        if expect_ok {
+            assert_eq!(result.status.code(), Some(0), "{tag}: descending parameterized instance across interface must be admitted; stderr:\n{stderr}");
+        } else {
+            assert_ne!(result.status.code(), Some(0), "{tag}: non-descending parameterized instance cycle across interface must be refused; stderr:\n{stderr}");
+        }
+    };
+
+    build_and_check(
+        "param-inst-iface-descending",
+        "\
+import text/util (Peano, Pz, Ps, Run, run, poly)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        true,
+    );
+
+    build_and_check(
+        "param-inst-iface-diverging",
+        "\
+import text/util (Peano, Pz, Ps, Run, run, poly)
+data T | T0: T
+instance Run_T: Run T
+  run t p = poly t p
+main: Int
+main = run T0 Pz
+",
+        false,
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_opaque_with_dispatch_fails_closed() {
+    let util = "\
+export Step, step, T, T0, call-opaque
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-opaque: Bool -> Step T -> T -> Nat -> Int
+call-opaque flag d t n =
+  let chosen = if flag then d else Step_Ok
+  in with (dict = chosen) in step t n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Step, step, T, T0, call-opaque)
+named instance Step_Loop: Step T
+  step t n = call-opaque True Step_Loop t n
+main: Int
+main = with (dict = Step_Loop) in step T0 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "cross-module opaque with-dispatch must fail closed and refuse cycle; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_indirect_opaque_with_dispatch_fails_closed() {
+    let util = "\
+export Step, step, T, T0, call-middle
+
+signature Step a
+  step: a -> Nat -> Int
+
+data T | T0: T
+
+named instance Step_Ok: Step T
+  step _ _ = 0
+
+call-outer: Bool -> T -> Nat -> Int
+call-outer flag t n =
+  let chosen = if flag then Step_Ok else Step_Ok
+  in with (dict = chosen) in step t n
+
+call-middle: T -> Nat -> Int
+call-middle t n = call-outer True t n
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Step, step, T, T0, call-middle)
+named instance Step_Loop: Step T
+  step t n = call-middle t n
+main: Int
+main = with (dict = Step_Loop) in step T0 0
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "cross-module indirect opaque with-dispatch must fail closed and refuse cycle; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_instance_method_and_renamed_reexport_propagate_diverges() {
+    let util_manifest = "\
+schema = 2
+name = \"acme/util\"
+version = \"0.1.0\"
+
+modules = [
+  { path = \"text/inner.cinch\" },
+  { path = \"text/util.cinch\" },
+]
+";
+    let inner = "\
+export spin
+
+#[diverges]
+spin: Nat -> Nat
+spin n = spin (n + 1)
+";
+    let util = "\
+import text/inner (spin)
+export Div, div-m, T, T0, Div_T, spin
+
+signature Div a
+  div-m: a -> Nat
+
+data T | T0: T
+
+#[diverges]
+spin-impl: Nat -> Nat
+spin-impl n = spin-impl (n + 1)
+
+instance Div_T: Div T
+  div-m _ = spin-impl 0
+";
+    for (tag, main_src) in [
+        (
+            "instance-method-uncancellable-diverges-from-spec",
+            "\
+import text/util (Div, div-m, T0)
+spec bad: Nat -> Nat
+bad _ = div-m T0
+main: Int
+main = 0
+",
+        ),
+        (
+            "reexport-uncancellable-diverges-from-jpl",
+            "\
+#![profile \"jpl\"]
+import text/util (spin)
+export main
+
+bad: Nat -> Nat
+bad n = spin n
+
+main: Int
+main =
+  let x = 42
+  in let _ = decide (x > 0)
+  in let _ = decide (x < 100)
+  in x
+",
+        ),
+    ] {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", util_manifest),
+            ("vendor/acme/util/0.1.0/text/inner.cinch", inner),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = package.join("util.o");
+        let mut options = cinch::driver::DriverOptions::default();
+        options.emit_modules = vec!["text/inner".to_string(), "text/util".to_string()];
+        let code = cinch::driver::driver_with_profile_opts(
+            cinch::driver::Mode::EmitObject,
+            cinch::driver::StageMode::Refresh,
+            &package.join("text/util.cinch"),
+            Some(&object),
+            &cinch::core::TargetProfile::native(),
+            &options,
+        )
+        .expect("build dependency package object");
+        assert_eq!(code, 0);
+        std::fs::remove_file(package.join("text/inner.cinch")).expect("remove inner source");
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: uncancellable diverges across interface must be refused; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverge"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_source_removed_dependency_propagates_cancellable_scope_param_and_opaque_class() {
+    let util = "\
+export Div, div-m, wrap-bg, wrap-opaque, run-bg, Runner, run-m, Runner_Bool
+
+signature Div a
+  div-m: a -> Unit
+
+data OkT | Ok0: OkT
+data OkT2 | Ok2: OkT2
+
+instance Div_Ok: Div OkT
+  div-m _ = ()
+
+instance Div_Ok2: Div OkT2
+  div-m _ = ()
+
+data BoxT | Box0: BoxT
+
+named instance Div_BoxA: Div BoxT
+  div-m _ = ()
+
+named instance Div_BoxB: Div BoxT
+  div-m _ = ()
+
+wrap-bg: (Div a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
+wrap-bg x = withScope (\\s -> let h = spawn s (\\() -> (Ok (let _ = div-m x in ()): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
+
+wrap-opaque: Runtime r => Bool -> [Async r, Cancel r] Int
+wrap-opaque b = with-background (let d = if b then Div_BoxA else Div_BoxB in with (dict = d) in let _ = div-m Box0 in ()) 0
+
+run-bg: forall (r: Region) (e: Row). (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Int
+run-bg g = with-background (g ()) 0
+
+signature Runner a
+  run-m: a -> (Unit -> Unit) -> Int
+
+instance Runner_Bool: Runner Bool
+  run-m _ g = let _ = g () in 0
+";
+    for (tag, main_src) in [
+        (
+            "iface-cancellable-param-dispatch",
+            "\
+import text/util (Div, div-m, wrap-bg)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_Bad: Div Bad
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = wrap-bg Bad0
+",
+        ),
+        (
+            "iface-cancellable-opaque-class",
+            "\
+import text/util (Div, div-m, wrap-opaque)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Div_Bad: Div Bad
+  div-m _ = spin ()
+
+main: [IO r] Int
+main = wrap-opaque True
+",
+        ),
+        (
+            "iface-cancellable-hof-arg",
+            "\
+import text/util (run-bg)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = run-bg (\\() -> spin ())
+",
+        ),
+        (
+            "iface-cancellable-method-hof",
+            "\
+import text/util (Runner, run-m)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+main: [IO r] Int
+main = with-background (let _ = run-m True (\\() -> spin ()) in ()) 0
+",
+        ),
+    ] {
+        let dir = project(&[
+            ("package.toml", APP_MANIFEST),
+            ("main.cinch", main_src),
+            ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+            ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ]);
+        let package = dir.path().join("vendor/acme/util/0.1.0");
+        let object = build_util(&package, &cinch::core::TargetProfile::native());
+        std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: cancellable-scope dispatch across interface must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverge"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_source_removed_dependency_generic_class_method_hof_wrapper_refuses_diverges() {
+    let util = "\
+export Runner, run-item, apply-hof, generic-wrapper
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+apply-hof: forall a b. (a -> b) -> a -> b
+apply-hof k x = k x
+
+generic-wrapper: forall a. Runner a => a -> (Unit -> Unit) -> Int
+generic-wrapper c f = apply-hof (run-item c) f
+";
+    let main_src = "\
+import text/util (Runner, run-item, generic-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0
+
+main: [IO r] Int
+main = with-background (let _ = generic-wrapper Bad0 (\\() -> spin ()) in ()) 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", main_src),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "generic class-method HOF wrapper across interface must refuse uncancellable diverges; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("diverge"),
+        "expected diverges diagnostic; stderr:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges() {
+    let util = "\
+export Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper
+
+signature Runner a
+  run-item: forall (e: Row). a -> (Unit -> [..e] Unit) -> [..e] Int
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+ignore-first: forall a b. a -> b -> b
+ignore-first _ b = b
+
+generic-wrapper-eta: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
+generic-wrapper-eta c = \\g -> run-item c g
+
+eta-wrapper: forall a (e: Row). Runner a => a -> (Unit -> [..e] Unit) -> [..e] Int
+eta-wrapper c = run-item c
+";
+    let header = "\
+import text/util (Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        ("generic-wrapper-eta", "main: [IO r] Int\nmain = with-background (let _ = generic-wrapper-eta Bad0 (\\() -> spin ()) in ()) 0\n"),
+        ("eta-wrapper", "main: [IO r] Int\nmain = with-background (let _ = eta-wrapper Bad0 (\\() -> spin ()) in ()) 0\n"),
+        ("apply-hof-eta-wrapper", "main: [IO r] Int\nmain = with-background (let _ = apply-hof (eta-wrapper Bad0) (\\() -> spin ()) in ()) 0\n"),
+        ("apply-hof-ignore-first-bad", "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ignore-first noop run-bg) (\\() -> spin ()) in ()) 0\n"),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverge"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!("{header}\nmain: [IO r] Int\nmain = with-background (let _ = apply-hof (ignore-first run-bg noop) (\\() -> spin ()) in ()) 0\n"),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe-main control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_hof_arg_offsets_lam_runners_and_class_args_refuse_diverges() {
+    let util = "\
+export Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item
+
+signature Runner a
+  run-item: a -> (Unit -> Unit) -> Int
+
+wrap-hof-partial: forall a b c (e: Row). ((a -> [..e] b) -> [..e] c) -> (Int -> a -> [..e] b) -> [..e] c
+wrap-hof-partial f h = f (h 0)
+
+call-with-bg-hof: forall a (e: Row). (((Unit -> Unit) -> Int) -> [..e] a) -> [..e] a
+call-with-bg-hof k = k (\\g -> let _ = g () in 0)
+
+call-with-run-item: forall a b (e: Row). Runner a => a -> (((Unit -> Unit) -> Int) -> [..e] b) -> [..e] b
+call-with-run-item x k = k (run-item x)
+";
+    let header = "\
+import text/util (Runner, run-item, wrap-hof-partial, call-with-bg-hof, call-with-run-item)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = let _ = g () in 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        (
+            "wrap-hof-partial",
+            "main: [IO r] Int\nmain = with-background (let _ = wrap-hof-partial (\\k -> k (\\() -> spin ())) (\\_ g -> let _ = g () in 0) in ()) 0\n",
+        ),
+        (
+            "call-with-bg-hof",
+            "main: [IO r] Int\nmain = with-background (let _ = call-with-bg-hof (\\f -> f (\\() -> spin ())) in ()) 0\n",
+        ),
+        (
+            "call-with-run-item",
+            "main: [IO r] Int\nmain = with-background (let _ = call-with-run-item Bad0 (\\f -> f (\\() -> spin ())) in ()) 0\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverge"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!("{header}\nmain: [IO r] Int\nmain = with-background (let _ = call-with-bg-hof (\\f -> f (\\() -> ())) in ()) 0\n"),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe call-with-bg-hof control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_round11_hof_ret_private_and_lam_flows_refuse_diverges() {
+    let util = "\
+module text/util
+
+export Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m
+
+signature Selector a
+  select-fn: forall x. a -> x -> x -> x
+
+signature OpCls a
+  my-op: a -> Unit
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+id-fn: forall a. a -> a
+id-fn x = x
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+noop: (Unit -> Unit) -> Int
+noop _ = 0
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+
+ret-picker: (((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)) -> ((Unit -> Unit) -> Int)
+ret-picker p = p noop run-bg
+
+ret-sel: forall a. Selector a => a -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int) -> ((Unit -> Unit) -> Int)
+ret-sel s f1 f2 = select-fn s f1 f2
+
+wrap-cap: forall a b c (e1: Row) (e2: Row). ((a -> [..e1] b) -> [..e2] c) -> (a -> [..e1] b) -> [..e2] c
+wrap-cap f h = f (\\x -> h x)
+
+call-with-spin-hof: forall a (e: Row). ((((Unit -> Unit) -> Int) -> Int) -> [..e] a) -> [..e] a
+call-with-spin-hof k = k (\\g -> apply-hof g (\\() -> spin-util ()))
+
+call-with-opaque-cb: forall a. OpCls a => ((Unit -> Unit) -> Int) -> a -> Int
+call-with-opaque-cb k x = k (\\() -> my-op x)
+
+priv-runner: (((Unit -> Unit) -> Int) -> Int) -> ((Unit -> Unit) -> Int) -> Int
+priv-runner k h = k (\\g -> h g)
+
+use-priv-wrap: (((Unit -> Unit) -> Int) -> Int) -> Int
+use-priv-wrap k = priv-runner k run-bg
+
+wrap-m: forall a b (e: Row) s. Selector s => s -> a -> a -> (a -> [..e] b) -> [..e] b
+wrap-m u h1 h2 k = k (select-fn u h1 h2)
+";
+    let header = "\
+import text/util (Selector, select-fn, OpCls, my-op, id-fn, apply-hof, noop, run-bg, ret-picker, ret-sel, wrap-cap, call-with-spin-hof, call-with-opaque-cb, use-priv-wrap, wrap-m)
+
+data SelFirst | SelFirst0: SelFirst
+data SelSecond | SelSecond0: SelSecond
+data BadOp | BadOp0: BadOp
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Selector_First: Selector SelFirst
+  select-fn _ x _ = x
+
+instance Selector_Second: Selector SelSecond
+  select-fn _ _ y = y
+
+instance OpCls_Bad: OpCls BadOp
+  my-op _ = spin ()
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        (
+            "ret-picker",
+            "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ret-picker (\\_ b -> b)) (\\() -> spin ()) in ()) 0\n",
+        ),
+        (
+            "ret-sel-main-instance",
+            "main: [IO r] Int\nmain = with-background (let _ = apply-hof (ret-sel SelSecond0 noop run-bg) (\\() -> spin ()) in ()) 0\n",
+        ),
+        (
+            "wrap-cap",
+            "main: [IO r] Int\nmain = with-background (let _ = wrap-cap id-fn run-bg (\\() -> spin ()) in ()) 0\n",
+        ),
+        (
+            "call-with-spin-hof",
+            "main: [IO r] Int\nmain = with-background (let _ = call-with-spin-hof (\\f -> f (\\g -> let _ = g () in 0)) in ()) 0\n",
+        ),
+        (
+            "call-with-opaque-cb",
+            "main: [IO r] Int\nmain = with-background (let _ = call-with-opaque-cb (\\cb -> let _ = cb () in 0) BadOp0 in ()) 0\n",
+        ),
+        (
+            "use-priv-wrap",
+            "main: [IO r] Int\nmain = with-background (let _ = use-priv-wrap (\\f -> f (\\() -> spin ())) in ()) 0\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain = with-background (\n  let _ = wrap-m SelFirst0 run-bg noop (\\f -> f (\\() -> ())) in\n  let _ = wrap-m SelSecond0 run-bg noop (\\f -> f (\\() -> spin ())) in\n  ()) 0\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe wrap-m multi-site control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_round12_poly_niche_effects_and_param_flows_refuse_diverges() {
+    let util = "\
+module text/util
+
+export FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+ok-cb: Unit -> Unit
+ok-cb _ = ()
+
+data FnBox
+  | FnBoxOf: (Unit -> Unit) -> FnBox
+
+#[repr(niche)]
+data OptFn
+  | YesFn: FnBox -> OptFn
+  | NoFn: OptFn
+
+#[repr(unboxed)]
+data Wrap
+  | WrapOf: OptFn -> Wrap
+
+unwrap-fn: Wrap -> (Unit -> Unit)
+unwrap-fn (WrapOf o) = case o of
+  NoFn -> ok-cb
+  YesFn (FnBoxOf f) -> f
+
+pick-opt: Bool -> (Unit -> Unit) -> OptFn
+pick-opt b f = if b then YesFn (FnBoxOf f) else NoFn
+
+call-poly-clos: forall a. a -> ((Unit -> Unit) -> Int) -> Int
+call-poly-clos _ k =
+  let h = \\x -> k x in
+  h (\\() -> spin-util ())
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+run-eff-spin: (((Unit -> Unit) -> Int) -> Int) -> Int
+run-eff-spin use-k = handle (let f = get-fn () in use-k (\\g -> let _ = g (f ()) in 0)) with (handler GetFn
+  return x -> x
+  get-fn _ resume k -> k (\\() -> spin-util ()))
+
+data BoxTy a
+  | BoxOf: a -> BoxTy a
+
+signature Inner a
+  inner-run: a -> Unit
+
+signature Outer a
+  outer-run: a -> Unit
+
+instance Outer_Box: Inner a => Outer (BoxTy a)
+  outer-run (BoxOf x) = inner-run x
+
+invoke-outer: forall a (r: Region). (Outer a, Runtime r) => a %1 -> [IO r, Async r, Cancel r] Int
+invoke-outer x = withScope (\\s -> let h = spawn s (\\() -> (Ok (outer-run x): Result Int Unit)) in case joinAllOrCancel s h of Ok _ -> 0; Err _ -> 0)
+";
+    let header = "\
+import text/util (FnBox, FnBoxOf, Wrap, WrapOf, OptFn, YesFn, NoFn, unwrap-fn, pick-opt, call-poly-clos, run-eff-spin, Inner, inner-run, Outer, outer-run, BoxTy, BoxOf, invoke-outer, ok-cb)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BadTok
+  | BadTok0: BadTok
+
+data OkTok
+  | OkTok0: OkTok
+
+instance Inner_BadTok: Inner BadTok
+  inner-run _ = spin ()
+
+instance Inner_OkTok: Inner OkTok
+  inner-run _ = ()
+
+run-bg: (Unit -> Unit) -> Int
+run-bg g = let _ = g () in 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove util source");
+
+    for (tag, body) in [
+        (
+            "repr-unboxed",
+            "main: [IO r] Int\nmain = with-background (let f = unwrap-fn (WrapOf (YesFn (FnBoxOf (\\() -> spin ())))) in f ()) 0\n",
+        ),
+        (
+            "repr-niche",
+            "main: [IO r] Int\nmain = with-background (case pick-opt True (\\() -> spin ()) of\n  NoFn -> ()\n  YesFn (FnBoxOf f) -> f ()) 0\n",
+        ),
+        (
+            "poly-clos",
+            "main: [IO r] Int\nmain = with-background (let _ = call-poly-clos 42 run-bg in ()) 0\n",
+        ),
+        (
+            "eff-handler",
+            "main: [IO r] Int\nmain = with-background (let _ = run-eff-spin (\\apply -> apply (\\x -> x)) in ()) 0\n",
+        ),
+        (
+            "superclass-opaque-iface",
+            "main: [IO r] Int\nmain = invoke-outer (BoxOf BadTok0)\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed round12 flow must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain =\n  let _ = invoke-outer (BoxOf OkTok0) in\n  with-background (case pick-opt True ok-cb of\n    NoFn -> ()\n    YesFn (FnBoxOf f) -> f ()) 0\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed round12 safe control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}
+
+#[test]
+fn a_source_removed_dependency_round13_ev_poly_run_mut_and_cell_flows_refuse_diverges() {
+    let util = r#"
+import data/mutable (run-mut)
+import data/result (Result, Ok, Err)
+import effect/concurrent
+
+export ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf
+
+#[diverges]
+spin-util: Unit -> Unit
+spin-util u = spin-util u
+
+ok-cb: Unit -> Unit
+ok-cb _ = ()
+
+unused-spin: Unit -> Unit
+unused-spin _ = spin-util ()
+
+effect Ask a
+  ask: Unit -> [Ask a] a
+
+ask-int-util: Unit -> [Ask Int] Int
+ask-int-util _ = ask ()
+
+ask-fn-util: Unit -> [Ask (Unit -> Unit)] (Unit -> Unit)
+ask-fn-util _ = ask ()
+
+run-eff-ty-arg: Unit -> (Unit -> Unit)
+run-eff-ty-arg _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k (\() -> spin-util ()))
+
+run-eff-ty-arg-ok: Unit -> (Unit -> Unit)
+run-eff-ty-arg-ok _ = handle (handle (let _ = ask-int-util () in ask-fn-util ()) with (handler Ask Int
+  return x -> x
+  ask _ resume k -> k 42)) with (handler Ask (Unit -> Unit)
+  return x -> x
+  ask _ resume k -> k ok-cb)
+
+mut-ret-spin: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ret-spin = \() -> spin-util ()
+
+mut-ret-ok: forall (r: Region). [Mut r] (Unit -> Unit)
+mut-ret-ok = ok-cb
+
+run-mut-cb: Unit -> (Unit -> Unit)
+run-mut-cb _ = run-mut mut-ret-spin
+
+run-mut-cb-ok: Unit -> (Unit -> Unit)
+run-mut-cb-ok _ = run-mut mut-ret-ok
+
+join-cb: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
+join-cb _ = withScope (\s ->
+  let h = spawn s (\() -> Ok 1) in
+  case joinAllOrCancel s h of
+    Ok _ -> (\() -> spin-util ())
+    Err _ -> ok-cb)
+
+join-cb-ok: forall (r: Region). Runtime r => Unit -> [IO r, Async r, Cancel r] (Unit -> Unit)
+join-cb-ok _ = withScope (\s ->
+  let h = spawn s (\() -> Ok 1) in
+  case joinAllOrCancel s h of
+    Ok _ -> ok-cb
+    Err _ -> ok-cb)
+
+data CellBox
+  | CellBoxOf: (Unit -> Unit) -> CellBox
+
+private-lazy: Unit -> (Unit -> Unit)
+private-lazy _ =
+  letrec th = delay (\() -> (\() -> spin-util ()))
+  in force th
+
+private-lazy-ok: Unit -> (Unit -> Unit)
+private-lazy-ok _ =
+  letrec th = delay (\() -> ok-cb)
+  in force th
+
+make-cell-pair: Unit -> CellBox
+make-cell-pair _ = CellBoxOf (private-lazy ())
+
+make-cell-pair-ok: Unit -> CellBox
+make-cell-pair-ok _ = CellBoxOf (private-lazy-ok ())
+
+raw-block-util: Int -> [Blocking] Int
+raw-block-util x = x
+
+blocking-helper-util: forall (r: Region). Runtime r => Int -> [Async r] Int
+blocking-helper-util x = run-blocking (raw-block-util x)
+"#;
+    let header = r#"
+import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf)
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+"#;
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove util source");
+
+    for (tag, body) in [
+        (
+            "eff-ty-arg",
+            "main: [IO r] Int\nmain = with-background (let f = run-eff-ty-arg () in f ()) 0\n",
+        ),
+        (
+            "run-mut",
+            "main: [IO r] Int\nmain = with-background (let f = run-mut-cb () in f ()) 0\n",
+        ),
+        (
+            "join-all",
+            "main: [IO r] Int\nmain = with-background (let f = join-cb () in f ()) 0\n",
+        ),
+        (
+            "cell-helper",
+            "main: [IO r] Int\nmain = with-background (case make-cell-pair () of\n  CellBoxOf f -> f ()) 0\n",
+        ),
+        (
+            "indirect-run-blocking",
+            "main: [IO r] Int\nmain = case timeout 50 (blocking-helper-util 1) of\n  None -> 0\n  Some x -> x\n",
+        ),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed round13 flow must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge") || stderr.contains("run-blocking"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!(
+            "{header}\nmain: [IO r] Int\nmain = with-background (\n  let f_eff = run-eff-ty-arg-ok () in\n  let f1 = run-mut-cb-ok () in\n  let f3 = join-cb-ok () in\n  case make-cell-pair-ok () of\n    CellBoxOf f4 -> let _ = f_eff () in let _ = f1 () in let _ = f3 () in f4 ()) 0\n"
+        ),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed round13 safe control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

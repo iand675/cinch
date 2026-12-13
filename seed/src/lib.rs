@@ -14,6 +14,7 @@ pub mod arrays;
 pub mod array_ir;
 pub mod ast;
 pub mod cabi;
+pub(crate) mod cancellable;
 pub mod check;
 pub mod cinchdoc;
 pub mod coalesce;

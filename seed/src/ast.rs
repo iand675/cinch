@@ -3786,10 +3786,6 @@ pub fn hyg_term(t: &Term, cx: &mut HygCx, sc: &mut HygScope) -> Result<Term> {
 
 /// Resolve lexical references in captured source using the quotation walk's
 /// binding rules. Freeze source globals without crossing a quotation's phase.
-pub(crate) fn capture_term(t: &Term, values: &[Name], globals: Option<Arc<GlobalScope>>) -> Result<Term> {
-    capture_term_in_declarations(t, values, globals, &[])
-}
-
 pub(crate) fn capture_term_in_declarations(
     t: &Term, values: &[Name], globals: Option<Arc<GlobalScope>>, declarations: &[(RefKind, Name)],
 ) -> Result<Term> {
@@ -3799,20 +3795,6 @@ pub(crate) fn capture_term_in_declarations(
     let mut scope = HygScope::capture(values);
     scope.globals = globals;
     hyg_term(t, &mut cx, &mut scope)
-}
-
-/// The same lexical/phase walk for a standalone captured type. Its own
-/// quantifiers bind internally; free type and index names retain source
-/// authority when this tree is put inside a generated declaration.
-pub(crate) fn capture_type(t: &Type, values: &[Name], globals: Option<Arc<GlobalScope>>) -> Result<Type> {
-    capture_type_in_declaration(t, values, globals, &[], &[])
-}
-
-pub(crate) fn capture_type_in_declaration(
-    t: &Type, values: &[Name], globals: Option<Arc<GlobalScope>>,
-    own_types: &[String], preceding_fields: &[String],
-) -> Result<Type> {
-    capture_type_in_declaration_scope(t, values, globals, own_types, preceding_fields, &[])
 }
 
 pub(crate) fn capture_type_in_declaration_scope(

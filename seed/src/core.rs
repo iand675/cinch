@@ -6871,7 +6871,7 @@ pub fn when_clause_holds(text: &str, profile: &TargetProfile) -> Result<bool> {
 
 /// The atoms one `#[when(...)]` clause names, for a caller that also needs
 /// them structurally (the disjointness rule compares conditions).
-pub fn when_clause_atoms(text: &str) -> Result<Vec<WhenAtom>> {
+pub(crate) fn when_clause_atoms(text: &str) -> Result<Vec<WhenAtom>> {
     let tokens = crate::lexer::lex(text)?;
     let mut reader = WhenClauseReader { tokens: &tokens, pos: 0, text };
     let atoms = reader.read_disjunction()?;
@@ -7633,7 +7633,7 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
     // textual position in the id order).
     #[crate::grows_stack]
     fn assign(e: &Core, map: &mut HashMap<LocalId, LocalId>, next: &mut usize) {
-        let mut note = |l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize| {
+        let note = |l: LocalId, map: &mut HashMap<LocalId, LocalId>, next: &mut usize| {
             map.entry(l).or_insert_with(|| {
                 let id = LocalId(*next);
                 *next += 1;
@@ -8852,8 +8852,6 @@ fn has_alloc(e: &Core) -> bool {
                 go(v, found);
                 go(body, found);
             }
-            Core::LazyInit(_, t) => go(t, found),
-            Core::BoxInit(_, v, _) => go(v, found),
             Core::Dup(_, _, body) | Core::Drop(_, _, body) => go(body, found),
             Core::Release(rel) => { let body = &rel.body; go(body, found) },
             Core::If(c, t, fe) => {
@@ -8887,8 +8885,6 @@ struct OptCx {
     /// retain their selection ability (platform proofs and SIMD
     /// specification section 7).
     opaque: std::collections::HashSet<String>,
-    measure: u32,
-    fuel: u32,
     fn_effects: HashMap<String, std::collections::BTreeSet<String>>,
 }
 
@@ -8976,9 +8972,16 @@ fn memo_count(e: &Core) -> usize {
 #[crate::grows_stack]
 fn scan_memo(e: &Core, n: &mut usize) {
     match e {
-        Core::LazyAlloc | Core::LazyInit(_, _) | Core::BoxAlloc | Core::BoxInit(..)
-        | Core::RefSet(_, _, _)
-        | Core::BoxGet(..) | Core::BoxClear(..) | Core::Demand(..) => *n += 1,
+        Core::LazyAlloc | Core::BoxAlloc => *n += 1,
+        Core::LazyInit(_, t)
+        | Core::BoxInit(_, t, _)
+        | Core::RefSet(_, t, _)
+        | Core::BoxGet(t, _)
+        | Core::BoxClear(t, _)
+        | Core::Demand(t, _) => {
+            *n += 1;
+            scan_memo(t, n);
+        }
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_)
         | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::SyntaxLit(..) | Core::StrLit(_)
@@ -9014,7 +9017,6 @@ fn scan_memo(e: &Core, n: &mut usize) {
                 scan_memo(a, n);
             }
         }
-        Core::LazyInit(_, t) => scan_memo(t, n),
         Core::If(c, t, fe) => {
             scan_memo(c, n);
             scan_memo(&t.body, n);
@@ -9494,7 +9496,6 @@ struct ActiveGuard {
     cond_fn: String,
     args: Vec<Core>,
     sense: bool,
-    raw_cond: Core,
 }
 
 /// The transformation set of supercompilation section 2 and the weight
@@ -9908,7 +9909,6 @@ impl<'a> Driver<'a> {
                             .map(|a| Self::resolve_alias(a, aliases).clone())
                             .collect(),
                         sense: true,
-                        raw_cond: c.clone(),
                     });
                 }
                 Core::Global(g, _) => {
@@ -9919,7 +9919,6 @@ impl<'a> Driver<'a> {
                             .map(|a| Self::resolve_alias(a, aliases).clone())
                             .collect(),
                         sense: true,
-                        raw_cond: c.clone(),
                     });
                 }
                 Core::Prim(op) => {
@@ -9946,7 +9945,6 @@ impl<'a> Driver<'a> {
                             .map(|a| Self::resolve_alias(a, aliases).clone())
                             .collect(),
                         sense: true,
-                        raw_cond: c.clone(),
                     });
                 }
                 _ => {}
@@ -9956,7 +9954,6 @@ impl<'a> Driver<'a> {
                     cond_fn: g.0.to_string(),
                     args: Vec::new(),
                     sense: true,
-                    raw_cond: c.clone(),
                 });
             }
             _ => {}
@@ -10081,7 +10078,7 @@ impl<'a> Driver<'a> {
                 if binds.contains_key(hole) {
                     continue;
                 }
-                match self.caller.meta.dicts.iter().find(|(i, c)| c == class) {
+                match self.caller.meta.dicts.iter().find(|(_, c)| c == class) {
                     Some((i, _)) => {
                         binds.insert(*hole, Core::Var(LocalId(*i)));
                     }
@@ -11258,8 +11255,6 @@ pub(crate) fn optimize_with_projection_owned(mut program: Program, profile: &Tar
         ctors: FoldCtors { none: ctor_none, some: ctor_some },
         usize_bits: profile.word_size,
         opaque: std::collections::HashSet::new(),
-        measure: profile.measure,
-        fuel: profile.fuel,
         fn_effects: program.fn_effects.clone(),
     };
     program.checked_builtin_constructors = Some(checked_builtin_constructors);
@@ -13027,8 +13022,6 @@ mod require_cond_tests {
             ctors: FoldCtors { none: None, some: None },
             usize_bits: 64,
             opaque: HashSet::new(),
-            measure: 0,
-            fuel: 64,
             fn_effects,
         };
         let caller = FnDef {
@@ -13071,7 +13064,6 @@ mod require_cond_tests {
             cond_fn: "Mod.is_ok".into(),
             args: vec![Core::Var(LocalId(5))],
             sense: true,
-            raw_cond: Core::Unit,
         });
         let gcond = RequireCond::GuardDominated {
             cond_fn: "Mod.is_ok".into(),

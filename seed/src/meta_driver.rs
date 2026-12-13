@@ -461,7 +461,7 @@ pub struct MetaState {
     pub executed_rules: bool,
     pub meta_artifacts: Vec<MetaArtifactRecord>,
     pub opt_hints: Vec<AppliedOptHint>,
-    pub open_variants: HashMap<String, Vec<(String, String, Option<crate::interface::JsonValue>)>>,
+    pub(crate) open_variants: HashMap<String, Vec<(String, String, Option<crate::interface::JsonValue>)>>,
     /// The identity of every table's row type: the built-in
     /// `meta/*`/`compiler/*` rows, `attr/*` and `snapshot/*` rows, and each
     /// user `meta table`'s record.

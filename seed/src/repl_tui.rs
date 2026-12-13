@@ -21,9 +21,8 @@ use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use std::io::{self, Stdout};
 use std::panic::AssertUnwindSafe;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
-use unicode_width::UnicodeWidthStr;
 
 const ACCENT: Color = Color::Rgb(240, 172, 120);
 const GREEN: Color = Color::Rgb(206, 219, 163);

@@ -1473,8 +1473,13 @@ fn emit_module_cow(
                 let sig = reg.narrow_sigs.get(sym.as_str());
                 out.push_str(&format!("{}\n", fn_declare_val(sym, u.params.len(), sig, vsig)));
             } else {
-                let params = vec!["i64"; u.params.len()].join(", ");
-                out.push_str(&format!("declare i64 @{}({params})\n", quote(sym)));
+                let sig = reg.narrow_sigs.get(sym.as_str());
+                let params = (0..u.params.len())
+                    .map(|i| sig.map_or(Cross::WORD, |s| s.param(i)).ty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let ret = sig.map_or(Cross::WORD, |s| s.ret).ty();
+                out.push_str(&format!("declare {ret} @{}({params})\n", quote(sym)));
             }
             if let Some(&width) = reg.tail_width.get(sym.as_str()) {
                 let words = vec!["i64"; width].join(", ");
@@ -2992,6 +2997,25 @@ impl Registry {
             let base = NarrowSig::of(&f.meta.contract, reg.pointer_bytes);
             let sig = base.with_wide(&f.repr.params, f.repr.result);
             reg.narrow_sigs.insert(f.id.0.to_string(), sig);
+        }
+        for (sym, u) in &p.imported_units {
+            if !reg.narrow_sigs.contains_key(sym.as_str())
+                && (u.result == Some(Class::Wide) || u.params.contains(&Class::Wide))
+            {
+                let sig = NarrowSig {
+                    params: u
+                        .params
+                        .iter()
+                        .map(|c| if *c == Class::Wide { Cross::WIDE } else { Cross::WORD })
+                        .collect(),
+                    ret: if u.result == Some(Class::Wide) {
+                        Cross::WIDE
+                    } else {
+                        Cross::WORD
+                    },
+                };
+                reg.narrow_sigs.insert(sym.clone(), sig);
+            }
         }
         for op in &reg.prims {
             if let Some(sig) = NarrowSig::of_wide_prim(*op) {
@@ -6284,7 +6308,7 @@ fn box_sum(b: &mut Builder, csr: &Csr, r: &str) -> String {
     let l1 = b.label();
     let lj = b.label();
     b.line(&format!("br i1 {is0}, label %{l0}, label %{l1}"));
-    let mut emit_arm = |b: &mut Builder, arm: &Cpr, lbl: &str| -> String {
+    let emit_arm = |b: &mut Builder, arm: &Cpr, lbl: &str| -> String {
         b.start(lbl);
         let mut words = Vec::with_capacity(arm.fields.len());
         for i in 0..arm.fields.len() {
@@ -6771,10 +6795,6 @@ impl ValueAbi {
 
     fn of(l: &crate::core::ValueLayout) -> Self {
         Self::of_size_align(l.size, l.align)
-    }
-
-    fn is_indirect(self) -> bool {
-        matches!(self, ValueAbi::Indirect { .. })
     }
 
     fn needs_sret_apply(self) -> bool {
@@ -9635,7 +9655,7 @@ fn bytes_access_word(b: &mut Builder, cx: &LowerCx, reg: &Registry, op: BytesOp)
         None
     };
 
-    let inv = reg.invariant_load();
+    let _inv = reg.invariant_load();
     let tbaa_h = reg.tbaa_hdr();
     let tbaa_b = reg.tbaa_bytes();
     let likely = reg.prof_likely();
@@ -17739,7 +17759,7 @@ impl CoreEmitter<'_, '_> {
                 self.unit,
                 std::mem::discriminant(other)
             )),
-            other if matches!(dest, Dest::Ret) && (self.cpr.is_some() || self.csr.is_some()) => err(format!(
+            _other if matches!(dest, Dest::Ret) && (self.cpr.is_some() || self.csr.is_some()) => err(format!(
                 "internal error: {} returns an unboxed aggregate, and one of its tail leaves does not build it",
                 self.unit
             )),
@@ -19077,7 +19097,7 @@ mod tests {
     #[test]
     fn object_links_with_one_consumer_layout_table() {
         std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
-            use crate::interface::{parse_json, JsonValue as J};
+            use crate::interface::parse_json;
             let profile = crate::core::TargetProfile { rc_debug: true, ..crate::core::TargetProfile::native() };
             let source = "module Library where\n  data Payload where\n    Payload :: Int -> Payload\n  data Packet where\n    Packet :: Bool -> Payload -> Int -> Packet\n  capture :: Packet -> Unit -> Packet\n  capture x u = x\n  raw :: I64 -> I64\n  raw x = x\n  tagged :: Int -> Int\n  tagged x = x\n  signature Identity a where\n    pick :: a -> a\n  instance IdentityPacket :: Identity Packet where\n    pick x = x\n";
             let source = format!("{source}  make-vec :: Int -> Vec 1 Int\n  make-vec x = Cons x Nil\n  data Indexed (n :: Nat) a where\n    Indexed :: a -> Indexed n a\n  make-indexed :: Int -> Indexed 1 Int\n  make-indexed x = Indexed x\n");
@@ -22344,14 +22364,12 @@ fn canon_export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry) -> R
             }
         }
         // The flat values of one parameter lift to one safe word.
-        let mut vi = 0;
         let mut steps_iter = steps.iter();
         let step = steps_iter.next().expect("at least one step");
         use crate::core::{CanonStep, CanonType};
         let w = match step {
             CanonStep::Word { core, .. } => {
-                let v = &vals[vi];
-                vi += 1;
+                let v = &vals[0];
                 match core {
                     CanonType::I64 => v.clone(),
                     CanonType::I32 => {
@@ -22374,9 +22392,8 @@ fn canon_export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry) -> R
                 }
             }
             CanonStep::Bytes { wrapped } => {
-                let p = &vals[vi];
-                let l = &vals[vi + 1];
-                vi += 2;
+                let p = &vals[0];
+                let l = &vals[1];
                 let p64 = b.reg();
                 b.line(&format!("{p64} = zext i32 {p} to i64"));
                 let l64 = b.reg();
@@ -22393,8 +22410,7 @@ fn canon_export_entry(out: &mut String, plan: &ForeignPlan, reg: &Registry) -> R
                 }
             }
             CanonStep::Handle | CanonStep::Tag | CanonStep::FlagField { .. } => {
-                let v = &vals[vi];
-                vi += 1;
+                let v = &vals[0];
                 match step {
                     CanonStep::Handle => {
                         let r = b.reg();

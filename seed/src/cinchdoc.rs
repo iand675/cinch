@@ -111,7 +111,6 @@ static RE_SIGNATURE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*([A-Za-z_][\w'-]*|\([^)]+\))\s*:").unwrap());
 static RE_EQUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*([A-Za-z_][\w'-]*)\s*(?:[^=]*)=.*$").unwrap());
-static RE_WHERE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bwhere\b").unwrap());
 static RE_HASH_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*#\[").unwrap());
 static RE_TRIM_DASHES: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[-= ]+$").unwrap());
@@ -122,7 +121,7 @@ struct CommentBlock {
     start: usize,
     end: usize,
     text: String,
-    marker: &'static str,
+    _marker: &'static str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -413,7 +412,7 @@ fn scan_blocks(lines: &[&str], legacy: bool) -> Vec<CommentBlock> {
                     start: index,
                     end,
                     text,
-                    marker,
+                    _marker: marker,
                 });
                 index = end + 1;
                 continue;
@@ -437,7 +436,7 @@ fn scan_blocks(lines: &[&str], legacy: bool) -> Vec<CommentBlock> {
                 start,
                 end: index - 1,
                 text: parts.join("\n"),
-                marker: kind,
+                _marker: kind,
             });
             continue;
         }
@@ -1897,7 +1896,7 @@ pub fn run_doc_tests(
                     }
                     let mut command = Command::new(compiler);
                     command.arg("run").arg("Main.cinch").current_dir(&directory);
-                    if let Some(stdin) = &test.stdin {
+                    if test.stdin.is_some() {
                         if let Ok(file) = fs::File::open(&stdin_path) {
                             command.stdin(Stdio::from(file));
                         }

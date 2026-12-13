@@ -776,6 +776,7 @@ fn physical_protocol_interference(g: &mut SemGraph, uf: &mut UfRegistry,
     Ok(())
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug)]
 enum PhysicalProtocolEntryPolicy {
     Acquire,
@@ -784,6 +785,7 @@ enum PhysicalProtocolEntryPolicy {
     Bracket,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct PhysicalProtocolEntryLemma {
     definition: crate::core::GlobalId,
@@ -797,6 +799,7 @@ struct PhysicalProtocolEntryLemma {
     header_loop: Option<PhysicalHeaderLoopSchema>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct PhysicalHeaderLoopSchema {
     definition: crate::core::GlobalId,
@@ -804,6 +807,7 @@ struct PhysicalHeaderLoopSchema {
     borrowed_slots: Vec<usize>,
 }
 
+#[allow(dead_code)]
 fn physical_observed_entry_policy(events: &[PhysicalEvent], generation: u64)
     -> Result<PhysicalProtocolEntryPolicy, String> {
     use crate::sync_prim::AtomicOp;
@@ -1146,6 +1150,7 @@ fn prove_actual_physical_protocol_entry(g: &mut SemGraph, definition: &FnDef,
 
 // Each record is made at the real evaluator call, with the actual expanded
 // closure arguments. It owns semantic snapshots only; no IR body is copied.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct PhysicalProtocolInvocation {
     caller: crate::core::GlobalId,

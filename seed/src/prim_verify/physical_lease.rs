@@ -85,6 +85,7 @@ fn physical_origin(arguments: std::fmt::Arguments<'_>) -> String {
 
 /// These constructors are private to the checked evaluator. A Bool parameter,
 /// nominal Obj/Bytes, raw pointer or serialized event cannot create one.
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 enum PhysicalEffect {
     Allocate { generation: u64, base: NodeId, bytes: NodeId, success: NodeId },
@@ -109,6 +110,7 @@ enum PhysicalEffect {
     Access { address: NodeId, bytes: u64, write: bool, permission: NodeId },
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 struct PhysicalEvent {
     reach: NodeId,

@@ -1,5 +1,5 @@
 //! Verified flat bodies retain byte ranges in the package backing.
-use super::{indices, row_offset, word_range, FlatBodies, Node, BODY_ROW, NODE_ROW};
+use super::{indices, word_range, FlatBodies, Node, BODY_ROW, NODE_ROW};
 use crate::interface::write_canonical_str;
 use crate::package_interfaces::{invalid, words, Decode, PackageBytes, Strings};
 use crate::total::{valid_number, CheckedGraph, Definition, Invalid, Sort};

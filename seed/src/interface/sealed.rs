@@ -136,8 +136,13 @@ impl Iface {
         let name = |n: &str| format!("{}.{n}", self.module);
         let mut asserted = BTreeSet::new();
         for fact in &self.assertions {
-            if !asserted.insert(&fact.name) || !self.exports.values.iter().any(|v| v.name == fact.name) {
-                return Err(format!("{}: missing or duplicate assertion subject", name(&fact.name)));
+            let subject = name(&fact.name);
+            let owned = self.exports.values.iter().any(|v| v.name == fact.name)
+                || self.exports.instances.iter().any(|inst| {
+                    inst.methods.iter().any(|m| m == &subject)
+                });
+            if !asserted.insert(&fact.name) || !owned {
+                return Err(format!("{subject}: missing or duplicate assertion subject"));
             }
             let mut status = None;
             for field in &fact.facts {

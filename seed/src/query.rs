@@ -266,8 +266,6 @@ struct Memo<V> {
     durability: Durability,
     /// Monotonic access tick for LRU eviction of heavy `CoreAnalysisFacts`.
     last_accessed_rev: u64,
-    /// Whether this memo value can be replaced by `Value::Evicted` post-emit.
-    evictable: bool,
     /// The dependencies the evaluation read, with each one's fingerprint
     /// at the moment it was read.
     deps: Vec<(Query, String)>,
@@ -411,7 +409,6 @@ impl<V: QueryValue> Engine<V> {
                 changed_at,
                 durability,
                 last_accessed_rev: seq,
-                evictable: false,
                 deps: Vec::new(),
                 forced: false,
             },
@@ -454,7 +451,6 @@ impl<V: QueryValue> Engine<V> {
             return;
         }
         let fingerprint = value.fingerprint();
-        let evictable = matches!(key, Query::CoreAnalysisFacts(_, _));
         let seq = self.bump_clock();
         self.memo.insert(
             key,
@@ -465,7 +461,6 @@ impl<V: QueryValue> Engine<V> {
                 changed_at,
                 durability: Durability::Low,
                 last_accessed_rev: seq,
-                evictable,
                 deps,
                 forced: false,
             },
@@ -696,7 +691,6 @@ pub fn get<S: Subject<V>, V: QueryValue>(
         None => {}
     }
     engine.report.executed += 1;
-    let evictable = matches!(key, Query::CoreAnalysisFacts(_, _));
     let dur = frame.min_durability;
     engine.memo.insert(
         key.clone(),
@@ -707,7 +701,6 @@ pub fn get<S: Subject<V>, V: QueryValue>(
             changed_at,
             durability: dur,
             last_accessed_rev: seq,
-            evictable,
             deps: frame.deps,
             forced: false,
         },

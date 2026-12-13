@@ -6,18 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug)]
-pub(crate) enum MutationRun {
+enum MutationRun {
     Passed,
-    Failed(ExitStatus),
+    Failed(#[allow(dead_code)] ExitStatus),
     TimedOut,
-}
-
-fn run_one(program: &Path, id: usize, timeout: Duration) -> Result<MutationRun, String> {
-    let child = Command::new(program)
-        .env("CINCH_MUTANT_ID", id.to_string())
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn().map_err(|error| format!("failed to start mutant #{id}: {error}"))?;
-    wait_for_mutation(child, id, timeout)
 }
 
 fn wait_for_mutation(mut child: std::process::Child, id: usize, timeout: Duration) -> Result<MutationRun, String> {
@@ -41,44 +33,12 @@ fn wait_for_mutation(mut child: std::process::Child, id: usize, timeout: Duratio
         }
         let now = Instant::now();
         if now >= deadline {
-            // Reap even when the process exits concurrently with cancellation.
             let _ = child.kill();
             child.wait().map_err(|error| format!("failed to reap timed-out mutant #{id}: {error}"))?;
             return Ok(MutationRun::TimedOut);
         }
         std::thread::sleep((deadline - now).min(Duration::from_millis(1)));
     }
-}
-
-pub(crate) fn run_mutation_processes(
-    program: &Path,
-    ids: &[usize],
-    jobs: usize,
-    timeout: Duration,
-) -> Result<Vec<(usize, MutationRun)>, String> {
-    if timeout.is_zero() { return Err("mutation deadline must be positive".into()); }
-    let next = AtomicUsize::new(0);
-    let mut results = std::thread::scope(|scope| {
-        let mut workers = Vec::new();
-        for _ in 0..jobs.max(1).min(ids.len()) {
-            workers.push(scope.spawn(|| {
-                let mut completed = Vec::new();
-                loop {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(&id) = ids.get(index) else { break };
-                    completed.push(run_one(program, id, timeout).map(|outcome| (index, id, outcome)));
-                }
-                completed
-            }));
-        }
-        let mut completed = Vec::with_capacity(ids.len());
-        for worker in workers {
-            completed.extend(worker.join().map_err(|_| "mutation worker panicked".to_string())?);
-        }
-        completed.into_iter().collect::<Result<Vec<_>, String>>()
-    })?;
-    results.sort_unstable_by_key(|(index, _, _)| *index);
-    Ok(results.into_iter().map(|(_, id, outcome)| (id, outcome)).collect())
 }
 
 #[derive(Debug)]

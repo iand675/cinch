@@ -1798,7 +1798,7 @@ impl Pass<'_> {
             return s.clone();
         }
         let mut s = Set::new();
-        let mut add = |s: &mut Set, x: &LocalId, this: &Pass| {
+        let add = |s: &mut Set, x: &LocalId, this: &Pass| {
             if this.counted(x.0) {
                 s.insert(x.0);
             }

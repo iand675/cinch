@@ -963,6 +963,28 @@ pub struct AssertionFact {
     pub facts: Vec<String>,
 }
 
+/// One definition's dictionary-parameter dispatch summary: the method slots it
+/// dispatches through the dictionary at `position` of its parameter order. A
+/// callee whose body is not present (an imported package object) still
+/// declares which methods it reaches through each parameter, so a caller that
+/// supplies a descending instance is not refused as if it diverged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(crate::Snap)]
+pub struct DispatchFact {
+    pub name: String,
+    pub position: u32,
+    pub class: String,
+    pub slots: Vec<u32>,
+    /// Per dispatched call site `(slot, args)` where each entry in `args` is
+    /// `(erased, [(source column, relation)])` in `name`'s parameter space. A
+    /// caller composes these with what it supplies; an empty list is unknown.
+    pub sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)>,
+    /// The method unit's own arity, so a caller can place the edge.
+    pub arity: u32,
+    /// `name`'s own parameter arity (for seeding an imported dispatcher's SCC node).
+    pub callee_arity: u32,
+}
+
 /// One definition's verified temporal contract (core specification
 /// section 10): the contract's kind and formula as verified at the
 /// definition, and the assumptions it states. Contract facts land in the
@@ -1000,7 +1022,7 @@ pub struct Exports {
     /// Optional self-hosted extension tables (`type_families`, `data_families`,
     /// `promoted_ctors`, `data_param_kinds`, `promoted_fns`) preserved across
     /// contract hashing when reading `.cpk` packages produced by Stage 3.
-    pub extra: BTreeMap<String, JsonValue>,
+    pub(crate) extra: BTreeMap<String, JsonValue>,
 }
 
 /// The acceptance manifest (core specification, section 11): the primitive
@@ -1256,6 +1278,9 @@ pub struct Iface {
     /// contract facts recorded exactly like `repr` facts and hashed into
     /// `iface_hash`.
     pub assertions: Vec<AssertionFact>,
+    /// Per-definition dictionary-parameter dispatch summaries: which method
+    /// slots a definition dispatches through each dictionary parameter.
+    pub dispatch: Vec<DispatchFact>,
     /// The temporal contracts verified at each exported definition
     /// (core specification section 10): contract facts recorded exactly
     /// like `repr` facts and hashed into `iface_hash`.
@@ -1286,7 +1311,7 @@ pub struct Iface {
     pub units: Vec<UnitExport>,
     /// Where each native table row came from: the display path and the
     /// row's spans (representation; excluded from the contract hash).
-    pub provenance: Option<JsonValue>,
+    pub(crate) provenance: Option<JsonValue>,
 }
 
 /// Read the checked contracts in a CINCHPK1 package in manifest order.
@@ -1311,6 +1336,7 @@ impl Iface {
             assumptions: Assumptions::default(),
             layouts: Vec::new(),
             assertions: Vec::new(),
+            dispatch: Vec::new(),
             contracts: Vec::new(),
             laws: Vec::new(),
             prim_proofs: Vec::new(),
@@ -1836,6 +1862,40 @@ impl Iface {
             // specification section 10; decision D112): contract facts
             // exactly like the `repr` facts above, hashed into
             // `iface_hash`.
+            (
+                "dispatch",
+                JsonValue::arr(&{
+                    let mut rows = self.dispatch.clone();
+                    rows.sort_by(|a, b| (a.name.as_str(), a.position, a.class.as_str())
+                        .cmp(&(b.name.as_str(), b.position, b.class.as_str())));
+                    rows
+                }, |d| {
+                    JsonValue::obj([
+                        ("name", (&d.name).into()),
+                        ("position", JsonValue::Num(d.position as u64)),
+                        ("class", (&d.class).into()),
+                        ("slots", JsonValue::arr(&d.slots, |s| JsonValue::Num(*s as u64))),
+                        ("arity", JsonValue::Num(d.arity as u64)),
+                        ("callee_arity", JsonValue::Num(d.callee_arity as u64)),
+                        ("sites", JsonValue::arr(&d.sites, |(slot, args)| {
+                            JsonValue::obj([
+                                ("slot", JsonValue::Num(*slot as u64)),
+                                ("args", JsonValue::arr(args, |(erased, from)| {
+                                    JsonValue::obj([
+                                        ("erased", (*erased).into()),
+                                        ("from", JsonValue::arr(from, |(src, rel)| {
+                                            JsonValue::obj([
+                                                ("col", JsonValue::Num(*src as u64)),
+                                                ("rel", JsonValue::Num(*rel as u64)),
+                                            ])
+                                        })),
+                                    ])
+                                })),
+                            ])
+                        })),
+                    ])
+                }),
+            ),
             (
                 "assertions",
                 JsonValue::arr(&assertions, |a| {
@@ -2393,6 +2453,76 @@ impl Iface {
                 meta_reachable,
             });
         }
+        let mut dispatch = Vec::new();
+        if let Ok(rows) = get("dispatch") {
+            let parse_pairs = |arr: &JsonValue| -> Vec<(u32, u8)> {
+                arr.as_array()
+                    .ok()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| {
+                                let item = item.as_object().ok()?;
+                                Some((item.get("col")?.as_num().ok()? as u32, item.get("rel")?.as_num().ok()? as u8))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            for item in rows.as_array()? {
+                let o = item.as_object().map_err(|_| ParseError("dispatch entry".into()))?;
+                let mut sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)> = o
+                    .get("sites")
+                    .and_then(|v| v.as_array().ok())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|row| {
+                                let row = row.as_object().ok()?;
+                                let slot = row.get("slot")?.as_num().ok()? as u32;
+                                let args = row
+                                    .get("args")
+                                    .and_then(|v| v.as_array().ok())
+                                    .map(|items| {
+                                        items
+                                            .iter()
+                                            .filter_map(|arg| {
+                                                let arg = arg.as_object().ok()?;
+                                                let erased = arg.get("erased").and_then(|v| v.as_bool().ok()).unwrap_or(false);
+                                                let from = arg.get("from").map(parse_pairs).unwrap_or_default();
+                                                Some((erased, from))
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                Some((slot, args))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if sites.is_empty() {
+                    if let Some(origins) = o.get("origins").and_then(|v| v.as_array().ok()) {
+                        for row in origins {
+                            let Ok(row) = row.as_object() else { continue };
+                            let Some(slot) = row.get("slot").and_then(|v| v.as_num().ok()) else { continue };
+                            // Legacy flat origins have unknown per-argument structure; fail closed.
+                            let _ = row;
+                            sites.push((slot as u32, Vec::new()));
+                        }
+                    }
+                }
+                dispatch.push(DispatchFact {
+                    name: field_str(o, "name")?,
+                    position: field_num(o, "position")? as u32,
+                    class: field_str(o, "class")?,
+                    slots: o.get("slots").and_then(|v| v.as_array().ok())
+                        .map(|a| a.iter().filter_map(|v| v.as_num().ok().map(|n| n as u32)).collect())
+                        .unwrap_or_default(),
+                    sites,
+                    arity: o.get("arity").and_then(|v| v.as_num().ok()).unwrap_or(0) as u32,
+                    callee_arity: o.get("callee_arity").and_then(|v| v.as_num().ok()).unwrap_or(0) as u32,
+                });
+            }
+        }
         let mut assertions = Vec::new();
         for item in get("assertions")?.as_array()? {
             let o = item.as_object().map_err(|_| ParseError("assertion entry".into()))?;
@@ -2497,6 +2627,7 @@ impl Iface {
             },
             layouts,
             assertions,
+            dispatch,
             contracts,
             laws,
             prim_proofs,
@@ -4515,7 +4646,7 @@ mod tests {
             in_scc: false,
             iface_hash: "intra-family".into(),
         });
-        let mut solo_parent = Iface::new("parent", "same-file-hash");
+        let solo_parent = Iface::new("parent", "same-file-hash");
         assert!(verify_chain(&[stranger, solo_parent.clone()]).is_err());
 
         // Even with parent_module pointing to a non-family root, must fail.
@@ -4913,7 +5044,6 @@ pub fn camel_case(kebab: &str) -> String {
 #[derive(Clone)]
 struct CanonCx<'a> {
     pkg: &'a crate::ast::WitPackage,
-    abi: CanonicalAbi,
 }
 
 /// The discriminant storage size of an `n`-case variant (the canonical
@@ -4950,52 +5080,6 @@ impl<'a> CanonCx<'a> {
             }
         }
         Err(crate::Error::plain(format!("WIT: unknown type `{name}`")))
-    }
-
-    /// The safe word representation of a type: whether it crosses as
-    /// words, as a `Bytes` buffer, as a handle, or needs the glue's
-    /// aggregate support (which the bootstrap glue refuses).
-    #[crate::grows_stack]
-    fn classify(&self, t: &crate::ast::WitType) -> crate::Result<Shape> {
-        use crate::ast::WitType as W;
-        use Shape as S;
-        Ok(match t {
-            W::Bool(_) | W::Char(_) => S::Word { bits: 32, signed: false },
-            W::U8(_) => S::Word { bits: 8, signed: false },
-            W::U16(_) => S::Word { bits: 16, signed: false },
-            W::U32(_) => S::Word { bits: 32, signed: false },
-            W::U64(_) => S::Word { bits: 64, signed: false },
-            W::S8(_) => S::Word { bits: 8, signed: true },
-            W::S16(_) => S::Word { bits: 16, signed: true },
-            W::S32(_) => S::Word { bits: 32, signed: true },
-            W::S64(_) => S::Word { bits: 64, signed: true },
-            W::F32(_) | W::F64(_) => S::Word { bits: 64, signed: false },
-            W::Str(_) => S::Bytes,
-            W::List(e, _) => match &**e {
-                W::U8(_) => S::Bytes,
-                other => S::List(Box::new(self.classify(other)?)),
-            },
-            W::Own(_, _) | W::Borrow(_, _) | W::Stream(_, _) | W::Future(_, _) => S::Handle,
-            W::Option(_, _) | W::Result(_, _, _) | W::Tuple(_, _) => S::Aggregate,
-            W::Named(n, _) => {
-                let d = self.resolve(n)?;
-                match &d.kind {
-                    crate::ast::WitTypeDefKind::Enum(_)
-                    | crate::ast::WitTypeDefKind::Flags(_)
-                    | crate::ast::WitTypeDefKind::Alias(_)
-                        if matches!(d.kind, crate::ast::WitTypeDefKind::Alias(_)) =>
-                    {
-                        match &d.kind {
-                            crate::ast::WitTypeDefKind::Alias(t) => self.classify(t)?,
-                            _ => unreachable!(),
-                        }
-                    }
-                    crate::ast::WitTypeDefKind::Enum(_) => S::Word { bits: 32, signed: false },
-                    crate::ast::WitTypeDefKind::Flags(_) => S::Word { bits: 32, signed: false },
-                    _ => S::Aggregate,
-                }
-            }
-        })
     }
 
     /// The canonical alignment of a type (wasm32 pointers).
@@ -5245,18 +5329,6 @@ impl<'a> CanonCx<'a> {
             }
         })
     }
-}
-
-/// The glue's value shapes (the bootstrap adapter glue marshals words,
-/// byte buffers and handles; aggregates need recursive glue the
-/// bootstrap refuses with a diagnostic).
-#[derive(crate::StackClone, Debug, PartialEq, Eq)]
-enum Shape {
-    Word { bits: u32, signed: bool },
-    Bytes,
-    Handle,
-    List(Box<Shape>),
-    Aggregate,
 }
 
 fn align_to(x: u64, a: u64) -> u64 {
@@ -5902,7 +5974,7 @@ pub fn build_wit_adapter(
     abi: CanonicalAbi,
 ) -> crate::Result<WitAdapter> {
     use crate::ast::{WitItem, WitTypeDefKind};
-    let cx = CanonCx { pkg, abi };
+    let cx = CanonCx { pkg };
 
     // Every name resolves; value-type dependencies are acyclic.
     let mut defs: Vec<&crate::ast::WitTypeDef> = Vec::new();
@@ -5918,7 +5990,7 @@ pub fn build_wit_adapter(
     }
     let mut known: Vec<String> = defs.iter().map(|d| d.name.clone()).collect();
     known.extend(resources.iter().map(|r| r.name.clone()));
-    let mut check_ty = |t: &crate::ast::WitType| -> crate::Result<()> {
+    let check_ty = |t: &crate::ast::WitType| -> crate::Result<()> {
         let mut bad = None;
         walk_type_refs(t, &mut |n| {
             if !known.iter().any(|k| k == n) && bad.is_none() {

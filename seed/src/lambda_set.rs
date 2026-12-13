@@ -4584,7 +4584,6 @@ fn rewrite_cont_callers(
 }
 
 struct ContCand {
-    fn_idx: usize,
     k_idx: usize,
     arg_cls: Class,
     orig_params: Vec<Class>,
@@ -4700,7 +4699,6 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
             ) && (has_direct_k_call || !mutual_edges.is_empty())
             {
                 chosen = Some(ContCand {
-                    fn_idx: *idx,
                     k_idx: ki,
                     arg_cls,
                     orig_params: f.repr.params.clone(),
@@ -5536,7 +5534,6 @@ enum SlotRepl {
     DupOf(usize),
     FlattenedCtor {
         ctor_name: String,
-        tag: usize,
         classes: Vec<Class>,
         start_pos: usize,
     },
@@ -5555,12 +5552,11 @@ struct WebAdtVariant {
 enum WebLowering {
     /// Single-capture `Class::Obj` passthrough: closure represented directly
     /// as the captured `Obj` word (no header, no allocation).
-    ObjPassthrough { target: TargetKey },
+    ObjPassthrough,
     /// Single-member monomorphic web keeping a single `Class::Raw` word:
     /// represented directly as an unboxed `Class::Raw` scalar (`i64`), zero
     /// heap allocation and zero RC operations.
     RawPassthrough {
-        target: TargetKey,
         variant: WebAdtVariant,
     },
     /// Monomorphic web with zero kept fields (all captureless or pruned):
@@ -5573,7 +5569,6 @@ enum WebLowering {
     /// Captureless multi-lambda enum or compact `#Defunc$W` ADT carrying only
     /// retained/flattened captured fields `(fn_id, env_len)` -> `WebAdtVariant`.
     Adt {
-        adt_name: String,
         variants: HashMap<TargetKey, WebAdtVariant>,
         ordered: Vec<(TargetKey, WebAdtVariant)>,
     },
@@ -8720,7 +8715,7 @@ fn rewrite_webs_expr(
                                 }
                                 let moved_args = std::mem::take(args);
                                 match &webs[wi] {
-                                    WebLowering::ObjPassthrough { .. } => {
+                                    WebLowering::ObjPassthrough => {
                                         *e = moved_args.into_iter().next().unwrap();
                                         *rewritten += 1;
                                         return;
@@ -8792,7 +8787,7 @@ fn rewrite_webs_expr(
                 if let Some(&wi) = key_to_web.get(&k) {
                     let moved_env = std::mem::take(env);
                     match &webs[wi] {
-                        WebLowering::ObjPassthrough { .. } => {
+                        WebLowering::ObjPassthrough => {
                             *e = moved_env.into_iter().next().unwrap();
                             *rewritten += 1;
                             return;
@@ -8882,7 +8877,7 @@ fn rewrite_webs_expr(
                         let k = (t.fn_id.clone(), t.env_len);
                         if let Some(&wi) = key_to_web.get(&k) {
                             match &webs[wi] {
-                                WebLowering::ObjPassthrough { .. } if idx == 0 => {
+                                WebLowering::ObjPassthrough if idx == 0 => {
                                     *e = *clo_clone;
                                     *rewritten += 1;
                                     return;
@@ -9178,9 +9173,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
             if info.params[0] == Class::Obj {
                 let wi = webs.len();
                 key_to_web.insert(members[0].clone(), wi);
-                webs.push(WebLowering::ObjPassthrough {
-                    target: members[0].clone(),
-                });
+                webs.push(WebLowering::ObjPassthrough);
                 stats.webs_obj += 1;
                 continue;
             }
@@ -9257,7 +9250,6 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                                 field_classes.extend(cinfo.classes.iter().copied());
                                 slot_replacements.push(SlotRepl::FlattenedCtor {
                                     ctor_name: cname.clone(),
-                                    tag: cinfo.tag,
                                     classes: cinfo.classes.clone(),
                                     start_pos,
                                 });
@@ -9311,7 +9303,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                     slot_replacements,
                     flat_fn: None,
                 };
-                webs.push(WebLowering::RawPassthrough { target: k, variant });
+                webs.push(WebLowering::RawPassthrough { variant });
                 continue;
             }
         }
@@ -9436,7 +9428,6 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
             stats.webs_adt += 1;
         }
         webs.push(WebLowering::Adt {
-            adt_name,
             variants,
             ordered,
         });

@@ -13,6 +13,7 @@ struct UpdateFieldTree<'a> {
     children: Vec<UpdateChild<'a>>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone)]
 enum OpticStep {
     Field {
@@ -1712,8 +1713,12 @@ impl Checker {
                             scope: Vec::new(),
                             span: *espan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         let over_want = self.want_counter;
                         self.want_counter += 1;
@@ -1723,8 +1728,12 @@ impl Checker {
                             scope: Vec::new(),
                             span: *espan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         ix_tys.push(i_ty.clone());
                         steps.push(OpticStep::ClassEach {
@@ -1807,8 +1816,12 @@ impl Checker {
                             scope: Vec::new(),
                             span: *kspan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         let o_want = self.want_counter;
                         self.want_counter += 1;
@@ -1818,8 +1831,12 @@ impl Checker {
                             scope: Vec::new(),
                             span: *kspan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
+                            in_cancellable_scope: self.cancellable_scope_depth > 0,
+                            unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                                && !self.branch_has_cancel_checkpoint,
                         });
                         ix_tys.push(self.uni.zonk(&key_ty));
                         steps.push(OpticStep::ClassIx {
@@ -3591,8 +3608,12 @@ impl Checker {
                 scope: env.dicts.clone(),
                 span,
                 method: false,
+                method_slot: None,
                 evidence_index: None,
                 solved: None,
+                in_cancellable_scope: self.cancellable_scope_depth > 0,
+                unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                    && !self.branch_has_cancel_checkpoint,
             });
             dict_args.push((w_id, c.clone()));
         }
@@ -4968,8 +4989,12 @@ impl Checker {
                 scope: env.dicts.clone(),
                 span,
                 method: false,
+                method_slot: None,
                 evidence_index: None,
                 solved: None,
+                in_cancellable_scope: self.cancellable_scope_depth > 0,
+                unguarded_in_diverges: self.cur_def_diverges_span.is_some()
+                    && !self.branch_has_cancel_checkpoint,
             });
             wants.push((wid, c.clone()));
         }

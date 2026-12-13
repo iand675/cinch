@@ -874,7 +874,7 @@ impl LspServer {
 
     /// Hover on a bind or `guard` line inside a `meta rule` `do` body: the
     /// intermediate row count and up to three sample rows.
-    fn rule_step_hover(&self, key: &str, line: u32, _col: u32) -> Option<String> {
+    fn rule_step_hover(&self, _key: &str, line: u32, _col: u32) -> Option<String> {
         let inspection = self.analysis.meta_inspection()?;
         let rule = crate::meta_lsp::rule_at(inspection, line)?;
         let steps = crate::meta_lsp::rule_steps(inspection, &rule);

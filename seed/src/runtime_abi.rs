@@ -252,13 +252,6 @@ impl<'a> RuntimeAbi<'a> {
     /// Mirrors as_bytes_mut. A readonly value has the defined ReadOnly fault;
     /// it is never promoted to writable by its source type or readable span.
     pub fn writable_bytes_kind(&self, kind: u8) -> bool { kind == block::KIND_BYTES }
-
-    pub(crate) fn bytes_kind(&self) -> u8 { block::KIND_BYTES }
-    pub(crate) fn bytes_readable_kinds(&self) -> [u8; 4] {
-        [block::KIND_BYTES, block::KIND_BYTES_STATIC, block::KIND_BYTES_MAPPED, block::KIND_BYTES_VIEW]
-    }
-    pub(crate) fn header_kind_shift(&self) -> u32 { block::KIND_SHIFT }
-    pub(crate) fn header_kind_mask(&self) -> u64 { (1u64 << block::KIND_BITS) - 1 }
 }
 
 #[cfg(test)]

@@ -152,17 +152,6 @@ impl Checker {
                         }
                         self.erased_computation(body, &nested, visiting, span)
                     }
-                    ECore::DictProj(dictionary, slot, _, _) => {
-                        self.erased_computation_in(dictionary, locals, visiting, span, joins, jumping)?;
-                        let ECore::InstDict(id, contexts, types, _) = &**dictionary else {
-                            return Err(unsupported());
-                        };
-                        if !contexts.is_empty() || !types.is_empty() {
-                            return Err(unsupported());
-                        }
-                        let method = self.closed_comparison_method(id, *slot).ok_or_else(unsupported)?;
-                        self.erased_call(method, &arguments, locals, visiting, span)
-                    }
                     // Higher-order values without a checked body must not
                     // become a new termination axiom through erasure.
                     _ => Err(unsupported()),

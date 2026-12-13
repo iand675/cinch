@@ -1,0 +1,22 @@
+import effect/concurrent
+
+#[diverges]
+safe-f: forall (r: Region). Runtime r => Bool -> [Cancel r] Nat
+safe-f b =
+  if poll-cancel () then 0 else safe-f b
+
+ignore-later: forall (k: Region). Later k Int -> Int
+ignore-later _ = 0
+
+#[diverges]
+safe-loop: forall (r: Region). Runtime r => Unit -> [Cancel r] Int
+safe-loop _ =
+  let _ = laterPure (1 + 2) in
+  let _ = ignore-later (laterPure 42) in
+  if poll-cancel () then 0 else safe-loop ()
+
+main: [IO r] Int
+main =
+  case timeout 10 (let _ = safe-f False in 0) of
+    None -> safe-loop ()
+    Some x -> x

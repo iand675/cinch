@@ -1772,7 +1772,7 @@ impl<'a> Scan<'a> {
                 self.note(x.0, Role::Write, None);
                 self.go(v, Role::Store, None, false);
             }
-            Core::Let(x, c, v, body) => {
+            Core::Let(x, _c, v, body) => {
                 // A constructor allocation's arguments are its block's
                 // fields, so a reference stored in one is a store into the
                 // binder `x` (`eligible` admits it when `x` is frame-bound).

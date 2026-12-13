@@ -73,14 +73,6 @@ enum ProofElim {
     },
 }
 
-/// The baked measure shape a `decide` operand computes through the
-/// compiler's own vocabulary (never source a shadowing module could lie
-/// with): a byte buffer's size or a list spine's element count.
-enum MeasureShape {
-    Bytes,
-    List(String),
-}
-
 /// Which construct's local block [`Checker::elab_locals`] is elaborating:
 /// the `local_block` grammar is shared by `let`/`where` and by the `do`
 /// statement's `let` group, with different disciplines.
@@ -203,18 +195,6 @@ impl CoveragePath<'_> {
             self.describe(),
         ))
     }
-}
-
-/// How one occurrence of a `%1` `Concurrent` parameter is used.
-enum ParamUse {
-    /// A bare reference: an alias, a tuple element, a partial application's
-    /// argument, or a value use. Nothing preserves the promise.
-    Bare,
-    /// The scrutinee of a `case`: the computation is forced exactly once.
-    Force,
-    /// An argument of an application, at its position counted from the end
-    /// of the flattened spine (the callee's last parameter).
-    Application(ast::Term, usize),
 }
 
 impl Checker {
@@ -468,16 +448,22 @@ impl Checker {
                 self.cancellable_scope_depth += 1;
                 let saved_bd = self.in_blocking_discharge;
                 let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
                 let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
                 let saved_reaches = self.cur_reaches_uncancellable_diverges;
                 self.in_blocking_discharge = false;
                 self.branch_has_cancel_checkpoint = false;
+                self.cur_def_saw_cancel_checkpoint = false;
                 self.cur_reaches_uncancellable_diverges = false;
+                let saved_spawn_lam = self.in_spawn_body_lam;
+                self.in_spawn_body_lam = lam;
                 let bcore = self.check(env, &args[1], &body_ty);
+                self.in_spawn_body_lam = saved_spawn_lam;
                 let child_reaches = self.cur_reaches_uncancellable_diverges;
                 let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                 self.in_blocking_discharge = saved_bd;
                 self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 self.cur_reaches_uncancellable_diverges = saved_reaches;
                 self.cancellable_scope_depth -= 1;
                 if lam {
@@ -573,16 +559,19 @@ impl Checker {
                 self.cancellable_scope_depth += 1;
                 let saved_bd = self.in_blocking_discharge;
                 let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
                 let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
                 let saved_reaches = self.cur_reaches_uncancellable_diverges;
                 self.in_blocking_discharge = false;
                 self.branch_has_cancel_checkpoint = false;
+                self.cur_def_saw_cancel_checkpoint = false;
                 self.cur_reaches_uncancellable_diverges = false;
                 let bg_core = self.check(env, &args[0], &bg_ty);
                 let bg_reaches = self.cur_reaches_uncancellable_diverges;
                 let bg_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                 self.in_blocking_discharge = saved_bd;
                 self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 self.cur_reaches_uncancellable_diverges = saved_reaches;
                 let bg_core = bg_core?;
                 if bg_reaches || !bg_unguarded.is_empty() {
@@ -635,16 +624,19 @@ impl Checker {
                 self.cancellable_scope_depth += 1;
                 let saved_bd = self.in_blocking_discharge;
                 let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
                 let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
                 let saved_reaches = self.cur_reaches_uncancellable_diverges;
                 self.in_blocking_discharge = false;
                 self.branch_has_cancel_checkpoint = false;
+                self.cur_def_saw_cancel_checkpoint = false;
                 self.cur_reaches_uncancellable_diverges = false;
                 let body_core = self.check(env, &args[1], &body_ty);
                 let child_reaches = self.cur_reaches_uncancellable_diverges;
                 let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                 self.in_blocking_discharge = saved_bd;
                 self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 self.cur_reaches_uncancellable_diverges = saved_reaches;
                 self.cancellable_scope_depth -= 1;
                 let body_core = body_core?;
@@ -694,16 +686,19 @@ impl Checker {
                     self.cancellable_scope_depth += 1;
                     let saved_bd = self.in_blocking_discharge;
                     let saved_cancel = self.branch_has_cancel_checkpoint;
+                    let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
                     let saved_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
                     let saved_reaches = self.cur_reaches_uncancellable_diverges;
                     self.in_blocking_discharge = false;
                     self.branch_has_cancel_checkpoint = false;
+                    self.cur_def_saw_cancel_checkpoint = false;
                     self.cur_reaches_uncancellable_diverges = false;
                     let c = self.check(env, arg, &branch_ty);
                     let child_reaches = self.cur_reaches_uncancellable_diverges;
                     let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                     self.in_blocking_discharge = saved_bd;
                     self.branch_has_cancel_checkpoint = saved_cancel;
+                    self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                     self.cur_reaches_uncancellable_diverges = saved_reaches;
                     self.cancellable_scope_depth -= 1;
                     let c = c?;
@@ -821,6 +816,7 @@ impl Checker {
                     env,
                 );
                 self.branch_has_cancel_checkpoint = true;
+                self.cur_def_saw_cancel_checkpoint = true;
                 self.perform(&EffRow {
                     labels: vec![
                         EffLabel::with_arg("Async", r.clone()),
@@ -886,6 +882,7 @@ impl Checker {
                 );
                 self.cur_run_blocking_abandon_sites.push(span);
                 self.branch_has_cancel_checkpoint = true;
+                self.cur_def_saw_cancel_checkpoint = true;
                 self.perform(&EffRow {
                     labels: vec![
                         EffLabel::with_arg("Async", r.clone()),
@@ -1745,40 +1742,37 @@ impl Checker {
                     ),
                 ));
             }
-            if !self.in_blocking_discharge
-                && !is_self_or_scc
+            if !is_self_or_scc
                 && !self.diverges_has_cancel.contains(callee_id.as_str())
             {
                 self.cur_reaches_uncancellable_diverges = true;
             }
         }
         if self.cancellable_scope_depth > 0
-            && !self.in_blocking_discharge
             && !is_self_or_scc
-            && !self.diverges_has_cancel.contains(callee_id.as_str())
             && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
         {
             self.cancellable_scope_callees.push((full_span, callee_id.as_str().to_string(), "cancellable scope"));
+        }
+        if self.cur_def_diverges_span.is_some()
+            && !self.branch_has_cancel_checkpoint
+            && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
+        {
+            if let Some((cm, cn)) = self.cur_def_name.rsplit_once('.') {
+                self.unguarded_div_refs.insert((
+                    (cm.to_string(), cn.to_string()),
+                    (v.module.clone(), v.name.clone()),
+                ));
+            }
         }
         // A recursive cycle inside a cancellable task must pass a `Cancel r`
         // checkpoint only when it is unbounded (`#[diverges]`): a total cycle
         // is admitted with no cancellation overhead (surface syntax v2
         // section 7.7), and its termination is checked separately.
-        if !self.in_blocking_discharge && is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
+        if is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
             if !self.branch_has_cancel_checkpoint {
                 self.cur_unguarded_cancel_calls.push(full_span);
             }
-        }
-        if matches!(
-            v.kind,
-            ValueKind::Prim(PrimOp::Conc(
-                ConcOp::PollCancel
-                    | ConcOp::SleepOrCancel
-                    | ConcOp::RecvOrCancel
-                    | ConcOp::RunBlockingWithCancel
-            ))
-        ) {
-            self.branch_has_cancel_checkpoint = true;
         }
         let result = self.value_use_with_insts_caps(&v, insts, full_span, env, pre_caps)?;
         self.capture_mutation_global(env, &ast::Term::Var(p.clone()), &result.0, &result.1, fn_id(&v.module, &v.name));
@@ -2429,6 +2423,16 @@ impl Checker {
                 self.app_callee_depth = saved_depth;
                 let app_exp = self.app_expected.take();
                 let (mut core, mut ty, callee_obligs, concurrent, source_builtin) = inferred?;
+                let cancel_checkpoint_arity = match &core {
+                    ECore::Prim(PrimOp::Conc(
+                        op @ (ConcOp::PollCancel
+                            | ConcOp::SleepOrCancel
+                            | ConcOp::RecvOrCancel
+                            | ConcOp::RunBlockingWithCancel
+                            | ConcOp::RunBlockingOrAbandon),
+                    )) => Some(op.arity()),
+                    _ => None,
+                };
                 let mut source_call_type = self.captures_current_source_call().then(|| ty.clone());
                 let mut source_call_domains = Vec::new();
                 if let Some(exp) = app_exp {
@@ -2764,6 +2768,10 @@ impl Checker {
                         self.note_local_ty(function, &ty);
                         call_binds.push((function, std::mem::replace(&mut core, ECore::Var(function))));
                     }
+                }
+                if cancel_checkpoint_arity.is_some_and(|need| args.len() >= need) {
+                    self.branch_has_cancel_checkpoint = true;
+                    self.cur_def_saw_cancel_checkpoint = true;
                 }
                 // A result refinement naming an argument states its fact
                 // over the argument's reading here, when that reading is
@@ -3484,9 +3492,14 @@ impl Checker {
                         // performed effects surface at observation, where
                         // the declared type carries no effect row.
                         let saved = self.enter_perf();
+                        let saved_cancel = self.branch_has_cancel_checkpoint;
+                        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                        self.branch_has_cancel_checkpoint = false;
                         self.lam_depth += 1;
                         let c = self.check(env, t, &dom);
                         self.lam_depth -= 1;
+                        self.branch_has_cancel_checkpoint = saved_cancel;
+                        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                         let c = c?;
                         let performed = self.exit_perf(saved);
                         self.uni
@@ -3762,9 +3775,14 @@ impl Checker {
             params.push(l);
         }
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         self.lam_depth += 1;
         let checked = self.check(&mut env2, term, inner);
         self.lam_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
         let performed = self.exit_perf(saved);
         let body = checked?;
         if self.uni.unify_rows(&performed, &EffRow::pure()).is_err() {
@@ -3806,15 +3824,25 @@ impl Checker {
                 scope_skolems.push(sk.to_string());
             }
         }
+        for r in &scheme.row_params {
+            if let Some(crate::types::RowTail::Rigid(sk)) = bindings.rows.get(r) {
+                scope_skolems.push(sk.to_string());
+            }
+        }
         let mark = self.uni.enter_skolems(scope_skolems);
         let tparams_before = self.body_tparams.len();
         self.body_tparams.extend(skolems.iter().cloned());
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         // The body is evaluated once per reached class vector, so its
         // captures count like a lambda body's: unboundedly.
         self.lam_depth += 1;
         let checked = self.check(env, term, &rigid);
         self.lam_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
         let performed = self.exit_perf(saved);
         self.body_tparams.truncate(tparams_before);
         self.uni.exit_skolems(mark);
@@ -4089,13 +4117,16 @@ impl Checker {
             }
             let saved_perf = self.enter_perf();
             let saved_cancel = self.branch_has_cancel_checkpoint;
+            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
             self.branch_has_cancel_checkpoint = false;
+            self.cur_def_saw_cancel_checkpoint = false;
             self.lam_depth += 1;
             let unit_param = self.fresh_local();
             self.note_local_ty(unit_param, &Ty::Unit);
             let body_res = self.check(env, term, &inner);
             self.lam_depth -= 1;
             self.branch_has_cancel_checkpoint = saved_cancel;
+            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
             let body_eff = self.exit_perf(saved_perf);
             let body_core = body_res?;
             self.uni
@@ -4391,7 +4422,21 @@ impl Checker {
                         && self.is_builtin_form(env, &p.name)
                     {
                         if let Ty::Later { inner, .. } = self.uni.zonk(expected) {
-                            let val = self.check(env, &args[0], &inner)?;
+                            let saved_perf = self.enter_perf();
+                            let saved_cancel = self.branch_has_cancel_checkpoint;
+                            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                            self.branch_has_cancel_checkpoint = false;
+                            self.cur_def_saw_cancel_checkpoint = false;
+                            self.lam_depth += 1;
+                            let val_res = self.check(env, &args[0], &inner);
+                            self.lam_depth -= 1;
+                            self.branch_has_cancel_checkpoint = saved_cancel;
+                            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
+                            let body_eff = self.exit_perf(saved_perf);
+                            let val = val_res?;
+                            self.uni
+                                .unify_rows(&body_eff, &EffRow::pure())
+                                .map_err(|m| Error::at(*span, m))?;
                             let unit_param = self.fresh_local();
                             self.note_local_ty(unit_param, &Ty::Unit);
                             let lam = ECore::Lam {
@@ -5021,10 +5066,15 @@ impl Checker {
         let save_ct = self.compile_time;
         let save_record = self.record_quote_bindings;
         let save_holes = std::mem::take(&mut self.hole_tys);
+        let save_cancel = self.branch_has_cancel_checkpoint;
+        let save_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        self.branch_has_cancel_checkpoint = false;
         self.compile_time = false;
         self.record_quote_bindings = true;
         self.hole_tys = hole_tys;
         let r = self.check(&mut tenv, template, expected);
+        self.branch_has_cancel_checkpoint = save_cancel;
+        self.cur_def_saw_cancel_checkpoint = save_def_cancel;
         self.perf = save_perf;
         self.compile_time = save_ct;
         self.record_quote_bindings = save_record;
@@ -5512,7 +5562,21 @@ impl Checker {
         }
         match name {
             "laterPure" => {
-                let (val, ty) = self.infer(env, &args[0])?;
+                let saved_perf = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
+                self.cur_def_saw_cancel_checkpoint = false;
+                self.lam_depth += 1;
+                let val_res = self.infer(env, &args[0]);
+                self.lam_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
+                let body_eff = self.exit_perf(saved_perf);
+                let (val, ty) = val_res?;
+                self.uni
+                    .unify_rows(&body_eff, &EffRow::pure())
+                    .map_err(|m| Error::at(span, m))?;
                 let clock: crate::intern::Interned = self.fresh_region().into();
             self.uni.note_flex_region(clock);
                 let unit_param = self.fresh_local();
@@ -5546,6 +5610,7 @@ impl Checker {
                 let f_core = self.check(env, &args[0], &fty)?;
                 let a_zonked = self.uni.zonk(&a);
                 let box_l = self.fresh_local();
+                self.later_fix_boxes.insert(box_l);
                 self.note_local_ty(box_l, &a_zonked);
                 let unit_l = self.fresh_local();
                 self.note_local_ty(unit_l, &Ty::Unit);
@@ -5640,8 +5705,14 @@ impl Checker {
             }
             "force" => {
                 let (arg, ty) = self.infer_raw(env, &args[0])?;
-                if let Ty::Later { inner, .. } = self.uni.zonk(&ty) {
-                    // Forcing a `Later` is the next tick of the guarded
+                if let Ty::Later { clock, inner } = self.uni.zonk(&ty) {
+                    if clock.is_some() {
+                        return Err(Error::at(
+                            args[0].span(),
+                            "`force` cannot eliminate a clocked `Later k a`; use `forceClock` on a clock-polymorphic `(forall k. Later k a)`",
+                        ));
+                    }
+                    // Forcing an unclocked `Later` (codata observation) is the next tick of the guarded
                     // observation: it runs the guard body and performs no
                     // effects beyond what the body does (core language
                     // specification section 9).
@@ -6742,7 +6813,7 @@ impl Checker {
         &mut self,
         env: &mut Env,
         t: &ast::Term,
-        span: ast::Span,
+        _span: ast::Span,
     ) -> Result<Option<(ECore, Ty)>> {
         enum Comp {
             Yes,
@@ -8192,21 +8263,6 @@ impl Checker {
         }
     }
 
-    /// Constructor application, type-directed: the expected type solves
-    /// the constructor's index parameters before its arguments are
-    /// checked, and erased evidence arguments are checked but never passed
-    /// at runtime (core specification section 3).
-    fn ctor_app(
-        &mut self,
-        env: &mut Env,
-        path: &ast::ConPath,
-        args: &[ast::Term],
-        expected: &Ty,
-        span: ast::Span,
-    ) -> Result<(ECore, Ty)> {
-        self.ctor_app_with_insts(env, path, &[], args, expected, span)
-    }
-
     #[crate::grows_stack]
     fn ctor_app_with_insts(
         &mut self,
@@ -8246,7 +8302,7 @@ impl Checker {
                 ),
             ));
         }
-        let (tag, arity, field_erased, runtime_arity, ctor_refine) = match &v.kind {
+        let (_tag, arity, field_erased, runtime_arity, ctor_refine) = match &v.kind {
             ValueKind::Prim(PrimOp::Eval) if args.len() == 1 && insts.is_empty() => {
                 return self.infer_eval_app(env, args, span);
             }
@@ -9083,328 +9139,6 @@ impl Checker {
             self.concurrent_param_oneshot
                 .insert(format!("{unit}#{position}"), preserving);
         }
-    }
-
-    /// Whether a definition's `%1` `Concurrent` parameter is used in a
-    /// form that preserves the exactly-once promise its callers rely on:
-    /// each equation binds the parameter and uses it once, and that use
-    /// hands it on without laundering it, either
-    /// - directly to a task builtin (`spawn`, `race`, `timeout`,
-    ///   `with-background`, `run-blocking*`), which runs it once and joins
-    ///   it,
-    /// - at another `%1` `Concurrent` position of a top-level definition
-    ///   whose own parameter is one-shot-preserving (checked recursively),
-    ///   or
-    /// - as the scrutinee of a `case`, which forces it exactly once.
-    ///
-    /// A constructor or tuple field, a partial application, a `%many` or
-    /// `%aff` position, a plain `let` alias, or a value use refuses: those
-    /// let the callee run the closure more than once or drop it, so the
-    /// caller's capture would be consumed zero or many times.
-    ///
-    /// Called while the definition's own equations are present (a checked
-    /// module's equations are released once its bodies are done).
-    fn parameter_used_one_shot(
-        &mut self,
-        module: &str,
-        eqs: &[&ast::Equation],
-        position: usize,
-    ) -> bool {
-        let mut result = true;
-        for equation in eqs {
-            let binder = match equation.pats.get(position) {
-                Some(ast::Pat::Var(binder, _)) => binder.text.clone(),
-                _ => return false,
-            };
-            if equation.guard.is_some() {
-                return false;
-            }
-            let mut uses = Vec::new();
-            self.collect_param_uses(&equation.body, &binder, &mut uses);
-            if uses.len() != 1 {
-                return false;
-            }
-            if !self.use_preserves_one_shot(&uses[0], module) {
-                result = false;
-                break;
-            }
-        }
-        result
-    }
-
-    /// Every occurrence of `binder` in a term, each paired with how it is
-    /// used: the `case` that forces it, or the application whose argument
-    /// list holds it and the position there.
-    fn collect_param_uses(&self, term: &ast::Term, binder: &str, out: &mut Vec<ParamUse>) {
-        let is_binder =
-            |t: &ast::Term| matches!(t, ast::Term::Var(p) if p.quals.is_empty() && p.name.text == binder);
-        match term {
-            ast::Term::Var(_) if is_binder(term) => out.push(ParamUse::Bare),
-            ast::Term::App(f, args, _) => {
-                // Collect the spine outermost-first (`f a b` is
-                // `App(App(f,[a]),[b])`), so the argument order matches the
-                // source.
-                let mut head: &ast::Term = f;
-                let mut flat: Vec<&ast::Term> = args.iter().collect();
-                while let ast::Term::App(inner, more, _) = head {
-                    flat.splice(0..0, more.iter());
-                    head = inner;
-                }
-                if let Some(position) = flat.iter().position(|a| is_binder(a)) {
-                    // Record the position counted from the end of the spine:
-                    // a curried call supplies the callee's parameters from
-                    // the right, so the last argument is its last parameter,
-                    // whatever leading operands an operator carries.
-                    out.push(ParamUse::Application(term.clone(), flat.len() - 1 - position));
-                }
-                for a in flat {
-                    if !is_binder(a) {
-                        self.collect_param_uses(a, binder, out);
-                    }
-                }
-            }
-            ast::Term::Case(scrut, alts, _) => {
-                if is_binder(scrut) {
-                    out.push(ParamUse::Force);
-                    return;
-                }
-                self.collect_param_uses(scrut, binder, out);
-                for alt in alts {
-                    match alt {
-                        ast::Alt::Arm(arm) => {
-                            if !pat_binds(&arm.pat, binder) {
-                                self.collect_param_uses(&arm.body, binder, out);
-                            }
-                        }
-                        ast::Alt::Splice(t, _) => self.collect_param_uses(t, binder, out),
-                    }
-                }
-            }
-            ast::Term::Lam(pats, body, _) => {
-                if !pats.iter().any(|p| pat_binds(p, binder)) {
-                    self.collect_param_uses(body, binder, out);
-                }
-            }
-            ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
-                for d in decls {
-                    match d {
-                        ast::LocalDecl::Sig { .. } => {}
-                        ast::LocalDecl::Eq { name, body: b, .. } => {
-                            if name.text != binder {
-                                self.collect_param_uses(b, binder, out);
-                            }
-                        }
-                        ast::LocalDecl::Bind { body: b, .. }
-                        | ast::LocalDecl::Lazy { body: b, .. } => {
-                            self.collect_param_uses(b, binder, out);
-                        }
-                    }
-                }
-                self.collect_param_uses(body, binder, out);
-            }
-            ast::Term::If { cond, then, els, .. } => {
-                for t in [&**cond, &**then, &**els] {
-                    self.collect_param_uses(t, binder, out);
-                }
-            }
-            ast::Term::Tuple(items, _) | ast::Term::List(items, _) => {
-                for t in items {
-                    self.collect_param_uses(t, binder, out);
-                }
-            }
-            ast::Term::Ann(inner, _, _)
-            | ast::Term::Proj(inner, _, _)
-            | ast::Term::TypeApp(inner, _, _)
-            | ast::Term::Forget { value: inner, .. }
-            | ast::Term::WithRepr { body: inner, .. }
-            | ast::Term::Neg(inner, _)
-            | ast::Term::Splice { body: inner, .. } => self.collect_param_uses(inner, binder, out),
-            ast::Term::Do { stmts, .. } => {
-                for s in stmts {
-                    match s {
-                        ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
-                            self.collect_param_uses(term, binder, out)
-                        }
-                        ast::DoStmt::Splice { body, .. } => self.collect_param_uses(body, binder, out),
-                        ast::DoStmt::Let { decls, .. } => {
-                            for d in decls {
-                                match d {
-                                    ast::LocalDecl::Sig { .. } => {}
-                                    ast::LocalDecl::Eq { body: b, .. }
-                                    | ast::LocalDecl::Bind { body: b, .. }
-                                    | ast::LocalDecl::Lazy { body: b, .. } => {
-                                        self.collect_param_uses(b, binder, out)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            ast::Term::Handle(e, h, _) => {
-                self.collect_param_uses(e, binder, out);
-                self.collect_param_uses(h, binder, out);
-            }
-            ast::Term::Handler(h) => {
-                if let Some((_, body)) = &h.ret_clause {
-                    self.collect_param_uses(body, binder, out);
-                }
-                for clause in &h.clauses {
-                    self.collect_param_uses(&clause.body, binder, out);
-                }
-            }
-            ast::Term::With { value, body, .. } => {
-                self.collect_param_uses(value, binder, out);
-                self.collect_param_uses(body, binder, out);
-            }
-            ast::Term::CapApply { head, supplies, .. } => {
-                self.collect_param_uses(head, binder, out);
-                for (_, value) in supplies {
-                    if let Some(t) = value.as_term() {
-                        self.collect_param_uses(t, binder, out);
-                    }
-                }
-            }
-            ast::Term::Map(kvs, _) => {
-                for (k, v) in kvs {
-                    self.collect_param_uses(k, binder, out);
-                    self.collect_param_uses(v, binder, out);
-                }
-            }
-            ast::Term::Record { spread, fields, .. } => {
-                if let Some(sp) = spread {
-                    self.collect_param_uses(sp, binder, out);
-                }
-                for f in fields {
-                    if let ast::RecordFieldInit::Field { value: Some(v), .. } = f {
-                        self.collect_param_uses(v, binder, out);
-                    }
-                }
-            }
-            ast::Term::Narrow { value, witness, .. } => {
-                self.collect_param_uses(value, binder, out);
-                self.collect_param_uses(witness, binder, out);
-            }
-            ast::Term::Range(a, step, b, _) => {
-                self.collect_param_uses(a, binder, out);
-                if let Some(step) = step {
-                    self.collect_param_uses(step, binder, out);
-                }
-                self.collect_param_uses(b, binder, out);
-            }
-            ast::Term::Infix(terms, _, _) => {
-                for t in terms {
-                    self.collect_param_uses(t, binder, out);
-                }
-            }
-            ast::Term::CpsWrap(inner, _) => self.collect_param_uses(inner, binder, out),
-            ast::Term::Optic(segs, _) => {
-                for seg in segs {
-                    if let ast::OpticSeg::Ix(k, _) = seg {
-                        self.collect_param_uses(k, binder, out);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Whether one use of a `%1` `Concurrent` parameter hands it on
-    /// without laundering its exactly-once promise.
-    fn use_preserves_one_shot(&mut self, use_term: &ParamUse, module: &str) -> bool {
-        match use_term {
-            // A `case` over the value is a direct force: it runs the
-            // computation exactly once and binds its result.
-            ParamUse::Force => true,
-            // `f ... value ...`: the value may sit at a task builtin or at
-            // another `%1` `Concurrent` position of a top-level definition.
-            ParamUse::Application(term, from_end) => {
-                self.application_preserves_one_shot(term, *from_end, module)
-            }
-            ParamUse::Bare => false,
-        }
-    }
-
-    /// Whether an application whose spine mentions the value hands it on
-    /// one-shot-preservingly: to a task builtin, or to a `%1` `Concurrent`
-    /// position of a top-level definition that preserves it.
-    fn application_preserves_one_shot(
-        &mut self,
-        term: &ast::Term,
-        from_end: usize,
-        module: &str,
-    ) -> bool {
-        let mut head = term;
-        let mut args: Vec<&ast::Term> = Vec::new();
-        while let ast::Term::App(f, inner, _) = head {
-            args.extend(inner.iter());
-            head = f;
-        }
-        args.reverse();
-        let ast::Term::Var(path) = head else { return false };
-        if !path.quals.is_empty() {
-            return false;
-        }
-        // The callee is resolved the way a body in `module` resolves it: its
-        // own definitions (private ones included) first, then what its
-        // imports bring into scope. A surface lookup would miss a private
-        // name, and the pre-pass has no ambient module to scope by.
-        let value = self
-            .values
-            .get(&path.name.text)
-            .and_then(|values| values.iter().find(|v| v.module == module))
-            .cloned();
-        let Ok(value) = value.map(Ok).unwrap_or_else(|| self.lookup_value(None, &path.name.text)) else {
-            return false;
-        };
-        // A task builtin: the closure built in its argument runs once and is
-        // joined, so the value may sit anywhere inside that argument.
-        if matches!(
-            value.kind,
-            ValueKind::Prim(PrimOp::Conc(
-                ConcOp::Spawn
-                    | ConcOp::WithBackground
-                    | ConcOp::Timeout
-                    | ConcOp::Race
-                    | ConcOp::RunBlocking
-                    | ConcOp::RunBlockingWithCancel
-            ))
-        ) {
-            return true;
-        }
-        if !matches!(value.kind, ValueKind::TopFn) {
-            return false;
-        }
-        // The value sits `from_end` positions before the end of the
-        // argument list, which is the callee's last parameter: its parameter
-        // position is counted back from the callee's arity.
-        let visible = value.scheme.ty.arity();
-        if from_end >= visible {
-            return false;
-        }
-        let position = visible - 1 - from_end;
-        let mut rest = &value.scheme.ty;
-        let mut m = Mult::Flex;
-        for _ in 0..=position {
-            match rest {
-                Ty::Fun(_, layer, _, cod) => {
-                    m = *layer;
-                    rest = cod;
-                }
-                Ty::Pi { mult, cod, .. } => {
-                    m = *mult;
-                    rest = cod;
-                }
-                _ => return false,
-            }
-        }
-        if m != Mult::One {
-            return false;
-        }
-        // The callee's own verdict: it may be recorded already, or this is a
-        // definition checked later in the same module.
-        let key = format!("{}.{}#{position}", value.module, value.name);
-        self.concurrent_param_oneshot.get(&key).copied().unwrap_or(false)
     }
 
     /// Whether the `Concurrent` position a call fills is one whose callee
@@ -14053,98 +13787,11 @@ impl Checker {
         hyps
     }
 
-    fn simp_rewrite_goal(&self, evidence: &Evidence, reduced_goal: &PTerm) -> (PTerm, Vec<usize>) {
-        let hyps = self.simp_collect_hyps(evidence);
-        let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
-        crate::simp::simp_rewrite_prop(&hyps, reduced_goal, &reduce)
-    }
-
     #[crate::grows_stack]
     fn simp_discharge(&self, evidence: &Evidence, goal: &PTerm, _reduced_goal: &PTerm) -> Option<Vec<usize>> {
         let hyps = self.simp_collect_hyps(evidence);
         let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
         crate::simp::simp_discharge(&hyps, goal, &reduce)
-    }
-
-    fn grind_discharge(&self, evidence: &Evidence, goal: &PTerm, _depth: usize) -> Option<Vec<usize>> {
-        let run_grind = |hyps: &[PTerm], g: &PTerm| -> Option<Vec<usize>> {
-            let mut full_hyps = hyps.to_vec();
-            let mut facts = Vec::new();
-            for p in full_hyps.iter().chain(std::iter::once(g)) {
-                self.app_result_facts(p, &mut facts);
-            }
-            for f in facts {
-                let cf = self.canonicalize_promoted_prop(&f);
-                if !full_hyps.contains(&cf) {
-                    full_hyps.push(cf);
-                }
-            }
-            let mut heads: Vec<(String, usize)> = Vec::new();
-            for p in full_hyps.iter().chain(std::iter::once(g)) {
-                index_heads(p, &mut heads);
-            }
-            let fns = heads
-                .into_iter()
-                .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
-                .collect();
-            let sorts = Sorts {
-                vars: evidence.sorts.clone(),
-                values: evidence.value_sorts.clone(),
-                fns,
-            };
-            crate::grind::grind_solve_with_eval_and_ctors(
-                &full_hyps,
-                evidence.items.len(),
-                g,
-                &sorts,
-                &|t| {
-                    let r = self.reduce_idx(t);
-                    if r != *t {
-                        return Some(self.canonicalize_promoted_idx(&r));
-                    }
-                    if let ITerm::App(f, args) = t {
-                        if let ITerm::Fn(name) = f.as_ref() {
-                            let fam_name = format!("fn:{name}");
-                            let ty_args: Vec<Ty> =
-                                args.iter().map(|a| Ty::Idx(Box::new(a.clone()))).collect();
-                            let raw = ITerm::TyFamily(fam_name.into(), ty_args);
-                            let resolved = self.uni.resolve_idx(&raw);
-                            if resolved != raw {
-                                return Some(self.canonicalize_promoted_idx(&resolved));
-                            }
-                        }
-                    }
-                    None
-                },
-                &|head| self.grind_ctor_info(head),
-            )
-        };
-
-        let canon_goal = self.canonicalize_promoted_prop(goal);
-        let mut canon_hyps: Vec<PTerm> = evidence
-            .items
-            .iter()
-            .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
-            .collect();
-        canon_hyps.extend(
-            evidence
-                .refined
-                .iter()
-                .map(|r| self.canonicalize_promoted_prop(r)),
-        );
-        if let Some(used) = run_grind(&canon_hyps, &canon_goal) {
-            return Some(used);
-        }
-
-        // Fall back to delta/iota-reduced forms (e.g. SizeOf, concrete helper unfolding).
-        let reduced_goal = self.reduce_prop(&canon_goal);
-        let reduced_hyps: Vec<PTerm> = canon_hyps.iter().map(|h| self.reduce_prop(h)).collect();
-        if reduced_goal != canon_goal || reduced_hyps != canon_hyps {
-            if let Some(used) = run_grind(&reduced_hyps, &reduced_goal) {
-                return Some(used);
-            }
-        }
-        None
     }
 
     /// Proof-goal matching with named-helper reduction: the proof layer
@@ -14685,18 +14332,6 @@ impl Checker {
             }
             _ => None,
         }
-    }
-
-    /// Interpret a named helper's equation body over index terms
-    /// (constructor-form matching, case iota, and beta); `None` is an
-    /// unreducible position and the application stays stuck.
-    fn reduce_eq_body(
-        &self,
-        t: &ast::Term,
-        bind: &HashMap<String, ITerm>,
-        fuel: u32,
-    ) -> Option<ITerm> {
-        self.reduce_eq_body_ctx(t, bind, None, false, fuel)
     }
 
     #[crate::grows_stack]
@@ -16276,7 +15911,21 @@ impl Checker {
         // section 2).
         let saved = self.enter_perf();
         let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+        let is_direct_spawn_lam = std::mem::replace(&mut self.in_spawn_body_lam, false);
+        let defer_cancel_scope = self.cancellable_scope_depth > 0 && !is_direct_spawn_lam;
+        let saved_scope_depth = if defer_cancel_scope {
+            std::mem::replace(&mut self.cancellable_scope_depth, 0)
+        } else {
+            self.cancellable_scope_depth
+        };
+        let saved_reaches_in_scope = if defer_cancel_scope {
+            Some(std::mem::replace(&mut self.cur_reaches_uncancellable_diverges, false))
+        } else {
+            None
+        };
         self.branch_has_cancel_checkpoint = false;
+        self.cur_def_saw_cancel_checkpoint = false;
         self.lam_depth += 1;
         let bcore = if match_pats.is_empty() {
             self.check(&mut env2, body, &rest)
@@ -16289,6 +15938,14 @@ impl Checker {
         };
         self.lam_depth -= 1;
         self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
+        if defer_cancel_scope {
+            self.cancellable_scope_depth = saved_scope_depth;
+            if let Some(prev) = saved_reaches_in_scope {
+                self.cur_reaches_uncancellable_diverges = prev;
+            }
+        }
+        self.in_spawn_body_lam = is_direct_spawn_lam;
         let bcore = bcore?;
         let performed = self.exit_perf(saved);
         match effs.split_last() {
@@ -16351,52 +16008,6 @@ impl Checker {
 
     /// The baked measure shape of a `decide` operand read from the
     /// operand's own type without consuming it (a plain place: the
-    /// baked tests apply to values whose shape the type states). `None`
-    /// hands the operand to the ordinary source path below.
-    fn measure_shape(&mut self, env: &Env, arg: &ast::Term) -> Option<MeasureShape> {
-        // `unrefine e` and borrow reads are the value itself at
-        // runtime (the refinement's runtime representation IS its
-        // container), so the measure reads their operand's shape.
-        let mut arg = arg;
-        while let ast::Term::App(f, args, _) = arg {
-            if args.len() == 1
-                && matches!(&**f, ast::Term::Var(p)
-                    if p.quals.is_empty()
-                        && matches!(p.name.text.as_str(), "copyOut" | "borrow" | "mutBorrow" | "unrefine"))
-            {
-                arg = &args[0];
-            } else {
-                break;
-            }
-        }
-        let ast::Term::Var(p) = arg else { return None };
-        if !p.quals.is_empty() {
-            return None;
-        }
-        let (_, s) = env.lookup_name(&p.name)?;
-        let (t, _, _) = self.instantiate(&s);
-        let t = self.uni.zonk(&t);
-        // A refined value measures as its container (the runtime
-        // representation IS the container).
-        let t = self.refine_view(&t).and_then(|v| v.base).unwrap_or(t);
-        match t {
-            Ty::Bytes => Some(MeasureShape::Bytes),
-            Ty::Adt(name, _) => {
-                // A list spine: an empty constructor and a two-field
-                // element-tail constructor.
-                let shapes = self.ctor_shapes(&name)?;
-                let nil = shapes.iter().any(|(_, ra)| *ra == 0);
-                let cons = shapes.iter().any(|(_, ra)| *ra == 2);
-                if nil && cons {
-                    Some(MeasureShape::List(name.to_string()))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
-
     /// One `decide` operand (core specification section 4): the bare
     /// index builtins `length` and `toNat` compute their runtime value
     /// through the matching primitive (`bytesLen` over `Bytes`, the
@@ -16554,9 +16165,14 @@ impl Checker {
                 let unit_local = self.fresh_local();
                 self.note_local_ty(unit_local, &Ty::Unit);
                 let saved_perf = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.lam_depth += 1;
                 let res = self.infer_operation_args(env, value, ty.clone(), &[], span);
                 self.lam_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let performed = self.exit_perf(saved_perf);
                 let (perform, _) = res?;
                 if let Ty::Thunk { eff, .. } = &ty {
@@ -16864,7 +16480,20 @@ impl Checker {
                 self.stage_reference(v, ptys, stage_types, span)?
             }
             ValueKind::StageBuiltin(op) => ECore::Global(op.global_id(), ptys),
-            ValueKind::Prim(op) => ECore::Prim(*op),
+            ValueKind::Prim(op) => {
+                if matches!(op, PrimOp::Conc(ConcOp::RunBlocking)) {
+                    self.cur_run_blocking_sites.push(span);
+                } else if matches!(op, PrimOp::Conc(ConcOp::RunBlockingOrAbandon)) {
+                    self.cur_run_blocking_abandon_sites.push(span);
+                }
+                if matches!(op, PrimOp::Conc(_) | PrimOp::Par { .. }) {
+                    // Constraints (`Concurrent`, `ParSafe`, `Share`) have already been
+                    // registered via `new_context_want` above; these runtime primitives
+                    // take no dictionary arguments in `Core`, codegen, or Flow IR.
+                    holes.clear();
+                }
+                ECore::Prim(*op)
+            }
             ValueKind::Foreign { unit, .. } => ECore::Foreign(unit.clone()),
             ValueKind::Ctor { .. } => ECore::Ctor(fn_id(&v.module, &v.name), ptys),
             ValueKind::Method { idx, .. } => {
@@ -16876,6 +16505,7 @@ impl Checker {
                 if let ECore::Hole(want) = &dict {
                     if let Some(w) = self.wants.iter_mut().find(|w| w.id == *want) {
                         w.method = true;
+                        w.method_slot = Some(*idx);
                     }
                 }
                 // The slot holds the method value itself, or a closure
@@ -17280,9 +16910,14 @@ impl Checker {
                     _ => unreachable!(),
                 };
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.memo_depth += 1;
                 let checked = self.check(env, body, inner);
                 self.memo_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let performed = self.exit_perf(saved);
                 let bc = checked?;
                 self.uni
@@ -17622,9 +17257,14 @@ impl Checker {
                 let (eff, inner) = m.cell.clone().unwrap();
                 let g = group.as_ref().unwrap();
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+                self.branch_has_cancel_checkpoint = false;
                 self.memo_depth += 1;
                 let checked = self.infer(env, m.body);
                 self.memo_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 let (bc, bt) = checked?;
                 let performed = self.exit_perf(saved);
                 self.uni
@@ -21143,9 +20783,11 @@ impl Checker {
         self.note_local_ty(v, &ty);
         let frame = self.conts.len();
         self.conts.push(ContFrame { kind, risky, consumes_linear: false });
+        let saved_cancel = self.branch_has_cancel_checkpoint;
         self.cont_depth += 1;
         let body = make_body(self, env, v, ty.clone());
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let body = body?;
         let then = make_then(self, env, &Cont { kv, ty, frame, synth: None })?;
         Ok(ECore::Let(
@@ -21181,9 +20823,11 @@ impl Checker {
         )?;
         let ty = synth.lock().unwrap().clone().unwrap_or_else(|| self.uni.fresh());
         self.note_local_ty(v, &ty);
+        let saved_cancel = self.branch_has_cancel_checkpoint;
         self.cont_depth += 1;
         let body = make_body(self, env, v, ty);
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
         let body = body?;
         Ok(ECore::Let(
             kv,
@@ -22414,6 +22058,7 @@ impl Checker {
                         }
                         if label.head.as_str() == "Cancel" {
                             self.branch_has_cancel_checkpoint = true;
+                            self.cur_def_saw_cancel_checkpoint = true;
                         }
                         let row = EffRow {
                             labels: vec![label.clone()],
@@ -23012,23 +22657,7 @@ impl Checker {
         ast::ConPath { segments: vec![name] }
     }
 
-    /// `do { stmts }` through the selected provider's `bind`/`pure`
-    /// methods (design section 5) or flat `Let` / `Case` (`<-?`, `do (Result)`,
-    /// `do (Option)`). With `kv` the block's result flows into the
-    /// continuation (continuation-passing mode); without it the block is a value.
-    fn elab_do(
-        &mut self,
-        env: &mut Env,
-        stmts: &[ast::DoStmt],
-        shape: &Ty,
-        kv: Option<&Cont>,
-        span: ast::Span,
-    ) -> Result<ECore> {
-        let mode = self.resolve_do_mode(env, None, span)?;
-        self.elab_do_with_mode(env, &mode, stmts, shape, kv, span)
-    }
-
-    #[crate::grows_stack]
+    /// `decide`'s structural measure.
     fn elab_do_with_mode(
         &mut self,
         env: &mut Env,
@@ -23281,9 +22910,11 @@ impl Checker {
                     }
                 }
                 self.conts.push(ContFrame { kind, risky, consumes_linear: false });
+                let saved_cancel = self.branch_has_cancel_checkpoint;
                 self.cont_depth += 1;
                 let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, None, sp);
                 self.cont_depth -= 1;
+                self.branch_has_cancel_checkpoint = saved_cancel;
                 let rest_code = rest_code?;
                 let lam = ECore::Lam { params: vec![l], body: Box::new(rest_code) };
                 let call = if self.captures_current_source_call() {
@@ -23692,8 +23323,13 @@ impl Checker {
                 }
             }
             let saved = self.enter_perf();
+            let saved_cancel = self.branch_has_cancel_checkpoint;
+            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+            self.branch_has_cancel_checkpoint = false;
             let body = self.check(&mut env2, ret_body, &output);
             self.lam_depth -= 1;
+            self.branch_has_cancel_checkpoint = saved_cancel;
+            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
             let body = body?;
             let performed = self.exit_perf(saved);
             clause_eff = self
@@ -23850,8 +23486,13 @@ impl Checker {
             };
             k_binders.push(k);
             let saved = self.enter_perf();
+            let saved_cancel = self.branch_has_cancel_checkpoint;
+            let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
+            self.branch_has_cancel_checkpoint = false;
             let body = self.check(&mut env3, &slot_clause.body, &output);
             self.lam_depth -= 1;
+            self.branch_has_cancel_checkpoint = saved_cancel;
+            self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
             let body = body?;
             let performed = self.exit_perf(saved);
             // Operation-local skolems cannot become the enclosing answer
@@ -24069,7 +23710,11 @@ impl Checker {
                     self.active_exact_labels.push((*label).clone());
                 }
                 let saved = self.enter_perf();
+                let saved_cancel = self.branch_has_cancel_checkpoint;
+                let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
                 let body_res = self.check(env, handled, &input);
+                self.branch_has_cancel_checkpoint = saved_cancel;
+                self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
                 if all_exact_once {
                     self.active_exact_labels.pop();
                 }
@@ -24185,9 +23830,13 @@ impl Checker {
             memo: self.memo_depth,
         });
         let saved = self.enter_perf();
+        let saved_cancel = self.branch_has_cancel_checkpoint;
+        let saved_def_cancel = self.cur_def_saw_cancel_checkpoint;
         let ecode = self.cps(env, handled, &kv0);
         self.extents.pop();
         self.cont_depth -= 1;
+        self.branch_has_cancel_checkpoint = saved_cancel;
+        self.cur_def_saw_cancel_checkpoint = saved_def_cancel;
         let ecode = ecode?;
         let pe = self.exit_perf(saved);
         // A non-tail or first-class handler cannot dispatch across a call:
@@ -24722,12 +24371,25 @@ impl Checker {
                 self.note_local_ty(local, &z);
                 self.bind_syntax_local(env, &name, local, Scheme::mono(z.clone()), Some(Mult::Many), span)?;
                 env.dicts.push((local, ClassApp { class: class.clone().to_string(), args: args.clone() }));
-                // A named instance elaborates to its dictionary
-                // (`named_instance_value`); any other supplied value is
-                // opaque to the termination readers.
-                if let ECore::InstDict(id, ..) = &core {
-                    self.supplied_dicts.insert(local, id.clone());
+                fn ecore_supplied_dict(sub: &ECore, supplied: &HashMap<LocalId, DictActual>, class_hint: Option<&str>) -> DictActual {
+                    let unwrapped = identity_let_value(sub);
+                    match unwrapped {
+                        ECore::InstDict(id, subs, ..) => DictActual::Instance(
+                            id.clone(),
+                            subs.iter().map(|s| ecore_supplied_dict(s, supplied, None)).collect(),
+                        ),
+                        ECore::Var(src) => supplied.get(src).cloned().unwrap_or_else(|| match class_hint {
+                            Some(cls) => DictActual::Opaque(cls.to_string()),
+                            None => DictActual::Binder(*src),
+                        }),
+                        _ => match class_hint {
+                            Some(cls) => DictActual::Opaque(cls.to_string()),
+                            None => DictActual::Unknown,
+                        },
+                    }
                 }
+                let supplied = ecore_supplied_dict(&core, &self.supplied_dicts, Some(class.as_str()));
+                self.supplied_dicts.insert(local, supplied);
                 if let Some(binding) = name.local_binding() {
                     env.syntax_dictionaries.insert(binding.clone(), local);
                 }
@@ -27008,6 +26670,190 @@ fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec
         }
         ECore::EffCheck(inner, _) => rec_collect_refs(inner, by_local, out),
     }
+}
+
+/// Map each local a `letrec` binding introduces to the unit its value is
+/// (`let go = MkClos { fn_id } in ...`), so a call through the local can be
+/// read as a call into that unit.
+#[crate::grows_stack]
+fn collect_local_units(e: &ECore, out: &mut HashMap<LocalId, GlobalId>) {
+    match e {
+        ECore::Let(l, v, body) => {
+            if let ECore::MkClos { fn_id, .. } = &**v {
+                out.insert(*l, fn_id.clone());
+            }
+            collect_local_units(v, out);
+            collect_local_units(body, out);
+        }
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
+        | ECore::DictProj(body, ..)
+        | ECore::Proj(body, ..)
+        | ECore::Demand(body, _)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::PolyIntro { body, .. }
+        | ECore::EffCheck(body, _)
+        | ECore::Lam { body, .. } => collect_local_units(body, out),
+        ECore::App(f, args) => {
+            collect_local_units(f, out);
+            for a in args {
+                collect_local_units(a, out);
+            }
+        }
+        ECore::InstDict(_, args, _, _)
+        | ECore::MkClos { env: args, .. }
+        | ECore::DeclsQuote { holes: args, .. }
+        | ECore::Perform { args, .. }
+        | ECore::Jump { args, .. } => {
+            for a in args {
+                collect_local_units(a, out);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_local_units(h, out);
+            }
+            collect_local_units(body, out);
+        }
+        ECore::Join { body, rest, .. } => {
+            collect_local_units(body, out);
+            collect_local_units(rest, out);
+        }
+        ECore::If(c, t, f) => {
+            collect_local_units(c, out);
+            collect_local_units(&t.body, out);
+            collect_local_units(&f.body, out);
+        }
+        ECore::Case { scrut, alts } => {
+            collect_local_units(scrut, out);
+            for alt in alts {
+                collect_local_units(&alt.body, out);
+            }
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            collect_local_units(handler, out);
+            collect_local_units(body, out);
+        }
+        ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
+            collect_local_units(v, out)
+        }
+        _ => {}
+    }
+}
+
+/// Rewrite a call through a local bound to a `MkClos` into a call into that
+/// unit, leaving the closure value itself intact.
+#[crate::grows_stack]
+fn rewrite_local_units(e: &mut ECore, units: &HashMap<LocalId, GlobalId>) {
+    if let ECore::App(f, _) = e {
+        if let ECore::Var(l) = &**f {
+            if let Some(unit) = units.get(l) {
+                **f = ECore::Global(unit.clone(), Vec::new());
+            }
+        }
+    }
+    // A member referenced as a value (`apply go n`, `let f = go`) names the
+    // same unit; rewriting it lets the walk record that reference as a
+    // descent-less call instead of leaving a bare local it cannot follow.
+    if let ECore::Var(l) = e {
+        if let Some(unit) = units.get(l) {
+            *e = ECore::Global(unit.clone(), Vec::new());
+            return;
+        }
+    }
+    match e {
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
+        | ECore::DictProj(body, ..)
+        | ECore::Proj(body, ..)
+        | ECore::Demand(body, _)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::PolyIntro { body, .. }
+        | ECore::EffCheck(body, _)
+        | ECore::Lam { body, .. } => rewrite_local_units(body, units),
+        ECore::App(f, args) => {
+            rewrite_local_units(f, units);
+            for a in args {
+                rewrite_local_units(a, units);
+            }
+        }
+        ECore::InstDict(_, args, _, _)
+        | ECore::MkClos { env: args, .. }
+        | ECore::DeclsQuote { holes: args, .. }
+        | ECore::Perform { args, .. }
+        | ECore::Jump { args, .. } => {
+            for a in args {
+                rewrite_local_units(a, units);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                rewrite_local_units(h, units);
+            }
+            rewrite_local_units(body, units);
+        }
+        ECore::Join { body, rest, .. } => {
+            rewrite_local_units(body, units);
+            rewrite_local_units(rest, units);
+        }
+        ECore::If(c, t, f) => {
+            rewrite_local_units(c, units);
+            rewrite_local_units(&mut t.body, units);
+            rewrite_local_units(&mut f.body, units);
+        }
+        ECore::Case { scrut, alts } => {
+            rewrite_local_units(scrut, units);
+            for alt in alts {
+                rewrite_local_units(&mut alt.body, units);
+            }
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            rewrite_local_units(handler, units);
+            rewrite_local_units(body, units);
+        }
+        ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
+            rewrite_local_units(v, units)
+        }
+        ECore::Let(_, v, body) => {
+            rewrite_local_units(v, units);
+            rewrite_local_units(body, units);
+        }
+        _ => {}
+    }
+}
+
+/// How many leading words a `letrec` member's self-calls carry before its own
+/// arguments: the free variables its body closes over, which `finish_fn` puts
+/// in front of the member's parameters (`capture_prefix: env.len()`).
+fn capture_prefix_of(core: &ECore) -> usize {
+    let ECore::Lam { params, body } = core else { return 0 };
+    let mut free = Vec::new();
+    free_locals(body, &mut params.clone(), &mut free);
+    free.len()
+}
+
+/// A local `letrec` member's parameter list and body. A member that is a
+/// function is a lambda; a value member has no parameters.
+fn member_body(core: &ECore) -> (Vec<LocalId>, &ECore) {
+    match core {
+        ECore::Lam { params, body } => (params.clone(), body.as_ref()),
+        other => (Vec::new(), other),
+    }
+}
+
+/// The group's members as `(unit, parameters, capture prefix)`.
+fn member_shapes(members: &[(GlobalId, ECore)]) -> Vec<(GlobalId, Vec<LocalId>, usize)> {
+    members
+        .iter()
+        .map(|(mid, core)| {
+            let (params, _) = member_body(core);
+            (mid.clone(), params, capture_prefix_of(core))
+        })
+        .collect()
 }
 
 /// The top-level counterpart of [`rec_walk`] (the D302 check): every

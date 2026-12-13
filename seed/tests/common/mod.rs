@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 //! The harness the bootstrap ladder's tests share: the project a rung is
 //! exercised in.
 //!

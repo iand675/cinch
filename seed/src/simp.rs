@@ -1388,6 +1388,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn match_eq_lemma(
     term: &ITerm,
     lemmas: &[LemmaRule],
@@ -1455,6 +1456,7 @@ where
     }
 }
 
+#[cfg(test)]
 fn match_prop_lemma(
     prop: &PTerm,
     lemmas: &[LemmaRule],
@@ -2100,21 +2102,6 @@ where
     res
 }
 
-fn simplify_prop_fixpoint<F>(
-    prop: &PTerm,
-    rules: &[RewriteRule],
-    rule_index: Option<&RuleIndex>,
-    lemmas: &[LemmaRule],
-    sorts: &SimpSorts,
-    reduce_idx: &F,
-    used: &mut Vec<usize>,
-) -> PTerm
-where
-    F: Fn(&ITerm) -> ITerm,
-{
-    simplify_prop_fixpoint_ctx(prop, rules, rule_index, lemmas, None, sorts, reduce_idx, &[], 0, used)
-}
-
 #[crate::grows_stack]
 fn simplify_prop_fixpoint_ctx<F>(
     prop: &PTerm,
@@ -2534,24 +2521,6 @@ where
 
     let ctx = build_context(hyps, lemmas, Some(&lemma_index), sorts, reduce_idx);
     prove_subgoal(&ctx, lemmas, &lemma_index, sorts, goal, reduce_idx, MAX_SUBGOAL_DEPTH)
-}
-
-/// Public entry point for rewriting a goal under scoped equalities and algebraic
-/// simplification (also used by `grind` before invoking `omega`).
-pub(crate) fn simp_rewrite_prop<F>(
-    hyps: &[(Option<usize>, PTerm)],
-    goal: &PTerm,
-    reduce_idx: &F,
-) -> (PTerm, Vec<usize>)
-where
-    F: Fn(&ITerm) -> ITerm,
-{
-    let lifted = lift_hyps(hyps);
-    let empty_sorts = SimpSorts::default();
-    let ctx = build_context(&lifted, &[], None, &empty_sorts, reduce_idx);
-    let mut used = Vec::new();
-    let rewritten = simplify_prop_fixpoint(goal, &ctx.rules, Some(&ctx.rule_index), &[], &empty_sorts, reduce_idx, &mut used);
-    (rewritten, used)
 }
 
 /// Outcome of a sequential `simp` / `simp [...]` step: either directly closed

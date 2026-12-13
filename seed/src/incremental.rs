@@ -694,7 +694,6 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
         | Decl::TypeAlias(_)
         | Decl::Extend(_)
         | Decl::Meta(_)
-        | Decl::Signature(_)
         | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)

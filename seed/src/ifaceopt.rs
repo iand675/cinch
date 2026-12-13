@@ -687,12 +687,12 @@ fn class_str_all(classes: &[Class]) -> String {
 // class the inliner copies without a size test; a decoder that meets an
 // unknown tag fails rather than inventing a node.
 
-pub fn encode_core(e: &Core) -> Option<JsonValue> {
+pub(crate) fn encode_core(e: &Core) -> Option<JsonValue> {
     encode_core_with(e, false)
 }
 
 #[crate::grows_stack]
-pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValue> {
+pub(crate) fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValue> {
     let rec = |sub: &Core| encode_core_with(sub, allow_template_nodes);
     Some(match e {
         Core::Int(n) => JsonValue::Arr(vec!["int".into(), n.to_string().into()]),

@@ -1337,6 +1337,7 @@ impl Checker {
     }
 
     /// Print a first-order ownership field from checked types and actual nominal parameter roles.
+    #[cfg(test)]
     fn interface_usage_field(&self, ty: &Ty, parameters: &[crate::interface::ParameterExport]) -> Option<String> {
         self.interface_usage_field_refs(ty, parameters, false, &mut std::collections::BTreeSet::new())
     }

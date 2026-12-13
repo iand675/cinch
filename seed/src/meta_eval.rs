@@ -2879,7 +2879,7 @@ impl<'a> MetaEngine<'a> {
 
         let scc_tables: HashSet<TableId> = stratum.tables.iter().copied().collect();
 
-        let mut stratum_us: u64 = 0;
+        let stratum_us: u64;
         let t_start = std::time::Instant::now();
         let mut iters_run: u32 = 1;
         let mut emitted_by_rule: HashMap<RuleId, usize> = HashMap::new();

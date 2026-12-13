@@ -10417,7 +10417,7 @@ fn lex_wit(src: &str) -> Result<Vec<WitTok>> {
                 }
                 WitTokKind::Num(src[start..i].to_string())
             }
-            b'a'..=b'z' | b'A'..=b'Z' | b'_' | b'0'..=b'9' => {
+            b'a'..=b'z' | b'A'..=b'Z' | b'_' => {
                 while i < b.len()
                     && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'-')
                 {

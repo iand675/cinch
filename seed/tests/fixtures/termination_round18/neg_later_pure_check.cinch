@@ -1,0 +1,15 @@
+import effect/concurrent
+
+ignore-later: forall (k: Region). Later k Unit -> Nat
+ignore-later _ = 0
+
+#[diverges]
+bad-later-pure-check: forall (r: Region). Runtime r => Unit -> [Cancel r] Nat
+bad-later-pure-check _ =
+  let _ = ignore-later (laterPure (let _ = poll-cancel () in ())) in
+  bad-later-pure-check ()
+
+main: [IO r] Int
+main = case timeout 10 (bad-later-pure-check ()) of
+  None -> 0
+  Some x -> x

@@ -1480,7 +1480,6 @@ fn run_with_repl(
                     writeln!(writer, "{prev}")?;
                 }
             }
-            continuation = false;
         }
         match repl.eval(line_input) {
             ReplOutcome::Output(text) => {

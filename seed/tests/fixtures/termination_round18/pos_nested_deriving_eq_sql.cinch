@@ -1,0 +1,12 @@
+import data/list
+import relation/eq (Eq, (==))
+
+data RowCardinality | ZeroRows | ManyRows deriving (Eq)
+data CatalogColumn = { name: String } deriving (Eq)
+data CatalogTable = { columns: List CatalogColumn, pk: List String } deriving (Eq)
+data PgSchemaCatalog = { tables: List CatalogTable, exts: List String } deriving (Eq)
+
+main: Int
+main =
+  let c = PgSchemaCatalog { tables = Cons (CatalogTable { columns = Nil, pk = Nil }) Nil, exts = Nil } in
+  if c == c then 0 else 1

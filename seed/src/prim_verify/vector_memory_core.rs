@@ -132,6 +132,7 @@ impl CoreByteObjectScope {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(crate) enum CorePrefixProofDomain {
     Physical(CorePrefixDomain),
     Raw(RawCorePrefixDomain),
@@ -194,6 +195,7 @@ pub(crate) struct CoreStepContext<M, U, A> {
     pub public_parameters: BTreeSet<usize>,
 }
 
+#[allow(dead_code)]
 pub(crate) struct CoreStepInput {
     pub domain: CorePrefixProofDomain,
     pub entry_premise: NodeId,
@@ -216,6 +218,7 @@ pub(crate) enum CorePrefixTerminal<'a> {
     TailCall { definition: &'a FnDef, abi: CorePrefixAbi, certificate: Option<CorePrefixDependency> },
 }
 
+#[allow(dead_code)]
 pub(crate) enum CorePrefixDependency {
     Physical(VerifiedCorePrefix),
     Raw(VerifiedRawCorePrefix),
@@ -664,6 +667,7 @@ fn raw_core_abi(abi: &CorePrefixAbi) -> CorePrefixAbi {
 }
 
 /// Root general-engine entry for the conditional physical-span theorem.
+#[allow(dead_code)]
 pub(crate) fn build_core_prefix_plan<'a, L: CorePrefixLowering<'a>>(definition: &FnDef,
     abi: &CorePrefixAbi, lowering: &mut L,
     context: CoreStepContext<L::Memory, L::Registry, L::AuthenticatedContext>) -> Result<CorePrefixPlan> {

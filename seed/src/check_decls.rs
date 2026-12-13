@@ -1268,7 +1268,7 @@ impl Checker {
         };
         let closed = |labels: Vec<EffLabel>| EffRow { labels, tail: RowTail::Closed };
         let arg = EffLabel::with_arg;
-        let mut reg = |this: &mut Self, name: &str, scheme: Scheme, op: ConcOp| {
+        let reg = |this: &mut Self, name: &str, scheme: Scheme, op: ConcOp| {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
@@ -1756,7 +1756,7 @@ impl Checker {
         };
         let list = |t: &Ty| Ty::Adt(crate::known::LIST.into(), vec![t.clone()]);
         let array = |t: &Ty| Ty::Adt("Array".to_string().into(), vec![t.clone()]);
-        let mut reg = |this: &mut Self, name: &str, scheme: Scheme, op: ParOp| {
+        let reg = |this: &mut Self, name: &str, scheme: Scheme, op: ParOp| {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
@@ -5031,16 +5031,6 @@ impl Checker {
         Ok(s)
     }
 
-    /// `[E] T` is `Unit ->{E} T` at the Core and ABI level (surface
-    /// syntax v2 section 7.2), so an intrinsic's declared computation type
-    /// matches the arrow the runtime carries.
-    fn computation_to_arrow(ty: Ty) -> Ty {
-        match ty {
-            Ty::Thunk { eff, inner } => Ty::fun_eff(Ty::Unit, eff, *inner),
-            other => other,
-        }
-    }
-
     /// An intrinsic's declared type in the runtime ABI's arrow form: every
     /// `[E] T` computation, at any argument or result position, is the
     /// `Unit -> [E] T` arrow it is at the Core level. A computation argument
@@ -6750,6 +6740,326 @@ fn inst_decl_name(inst: &ast::InstDecl) -> String {
     }
 }
 
+fn first_ecore_span(e: &ECore) -> Option<ast::Span> {
+    match e {
+        ECore::At(sp, _) if *sp != ast::Span::new(0, 0) => Some(*sp),
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::LitFold { body: inner, .. }
+        | ECore::EffCheck(inner, _)
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::Lam { body: inner, .. } => first_ecore_span(inner),
+        ECore::Let(_, rhs, rest) => first_ecore_span(rhs).or_else(|| first_ecore_span(rest)),
+        ECore::App(h, _) => first_ecore_span(h),
+        _ => None,
+    }
+}
+
+fn collect_ecore_rec_refs(
+    e: &ECore,
+    rec_indices: &HashMap<GlobalId, usize>,
+    out: &mut Vec<usize>,
+) {
+    match e {
+        ECore::Global(gid, _) => {
+            if let Some(&idx) = rec_indices.get(gid) {
+                if !out.contains(&idx) {
+                    out.push(idx);
+                }
+            }
+        }
+        ECore::MkClos { fn_id, env } => {
+            if let Some(&idx) = rec_indices.get(fn_id) {
+                if !out.contains(&idx) {
+                    out.push(idx);
+                }
+            }
+            for a in env {
+                collect_ecore_rec_refs(a, rec_indices, out);
+            }
+        }
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::LitFold { body: inner, .. }
+        | ECore::EffCheck(inner, _)
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::DictProj(inner, ..)
+        | ECore::Proj(inner, ..)
+        | ECore::Demand(inner, _)
+        | ECore::BoxGet(inner, _)
+        | ECore::BoxClear(inner, _)
+        | ECore::LazyInit(_, inner)
+        | ECore::BoxInit(_, inner, _)
+        | ECore::RefSet(_, inner, _)
+        | ECore::Lam { body: inner, .. } => collect_ecore_rec_refs(inner, rec_indices, out),
+        ECore::InstDict(_, args, _, _) | ECore::Jump { args, .. } | ECore::Perform { args, .. } => {
+            for a in args {
+                collect_ecore_rec_refs(a, rec_indices, out);
+            }
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_ecore_rec_refs(h, rec_indices, out);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_ecore_rec_refs(h, rec_indices, out);
+            }
+            collect_ecore_rec_refs(body, rec_indices, out);
+        }
+        ECore::App(head, args) => {
+            collect_ecore_rec_refs(head, rec_indices, out);
+            for a in args {
+                collect_ecore_rec_refs(a, rec_indices, out);
+            }
+        }
+        ECore::Let(_, rhs, rest) => {
+            collect_ecore_rec_refs(rhs, rec_indices, out);
+            collect_ecore_rec_refs(rest, rec_indices, out);
+        }
+        ECore::Join { body, rest, .. } | ECore::HandleEvidence { handler: body, body: rest, .. } => {
+            collect_ecore_rec_refs(body, rec_indices, out);
+            collect_ecore_rec_refs(rest, rec_indices, out);
+        }
+        ECore::If(c, t, f) => {
+            collect_ecore_rec_refs(c, rec_indices, out);
+            collect_ecore_rec_refs(&t.body, rec_indices, out);
+            collect_ecore_rec_refs(&f.body, rec_indices, out);
+        }
+        ECore::Case { scrut, alts } => {
+            collect_ecore_rec_refs(scrut, rec_indices, out);
+            for a in alts {
+                collect_ecore_rec_refs(&a.body, rec_indices, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn scan_rec_mkclos_caps(
+    e: &ECore,
+    rec_ids: &HashSet<GlobalId>,
+    out: &mut HashMap<GlobalId, Vec<LocalId>>,
+) {
+    match e {
+        ECore::MkClos { fn_id, env } => {
+            if rec_ids.contains(fn_id) && !out.contains_key(fn_id) {
+                let mut caps = Vec::with_capacity(env.len());
+                let mut all_vars = true;
+                for x in env {
+                    if let ECore::Var(l) = x {
+                        caps.push(*l);
+                    } else {
+                        all_vars = false;
+                        break;
+                    }
+                }
+                if all_vars {
+                    out.insert(fn_id.clone(), caps);
+                }
+            }
+            for a in env {
+                scan_rec_mkclos_caps(a, rec_ids, out);
+            }
+        }
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::LitFold { body: inner, .. }
+        | ECore::EffCheck(inner, _)
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::DictProj(inner, ..)
+        | ECore::Proj(inner, ..)
+        | ECore::Demand(inner, _)
+        | ECore::BoxGet(inner, _)
+        | ECore::BoxClear(inner, _)
+        | ECore::LazyInit(_, inner)
+        | ECore::BoxInit(_, inner, _)
+        | ECore::RefSet(_, inner, _)
+        | ECore::Lam { body: inner, .. } => scan_rec_mkclos_caps(inner, rec_ids, out),
+        ECore::InstDict(_, args, _, _) | ECore::Jump { args, .. } | ECore::Perform { args, .. } => {
+            for a in args {
+                scan_rec_mkclos_caps(a, rec_ids, out);
+            }
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes {
+                scan_rec_mkclos_caps(h, rec_ids, out);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                scan_rec_mkclos_caps(h, rec_ids, out);
+            }
+            scan_rec_mkclos_caps(body, rec_ids, out);
+        }
+        ECore::App(head, args) => {
+            scan_rec_mkclos_caps(head, rec_ids, out);
+            for a in args {
+                scan_rec_mkclos_caps(a, rec_ids, out);
+            }
+        }
+        ECore::Let(_, rhs, rest) => {
+            scan_rec_mkclos_caps(rhs, rec_ids, out);
+            scan_rec_mkclos_caps(rest, rec_ids, out);
+        }
+        ECore::Join { body, rest, .. } | ECore::HandleEvidence { handler: body, body: rest, .. } => {
+            scan_rec_mkclos_caps(body, rec_ids, out);
+            scan_rec_mkclos_caps(rest, rec_ids, out);
+        }
+        ECore::If(c, t, f) => {
+            scan_rec_mkclos_caps(c, rec_ids, out);
+            scan_rec_mkclos_caps(&t.body, rec_ids, out);
+            scan_rec_mkclos_caps(&f.body, rec_ids, out);
+        }
+        ECore::Case { scrut, alts } => {
+            scan_rec_mkclos_caps(scrut, rec_ids, out);
+            for a in alts {
+                scan_rec_mkclos_caps(&a.body, rec_ids, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compute_rec_capture_envs(recs: &[(GlobalId, ECore)]) -> Vec<Vec<LocalId>> {
+    let mut rec_indices = HashMap::with_capacity(recs.len());
+    for (i, (mid, _)) in recs.iter().enumerate() {
+        rec_indices.insert(mid.clone(), i);
+    }
+    let mut envs: Vec<Vec<LocalId>> = Vec::with_capacity(recs.len());
+    let mut refs: Vec<Vec<usize>> = Vec::with_capacity(recs.len());
+    for (_, core) in recs {
+        if let ECore::Lam { params, body } = core {
+            let mut free = Vec::new();
+            free_locals(body, &mut Vec::new(), &mut free);
+            let mut env: Vec<LocalId> = free.into_iter().filter(|l| !params.contains(l)).collect();
+            env.sort_by_key(|l| l.0);
+            env.dedup();
+            envs.push(env);
+            let mut r = Vec::new();
+            collect_ecore_rec_refs(body, &rec_indices, &mut r);
+            refs.push(r);
+        } else {
+            envs.push(Vec::new());
+            refs.push(Vec::new());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for i in 0..recs.len() {
+            let Some(params) = (match &recs[i].1 {
+                ECore::Lam { params, .. } => Some(params),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let mut next = envs[i].clone();
+            for &j in &refs[i] {
+                for &c in &envs[j] {
+                    if !params.contains(&c) {
+                        next.push(c);
+                    }
+                }
+            }
+            next.sort_by_key(|l| l.0);
+            next.dedup();
+            if next != envs[i] {
+                envs[i] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    envs
+}
+
+fn rewrite_rec_captures(
+    e: &mut ECore,
+    updates: &HashMap<GlobalId, (Vec<LocalId>, Vec<LocalId>)>,
+) {
+    match e {
+        ECore::MkClos { fn_id, env } => {
+            for a in env.iter_mut() {
+                rewrite_rec_captures(a, updates);
+            }
+            if let Some((_, new_cap)) = updates.get(fn_id) {
+                *env = new_cap.iter().map(|c| ECore::Var(*c)).collect();
+            }
+        }
+        ECore::App(head, args) => {
+            rewrite_rec_captures(head, updates);
+            for a in args.iter_mut() {
+                rewrite_rec_captures(a, updates);
+            }
+            if let ECore::Global(gid, _) = &**head {
+                if let Some((old_cap, new_cap)) = updates.get(gid) {
+                    if args.len() >= old_cap.len()
+                        && args[..old_cap.len()]
+                            .iter()
+                            .zip(old_cap)
+                            .all(|(a, c)| matches!(a, ECore::Var(l) if l == c))
+                    {
+                        args.splice(..old_cap.len(), new_cap.iter().map(|c| ECore::Var(*c)));
+                    }
+                }
+            }
+        }
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::LitFold { body: inner, .. }
+        | ECore::EffCheck(inner, _)
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::DictProj(inner, ..)
+        | ECore::Proj(inner, ..)
+        | ECore::Demand(inner, _)
+        | ECore::BoxGet(inner, _)
+        | ECore::BoxClear(inner, _)
+        | ECore::LazyInit(_, inner)
+        | ECore::BoxInit(_, inner, _)
+        | ECore::RefSet(_, inner, _)
+        | ECore::Lam { body: inner, .. } => rewrite_rec_captures(inner, updates),
+        ECore::InstDict(_, args, _, _) | ECore::Jump { args, .. } | ECore::Perform { args, .. } => {
+            for a in args {
+                rewrite_rec_captures(a, updates);
+            }
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes {
+                rewrite_rec_captures(h, updates);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                rewrite_rec_captures(h, updates);
+            }
+            rewrite_rec_captures(body, updates);
+        }
+        ECore::Let(_, rhs, rest) => {
+            rewrite_rec_captures(rhs, updates);
+            rewrite_rec_captures(rest, updates);
+        }
+        ECore::Join { body, rest, .. } | ECore::HandleEvidence { handler: body, body: rest, .. } => {
+            rewrite_rec_captures(body, updates);
+            rewrite_rec_captures(rest, updates);
+        }
+        ECore::If(c, t, f) => {
+            rewrite_rec_captures(c, updates);
+            rewrite_rec_captures(&mut t.body, updates);
+            rewrite_rec_captures(&mut f.body, updates);
+        }
+        ECore::Case { scrut, alts } => {
+            rewrite_rec_captures(scrut, updates);
+            for a in alts {
+                rewrite_rec_captures(&mut a.body, updates);
+            }
+        }
+        _ => {}
+    }
+}
+
 struct CollectedModuleState<'a> {
     module: &'a ast::Module,
     flat: Vec<(Vec<ast::Attribute>, ast::Decl)>,
@@ -7506,7 +7816,7 @@ impl Checker {
     ) -> Result<()> {
         let module = module_str.to_string();
         match d {
-                ast::Decl::ValueSig { name, modifier, ty, span, .. } => {
+                ast::Decl::ValueSig { name, modifier, ty, span: _, .. } => {
                     let key = (module.clone(), name.text.clone());
                     if schemes.contains_key(&name.text) || self.deferred_headers.contains_key(&key) {
                         // The same declaration reached twice in one
@@ -8345,7 +8655,7 @@ impl Checker {
                         // parameters: type and proposition parameters must
                         // be the declared ones, index parameters may be
                         // computed.
-                        let mut res_args: Vec<Ty> = Vec::new();
+                        let res_args: Vec<Ty>;
                         match &res_ty {
                             Ty::Adt(n, args)
                                 if n == &nominal_identity(&module, &data.name) && args.len() == params.len() =>
@@ -10036,7 +10346,7 @@ impl Checker {
             )?;
             self.data_family_ctor_modules
                 .insert((identity.to_string(), c.name.text.clone()), owner_module.to_string());
-            let scope_str = match scope {
+            let _scope_str = match scope {
                 ast::OpenScope::Local => "Local",
                 ast::OpenScope::Package => "Package",
                 ast::OpenScope::World => "World",
@@ -10653,7 +10963,7 @@ impl Checker {
                 "key" | "check" | "foreign-key" | "private" | "lsp-badge"
                 | "widen-after" | "check-conflicts" | "unchecked-lattice"
                 | "allow" | "deny" | "materialize" | "meta-limit"
-                | "safe" | "noalloc" | "zero-assumptions" | "test" => {}
+                | "safe" | "noalloc" | "zero-assumptions" => {}
                 _ => {
                     if let Some(def) = self.meta_state.attr_defs.get(&name) {
                         crate::meta_driver::validate_user_attr_attachment(
@@ -11285,10 +11595,21 @@ impl Checker {
         // `spec`/`proof` definitions (core specification sections 3
         // and 8).
         self.check_logical_cycles()?;
+        // An eager reference cycle among top-level values is also a runtime
+        // cycle; the value rule names it and its fix, so it speaks first.
+        self.check_top_value_cycles()?;
         self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
         self.constructor_units(module, headers)?;
-        self.check_defaults_and_instances(module, headers)
+        self.check_defaults_and_instances(module, headers)?;
+        // A class method call is a call into the selected instance's unit, and
+        // those units' bodies are checked by `check_defaults_and_instances`,
+        // after the ordinary bodies. Turn every definition's parameter-dispatch
+        // summary into the caller's real edges first, then run the cycle pass
+        // again so a back edge through a method, direct or propagated, is
+        // judged with both halves in the graph.
+        self.runtime_refs_dirty = true;
+        self.check_runtime_cycles()
     }
 
     // Constructor layouts are derived from headers, not dependency code.
@@ -12736,9 +13057,11 @@ impl Checker {
     /// wrappers. Instantiation is representation: the wrappers sit beside
     /// the target module's unchanged units.
     fn emit_unit_wrappers(&mut self) -> Result<()> {
-        if self.units.is_empty() {
+        if self.unit_wrappers_emitted || self.units.is_empty() {
+            self.unit_wrappers_emitted = true;
             return Ok(());
         }
+        self.unit_wrappers_emitted = true;
         let targets: HashSet<_> = self.units.iter().map(|unit| unit.target.as_str()).collect();
         let mut names_by_module: HashMap<&str, Vec<&str>> = HashMap::new();
         for value in self.values.values().flatten() {
@@ -12893,7 +13216,9 @@ impl Checker {
         let mut sccs: Vec<Vec<usize>> = crate::core::strongly_connected(&edges)
             .into_iter()
             .filter(|members| {
-                members.len() > 1
+                (members.len() > 1
+                    || (members.len() == 1
+                        && self.propagated_logical_self_cycles.contains(names[members[0]])))
                     && !members.iter().all(|&m| self.corec_proofs.contains(names[m]))
             })
             .collect();
@@ -12924,27 +13249,39 @@ impl Checker {
             let mut graphs = Vec::new();
             let mut sct_ok = true;
             'collect: for (src_idx, &m) in members.iter().enumerate() {
+                let mut covered_dsts: HashSet<usize> = HashSet::new();
                 let src_arity = arities[src_idx];
                 let sites = &self.logical_call_sites[names[m]].1;
                 for site in sites {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
                     };
+                    if site.args.is_empty() {
+                        sct_ok = false;
+                        break 'collect;
+                    }
+                    covered_dsts.insert(dst_idx);
                     let dst_arity = arities[dst_idx];
-                    let prefix = site.args.len().saturating_sub(dst_arity);
-                    if site.args.len() < dst_arity
-                        || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
-                    {
+                    if site.args.len() < dst_arity {
                         sct_ok = false;
                         break 'collect;
                     }
                     let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
-                    for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                    for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
                         for &(src_col, rel) in origins {
                             g.add_edge(src_col, dst_col, rel);
                         }
                     }
                     graphs.push(g);
+                }
+                if let Some(callees) = self.logical_refs.get(names[m]) {
+                    if callees
+                        .iter()
+                        .any(|c| scc_index.get(c).is_some_and(|&dst| dst != src_idx && !covered_dsts.contains(&dst)))
+                    {
+                        sct_ok = false;
+                        break 'collect;
+                    }
                 }
             }
             if !sct_ok {
@@ -12971,39 +13308,154 @@ impl Checker {
     /// Mutual SCCs whose members all carry `#[decreases(...)]` are checked
     /// pairwise inside `verify_decreases_attribute`; mixed SCCs (where some
     /// members carry `#[decreases]` and others do not) are rejected.
+    fn mark_uncancellable_def(&mut self, id: &GlobalId) {
+        self.reaches_uncancellable_diverges.insert(id.0.to_string());
+        self.diverges_has_cancel.remove(id.0.as_str());
+        self.uni.unregister_promoted_fn(id.0.as_str());
+        self.erasure_bodies.remove(id);
+        self.erasure_type_params.remove(id);
+        let facts = self.safety_facts.entry(id.0.to_string()).or_default();
+        facts.retain(|f| f != "diverges=cancellable");
+        if !facts.iter().any(|f| f == "diverges=uncancellable") {
+            facts.push("diverges=uncancellable".to_string());
+            facts.sort();
+        }
+    }
+
     fn check_runtime_cycles(&mut self) -> Result<()> {
         if !self.runtime_refs_dirty {
             return Ok(());
         }
-        let names: Vec<(String, String)> = self
-            .runtime_refs
+        // Rows come from `runtime_call_sites` (every checked definition's
+        // recorded calls, including instance methods, whose bodies are checked
+        // inside a speculative attempt that rolls `runtime_refs` back) and from
+        // the method-dispatch edges, which live outside that rollback. A
+        // definition with no recorded calls still needs a node when a dispatch
+        // edge points at it.
+        let mut names: Vec<(String, String)> = self
+            .runtime_call_sites
             .keys()
+            .chain(self.runtime_refs.keys())
             .filter(|(m, n)| {
                 let key = (m.clone(), n.clone());
-                let id = fn_id(m, n);
-                !self.logical.contains(&key)
-                    && !self.corec.contains(&key)
-                    && !self.diverges_defs.contains(id.0.as_str())
+                !self.logical.contains(&key) && !self.corec.contains(&key)
             })
             .cloned()
             .collect();
+        names.sort();
+        names.dedup();
         let index: HashMap<&(String, String), usize> =
             names.iter().enumerate().map(|(i, name)| (name, i)).collect();
         let edges: Vec<Vec<usize>> = names
             .iter()
             .map(|name| {
-                self.runtime_refs[name]
-                    .iter()
+                self.runtime_refs
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .chain(self.runtime_call_sites.get(name).into_iter().flat_map(|(_, sites)| sites.iter().map(|site| &site.callee)))
                     .filter_map(|reference| index.get(reference).copied())
                     .collect()
             })
             .collect();
+        let mut to_mark_uncancellable: Vec<GlobalId> = Vec::new();
+        for (i, targets) in edges.iter().enumerate() {
+            if targets.contains(&i) {
+                let id = fn_id(&names[i].0, &names[i].1);
+                let self_edge = (names[i].clone(), names[i].clone());
+                if self.diverges_defs.contains(id.0.as_str())
+                    && (self.unguarded_div_refs.contains(&self_edge)
+                        || (!self.defs_with_cancel_checkpoint.contains(id.0.as_str())
+                            && !self.guarded_propagated_edges.contains(&self_edge)))
+                {
+                    to_mark_uncancellable.push(id);
+                }
+            }
+        }
+        for id in to_mark_uncancellable {
+            self.mark_uncancellable_def(&id);
+        }
         let mut sccs: Vec<Vec<usize>> = crate::core::strongly_connected(&edges)
             .into_iter()
-            .filter(|members| members.len() > 1)
+            .filter(|members| {
+                members.len() > 1
+                    || (members.len() == 1 && self.propagated_self_cycles.contains(&names[members[0]]))
+            })
             .collect();
         sccs.sort_by_key(|members| members.iter().copied().min().unwrap_or(usize::MAX));
         for members in sccs {
+            let div_flags: Vec<bool> = members
+                .iter()
+                .map(|&m| {
+                    let id = fn_id(&names[m].0, &names[m].1);
+                    self.diverges_defs.contains(id.0.as_str())
+                })
+                .collect();
+            if div_flags.iter().all(|&d| d) {
+                // Bug 5A-1: an all-`#[diverges]` SCC (e.g., via class method dispatch)
+                // is only cancellable if every cycle in the SCC passes through a `Cancel` checkpoint.
+                let sub_index: HashMap<usize, usize> =
+                    members.iter().enumerate().map(|(k, &m)| (m, k)).collect();
+                let mut sub_edges: Vec<Vec<usize>> = Vec::with_capacity(members.len());
+                let mut has_self_unguarded = false;
+                for &u_global in &members {
+                    let u_id = fn_id(&names[u_global].0, &names[u_global].1);
+                    let u_has_ckpt = self.defs_with_cancel_checkpoint.contains(u_id.0.as_str());
+                    let mut row = Vec::new();
+                    for &v_global in &edges[u_global] {
+                        let Some(&v_sub) = sub_index.get(&v_global) else { continue };
+                        let edge = (names[u_global].clone(), names[v_global].clone());
+                        let unguarded = self.unguarded_div_refs.contains(&edge)
+                            || (!u_has_ckpt && !self.guarded_propagated_edges.contains(&edge));
+                        if unguarded {
+                            if u_global == v_global {
+                                has_self_unguarded = true;
+                            }
+                            if !row.contains(&v_sub) {
+                                row.push(v_sub);
+                            }
+                        }
+                    }
+                    sub_edges.push(row);
+                }
+                let has_unguarded_cycle = has_self_unguarded
+                    || crate::core::strongly_connected(&sub_edges)
+                        .into_iter()
+                        .any(|sub_scc| sub_scc.len() > 1);
+                if has_unguarded_cycle {
+                    for &m in &members {
+                        let id = fn_id(&names[m].0, &names[m].1);
+                        self.mark_uncancellable_def(&id);
+                    }
+                }
+                continue;
+            }
+            if let Some(&div_m) = members.iter().find(|&&m| {
+                self.diverges_defs
+                    .contains(fn_id(&names[m].0, &names[m].1).0.as_str())
+            }) {
+                let any_cancel_div = members.iter().any(|&m| {
+                    let id = fn_id(&names[m].0, &names[m].1);
+                    self.diverges_defs.contains(id.0.as_str())
+                        && self.diverges_has_cancel.contains(id.0.as_str())
+                });
+                if any_cancel_div {
+                    let unannotated = members
+                        .iter()
+                        .copied()
+                        .find(|&m| {
+                            !self
+                                .diverges_defs
+                                .contains(fn_id(&names[m].0, &names[m].1).0.as_str())
+                        })
+                        .unwrap_or(members[0]);
+                    return Err(Error::plain(format!(
+                        "mutually recursive definitions `{}` are not proved terminating: participates in a cycle with `#[diverges]` `{}`; mark `#[diverges]` or break the cycle",
+                        names[unannotated].1, names[div_m].1
+                    )));
+                }
+                continue;
+            }
             let dec_flags: Vec<bool> = members
                 .iter()
                 .map(|&m| {
@@ -13078,38 +13530,70 @@ impl Checker {
                 .collect();
             let mut arities = Vec::with_capacity(members.len());
             for &m in &members {
-                let Some((arity, _)) = self.runtime_call_sites.get(&names[m]) else {
-                    return Err(Error::plain(format!(
-                        "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
-                        names[first].1
-                    )));
+                // An imported callee reached only through a propagated
+                // dictionary edge has no row of its own; it is a node of the
+                // cycle, so give it the arity of the method unit it names (or
+                // the arity the edge records). Without a node the cycle is
+                // aborted here before its graph is built.
+                let arity = match self.runtime_call_sites.get(&names[m]) {
+                    Some((arity, _)) => *arity,
+                    None => match self.method_unit_arity(&names[m]) {
+                        Some(arity) => arity,
+                        None => {
+                            return Err(Error::plain(format!(
+                                "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                                names[first].1
+                            )))
+                        }
+                    },
                 };
-                arities.push(*arity);
+                arities.push(arity);
             }
             let mut graphs = Vec::new();
             let mut sct_ok = true;
             'collect: for (src_idx, &m) in members.iter().enumerate() {
                 let src_arity = arities[src_idx];
-                let sites = &self.runtime_call_sites[&names[m]].1;
+                let sites: &[LogicalCallSite] = match self.runtime_call_sites.get(&names[m]) {
+                    Some((_, sites)) => sites,
+                    None => &[],
+                };
+                let mut covered_dsts: HashSet<usize> = HashSet::new();
                 for site in sites {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
                     };
+                    // A call inside the cycle with no recorded argument sites
+                    // descends nowhere. Dropping it would leave the cycle
+                    // without the edge it actually takes, so the graph would
+                    // look acyclic and pass vacuously.
+                    if site.args.is_empty() {
+                        sct_ok = false;
+                        break 'collect;
+                    }
+                    covered_dsts.insert(dst_idx);
                     let dst_arity = arities[dst_idx];
-                    let prefix = site.args.len().saturating_sub(dst_arity);
-                    if site.args.len() < dst_arity
-                        || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
-                    {
+                    if site.args.len() < dst_arity {
                         sct_ok = false;
                         break 'collect;
                     }
                     let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
-                    for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                    for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
                         for &(src_col, rel) in origins {
                             g.add_edge(src_col, dst_col, rel);
                         }
                     }
                     graphs.push(g);
+                }
+                if let Some(callees) = self.runtime_refs.get(&names[m]) {
+                    let check_self = self.propagated_self_cycles.contains(&names[m]);
+                    if callees.iter().any(|c| {
+                        scc_index.get(c).is_some_and(|&dst| {
+                            (dst != src_idx || check_self) && !covered_dsts.contains(&dst)
+                        })
+                    }) {
+                        sct_ok = false;
+                        break 'collect;
+                    }
                 }
             }
             if !sct_ok {
@@ -13131,7 +13615,116 @@ impl Checker {
         Ok(())
     }
 
-    /// M1.2c: Propagate uncancellable divergence transitively across the
+
+    fn lookup_cancel_ctor_repr(&self, gid_str: &str) -> crate::cancellable::CtorFlowRepr {
+        use crate::cancellable::CtorFlowRepr;
+        if gid_str == crate::core::MUTABLE_CELL {
+            return CtorFlowRepr::MutableCell;
+        }
+        if self
+            .unboxed_ctors
+            .contains_key(&GlobalId(gid_str.into()))
+        {
+            return CtorFlowRepr::TransparentPayload;
+        }
+        if let Some((m, n)) = gid_str.rsplit_once('.') {
+            if let Some(v) = self.qualified.get(&(m.to_string(), n.to_string())) {
+                if let ValueKind::Ctor { tag, runtime_arity, refine, .. } = &v.kind {
+                    if refine.is_some() {
+                        return CtorFlowRepr::TransparentPayload;
+                    }
+                    let mut ret_ty = &v.scheme.ty;
+                    loop {
+                        match ret_ty {
+                            crate::types::Ty::Fun(_, _, _, cod)
+                            | crate::types::Ty::Pi { cod, .. } => ret_ty = cod.as_ref(),
+                            _ => break,
+                        }
+                    }
+                    if let crate::types::Ty::Adt(ty_name, _) = ret_ty {
+                        if let Some(kind) = self.known_type(&ty_name) {
+                            if let Some(plan) = self.niche_plan(kind) {
+                                if let Some((_, _, ctor_plan)) =
+                                    plan.by_tag.iter().find(|(t, _, _)| *t == *tag)
+                                {
+                                    match ctor_plan {
+                                        NicheCtorPlan::Nullary { .. } => {
+                                            return CtorFlowRepr::TransparentNullary;
+                                        }
+                                        NicheCtorPlan::Payload { .. }
+                                        | NicheCtorPlan::Ptr { .. }
+                                        | NicheCtorPlan::NanF64 { .. }
+                                        | NicheCtorPlan::Shifted { .. }
+                                            if *runtime_arity == 1 =>
+                                        {
+                                            return CtorFlowRepr::TransparentPayload;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            } else if let Some(up) = self.unpacked_record(kind) {
+                                let field_spans = up
+                                    .fields
+                                    .iter()
+                                    .map(|f| f.ctor.is_some().then_some(f.slots.len() as u16))
+                                    .collect();
+                                return CtorFlowRepr::Unpacked {
+                                    tag: *tag as u16,
+                                    field_spans,
+                                };
+                            }
+                        }
+                    }
+                    return CtorFlowRepr::Normal {
+                        tag: *tag as u16,
+                        arity: *runtime_arity as u16,
+                    };
+                }
+            }
+        }
+        self.fns
+            .iter()
+            .find(|f| f.id.0.as_str() == gid_str)
+            .and_then(|f| {
+                f.ctor
+                    .map(|(tag, arity)| CtorFlowRepr::Normal { tag: tag as u16, arity: arity as u16 })
+            })
+            .unwrap_or(CtorFlowRepr::Unknown)
+    }
+
+    fn exported_flow_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        for sm in self.module_surface.values() {
+            for d in sm.values() {
+                ids.insert(fn_id(&d.module, &d.name).0.to_string());
+            }
+        }
+        for (m, n) in self.declared_name_rows() {
+            if !self.module_surface.contains_key(m) {
+                ids.insert(fn_id(m, n).0.to_string());
+            }
+        }
+        let exported_insts: HashSet<&str> = self
+            .instance_list
+            .iter()
+            .map(|info| info.base_id.0.as_str())
+            .collect();
+        for def in &self.instance_defs {
+            if exported_insts.contains(def.id.0.as_str()) {
+                for m in &def.methods {
+                    ids.insert(m.0.to_string());
+                }
+            }
+        }
+        for ms in self.cancel_imported_inst_methods.values() {
+            for m in ms {
+                ids.insert(m.clone());
+            }
+        }
+        ids
+    }
+
+    /// Propagate uncancellable divergence transitively across the
     /// checked call graph (`runtime_refs` + `logical_refs`) to a fixed point,
     /// stripping promotion/erasure bodies, persisting `"diverges=uncancellable"`
     /// into `safety_facts`, enforcing JPL Rule 2 & logical-item soundness, and
@@ -13139,18 +13732,29 @@ impl Checker {
     /// scope callees do not reach uncancellable divergence.
     fn propagate_uncancellable_diverges(&mut self) -> Result<()> {
         loop {
+            let is_uncancellable = |callee: &(String, String)| {
+                let cid = fn_id(&callee.0, &callee.1);
+                self.reaches_uncancellable_diverges.contains(cid.0.as_str())
+                    && !self.diverges_has_cancel.contains(cid.0.as_str())
+            };
             let mut newly_added: Vec<String> = Vec::new();
             for ((caller_mod, caller_name), callees) in &self.runtime_refs {
                 let caller_id = fn_id(caller_mod, caller_name);
                 if self.reaches_uncancellable_diverges.contains(caller_id.0.as_str()) {
                     continue;
                 }
-                let reaches = callees.iter().any(|(cm, cn)| {
-                    let cid = fn_id(cm, cn);
-                    self.reaches_uncancellable_diverges.contains(cid.0.as_str())
-                        && !self.diverges_has_cancel.contains(cid.0.as_str())
-                });
-                if reaches {
+                if callees.iter().any(&is_uncancellable) {
+                    newly_added.push(caller_id.0.to_string());
+                }
+            }
+            for ((caller_mod, caller_name), (_, sites)) in &self.runtime_call_sites {
+                let caller_id = fn_id(caller_mod, caller_name);
+                if self.reaches_uncancellable_diverges.contains(caller_id.0.as_str())
+                    || newly_added.iter().any(|c| c == caller_id.0.as_str())
+                {
+                    continue;
+                }
+                if sites.iter().any(|site| is_uncancellable(&site.callee)) {
                     newly_added.push(caller_id.0.to_string());
                 }
             }
@@ -13192,14 +13796,23 @@ impl Checker {
                     "`{n}` in `{m}` is logical (`proof`/`spec`) and cannot reach uncancellable `#[diverges]`"
                 )));
             }
+            let check_ref = |cm: &str, cn: &str| -> Result<()> {
+                let cid = fn_id(cm, cn);
+                if self.reaches_uncancellable_diverges.contains(cid.0.as_str()) {
+                    return Err(Error::plain(format!(
+                        "`{n}` in `{m}` cannot reference `{cn}` which reaches uncancellable `#[diverges]`"
+                    )));
+                }
+                Ok(())
+            };
             if let Some(callees) = self.logical_refs.get(&(m.clone(), n.clone())) {
                 for (cm, cn) in callees {
-                    let cid = fn_id(cm, cn);
-                    if self.reaches_uncancellable_diverges.contains(cid.0.as_str()) {
-                        return Err(Error::plain(format!(
-                            "`{n}` in `{m}` cannot reference `{cn}` which reaches uncancellable `#[diverges]`"
-                        )));
-                    }
+                    check_ref(cm, cn)?;
+                }
+            }
+            if let Some((_, sites)) = self.logical_call_sites.get(&(m.clone(), n.clone())) {
+                for site in sites {
+                    check_ref(&site.callee.0, &site.callee.1)?;
                 }
             }
         }
@@ -13208,10 +13821,358 @@ impl Checker {
         jpl_keys.sort();
         for cid in &jpl_keys {
             if let Some((owner, name)) = cid.rsplit_once('.') {
-                if !self.logical.contains(&(owner.to_owned(), name.to_owned())) && self.jpl_for(owner) {
+                let in_jpl = self.jpl_for(owner)
+                    || owner.rsplit_once('.').is_some_and(|(m, _)| self.jpl_for(m));
+                if !self.logical.contains(&(owner.to_owned(), name.to_owned())) && in_jpl {
                     return Err(Error::plain(format!(
                         "`#[profile \"jpl\"]` forbids `{name}` in `{owner}` from reaching uncancellable `#[diverges]`"
                     )));
+                }
+            }
+        }
+        // Propagate `cancellable_opaque_classes` across all calls (including
+        // 0-dict-arg imported calls) and persist `cancellable-param` /
+        // `cancellable-class` facts into `safety_facts` for `.iface` export.
+        loop {
+            let mut new_edges: Vec<((String, String), String, Option<usize>, ast::Span)> = Vec::new();
+            let propagate_edge = |caller: &(String, String),
+                                  callee: &(String, String),
+                                  span: ast::Span,
+                                  existing: &HashMap<(String, String), Vec<(String, Option<usize>, ast::Span)>>,
+                                  out: &mut Vec<((String, String), String, Option<usize>, ast::Span)>| {
+                let Some(classes) = existing.get(callee) else {
+                    return;
+                };
+                for (cls, slot, _) in classes {
+                    let already = existing
+                        .get(caller)
+                        .is_some_and(|v| v.iter().any(|(c, s, _)| c == cls && *s == *slot))
+                        || out
+                            .iter()
+                            .any(|(ck, c, s, _)| ck == caller && c == cls && *s == *slot);
+                    if !already {
+                        out.push((caller.clone(), cls.clone(), *slot, span));
+                    }
+                }
+            };
+            for (caller, callees) in &self.runtime_refs {
+                for callee in callees {
+                    propagate_edge(caller, callee, ast::Span::new(0, 0), &self.cancellable_opaque_classes, &mut new_edges);
+                }
+            }
+            for (caller, (_, sites)) in &self.runtime_call_sites {
+                for site in sites {
+                    propagate_edge(
+                        caller,
+                        &site.callee,
+                        site.span.unwrap_or_else(|| ast::Span::new(0, 0)),
+                        &self.cancellable_opaque_classes,
+                        &mut new_edges,
+                    );
+                }
+            }
+            for (caller, sites) in &self.cancellable_call_sites {
+                for site in sites {
+                    propagate_edge(
+                        caller,
+                        &site.callee,
+                        site.span.unwrap_or_else(|| ast::Span::new(0, 0)),
+                        &self.cancellable_opaque_classes,
+                        &mut new_edges,
+                    );
+                }
+            }
+            if new_edges.is_empty() {
+                break;
+            }
+            for (caller, cls, slot, span) in new_edges {
+                self.cancellable_opaque_classes
+                    .entry(caller)
+                    .or_default()
+                    .push((cls.clone(), slot, span));
+                if !self
+                    .cancellable_scope_classes
+                    .iter()
+                    .any(|(s, c, sl)| *s == span && c == &cls && *sl == slot)
+                {
+                    self.cancellable_scope_classes.push((span, cls, slot));
+                }
+            }
+        }
+        let missing_core: Vec<usize> = self
+            .fns
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                !self.cancel_fns.contains_key(f.id.0.as_str())
+                    && !f.id.0.rsplit_once('.').is_some_and(|(m, n)| {
+                        self.logical.contains(&(m.to_string(), n.to_string()))
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        for idx in missing_core {
+            let f = &self.fns[idx];
+            let suspended = self.cancel_suspended_fns.contains(f.id.0.as_str());
+            let cfn = crate::cancellable::lower_core_fn(f, suspended, &|gid_str| {
+                self.lookup_cancel_ctor_repr(gid_str)
+            });
+            let fid = f.id.0.to_string();
+            let is_local_gen = self.ev_poly_emitted.contains(&f.id)
+                || self.specialization_owners.contains_key(&f.id);
+            let is_imported = !is_local_gen
+                && fid
+                    .rsplit_once('.')
+                    .is_some_and(|(m, n)| self.is_imported_unit(&(m.to_string(), n.to_string())));
+            self.cancel_fns.insert(fid.clone(), cfn);
+            if !is_imported {
+                self.cancel_owned_fns.insert(fid);
+            }
+        }
+        if !self.units.is_empty() {
+            let units_snapshot = self.units.clone();
+            let mut synth_entries: Vec<(String, String, crate::cancellable::CFn, bool)> = Vec::new();
+            for u in &units_snapshot {
+                let mut candidates: Vec<(String, GlobalId)> = Vec::new();
+                for vs in self.values.values() {
+                    for v in vs {
+                        if v.module == u.target && matches!(v.kind, ValueKind::TopFn) {
+                            candidates.push((v.name.clone(), fn_id(&v.module, &v.name)));
+                        }
+                    }
+                }
+                if let Some(surface) = self.module_surface.get(&u.target) {
+                    for (exp_name, d) in surface {
+                        if d.module != u.target && self.is_ancestor_module(&u.target, &d.module) {
+                            if let Some(v) = self.qualified.get(&(d.module.clone(), d.name.clone())) {
+                                if matches!(v.kind, ValueKind::TopFn)
+                                    && !candidates.iter().any(|(n, _)| n == exp_name)
+                                {
+                                    candidates.push((exp_name.clone(), fn_id(&d.module, &d.name)));
+                                }
+                            }
+                        }
+                    }
+                }
+                for (name, gid) in candidates {
+                    let wid = fn_id(&u.name, &name);
+                    if self.cancel_fns.contains_key(wid.0.as_str()) {
+                        continue;
+                    }
+                    let known_target = self.cancel_fns.contains_key(gid.0.as_str())
+                        || self.reaches_uncancellable_diverges.contains(gid.0.as_str());
+                    if !known_target {
+                        continue;
+                    }
+                    let total_arity = self
+                        .cancel_fns
+                        .get(gid.0.as_str())
+                        .map(|c| usize::from(c.arity))
+                        .unwrap_or(u.args.len());
+                    let n = total_arity.saturating_sub(u.args.len());
+                    let mut args = u.args.clone();
+                    for i in 0..n {
+                        args.push(crate::core::Core::Var(LocalId(i)));
+                    }
+                    let synth_fn = FnDef {
+                        id: wid.clone(),
+                        params: (0..n).map(|i| format!("p{i}")).collect(),
+                        body: crate::core::Core::App(
+                            Box::new(crate::core::Core::Global(gid.clone(), Vec::new())),
+                            args,
+                        ),
+                        prim: None,
+                        ctor: None,
+                        hints: crate::core::FnHints::default(),
+                        meta: crate::core::FnMeta::default(),
+                        repr: crate::core::UnitRepr::default(),
+                    };
+                    let cfn = crate::cancellable::lower_core_fn(&synth_fn, false, &|gid_str| {
+                        self.lookup_cancel_ctor_repr(gid_str)
+                    });
+                    let is_imported = self.is_imported_unit(&(u.name.clone(), name));
+                    synth_entries.push((wid.0.to_string(), gid.0.to_string(), cfn, !is_imported));
+                }
+            }
+            for (wid, _, cfn, owned) in synth_entries {
+                self.cancel_fns.insert(wid.clone(), cfn);
+                if owned {
+                    self.cancel_owned_fns.insert(wid);
+                }
+            }
+        }
+        let mut inst_methods: HashMap<String, Vec<String>> = HashMap::new();
+        for def in &self.instance_defs {
+            inst_methods.insert(
+                def.id.0.to_string(),
+                def.methods.iter().map(|m| m.0.to_string()).collect(),
+            );
+        }
+        for (inst_id, ms) in &self.cancel_imported_inst_methods {
+            inst_methods
+                .entry(inst_id.clone())
+                .or_insert_with(|| ms.clone());
+        }
+        for info in &self.instance_list {
+            let iid = info.base_id.0.to_string();
+            if inst_methods.contains_key(&iid) {
+                continue;
+            }
+            if let Some((cmod, cname)) = info.target.class.rsplit_once('.') {
+                if let Some(sig) = self
+                    .qualified_sigs
+                    .get(&(cmod.to_string(), cname.to_string()))
+                {
+                    let ms: Vec<String> = sig
+                        .methods
+                        .iter()
+                        .map(|(m, _)| format!("{}.{}.{m}", info.module, info.name))
+                        .collect();
+                    inst_methods.insert(iid, ms);
+                }
+            }
+        }
+        for (poly_inst, poly_fn) in &self.cancel_poly_instances {
+            inst_methods.insert(poly_inst.clone(), vec![poly_fn.clone()]);
+        }
+        let mut class_all_methods: HashMap<String, Vec<(u16, String, Vec<String>)>> =
+            HashMap::new();
+        for info in &self.instance_list {
+            let sub_classes: Vec<String> = InstCtx::dicts(&info.ctx)
+                .into_iter()
+                .map(|d| d.1.class.clone())
+                .collect();
+            if let Some(ms) = inst_methods.get(info.base_id.0.as_str()) {
+                let dst = class_all_methods
+                    .entry(info.target.class.clone())
+                    .or_default();
+                for (slot, m) in ms.iter().enumerate() {
+                    let item = (slot as u16, m.clone(), sub_classes.clone());
+                    if !dst.contains(&item) {
+                        dst.push(item);
+                    }
+                }
+            }
+        }
+        let uncancellable_div: HashSet<String> = self
+            .reaches_uncancellable_diverges
+            .iter()
+            .filter(|id| !self.diverges_has_cancel.contains(id.as_str()))
+            .cloned()
+            .collect();
+        let cancel_env = crate::cancellable::CancelEnv {
+            fns: &self.cancel_fns,
+            uncancellable_div: &uncancellable_div,
+            inst_methods: &inst_methods,
+            class_all_methods: &class_all_methods,
+            spans: &self.cancel_spans,
+        };
+        crate::cancellable::check_cancellable_flows(&cancel_env, &self.cancel_owned_fns)?;
+        for (caller_key, positions) in &self.cancellable_param_dispatches {
+            if caller_key.1.contains('#') {
+                continue;
+            }
+            let cid = fn_id(&caller_key.0, &caller_key.1).0.to_string();
+            let facts = self.safety_facts.entry(cid).or_default();
+            for &(pos, _) in positions {
+                let tag = format!("cancellable-param={pos}");
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                }
+            }
+            facts.sort();
+        }
+        for (caller_key, classes) in &self.cancellable_opaque_classes {
+            if caller_key.1.contains('#') {
+                continue;
+            }
+            let cid = fn_id(&caller_key.0, &caller_key.1).0.to_string();
+            let facts = self.safety_facts.entry(cid).or_default();
+            for (cls, slot, _) in classes {
+                let tag = match slot {
+                    Some(s) => format!("cancellable-class={cls}:{s}"),
+                    None => format!("cancellable-class={cls}"),
+                };
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                }
+            }
+            facts.sort();
+        }
+        let exported_ids = self.exported_flow_ids();
+        let exported_insts: HashSet<&str> = self
+            .instance_list
+            .iter()
+            .map(|info| info.base_id.0.as_str())
+            .collect();
+        let mut local_inst_methods: HashMap<String, Vec<String>> = HashMap::new();
+        for def in &self.instance_defs {
+            if !exported_insts.contains(def.id.0.as_str()) {
+                local_inst_methods.insert(
+                    def.id.0.to_string(),
+                    def.methods.iter().map(|m| m.0.to_string()).collect(),
+                );
+            }
+        }
+        for (poly_inst, poly_fn) in &self.cancel_poly_instances {
+            local_inst_methods
+                .entry(poly_inst.clone())
+                .or_insert_with(|| vec![poly_fn.clone()]);
+        }
+        let mut export_roots: Vec<&String> = self
+            .cancel_owned_fns
+            .iter()
+            .filter(|id| exported_ids.contains(id.as_str()))
+            .collect();
+        export_roots.sort();
+        // Restrict inert-function, owned-function, and local-instance-method discovery to the
+        // defining module of each export root so source-checked and interface-imported dependencies
+        // yield identical `cancellable-flow` contracts and seals.
+        let mut mod_scope_cache: HashMap<
+            String,
+            (HashSet<String>, HashSet<String>, HashMap<String, Vec<String>>),
+        > = HashMap::new();
+        for root_id in export_roots {
+            let root_mod = root_id.split('.').next().unwrap_or("").to_string();
+            let (inert_fns, mod_owned_fns, mod_local_inst_methods) =
+                mod_scope_cache.entry(root_mod.clone()).or_insert_with(|| {
+                    let mod_fns: HashMap<String, crate::cancellable::CFn> = self
+                        .cancel_fns
+                        .iter()
+                        .filter(|(k, _)| k.split('.').next().unwrap_or("") == root_mod)
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let mod_owned: HashSet<String> = self
+                        .cancel_owned_fns
+                        .iter()
+                        .filter(|k| k.split('.').next().unwrap_or("") == root_mod)
+                        .cloned()
+                        .collect();
+                    let mod_insts: HashMap<String, Vec<String>> = local_inst_methods
+                        .iter()
+                        .filter(|(k, _)| k.split('.').next().unwrap_or("") == root_mod)
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let inert = crate::cancellable::compute_inert_fns(&mod_fns, &uncancellable_div);
+                    (inert, mod_owned, mod_insts)
+                });
+            if let Some(bundled) = crate::cancellable::bundle_for_export(
+                root_id,
+                &self.cancel_fns,
+                mod_owned_fns,
+                &exported_ids,
+                &uncancellable_div,
+                inert_fns,
+                mod_local_inst_methods,
+            ) {
+                let tag = format!(
+                    "cancellable-flow={}",
+                    crate::cancellable::encode_cfn(&bundled)
+                );
+                let facts = self.safety_facts.entry(root_id.clone()).or_default();
+                if !facts.contains(&tag) {
+                    facts.push(tag);
+                    facts.sort();
                 }
             }
         }
@@ -13228,33 +14189,239 @@ impl Checker {
                 ));
             }
         }
+        for &(span, ref class, slot) in &self.cancellable_scope_classes {
+            for (owner, member) in self.all_class_methods(class, slot.as_ref().map(std::slice::from_ref)) {
+                let callee_id = fn_id(&owner, &member);
+                if self.reaches_uncancellable_diverges.contains(callee_id.0.as_str())
+                    && !self.diverges_has_cancel.contains(callee_id.0.as_str())
+                {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "cannot run `{}` inside `cancellable scope`: `{}` reaches uncancellable `#[diverges]`",
+                            callee_id.0, callee_id.0
+                        ),
+                    ));
+                }
+            }
+        }
         Ok(())
     }
 
     /// Import divergence opacity and cancellation assertions from an external
     /// module interface (M1.2c cross-module `"diverges=uncancellable"` opacity).
+    /// Admit an imported module's dictionary-parameter dispatch summaries: for
+    /// each exported definition, the class and method slots it dispatches
+    /// through each dictionary position. A caller that supplies a concrete
+    /// instance to such a callee can then read which methods are actually
+    /// reached, instead of failing closed on every supplied instance.
+    ///
+    /// The summary is bound to the *checked* method identities at use time
+    /// (`propagate_param_dispatches` resolves each slot through the instance's
+    /// own class signature), never trusted as a caller-chosen claim.
+    pub(crate) fn import_iface_dispatch(&mut self, iface: &crate::interface::Iface) {
+        let decode_rel = |rel: u8| match rel {
+            2 => crate::sct::SizeRel::Lt,
+            1 => crate::sct::SizeRel::Le,
+            _ => crate::sct::SizeRel::None,
+        };
+        let mut register_dispatch = |key: (String, String), fact: &crate::interface::DispatchFact| {
+            if fact.callee_arity > 0 {
+                self.imported_dispatch_arity.insert(key.clone(), fact.callee_arity as usize);
+            }
+            let decoded_sites: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> =
+                if !fact.sites.is_empty() {
+                    fact.sites
+                        .iter()
+                        .map(|(slot, args)| {
+                            let converted = args
+                                .iter()
+                                .map(|(erased, o)| (*erased, o.iter().map(|(src, rel)| (*src as usize, decode_rel(*rel))).collect()))
+                                .collect();
+                            (*slot as usize, converted)
+                        })
+                        .collect()
+                } else {
+                    fact.slots.iter().map(|slot| (*slot as usize, Vec::new())).collect()
+                };
+            let pos = if fact.position == u32::MAX {
+                usize::MAX
+            } else {
+                fact.position as usize
+            };
+            let mut table = self.param_dispatch.borrow_mut();
+            let entry = table.entry(key).or_default();
+            match entry.iter_mut().find(|d| d.position == pos && d.class == fact.class) {
+                Some(d) => {
+                    for site in decoded_sites {
+                        if !d.slots.iter().any(|existing| existing == &site) {
+                            d.slots.push(site);
+                        }
+                    }
+                }
+                None => entry.push(crate::check::ParamDispatch {
+                    binder: LocalId(usize::MAX),
+                    position: pos,
+                    class: fact.class.clone(),
+                    slots: decoded_sites,
+                }),
+            }
+        };
+        for fact in &iface.dispatch {
+            let key = match fact.name.rsplit_once('.') {
+                Some((inst, method)) => (format!("{}.{}", iface.module, inst), method.to_string()),
+                None => (iface.module.clone(), fact.name.clone()),
+            };
+            register_dispatch(key.clone(), fact);
+            if !fact.name.contains('.') {
+                for v in &iface.exports.values {
+                    if v.name == fact.name && !v.symbol.is_empty() {
+                        if let Some((sm, sn)) = v.symbol.rsplit_once('.') {
+                            let sym_key = (sm.to_string(), sn.to_string());
+                            if sym_key != key {
+                                register_dispatch(sym_key, fact);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn push_dispatch_facts(
+        &self,
+        export_name: &str,
+        callee_arity: u32,
+        dispatch: &[crate::check::ParamDispatch],
+        iface: &mut crate::interface::Iface,
+    ) {
+        for entry in dispatch.iter() {
+            let (position, class, slots) = (entry.position, &entry.class, &entry.slots);
+            let mut slot_ids: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
+            slot_ids.sort_unstable();
+            slot_ids.dedup();
+            let mut sites: Vec<(u32, Vec<(bool, Vec<(u32, u8)>)>)> = slots
+                .iter()
+                .map(|(slot, args)| {
+                    let encoded_args = args
+                        .iter()
+                        .map(|(erased, o)| {
+                            (*erased, o.iter().map(|(src, rel)| (*src as u32, *rel as u8)).collect())
+                        })
+                        .collect();
+                    (*slot as u32, encoded_args)
+                })
+                .collect();
+            sites.sort_unstable();
+            sites.dedup();
+            let class_parts = class.rsplit_once('.');
+            let arity = class_parts
+                .and_then(|(m, n)| self.qualified_sigs.get(&(m.to_string(), n.to_string())))
+                .and_then(|sig| slot_ids.first().and_then(|s| sig.methods.get(*s as usize)))
+                .map(|(_, scheme)| {
+                    let mut n = 0;
+                    let mut cur = &scheme.ty;
+                    loop {
+                        match cur {
+                            Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                n += 1;
+                                cur = cod;
+                            }
+                            _ => break,
+                        }
+                    }
+                    n as u32
+                })
+                .unwrap_or(0);
+            iface.dispatch.push(crate::interface::DispatchFact {
+                name: export_name.to_string(),
+                position: if position == usize::MAX {
+                    u32::MAX
+                } else {
+                    position as u32
+                },
+                class: class.clone(),
+                slots: slot_ids,
+                sites,
+                arity,
+                callee_arity,
+            });
+        }
+    }
+
     pub(crate) fn import_iface_assertions(&mut self, iface: &crate::interface::Iface) {
-        for fact in &iface.assertions {
-            // A re-export cannot grant properties to another module's
-            // definition. Read its defining interface instead. In
-            // particular, do not make a shadowed private value opaque.
-            let Some(value) = iface.exports.values.iter().find(|v| v.name == fact.name) else { continue };
-            let Some((home, member)) = value.symbol.split_once('.') else { continue };
-            if home != iface.module { continue; }
-            let id = fn_id(home, member);
-            self.safety_facts.insert(id.0.to_string(), fact.facts.clone());
-            let has_diverges = fact.facts.iter().any(|f| f == "diverges" || f.starts_with("diverges="));
+        for inst in &iface.exports.instances {
+            self.cancel_imported_inst_methods
+                .entry(inst.id.clone())
+                .or_insert_with(|| inst.methods.clone());
+        }
+        let mut register = |gid: GlobalId, facts: &[String]| {
+            let has_diverges = facts.iter().any(|f| f == "diverges" || f.starts_with("diverges="));
             if has_diverges {
-                self.diverges_defs.insert(id.0.to_string());
+                self.diverges_defs.insert(gid.0.to_string());
             }
-            if fact.facts.iter().any(|f| f == "diverges=cancellable") {
-                self.diverges_has_cancel.insert(id.0.to_string());
+            if facts.iter().any(|f| f == "diverges=cancellable") {
+                self.diverges_has_cancel.insert(gid.0.to_string());
             }
-            if fact.facts.iter().any(|f| f == "diverges=uncancellable") {
-                self.reaches_uncancellable_diverges.insert(id.0.to_string());
-                self.uni.unregister_promoted_fn(id.0.as_str());
-                self.erasure_bodies.remove(&id);
-                self.erasure_type_params.remove(&id);
+            if facts.iter().any(|f| f == "diverges=uncancellable") {
+                self.reaches_uncancellable_diverges.insert(gid.0.to_string());
+                self.uni.unregister_promoted_fn(gid.0.as_str());
+                self.erasure_bodies.remove(&gid);
+                self.erasure_type_params.remove(&gid);
+            }
+            if let Some((owner, name)) = gid.0.rsplit_once('.') {
+                let key = (owner.to_string(), name.to_string());
+                for f in facts {
+                    if let Some(pos) = f
+                        .strip_prefix("cancellable-param=")
+                        .and_then(|s| s.parse::<usize>().ok())
+                    {
+                        let entry = self.cancellable_param_dispatches.entry(key.clone()).or_default();
+                        if !entry.iter().any(|(p, _)| *p == pos) {
+                            entry.push((pos, ast::Span::new(0, 0)));
+                        }
+                    } else if let Some(rest) = f.strip_prefix("cancellable-class=") {
+                        let (cls, slot) = match rest.rsplit_once(':') {
+                            Some((c, s)) => match s.parse::<usize>().ok() {
+                                Some(slot) => (c.to_string(), Some(slot)),
+                                None => (rest.to_string(), None),
+                            },
+                            None => (rest.to_string(), None),
+                        };
+                        let entry = self.cancellable_opaque_classes.entry(key.clone()).or_default();
+                        if !entry.iter().any(|(c, s, _)| c == &cls && *s == slot) {
+                            entry.push((cls, slot, ast::Span::new(0, 0)));
+                        }
+                    } else if let Some(encoded) = f.strip_prefix("cancellable-flow=") {
+                        if let Some(cfn) = crate::cancellable::decode_cfn(encoded) {
+                            self.cancel_fns.insert(gid.0.to_string(), cfn);
+                        }
+                    }
+                }
+            }
+            let entry = self.safety_facts.entry(gid.0.to_string()).or_default();
+            for f in facts {
+                if !entry.contains(f) {
+                    entry.push(f.clone());
+                }
+            }
+            entry.sort();
+        };
+        for fact in &iface.assertions {
+            if let Some(value) = iface.exports.values.iter().find(|v| v.name == fact.name) {
+                // A re-export cannot grant properties to another module's
+                // definition. Read its defining interface instead. In
+                // particular, do not make a shadowed private value opaque.
+                let Some((home, member)) = value.symbol.split_once('.') else { continue };
+                if home != iface.module { continue; }
+                register(fn_id(home, member), &fact.facts);
+            } else {
+                let id = fn_id(&iface.module, &fact.name);
+                if iface.exports.instances.iter().any(|inst| {
+                    inst.methods.iter().any(|m| m == id.0.as_str())
+                }) {
+                    register(id, &fact.facts);
+                }
             }
         }
     }
@@ -13408,7 +14575,7 @@ impl Checker {
                     }
                     return;
                 }
-                let (lo, hi, inclusive) = match op {
+                let (lo, hi, _inclusive) = match op {
                     "<" | "lt" => (a, b, false),
                     "<=" | "le" => (a, b, true),
                     ">" | "gt" => (b, a, false),
@@ -16426,7 +17593,7 @@ impl Checker {
         if eqs.is_empty() || !self.produces_codata(scheme, eqs) {
             return Ok(());
         }
-        let mut diverge = self.diverges_defs.contains(fn_id(&self.current_module, name).0.as_str());
+        let diverge = self.diverges_defs.contains(fn_id(&self.current_module, name).0.as_str());
         let _ = scheme;
         let group = self.rec_group(name);
         for e in eqs {
@@ -17254,6 +18421,7 @@ impl Checker {
         let saved_quantified_value_locals = std::mem::take(&mut self.quantified_value_locals);
         let saved_defer_families = self.uni.defer_stuck_families();
         let saved_pending_family_eqs = self.uni.take_pending_family_eqs();
+        let saved_closed_skolem_scopes = self.uni.take_closed_skolem_scopes();
         let saved_family_eq_span = self.uni.set_family_eq_span(eqs.first().map(|e| e.span));
         self.uni.set_defer_stuck_families(true);
         self.checking_definitions.push(id.clone());
@@ -17263,6 +18431,7 @@ impl Checker {
         self.checking_definitions.pop();
         self.uni.set_defer_stuck_families(saved_defer_families);
         self.uni.set_pending_family_eqs(saved_pending_family_eqs);
+        self.uni.restore_closed_skolem_scopes(saved_closed_skolem_scopes);
         self.uni.set_family_eq_span(saved_family_eq_span);
         self.proof_value_scopes = saved_proof_value_scopes;
         self.value_aliases = saved_value_aliases;
@@ -17432,8 +18601,10 @@ impl Checker {
         } else {
             None
         };
+        let mut param_dicts: Vec<(LocalId, String)> = Vec::new();
         for (n, c, l) in &ctx {
             let l = *l;
+            param_dicts.push((l, c.class.clone()));
             env.dicts.push((l, c.clone()));
             let syntax_name = self.syntax_context_values.get(&(self.current_module.clone(), name.into()))
                 .and_then(|names| names.iter().find(|name| name.text == *n)).cloned();
@@ -17497,6 +18668,7 @@ impl Checker {
             .filter(|(_, c)| SEQ_CLASSES.contains(&c.class.as_str()))
             .map(|(_, c)| c.clone())
             .collect();
+        self.note_param_dictionaries(id, &param_dicts);
         let n_pats = eqs[0].pats.len();
         for e in eqs {
             if e.pats.len() != n_pats {
@@ -17527,7 +18699,7 @@ impl Checker {
                         ast::Pat::Var(n, _) => n.text.clone(),
                         _ => format!("$dep{i}"),
                     };
-                    let mut later = eqs[1..].iter().filter_map(|e| match &e.pats[i] {
+                    let later = eqs[1..].iter().filter_map(|e| match &e.pats[i] {
                         ast::Pat::Var(n, _) if n.text == pat_name => Some(()),
                         _ => None,
                     });
@@ -17734,6 +18906,7 @@ impl Checker {
             self.safety_attrs.get(id.0.as_str()).and_then(|s| s.diverges),
         );
         let outer_cancel_branch = std::mem::replace(&mut self.branch_has_cancel_checkpoint, false);
+        let outer_def_saw_cancel = std::mem::replace(&mut self.cur_def_saw_cancel_checkpoint, false);
         let outer_unguarded = std::mem::take(&mut self.cur_unguarded_cancel_calls);
         let outer_reaches = std::mem::replace(&mut self.cur_reaches_uncancellable_diverges, false);
         let outer_raw_blocking = std::mem::take(&mut self.cur_raw_blocking_sites);
@@ -17795,6 +18968,10 @@ impl Checker {
         let my_run_blocking = std::mem::replace(&mut self.cur_run_blocking_sites, outer_run_blocking);
         let my_run_abandon = std::mem::replace(&mut self.cur_run_blocking_abandon_sites, outer_run_abandon);
         self.branch_has_cancel_checkpoint = outer_cancel_branch;
+        let my_saw_cancel = std::mem::replace(&mut self.cur_def_saw_cancel_checkpoint, outer_def_saw_cancel);
+        if my_saw_cancel {
+            self.defs_with_cancel_checkpoint.insert(id.0.to_string());
+        }
         self.cur_def_name = outer_def_name;
         self.cur_def_diverges_span = outer_diverges_span;
         self.cur_scc_peers = outer_scc_peers;
@@ -17835,6 +19012,15 @@ impl Checker {
             self.note_spawned_closure(&body, "", &[], eqs[0].span, &env.dicts)?;
         }
         let performed = self.exit_perf(saved);
+        // Local `letrec` members are hoisted code units of this definition
+        // (`pending_rec`), not calls in its body. Record them so the
+        // termination check covers a loop that runs entirely inside the
+        // group, which no body-level walk can see.
+        let local_rec_members: Vec<(GlobalId, ECore)> = self.pending_rec
+            .iter()
+            .filter(|(mid, _)| mid.0.starts_with(&format!("{}.letrec#", self.current_module)))
+            .cloned()
+            .collect();
         if name.starts_with('$') {
             // A `generate do` block performs compile-time effects under its
             // capabilities (modules specification section 10): its
@@ -17999,9 +19185,18 @@ impl Checker {
             // Otherwise a provisional uncancellable status survives next
             // to the checked cancellable status on the same declaration.
             let is_diverges = self.diverges_defs.contains(id.0.as_str());
+            let mut local_has_unguarded = false;
             if is_diverges {
                 self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
-                if my_unguarded.is_empty() && !my_reaches {
+                local_has_unguarded = self.local_rec_has_unguarded_cycle(
+                    id,
+                    name,
+                    param_ids.len(),
+                    &body,
+                    &local_rec_members,
+                    eqs[0].span,
+                );
+                if my_unguarded.is_empty() && !my_reaches && !local_has_unguarded {
                     self.diverges_has_cancel.insert(id.0.to_string());
                     if let Some(entry) = self.safety_attrs.get_mut(id.0.as_str()) {
                         entry.diverges_cancellable = true;
@@ -18029,7 +19224,7 @@ impl Checker {
                     let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
                     let has_tail = matches!(attrs_here.recursion, Some((RecursionSpec::Tail, _)));
                     let has_const_stack = matches!(attrs_here.stack, Some((StackSpec::Constant, _)));
-                    if !(has_tail && has_const_stack && !my_reaches) {
+                    if !(has_tail && has_const_stack && !my_reaches && !local_has_unguarded) {
                         return Err(Error::at(
                             attrs_here.diverges.unwrap_or(eqs[0].span),
                             format!(
@@ -18059,15 +19254,31 @@ impl Checker {
                 let is_corec = self.corec.contains(&(module.clone(), name.to_string()))
                     || self.corec_proofs.contains(&(module.clone(), name.to_string()));
                 if !logical && !is_corec && !name.starts_with('$') {
+                    // A definition bound to a lambda (`va = \n -> ...`) is
+                    // that lambda: its calls apply the lambda's parameters,
+                    // so termination reads them as the definition's own. A
+                    // partial application still has fewer arguments than
+                    // that arity and stays refused.
+                    let (term_params, term_body) = if param_ids.is_empty() {
+                        peel_ecore_lams(&body)
+                    } else {
+                        (param_ids.clone(), &body)
+                    };
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span)?;
+                        self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span)?;
                     } else {
-                        match self.check_termination_collecting(id, &param_ids, &body, eqs[0].span, name) {
+                        match self.check_termination_with_group(id, &term_params, term_body, eqs[0].span, name, false, &local_rec_members) {
                             Ok(calls) => {
                                 if let Some((owner, member)) = id.0.rsplit_once('.') {
-                                    self.runtime_call_sites
-                                        .insert((owner.to_owned(), member.to_owned()), (param_ids.len(), calls));
+                                    self.runtime_call_sites.insert(
+                                        (owner.to_owned(), member.to_owned()),
+                                        (term_params.len(), calls.clone()),
+                                    );
                                 }
+                                self.check_local_recursion_group(
+                                    id, name, term_params.len(), &calls, &local_rec_members, eqs[0].span,
+                                )?;
                             }
                             Err(err) => {
                                 let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
@@ -18085,7 +19296,25 @@ impl Checker {
                                         )
                                         .is_ok()
                                     });
-                                if !fallback_ok {
+                                if fallback_ok {
+                                    self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span)?;
+                                } else {
+                                    // A nullary value that refers to itself
+                                    // outside any lambda loops while it
+                                    // initializes: that is the eager reference
+                                    // cycle, and the value rule names it.
+                                    if term_params.is_empty() && n_pats == 0 {
+                                        let mut edges = Vec::new();
+                                        top_rec_walk(&body, 0, 0, &mut edges);
+                                        if edges.iter().any(|(_, target, guarded)| !guarded && target == id) {
+                                            return Err(Error::at(
+                                                eqs[0].span,
+                                                format!(
+                                                    "top-level value {name} is part of an eager reference cycle; wrap its reference in a lambda or use letrec"
+                                                ),
+                                            ));
+                                        }
+                                    }
                                     return Err(Error::at(
                                         eqs[0].span,
                                         format!(
@@ -18113,13 +19342,29 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
-                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name)?;
-                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls));
+                let (log_params, log_body) = if param_ids.is_empty() {
+                    peel_ecore_lams(&body)
+                } else {
+                    (param_ids.clone(), &body)
+                };
+                // A logical definition's local `letrec` group is part of its
+                // body: a loop that lives inside the group would inhabit a
+                // `Prop` just as one in the body would, so the group is
+                // checked here too.
+                let calls = self.check_termination_with_group(
+                    id, &log_params, log_body, eqs[0].span, name, true, &local_rec_members,
+                )?;
+                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (log_params.len(), calls.clone()));
+                self.check_local_recursion_group(
+                    id, name, log_params.len(), &calls, &local_rec_members, eqs[0].span,
+                )?;
             }
-            self.logical_refs.insert(
-                (self.current_module.clone(), name.to_string()),
-                std::mem::take(&mut self.pending_refs),
-            );
+            let log_refs = self.logical_refs.entry((self.current_module.clone(), name.to_string())).or_default();
+            for reference in std::mem::take(&mut self.pending_refs) {
+                if !log_refs.contains(&reference) {
+                    log_refs.push(reference);
+                }
+            }
             self.logical_refs_dirty = true;
             self.current_logical = None;
             self.cur_tparams = tparams;
@@ -18139,8 +19384,17 @@ impl Checker {
         let (owner, member) = id.0.rsplit_once('.').ok_or_else(|| {
             Error::plain("checked proof dependency caller has no defining global identity")
         })?;
+        // Merge: a method-dispatch edge for this definition was recorded while
+        // its body was being checked, and the body's own references are a
+        // separate set. Overwriting would drop the dispatch edge.
         let refs_copy = self.pending_refs.clone();
-        self.runtime_refs.insert((owner.to_owned(), member.to_owned()), refs_copy);
+        self.definition_refs.insert((owner.to_owned(), member.to_owned()), refs_copy.clone());
+        let row = self.runtime_refs.entry((owner.to_owned(), member.to_owned())).or_default();
+        for reference in &refs_copy {
+            if !row.contains(reference) {
+                row.push(reference.clone());
+            }
+        }
         self.runtime_refs_dirty = true;
         self.logical_refs.insert(
             (owner.to_owned(), member.to_owned()),
@@ -18222,10 +19476,1427 @@ impl Checker {
         span: ast::Span,
         name: &str,
     ) -> Result<()> {
-        let _ = self.check_termination_collecting(id, params, body, span, name)?;
+        let _ = self.check_termination_collecting(id, params, body, span, name, true)?;
         Ok(())
     }
 
+    /// Size-change termination over a local `letrec` group: the enclosing
+    /// definition and the group's hoisted member units, as one component.
+    ///
+    /// The group's members are code units of the definition (`pending_rec`), so
+    /// a loop that lives entirely inside the group is a cycle among those units
+    /// and never appears in the definition's body. Every member is a node, and
+    /// every member's body is walked with the whole group visible, so a member
+    /// Check local `letrec` / boxed-knot termination and collect peer call sites
+    /// after `#[decreases(...)]` or an AST fallback prover already proved the
+    /// definition's own direct self-calls.
+    fn verify_local_cycles_after_self_proof(
+        &mut self,
+        id: &GlobalId,
+        name: &str,
+        params: &[LocalId],
+        body: &ECore,
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> Result<()> {
+        if let Some(msg) = check_local_knot_cycles(self, body, members) {
+            return Err(Error::at(span, format!("`{name}` is not proved terminating: {msg}")));
+        }
+        let resolved_body;
+        let rewritten_body = if members.is_empty() {
+            body
+        } else {
+            let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+            collect_local_units(body, &mut units);
+            let mut rewritten = body.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            resolved_body = rewritten;
+            &resolved_body
+        };
+        let group = member_shapes(members);
+        let mut ignored_bad = Vec::new();
+        let (_, calls) = self.termination_sites_in_group(
+            id, params, rewritten_body, id, &group, 0, &mut ignored_bad,
+        )?;
+        let self_key = id.0.rsplit_once('.').map(|(m, n)| (m.to_string(), n.to_string()));
+        let peer_calls: Vec<LogicalCallSite> = calls
+            .into_iter()
+            .filter(|site| self_key.as_ref().is_none_or(|sk| site.callee != *sk))
+            .collect();
+        if let Some((owner, member)) = id.0.rsplit_once('.') {
+            self.runtime_call_sites.insert(
+                (owner.to_owned(), member.to_owned()),
+                (params.len(), peer_calls.clone()),
+            );
+        }
+        self.check_local_recursion_group(id, name, params.len(), &peer_calls, members, span)
+    }
+
+    fn instance_sub_dict_count(&self, unit: &(String, String)) -> usize {
+        let Some((inst_mod, inst_name)) = unit.0.rsplit_once('.') else { return 0 };
+        self.instance_list
+            .iter()
+            .find(|info| info.module == inst_mod && info.name == inst_name)
+            .map(|info| InstCtx::dicts(&info.ctx).len())
+            .unwrap_or(0)
+    }
+
+    fn callee_dict_count(&self, unit: &(String, String)) -> Option<usize> {
+        if let Some(order) = self.param_dictionary_order.get(unit) {
+            return Some(order.len());
+        }
+        if let Some(scheme) = self.top_schemes.get(unit) {
+            return Some(scheme.ctx.len());
+        }
+        let full = format!("{}.{}", unit.0, unit.1);
+        for info in &self.instance_list {
+            let prefix = format!("{}.{}.", info.module, info.name);
+            let Some(method) = full.strip_prefix(&prefix) else { continue };
+            let class = info.target.class.rsplit_once('.')?;
+            let sig = self.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+            let (_, scheme) = sig.methods.iter().find(|(n, _)| n == method)?;
+            return Some(InstCtx::dicts(&info.ctx).len() + scheme.ctx.len().saturating_sub(1));
+        }
+        None
+    }
+
+    fn is_imported_unit(&self, unit: &(String, String)) -> bool {
+        self.imported_modules.contains(&unit.0)
+            || unit.0.rsplit_once('.').is_some_and(|(m, _)| self.imported_modules.contains(m))
+    }
+
+    fn unit_arity(&self, unit: &(String, String)) -> Option<usize> {
+        self.runtime_call_sites
+            .get(unit)
+            .or_else(|| self.logical_call_sites.get(unit))
+            .map(|(a, _)| *a)
+            .or_else(|| self.imported_dispatch_arity.get(unit).copied())
+            .or_else(|| self.method_unit_arity(unit))
+            .or_else(|| {
+                self.top_schemes
+                    .get(unit)
+                    .map(|s| s.ctx.len() + s.val_params.len() + s.ty.arity())
+            })
+    }
+
+    fn all_class_methods(&self, class: &str, slots: Option<&[usize]>) -> Vec<(String, String)> {
+        let Some(class_parts) = class.rsplit_once('.') else { return Vec::new() };
+        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for info in self.instance_list.iter().filter(|info| info.target.class == class) {
+            for (slot_idx, (method, _)) in sig.methods.iter().enumerate() {
+                if slots.is_some_and(|allowed| !allowed.contains(&slot_idx)) {
+                    continue;
+                }
+                let unit = format!("{}.{}.{}", info.module, info.name, method);
+                if let Some((owner, member)) = unit.rsplit_once('.') {
+                    let pair = (owner.to_string(), member.to_string());
+                    if !out.contains(&pair) {
+                        out.push(pair);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn callee_dict_class(&self, unit: &(String, String), position: usize) -> Option<String> {
+        if let Some(cls) = self
+            .param_dictionary_order
+            .get(unit)
+            .and_then(|o| o.get(position))
+            .map(|(_, c)| c.clone())
+            .or_else(|| {
+                self.top_schemes
+                    .get(unit)
+                    .and_then(|s| s.ctx.get(position))
+                    .map(|(_, c)| c.class.clone())
+            })
+        {
+            return Some(cls);
+        }
+        let full = format!("{}.{}", unit.0, unit.1);
+        for info in &self.instance_list {
+            let prefix = format!("{}.{}.", info.module, info.name);
+            if full.starts_with(&prefix) {
+                return InstCtx::dicts(&info.ctx)
+                    .get(position)
+                    .map(|(_, c)| c.class.clone());
+            }
+        }
+        None
+    }
+
+    /// When a `#[diverges]` definition contains local `letrec` helpers, check
+    /// whether any local recursion cycle or value knot lacks a guaranteed
+    /// `Cancel` checkpoint on every step of the cycle.
+    fn local_rec_has_unguarded_cycle(
+        &self,
+        id: &GlobalId,
+        name: &str,
+        arity: usize,
+        root: &ECore,
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> bool {
+        if check_local_knot_cycles(self, root, members).is_some() {
+            return true;
+        }
+        if members.is_empty() {
+            return false;
+        }
+        if self
+            .check_local_recursion_group(id, name, arity, &[], members, span)
+            .is_ok()
+        {
+            return false;
+        }
+        let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+        collect_local_units(root, &mut units);
+        for (_, core) in members {
+            collect_local_units(core, &mut units);
+        }
+        let member_set: HashSet<GlobalId> = members.iter().map(|(mid, _)| mid.clone()).collect();
+        let mut edges: HashMap<GlobalId, HashSet<GlobalId>> = HashMap::new();
+
+        fn peel_ecore<'a>(mut e: &'a ECore) -> &'a ECore {
+            while let ECore::At(_, inner)
+                | ECore::WithRepr { body: inner, .. }
+                | ECore::LitFold { body: inner, .. }
+                | ECore::EffCheck(inner, _) = e
+            {
+                e = inner;
+            }
+            e
+        }
+
+        #[crate::grows_stack]
+        fn scan_member(
+            e: &ECore,
+            has_cancel: bool,
+            src: &GlobalId,
+            member_set: &HashSet<GlobalId>,
+            edges: &mut HashMap<GlobalId, HashSet<GlobalId>>,
+        ) -> bool {
+            use crate::core::{ConcOp, PrimOp};
+            match e {
+                ECore::Global(g, _) => {
+                    if !has_cancel && member_set.contains(g) {
+                        edges.entry(src.clone()).or_default().insert(g.clone());
+                    }
+                    has_cancel
+                }
+                ECore::MkClos { fn_id, env } => {
+                    for a in env {
+                        scan_member(a, has_cancel, src, member_set, edges);
+                    }
+                    if !has_cancel && member_set.contains(fn_id) {
+                        edges.entry(src.clone()).or_default().insert(fn_id.clone());
+                    }
+                    has_cancel
+                }
+                ECore::Let(_, rhs, body) => {
+                    let c1 = scan_member(rhs, has_cancel, src, member_set, edges);
+                    scan_member(body, c1, src, member_set, edges)
+                }
+                ECore::If(cond, t, f) => {
+                    let c1 = scan_member(cond, has_cancel, src, member_set, edges);
+                    let ct = scan_member(&t.body, c1, src, member_set, edges);
+                    let cf = scan_member(&f.body, c1, src, member_set, edges);
+                    c1 || (ct && cf)
+                }
+                ECore::Case { scrut, alts } => {
+                    let c1 = scan_member(scrut, has_cancel, src, member_set, edges);
+                    let mut all_arms = !alts.is_empty();
+                    for alt in alts {
+                        all_arms &= scan_member(&alt.body, c1, src, member_set, edges);
+                    }
+                    c1 || all_arms
+                }
+                ECore::Lam { body, .. }
+                | ECore::PolyIntro { body, .. }
+                | ECore::LazyInit(_, body) => {
+                    scan_member(body, false, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::App(..) => {
+                    let mut flat_args: Vec<&ECore> = Vec::new();
+                    let mut base = e;
+                    while let ECore::App(h, xs) = peel_ecore(base) {
+                        for a in xs.iter().rev() {
+                            flat_args.push(a);
+                        }
+                        base = h.as_ref();
+                    }
+                    flat_args.reverse();
+                    let peeled_base = peel_ecore(base);
+                    if matches!(peeled_base, ECore::Prim(PrimOp::Delay)) {
+                        for a in flat_args {
+                            scan_member(a, false, src, member_set, edges);
+                        }
+                        return has_cancel;
+                    }
+                    let mut cur_cancel = scan_member(base, has_cancel, src, member_set, edges);
+                    for a in &flat_args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    if matches!(
+                        peeled_base,
+                        ECore::Prim(PrimOp::Conc(
+                            op @ (ConcOp::PollCancel
+                                | ConcOp::SleepOrCancel
+                                | ConcOp::RecvOrCancel
+                                | ConcOp::RunBlockingWithCancel
+                                | ConcOp::RunBlockingOrAbandon)
+                        )) if flat_args.len() >= op.arity()
+                    ) {
+                        cur_cancel = true;
+                    }
+                    cur_cancel
+                }
+                ECore::Perform { label, args, .. } => {
+                    let mut cur_cancel = has_cancel;
+                    for a in args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    if label.head.as_str() == "Cancel" {
+                        cur_cancel = true;
+                    }
+                    cur_cancel
+                }
+                ECore::InstDict(_, args, ..)
+                | ECore::Jump { args, .. } => {
+                    let mut cur_cancel = has_cancel;
+                    for a in args {
+                        cur_cancel = scan_member(a, cur_cancel, src, member_set, edges);
+                    }
+                    cur_cancel
+                }
+                ECore::WithRepr { body, .. }
+                | ECore::LitFold { body, .. }
+                | ECore::At(_, body)
+                | ECore::EffCheck(body, _)
+                | ECore::Proj(body, ..)
+                | ECore::DictProj(body, ..)
+                | ECore::BoxGet(body, _)
+                | ECore::Demand(body, _)
+                | ECore::BoxInit(_, body, _)
+                | ECore::BoxClear(body, _)
+                | ECore::RefSet(_, body, _) => {
+                    scan_member(body, has_cancel, src, member_set, edges)
+                }
+                ECore::Join { body, rest, .. } => {
+                    scan_member(rest, has_cancel, src, member_set, edges);
+                    scan_member(body, has_cancel, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::HandleEvidence { handler, body, .. } => {
+                    scan_member(handler, false, src, member_set, edges);
+                    scan_member(body, has_cancel, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::Quote { holes, body, .. } => {
+                    for h in holes {
+                        scan_member(h, has_cancel, src, member_set, edges);
+                    }
+                    scan_member(body, false, src, member_set, edges);
+                    has_cancel
+                }
+                ECore::DeclsQuote { holes, .. } => {
+                    for h in holes {
+                        scan_member(h, has_cancel, src, member_set, edges);
+                    }
+                    has_cancel
+                }
+                _ => has_cancel,
+            }
+        }
+
+        for (mid, core) in members {
+            let (_, mbody) = member_body(core);
+            let mut rewritten = mbody.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            scan_member(&rewritten, false, mid, &member_set, &mut edges);
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum State {
+            Visiting,
+            Done,
+        }
+        fn has_cycle(
+            node: &GlobalId,
+            edges: &HashMap<GlobalId, HashSet<GlobalId>>,
+            state: &mut HashMap<GlobalId, State>,
+        ) -> bool {
+            match state.get(node) {
+                Some(State::Visiting) => return true,
+                Some(State::Done) => return false,
+                None => {}
+            }
+            state.insert(node.clone(), State::Visiting);
+            if let Some(nexts) = edges.get(node) {
+                for next in nexts {
+                    if has_cycle(next, edges, state) {
+                        return true;
+                    }
+                }
+            }
+            state.insert(node.clone(), State::Done);
+            false
+        }
+        let mut state: HashMap<GlobalId, State> = HashMap::new();
+        members.iter().any(|(mid, _)| has_cycle(mid, &edges, &mut state))
+    }
+
+    /// calling a sibling records that edge.
+    fn check_local_recursion_group(
+        &self,
+        id: &GlobalId,
+        name: &str,
+        arity: usize,
+        own_calls: &[LogicalCallSite],
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> Result<()> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let group = member_shapes(members);
+        let mut bad = Vec::new();
+        let mut sites: Vec<Vec<LogicalCallSite>> = vec![own_calls.to_vec()];
+        let mut graphs: Vec<crate::sct::SizeGraph> = Vec::new();
+        let mut member_graphs: Vec<(usize, Vec<crate::sct::SizeGraph>)> = Vec::new();
+        // A member's own body refers to its siblings and itself through the
+        // locals its bindings introduce. Rewriting those locals to the units
+        // they name is what lets the walk see a member's self-call and a
+        // sibling call as calls into the component.
+        let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+        for (_, core) in members {
+            collect_local_units(core, &mut units);
+        }
+        for (offset, (mid, core)) in members.iter().enumerate() {
+            let (mparams, mut mbody) = member_body(core);
+            let mut rewritten = mbody.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            mbody = &rewritten;
+            let prefix = group.get(offset).map(|(_, _, p)| *p).unwrap_or(0);
+            let (graphs_here, member_sites) =
+                self.termination_sites_in_group(mid, &mparams, mbody, mid, &group, prefix, &mut bad)?;
+            // The member's self-graphs were keyed to its own unit; in the
+            // component it is node `offset + 1` (the definition is 0).
+            member_graphs.push((offset + 1, graphs_here));
+            sites.push(member_sites);
+        }
+        if !bad.is_empty() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{name}` is not proved terminating: {} (a local `letrec` member; supply structural/size-change descent or `#[diverges]`)",
+                    bad[0]
+                ),
+            ));
+        }
+        let mut ids: Vec<GlobalId> = vec![id.clone()];
+        let mut arities: Vec<usize> = vec![arity];
+        for (mid, mparams, prefix) in &group {
+            ids.push(mid.clone());
+            arities.push(prefix + mparams.len());
+        }
+        // A member's self-graphs were collected in component columns (the
+        // capture prefix offset applied), so only the node index changes.
+        for (node, graphs_here) in member_graphs {
+            let prefix = group.get(node - 1).map(|(_, _, p)| *p).unwrap_or(0);
+            for graph in graphs_here {
+                let mut g = crate::sct::SizeGraph::new(node, node, graph.src_arity, graph.dst_arity);
+                let _ = prefix;
+                g.edges = graph.edges;
+                graphs.push(g);
+            }
+        }
+        let mut index: HashMap<(String, String), usize> = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, gid)| gid.0.rsplit_once('.').map(|(m, n)| ((m.to_string(), n.to_string()), i)))
+            .collect();
+        // A method unit a site names is a node too: its own body is a separate
+        // definition, so it contributes no sites here, but without the node the
+        // cycle through it would be cut.
+        let named: Vec<(String, String)> =
+            sites.iter().flatten().map(|site| site.callee.clone()).collect();
+        for callee in named {
+            if index.contains_key(&callee) {
+                continue;
+            }
+            if let Some(method_arity) = self.method_unit_arity(&callee) {
+                index.insert(callee.clone(), ids.len());
+                ids.push(GlobalId(format!("{}.{}", callee.0, callee.1).into()));
+                arities.push(method_arity);
+                sites.push(Vec::new());
+            }
+        }
+        for (src_idx, src_sites) in sites.iter().enumerate() {
+            for site in src_sites {
+                let Some(&dst_idx) = index.get(&site.callee) else { continue };
+                // A definition's own self-call is already a graph: the walk
+                // recorded it with the capture prefix stripped, so reading it
+                // again here would count those captured words as arguments.
+                if src_idx == dst_idx {
+                    continue;
+                }
+                let dst_arity = arities[dst_idx];
+                if site.args.is_empty() {
+                    // A reference with no recorded arguments descends nowhere:
+                    // an all-`None` graph, which makes any cycle through it
+                    // fail. Skipping it would cut the cycle and pass.
+                    graphs.push(crate::sct::SizeGraph::new(src_idx, dst_idx, arities[src_idx], dst_arity));
+                    continue;
+                }
+                if site.args.len() < dst_arity {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "`{name}` is not proved terminating: a call from a local `letrec` member passes the callee's parameter telescope incompletely (obligation status: unsupported)"
+                        ),
+                    ));
+                }
+                let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, arities[src_idx], dst_arity);
+                for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        g.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(g);
+            }
+        }
+        if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+            let names: Vec<String> = ids.iter().map(|gid| gid.0.to_string()).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{name}` is not proved terminating: {} (a local `letrec` group must descend; supply structural/size-change descent or `#[diverges]`)",
+                    failure.describe(&refs)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Record, for the definition being checked, a descent-less call site on
+    /// each of the supplied instance's methods: a `with` supply binds the
+    /// dictionary, so the definition reaches the code those methods provide,
+    /// and a method that calls back through the dictionary is a cycle through
+    /// this definition. A site with no argument descent fails closed when it
+    /// closes a cycle and costs nothing otherwise.
+    fn note_param_dictionaries(&mut self, id: &GlobalId, dicts: &[(LocalId, String)]) {
+        let Some((module, name)) = id.0.rsplit_once('.') else { return };
+        self.param_dictionary_order
+            .insert((module.to_string(), name.to_string()), dicts.to_vec());
+    }
+
+    /// Turn each definition's parameter-dispatch summary into real edges.
+    ///
+    /// A definition that dispatches `Class.method` through a dictionary
+    /// parameter does not name a concrete unit: the caller chooses the
+    /// instance. For every resolved call `caller(args...)` into such a
+    /// definition, the caller supplies each parameter dictionary at a known
+    /// position, so the method the callee dispatches becomes the supplying
+    /// instance's own method unit, and the caller reaches it. This runs after
+    /// every body is checked (the summaries and the call sites are complete)
+    /// and before the final cycle pass.
+    fn propagate_param_dispatches(&mut self) {
+        // Compose sequential structural relations along caller -> callee -> method.
+        let compose_rel = |r1: crate::sct::SizeRel, r2: crate::sct::SizeRel| -> Option<crate::sct::SizeRel> {
+            use crate::sct::SizeRel;
+            match (r1, r2) {
+                (SizeRel::Lt, SizeRel::Lt | SizeRel::Le) | (SizeRel::Le, SizeRel::Lt) => Some(SizeRel::Lt),
+                (SizeRel::Le, SizeRel::Le) => Some(SizeRel::Le),
+                _ => None,
+            }
+        };
+        let compose_args = |caller_args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+                            callee_args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+                            callee_arity: Option<usize>|
+         -> Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> {
+            if callee_args.is_empty() {
+                return Vec::new();
+            }
+            if callee_arity.is_some_and(|arity| caller_args.len() < arity) {
+                return callee_args.iter().map(|(erased, _)| (*erased, Vec::new())).collect();
+            }
+            callee_args
+                .iter()
+                .map(|(erased, c_origins)| {
+                    if *erased {
+                        return (true, Vec::new());
+                    }
+                    if caller_args.is_empty() || c_origins.is_empty() {
+                        return (false, Vec::new());
+                    }
+                    let mut best: std::collections::BTreeMap<usize, crate::sct::SizeRel> = std::collections::BTreeMap::new();
+                    for &(callee_col, r2) in c_origins {
+                        if callee_arity.is_some_and(|arity| callee_col >= arity) {
+                            continue;
+                        }
+                        let Some((_, outer_origins)) = caller_args.get(callee_col) else {
+                            continue;
+                        };
+                        for &(caller_col, r1) in outer_origins {
+                            if let Some(rel) = compose_rel(r1, r2) {
+                                best.entry(caller_col)
+                                    .and_modify(|prev| *prev = prev.join(rel))
+                                    .or_insert(rel);
+                            }
+                        }
+                    }
+                    (false, best.into_iter().collect())
+                })
+                .collect()
+        };
+        let mut seen_subs: Vec<((String, String), (String, String), usize, DictActual, Option<ast::Span>)> = Vec::new();
+        loop {
+            let summary = self.param_dispatch.borrow().clone();
+            let mut changed = false;
+            let mut added: Vec<((String, String), (String, String), Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = Vec::new();
+            let mut new_unguarded: Vec<((String, String), (String, String))> = Vec::new();
+            let mut new_unguarded_params: Vec<((String, String), usize, usize)> = Vec::new();
+            let mut new_guarded: Vec<((String, String), (String, String))> = Vec::new();
+            let mut new_cancel_callees: Vec<(ast::Span, String)> = Vec::new();
+            let mut new_cancel_params: Vec<((String, String), usize, ast::Span)> = Vec::new();
+            let mut new_cancel_classes: Vec<((String, String), String, Option<usize>, ast::Span)> = Vec::new();
+            let mut supplied_sites: Vec<((String, String), LogicalCallSite)> = Vec::new();
+            for (caller, (_, sites)) in self.runtime_call_sites.iter().chain(self.logical_call_sites.iter()) {
+                for site in sites {
+                    supplied_sites.push((caller.clone(), site.clone()));
+                }
+            }
+            for (caller, sites) in &self.cancellable_call_sites {
+                for site in sites {
+                    supplied_sites.push((caller.clone(), site.clone()));
+                }
+            }
+            for (caller, entries) in &self.applied_dict_actuals {
+                for (callee, span, _, _) in entries {
+                    let covered = self.runtime_call_sites.get(caller).is_some_and(|(_, sites)| {
+                        sites.iter().any(|s| s.callee == *callee && (span.is_none() || s.span == *span))
+                    }) || self.logical_call_sites.get(caller).is_some_and(|(_, sites)| {
+                        sites.iter().any(|s| s.callee == *callee && (span.is_none() || s.span == *span))
+                    });
+                    if !covered && !supplied_sites.iter().any(|(c, s)| c == caller && s.callee == *callee && s.span == *span) {
+                        supplied_sites.push((
+                            caller.clone(),
+                            LogicalCallSite { callee: callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: *span, in_cancellable_scope: None },
+                        ));
+                    }
+                }
+            }
+            let mut sub_work: std::collections::VecDeque<(
+                (String, String),
+                Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>,
+                (String, String),
+                usize,
+                DictActual,
+                Option<ast::Span>,
+            )> = std::collections::VecDeque::new();
+            let enqueue_subs = |sub_work: &mut std::collections::VecDeque<_>,
+                                seen_subs: &mut Vec<_>,
+                                caller: &(String, String),
+                                outer_to_m: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+                                method_unit: &(String, String),
+                                subs: &[DictActual],
+                                cancel_span: Option<ast::Span>| {
+                for (sub_i, sub) in subs.iter().enumerate() {
+                    let seen_key = (caller.clone(), method_unit.clone(), sub_i, sub.clone(), cancel_span);
+                    if !seen_subs.contains(&seen_key) {
+                        seen_subs.push(seen_key);
+                        sub_work.push_back((
+                            caller.clone(),
+                            outer_to_m.to_vec(),
+                            method_unit.clone(),
+                            sub_i,
+                            sub.clone(),
+                            cancel_span,
+                        ));
+                    }
+                }
+            };
+            let record_opaque_class = |table: &mut HashMap<(String, String), Vec<crate::check::ParamDispatch>>,
+                                       caller_key: &(String, String),
+                                       class: &str,
+                                       slots: &[usize]| -> bool {
+                if slots.is_empty() {
+                    return false;
+                }
+                let target = table.entry(caller_key.clone()).or_default();
+                let mut mutated = false;
+                match target.iter_mut().find(|d| d.position == usize::MAX && d.class == class) {
+                    Some(d) => {
+                        for &slot in slots {
+                            if !d.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                                d.slots.push((slot, Vec::new()));
+                                mutated = true;
+                            }
+                        }
+                    }
+                    None => {
+                        target.push(crate::check::ParamDispatch {
+                            binder: LocalId(usize::MAX),
+                            position: usize::MAX,
+                            class: class.to_string(),
+                            slots: slots.iter().map(|&s| (s, Vec::new())).collect(),
+                        });
+                        mutated = true;
+                    }
+                }
+                mutated
+            };
+            let fail_closed_class = |src_unit: &(String, String),
+                                     src_slot_unguarded: bool,
+                                     class: &str,
+                                     slots: Option<&[usize]>,
+                                     caller: &(String, String),
+                                     cancel_span: Option<ast::Span>,
+                                     sub_work: &mut std::collections::VecDeque<_>,
+                                     seen_subs: &mut Vec<_>,
+                                     added: &mut Vec<_>,
+                                     new_unguarded: &mut Vec<((String, String), (String, String))>,
+                                     new_guarded: &mut Vec<((String, String), (String, String))>,
+                                     new_cancel_callees: &mut Vec<(ast::Span, String)>| {
+                let caller_id = fn_id(&caller.0, &caller.1);
+                let src_edge = (caller.clone(), src_unit.clone());
+                let caller_unguarded = self.unguarded_div_refs.contains(&src_edge)
+                    || (self.diverges_defs.contains(caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(caller_id.0.as_str())
+                        && !self.guarded_propagated_edges.contains(&src_edge));
+                for method_unit in self.all_class_methods(class, slots) {
+                    if caller_unguarded && src_slot_unguarded {
+                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                    } else {
+                        new_guarded.push((caller.clone(), method_unit.clone()));
+                    }
+                    if let Some(sp) = cancel_span {
+                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                    }
+                    added.push((caller.clone(), method_unit.clone(), Vec::new()));
+                    let sub_count = self.instance_sub_dict_count(&method_unit);
+                    if sub_count > 0 {
+                        let unknowns = vec![DictActual::Unknown; sub_count];
+                        enqueue_subs(sub_work, seen_subs, caller, &[], &method_unit, &unknowns, cancel_span);
+                    }
+                }
+            };
+            for (caller, site) in &supplied_sites {
+                let actuals = self.site_actuals(caller, site);
+                let callee_arity = self.unit_arity(&site.callee);
+                let dispatch = summary.get(&site.callee);
+                let site_cancel = site.in_cancellable_scope;
+                let caller_id = fn_id(&caller.0, &caller.1);
+                let callee_id = fn_id(&site.callee.0, &site.callee.1);
+                let caller_edge = (caller.clone(), site.callee.clone());
+                let caller_unguarded = self.unguarded_div_refs.contains(&caller_edge)
+                    || (self.diverges_defs.contains(caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(caller_id.0.as_str())
+                        && !self.guarded_propagated_edges.contains(&caller_edge));
+                let callee_unguarded = !self.defs_with_cancel_checkpoint.contains(callee_id.0.as_str());
+                if let Some(list) = dispatch {
+                    for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
+                        let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
+                        fail_closed_class(&site.callee, callee_unguarded, &opaque_entry.class, Some(&slot_ids), caller, site_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                        if let Some(sp) = site_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((caller.clone(), opaque_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &opaque_entry.class, &slot_ids) {
+                            changed = true;
+                        }
+                    }
+                }
+                for (position, actual) in actuals {
+                    let cancel_span = site_cancel.or_else(|| {
+                        self.cancellable_param_dispatches
+                            .get(&site.callee)
+                            .and_then(|v| v.iter().find(|(p, _)| *p == position).map(|(_, sp)| *sp))
+                    });
+                    let pos_any_unguarded = callee_unguarded
+                        || self.unguarded_param_dispatches.iter().any(|(u, p, _)| u == &site.callee && *p == position);
+                    let entry = dispatch.and_then(|list| list.iter().find(|d| d.position == position));
+                    let Some(entry) = entry else {
+                        if !self.is_imported_unit(&site.callee) {
+                            continue;
+                        }
+                        match actual {
+                            DictActual::Instance(_, _) => {
+                                let subs = actual.subs();
+                                for (owner, member) in self.instance_methods(&actual) {
+                                    let method_unit = (owner, member);
+                                    if caller_unguarded && pos_any_unguarded {
+                                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                                    } else {
+                                        new_guarded.push((caller.clone(), method_unit.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                                    }
+                                    added.push((caller.clone(), method_unit.clone(), Vec::new()));
+                                    if !subs.is_empty() {
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &[], &method_unit, subs, cancel_span);
+                                    }
+                                }
+                            }
+                            DictActual::Opaque(ref cls) => {
+                                fail_closed_class(&site.callee, pos_any_unguarded, cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                                if let Some(sp) = cancel_span {
+                                    new_cancel_classes.push((caller.clone(), cls.clone(), None, sp));
+                                }
+                                let all_slots = self.every_slot(cls);
+                                if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, cls, &all_slots) {
+                                    changed = true;
+                                }
+                            }
+                            DictActual::Unknown => {
+                                if let Some(cls) = self.callee_dict_class(&site.callee, position) {
+                                    fail_closed_class(&site.callee, pos_any_unguarded, &cls, None, caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_classes.push((caller.clone(), cls.clone(), None, sp));
+                                    }
+                                    let all_slots = self.every_slot(&cls);
+                                    if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &cls, &all_slots) {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            DictActual::Binder(local) => {
+                                let mut table = self.param_dispatch.borrow_mut();
+                                let target = table.entry(caller.clone()).or_default();
+                                let info = target
+                                    .iter()
+                                    .find(|d| d.binder == local)
+                                    .map(|d| (d.position, d.class.clone()))
+                                    .or_else(|| {
+                                        self.param_dictionary_order.get(caller).and_then(|order| {
+                                            order
+                                                .iter()
+                                                .enumerate()
+                                                .find(|(_, (l, _))| *l == local)
+                                                .map(|(pos, (_, c))| (pos, c.clone()))
+                                        })
+                                    });
+                                if let Some((pos_here, class)) = info {
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_params.push((caller.clone(), pos_here, sp));
+                                    }
+                                    let every = self.every_slot(&class);
+                                    if caller_unguarded && pos_any_unguarded {
+                                        for &slot in &every {
+                                            new_unguarded_params.push((caller.clone(), pos_here, slot));
+                                        }
+                                    }
+                                    match target.iter_mut().find(|d| d.binder == local && d.class == class) {
+                                        Some(own) => {
+                                            for slot in every {
+                                                if !own.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                                                    own.slots.push((slot, Vec::new()));
+                                                    changed = true;
+                                                }
+                                            }
+                                        }
+                                        None => {
+                                            let slots = every.into_iter().map(|slot| (slot, Vec::new())).collect();
+                                            target.push(crate::check::ParamDispatch {
+                                                binder: local,
+                                                position: pos_here,
+                                                class,
+                                                slots,
+                                            });
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    };
+                    match actual {
+                        DictActual::Binder(local) => {
+                            let composed_slots: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = entry
+                                .slots
+                                .iter()
+                                .map(|(slot, c_args)| (*slot, compose_args(&site.args, c_args, callee_arity)))
+                                .collect();
+                            let mut table = self.param_dispatch.borrow_mut();
+                            let target = table.entry(caller.clone()).or_default();
+                            let position_here = self
+                                .param_dictionary_order
+                                .get(caller)
+                                .and_then(|order| order.iter().position(|(l, _)| *l == local))
+                                .unwrap_or(0);
+                            if let Some(sp) = cancel_span {
+                                new_cancel_params.push((caller.clone(), position_here, sp));
+                            }
+                            if caller_unguarded {
+                                for (slot, _) in &composed_slots {
+                                    let slot_unguarded = callee_unguarded
+                                        || self.unguarded_param_dispatches.contains(&(site.callee.clone(), position, *slot));
+                                    if slot_unguarded {
+                                        new_unguarded_params.push((caller.clone(), position_here, *slot));
+                                    }
+                                }
+                            }
+                            match target.iter_mut().find(|d| d.binder == local && d.class == entry.class) {
+                                Some(d) => {
+                                    for item in composed_slots {
+                                        if !d.slots.iter().any(|existing| existing == &item) {
+                                            d.slots.push(item);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    target.push(crate::check::ParamDispatch {
+                                        binder: local,
+                                        position: position_here,
+                                        class: entry.class.clone(),
+                                        slots: composed_slots,
+                                    });
+                                    changed = true;
+                                }
+                            }
+                        }
+                        DictActual::Instance(_, _) => {
+                            let subs = actual.subs();
+                            for (slot, origins) in &entry.slots {
+                                let padded = pad_subdict_args(subs.len(), origins);
+                                let outer_to_m = compose_args(&site.args, &padded, callee_arity);
+                                let slot_unguarded = callee_unguarded
+                                    || self.unguarded_param_dispatches.contains(&(site.callee.clone(), position, *slot));
+                                for (owner, member) in self.instance_methods_at_slot(&actual, &entry.class, *slot) {
+                                    let method_unit = (owner.clone(), member.clone());
+                                    if caller_unguarded && slot_unguarded {
+                                        new_unguarded.push((caller.clone(), method_unit.clone()));
+                                    } else {
+                                        new_guarded.push((caller.clone(), method_unit.clone()));
+                                    }
+                                    if let Some(sp) = cancel_span {
+                                        new_cancel_callees.push((sp, fn_id(&method_unit.0, &method_unit.1).0.to_string()));
+                                    }
+                                    added.push((caller.clone(), method_unit.clone(), outer_to_m.clone()));
+                                    if !subs.is_empty() {
+                                        enqueue_subs(&mut sub_work, &mut seen_subs, caller, &outer_to_m, &method_unit, subs, cancel_span);
+                                    }
+                                }
+                            }
+                        }
+                        DictActual::Opaque(_) | DictActual::Unknown => {
+                            let slot_ids: Vec<usize> = entry.slots.iter().map(|(s, _)| *s).collect();
+                            let slots_unguarded = callee_unguarded
+                                || slot_ids.iter().any(|sl| self.unguarded_param_dispatches.contains(&(site.callee.clone(), position, *sl)));
+                            fail_closed_class(&site.callee, slots_unguarded, &entry.class, Some(&slot_ids), caller, cancel_span, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                            if let Some(sp) = cancel_span {
+                                for &slot_id in &slot_ids {
+                                    new_cancel_classes.push((caller.clone(), entry.class.clone(), Some(slot_id), sp));
+                                }
+                            }
+                            if record_opaque_class(&mut self.param_dispatch.borrow_mut(), caller, &entry.class, &slot_ids) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            while let Some((outer_caller, outer_to_m_args, m_unit, sub_i, sub_actual, sub_cancel)) = sub_work.pop_front() {
+                let m_arity = self.unit_arity(&m_unit);
+                let m_dispatch = summary.get(&m_unit);
+                let outer_caller_id = fn_id(&outer_caller.0, &outer_caller.1);
+                let m_id = fn_id(&m_unit.0, &m_unit.1);
+                let outer_edge = (outer_caller.clone(), m_unit.clone());
+                let outer_unguarded = self.unguarded_div_refs.contains(&outer_edge)
+                    || (self.diverges_defs.contains(outer_caller_id.0.as_str())
+                        && !self.defs_with_cancel_checkpoint.contains(outer_caller_id.0.as_str())
+                        && !self.guarded_propagated_edges.contains(&outer_edge));
+                let m_unguarded = !self.defs_with_cancel_checkpoint.contains(m_id.0.as_str());
+                let sub_i_any_unguarded = m_unguarded
+                    || self.unguarded_param_dispatches.iter().any(|(u, p, _)| u == &m_unit && *p == sub_i);
+                if let Some(list) = m_dispatch {
+                    for opaque_entry in list.iter().filter(|d| d.position == usize::MAX) {
+                        let slot_ids: Vec<usize> = opaque_entry.slots.iter().map(|(s, _)| *s).collect();
+                        fail_closed_class(&m_unit, m_unguarded, &opaque_entry.class, Some(&slot_ids), &outer_caller, sub_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                        if let Some(sp) = sub_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((outer_caller.clone(), opaque_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &opaque_entry.class, &slot_ids) {
+                            changed = true;
+                        }
+                    }
+                }
+                let eff_cancel = sub_cancel.or_else(|| {
+                    self.cancellable_param_dispatches
+                        .get(&m_unit)
+                        .and_then(|v| v.iter().find(|(p, _)| *p == sub_i).map(|(_, sp)| *sp))
+                });
+                let m_entry = m_dispatch.and_then(|list| list.iter().find(|d| d.position == sub_i));
+                match (m_entry, &sub_actual) {
+                    (Some(sub_entry), DictActual::Instance(_, _)) => {
+                        let next_subs = sub_actual.subs();
+                        for (sub_slot, sub_origins) in &sub_entry.slots {
+                            let padded_sub = pad_subdict_args(next_subs.len(), sub_origins);
+                            let next_outer = compose_args(&outer_to_m_args, &padded_sub, m_arity);
+                            let sub_slot_unguarded = m_unguarded
+                                || self.unguarded_param_dispatches.contains(&(m_unit.clone(), sub_i, *sub_slot));
+                            for (sub_owner, sub_member) in self.instance_methods_at_slot(&sub_actual, &sub_entry.class, *sub_slot) {
+                                let sub_method = (sub_owner.clone(), sub_member.clone());
+                                if outer_unguarded && sub_slot_unguarded {
+                                    new_unguarded.push((outer_caller.clone(), sub_method.clone()));
+                                } else {
+                                    new_guarded.push((outer_caller.clone(), sub_method.clone()));
+                                }
+                                if let Some(sp) = eff_cancel {
+                                    new_cancel_callees.push((sp, fn_id(&sub_method.0, &sub_method.1).0.to_string()));
+                                }
+                                added.push((outer_caller.clone(), sub_method.clone(), next_outer.clone()));
+                                if !next_subs.is_empty() {
+                                    enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &next_outer, &sub_method, next_subs, eff_cancel);
+                                }
+                            }
+                        }
+                    }
+                    (None, DictActual::Instance(_, _)) if self.is_imported_unit(&m_unit) => {
+                        let next_subs = sub_actual.subs();
+                        for (sub_owner, sub_member) in self.instance_methods(&sub_actual) {
+                            let sub_method = (sub_owner, sub_member);
+                            if outer_unguarded && sub_i_any_unguarded {
+                                new_unguarded.push((outer_caller.clone(), sub_method.clone()));
+                            } else {
+                                new_guarded.push((outer_caller.clone(), sub_method.clone()));
+                            }
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_callees.push((sp, fn_id(&sub_method.0, &sub_method.1).0.to_string()));
+                            }
+                            added.push((outer_caller.clone(), sub_method.clone(), Vec::new()));
+                            if !next_subs.is_empty() {
+                                enqueue_subs(&mut sub_work, &mut seen_subs, &outer_caller, &[], &sub_method, next_subs, eff_cancel);
+                            }
+                        }
+                    }
+                    (Some(sub_entry), DictActual::Opaque(_) | DictActual::Unknown) => {
+                        let slot_ids: Vec<usize> = sub_entry.slots.iter().map(|(s, _)| *s).collect();
+                        let sub_slots_unguarded = m_unguarded
+                            || slot_ids.iter().any(|sl| self.unguarded_param_dispatches.contains(&(m_unit.clone(), sub_i, *sl)));
+                        fail_closed_class(&m_unit, sub_slots_unguarded, &sub_entry.class, Some(&slot_ids), &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                        if let Some(sp) = eff_cancel {
+                            for &slot_id in &slot_ids {
+                                new_cancel_classes.push((outer_caller.clone(), sub_entry.class.clone(), Some(slot_id), sp));
+                            }
+                        }
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &sub_entry.class, &slot_ids) {
+                            changed = true;
+                        }
+                    }
+                    (None, DictActual::Opaque(cls)) if self.is_imported_unit(&m_unit) => {
+                        fail_closed_class(&m_unit, sub_i_any_unguarded, cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                        if let Some(sp) = eff_cancel {
+                            new_cancel_classes.push((outer_caller.clone(), cls.clone(), None, sp));
+                        }
+                        let all_slots = self.every_slot(cls);
+                        if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, cls, &all_slots) {
+                            changed = true;
+                        }
+                    }
+                    (None, DictActual::Unknown) if self.is_imported_unit(&m_unit) => {
+                        if let Some(cls) = self.callee_dict_class(&m_unit, sub_i) {
+                            fail_closed_class(&m_unit, sub_i_any_unguarded, &cls, None, &outer_caller, eff_cancel, &mut sub_work, &mut seen_subs, &mut added, &mut new_unguarded, &mut new_guarded, &mut new_cancel_callees);
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_classes.push((outer_caller.clone(), cls.clone(), None, sp));
+                            }
+                            let all_slots = self.every_slot(&cls);
+                            if record_opaque_class(&mut self.param_dispatch.borrow_mut(), &outer_caller, &cls, &all_slots) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    (Some(sub_entry), DictActual::Binder(local)) => {
+                        let composed_slots: Vec<(usize, Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>)> = sub_entry
+                            .slots
+                            .iter()
+                            .map(|(slot, s_args)| (*slot, compose_args(&outer_to_m_args, s_args, m_arity)))
+                            .collect();
+                        let mut table = self.param_dispatch.borrow_mut();
+                        let target = table.entry(outer_caller.clone()).or_default();
+                        let position_here = self
+                            .param_dictionary_order
+                            .get(&outer_caller)
+                            .and_then(|order| order.iter().position(|(l, _)| l == local))
+                            .unwrap_or(0);
+                        if let Some(sp) = eff_cancel {
+                            new_cancel_params.push((outer_caller.clone(), position_here, sp));
+                        }
+                        if outer_unguarded {
+                            for (slot, _) in &composed_slots {
+                                let sub_slot_unguarded = m_unguarded
+                                    || self.unguarded_param_dispatches.contains(&(m_unit.clone(), sub_i, *slot));
+                                if sub_slot_unguarded {
+                                    new_unguarded_params.push((outer_caller.clone(), position_here, *slot));
+                                }
+                            }
+                        }
+                        match target.iter_mut().find(|d| d.binder == *local && d.class == sub_entry.class) {
+                            Some(d) => {
+                                for item in composed_slots {
+                                    if !d.slots.iter().any(|existing| existing == &item) {
+                                        d.slots.push(item);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                            None => {
+                                target.push(crate::check::ParamDispatch {
+                                    binder: *local,
+                                    position: position_here,
+                                    class: sub_entry.class.clone(),
+                                    slots: composed_slots,
+                                });
+                                changed = true;
+                            }
+                        }
+                    }
+                    (None, DictActual::Binder(local)) if self.is_imported_unit(&m_unit) => {
+                        let mut table = self.param_dispatch.borrow_mut();
+                        let target = table.entry(outer_caller.clone()).or_default();
+                        let info = target
+                            .iter()
+                            .find(|d| d.binder == *local)
+                            .map(|d| (d.position, d.class.clone()))
+                            .or_else(|| {
+                                self.param_dictionary_order.get(&outer_caller).and_then(|order| {
+                                    order
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, (l, _))| l == local)
+                                        .map(|(pos, (_, c))| (pos, c.clone()))
+                                })
+                            });
+                        if let Some((pos_here, class)) = info {
+                            if let Some(sp) = eff_cancel {
+                                new_cancel_params.push((outer_caller.clone(), pos_here, sp));
+                            }
+                            let every = self.every_slot(&class);
+                            if outer_unguarded && sub_i_any_unguarded {
+                                for &slot in &every {
+                                    new_unguarded_params.push((outer_caller.clone(), pos_here, slot));
+                                }
+                            }
+                            match target.iter_mut().find(|d| d.binder == *local && d.class == class) {
+                                Some(own) => {
+                                    for slot in every {
+                                        if !own.slots.iter().any(|(s, a)| *s == slot && a.is_empty()) {
+                                            own.slots.push((slot, Vec::new()));
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                None => {
+                                    let slots = every.into_iter().map(|slot| (slot, Vec::new())).collect();
+                                    target.push(crate::check::ParamDispatch {
+                                        binder: *local,
+                                        position: pos_here,
+                                        class,
+                                        slots,
+                                    });
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for edge in new_unguarded {
+                if self.unguarded_div_refs.insert(edge) {
+                    changed = true;
+                }
+            }
+            for param in new_unguarded_params {
+                if self.unguarded_param_dispatches.insert(param) {
+                    changed = true;
+                }
+            }
+            for edge in new_guarded {
+                if self.guarded_propagated_edges.insert(edge) {
+                    changed = true;
+                }
+            }
+            for (sp, cid) in new_cancel_callees {
+                if !self.cancellable_scope_callees.iter().any(|(s, c, _)| *s == sp && *c == cid) {
+                    self.cancellable_scope_callees.push((sp, cid, "cancellable scope"));
+                }
+            }
+            for (c_key, pos, sp) in new_cancel_params {
+                let entry = self.cancellable_param_dispatches.entry(c_key).or_default();
+                if !entry.iter().any(|(p, _)| *p == pos) {
+                    entry.push((pos, sp));
+                    changed = true;
+                }
+            }
+            for (c_key, cls, slot, sp) in new_cancel_classes {
+                let entry = self.cancellable_opaque_classes.entry(c_key).or_default();
+                if !entry.iter().any(|(c, s, _)| c == &cls && *s == slot) {
+                    entry.push((cls.clone(), slot, sp));
+                    changed = true;
+                }
+                if !self
+                    .cancellable_scope_classes
+                    .iter()
+                    .any(|(s, c, sl)| *s == sp && c == &cls && *sl == slot)
+                {
+                    self.cancellable_scope_classes.push((sp, cls, slot));
+                }
+            }
+            for (src_unit, callee, args) in added {
+                let is_self_cycle = src_unit == callee;
+                if self.logical.contains(&src_unit) {
+                    if is_self_cycle && self.propagated_logical_self_cycles.insert(src_unit.clone()) {
+                        changed = true;
+                    }
+                    if let Some((_, sites)) = self.logical_call_sites.get_mut(&src_unit) {
+                        if !sites.iter().any(|site| site.callee == callee && site.args == args) {
+                            sites.push(LogicalCallSite { callee: callee.clone(), args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: None });
+                            changed = true;
+                        }
+                    }
+                    let row = self.logical_refs.entry(src_unit).or_default();
+                    if !row.contains(&callee) {
+                        row.push(callee);
+                        changed = true;
+                    }
+                    self.logical_refs_dirty = true;
+                    continue;
+                }
+                if is_self_cycle && self.propagated_self_cycles.insert(src_unit.clone()) {
+                    changed = true;
+                }
+                if !self.runtime_call_sites.contains_key(&src_unit) {
+                    if let Some(&arity) = self.imported_dispatch_arity.get(&src_unit) {
+                        self.runtime_call_sites.insert(src_unit.clone(), (arity, Vec::new()));
+                    }
+                }
+                if let Some((_, sites)) = self.runtime_call_sites.get_mut(&src_unit) {
+                    if !sites.iter().any(|site| site.callee == callee && site.args == args) {
+                        sites.push(LogicalCallSite { callee, args, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: None });
+                        changed = true;
+                    }
+                } else {
+                    let row = self.runtime_refs.entry(src_unit).or_default();
+                    if !row.contains(&callee) {
+                        row.push(callee);
+                        changed = true;
+                    }
+                }
+            }
+            self.runtime_refs_dirty = true;
+            if !changed {
+                return;
+            }
+        }
+    }
+
+    /// The dictionary actuals a call supplies, by the callee's parameter
+    /// position: the applied-want transport merged with the walk's recorded
+    /// actuals so method sub-dictionaries and method constraints coexist.
+    fn site_actuals(&self, caller: &(String, String), site: &LogicalCallSite) -> Vec<(usize, DictActual)> {
+        let prefix = self
+            .callee_dict_count(&site.callee)
+            .unwrap_or(site.dict_actuals.len());
+        let mut combined: Vec<(usize, DictActual)> = site
+            .dict_actuals
+            .iter()
+            .take(prefix)
+            .cloned()
+            .enumerate()
+            .collect();
+        if let Some(entries) = self.applied_dict_actuals.get(caller) {
+            let mut from_applied: Vec<(usize, DictActual)> = if site.span.is_some() {
+                entries
+                    .iter()
+                    .filter(|(callee, span, pos, _)| *callee == site.callee && *span == site.span && *pos < prefix)
+                    .map(|(_, _, position, actual)| (*position, actual.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if from_applied.is_empty() {
+                from_applied = entries
+                    .iter()
+                    .filter(|(callee, _, pos, _)| *callee == site.callee && *pos < prefix)
+                    .map(|(_, _, position, actual)| (*position, actual.clone()))
+                    .collect();
+            }
+            for (pos, actual) in from_applied {
+                if let Some(slot) = combined.iter_mut().find(|(p, _)| *p == pos) {
+                    if matches!(slot.1, DictActual::Unknown) && !matches!(actual, DictActual::Unknown) {
+                        slot.1 = actual;
+                    } else if slot.1 != actual && !matches!(actual, DictActual::Unknown) {
+                        combined.push((pos, actual));
+                    }
+                } else {
+                    combined.push((pos, actual));
+                }
+            }
+        }
+        combined.sort_by_key(|(position, _)| *position);
+        let mut seen: Vec<(usize, DictActual)> = Vec::new();
+        combined.retain(|item| {
+            if seen.contains(item) {
+                false
+            } else {
+                seen.push(item.clone());
+                true
+            }
+        });
+        combined
+    }
+
+    /// Every method slot of `class`, for the fail-closed binder case.
+    fn every_slot(&self, class: &str) -> Vec<usize> {
+        let Some((module, name)) = class.rsplit_once('.') else { return Vec::new() };
+        self.qualified_sigs
+            .get(&(module.to_string(), name.to_string()))
+            .map(|sig| (0..sig.methods.len()).collect())
+            .unwrap_or_default()
+    }
+
+    /// The method unit of `actual` at `slot`, when its class matches `class`.
+    fn instance_methods_at_slot(
+        &self,
+        actual: &DictActual,
+        class: &str,
+        slot: usize,
+    ) -> Vec<(String, String)> {
+        let DictActual::Instance(instance, _) = actual else { return Vec::new() };
+        let Some(info) = self.instance_header(instance) else { return Vec::new() };
+        if info.target.class != class {
+            return Vec::new();
+        }
+        let Some(class_parts) = info.target.class.rsplit_once('.') else { return Vec::new() };
+        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else {
+            return Vec::new();
+        };
+        let Some((method, _)) = sig.methods.get(slot) else { return Vec::new() };
+        let unit = format!("{}.{}.{}", info.module, info.name, method);
+        unit.rsplit_once('.').map(|(o, m)| (o.to_string(), m.to_string())).into_iter().collect()
+    }
+
+    /// Every method of the instance `actual` names, across all its class's
+    /// methods: the fail-closed set for an imported callee.
+    fn instance_methods(&self, actual: &DictActual) -> Vec<(String, String)> {
+        let DictActual::Instance(instance, _) = actual else { return Vec::new() };
+        let Some(info) = self.instance_header(instance) else { return Vec::new() };
+        let Some(class_parts) = info.target.class.rsplit_once('.') else { return Vec::new() };
+        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else {
+            return Vec::new();
+        };
+        sig.methods
+            .iter()
+            .filter_map(|(method, _)| {
+                let unit = format!("{}.{}.{}", info.module, info.name, method);
+                unit.rsplit_once('.').map(|(o, m)| (o.to_string(), m.to_string()))
+            })
+            .collect()
+    }
+
+    /// Record, for the definition being checked, that it dispatches method
+    /// `slot` of the class `class` through the parameter dictionary `local`.
+    /// The definition's own graph cannot name the concrete method: the
+    /// instance is chosen by whoever supplies the dictionary. This summary is
+    /// what `propagate_param_dispatches` reads at each resolved call.
+    /// Record that the definition being checked dispatches method `slot` of
+    /// `class` through the dictionary parameter `local`, with the actual
+    /// structural origins of the arguments passed at the dispatch site.
+    ///
+    /// The origins are in this definition's own parameter columns: `args[i]`
+    /// says where the i-th argument to the dispatched method came from. A
+    /// caller composes these with the origins it supplies; it never assumes
+    /// the arguments are the parameters themselves (a helper may rebuild,
+    /// permute, drop or duplicate them).
+    fn record_param_dispatch(
+        &self,
+        local: LocalId,
+        class: &str,
+        slot: usize,
+        args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>,
+    ) {
+        let (module, name) = match self.cur_def_name.rsplit_once('.') {
+            Some(parts) => parts,
+            None => return,
+        };
+        let key = (module.to_string(), name.to_string());
+        // The binder's *signature* position, which is what a caller's actual
+        // list is indexed by: not the order the binder was first dispatched.
+        let position = self
+            .param_dictionary_order
+            .get(&key)
+            .and_then(|order| order.iter().position(|(l, _)| *l == local))
+            .unwrap_or(0);
+        let mut table = self.param_dispatch.borrow_mut();
+        let entry = table.entry(key).or_default();
+        match entry.iter_mut().find(|d| d.binder == local && d.class == class) {
+            Some(d) => {
+                if !d.slots.iter().any(|(s, prev)| *s == slot && prev == &args) {
+                    d.slots.push((slot, args));
+                }
+            }
+            None => entry.push(crate::check::ParamDispatch {
+                binder: local,
+                position,
+                class: class.to_string(),
+                slots: vec![(slot, args)],
+            }),
+        }
+    }
+
+    /// The instance method unit `(owner, member)` names, with the method's
+    /// parameter count, when it resolves to a declared instance method. A
+    /// component that names a method unit needs it as a node so the cycle
+    /// through it is not cut.
+    fn method_unit_arity(&self, unit: &(String, String)) -> Option<usize> {
+        let class_and_instance = format!("{}.{}", unit.0, unit.1);
+        for info in &self.instance_list {
+            let prefix = format!("{}.{}", info.module, info.name);
+            let Some(method) = class_and_instance.strip_prefix(&prefix) else { continue };
+            let Some(method) = method.strip_prefix('.') else { continue };
+            let class = info.target.class.rsplit_once('.')?;
+            let sig = self.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+            let Some((_, scheme)) = sig.methods.iter().find(|(name, _)| name == method) else { continue };
+            let mut arity = 0;
+            let mut cur = &scheme.ty;
+            loop {
+                match cur {
+                    Ty::Fun(_, _, _, cod) => {
+                        arity += 1;
+                        cur = cod;
+                    }
+                    Ty::Pi { cod, .. } => {
+                        arity += 1;
+                        cur = cod;
+                    }
+                    _ => break,
+                }
+            }
+            return Some(InstCtx::dicts(&info.ctx).len() + scheme.ctx.len().saturating_sub(1) + scheme.val_params.len() + arity);
+        }
+        None
+    }
+
+    /// The size-change termination check over one definition's body.
+    ///
+    /// `logical` says whether the definition must terminate because it is
+    /// logical (`spec`/`proof`), which changes only the wording of the
+    /// refusal: a runtime definition's message names the termination
+    /// obligation without calling it a `spec`/`proof` definition.
     fn check_termination_collecting(
         &self,
         id: &GlobalId,
@@ -18233,7 +20904,215 @@ impl Checker {
         body: &ECore,
         span: ast::Span,
         name: &str,
+        logical: bool,
     ) -> Result<Vec<LogicalCallSite>> {
+        self.check_termination_with_group(id, params, body, span, name, logical, &[])
+    }
+
+    /// [`Self::check_termination_collecting`], with the definition's local
+    /// `letrec` member units supplied: the definition and the group are one
+    /// size-change component, and every member is visible to every other.
+    #[allow(clippy::too_many_arguments)]
+    fn check_termination_with_group(
+        &self,
+        id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        span: ast::Span,
+        name: &str,
+        logical: bool,
+        members: &[(GlobalId, ECore)],
+    ) -> Result<Vec<LogicalCallSite>> {
+        // The body reaches a `letrec` member through the local its binding
+        // introduces (`let go = MkClos { fn_id } in go n`). Rewriting those
+        // calls to the member's own unit is what lets the walk see them as
+        // calls into the group; without it a loop that alternates between the
+        // body and the group has no edge.
+        let resolved_body;
+        let body = if members.is_empty() {
+            body
+        } else {
+            let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+            collect_local_units(body, &mut units);
+            let mut rewritten = body.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            resolved_body = rewritten;
+            &resolved_body
+        };
+        let group = member_shapes(members);
+        let mut bad = Vec::new();
+        let (mut graphs, calls) = self.termination_sites_in_group(id, params, body, id, &group, 0, &mut bad)?;
+        let refusal = |detail: &str| -> Error {
+            if logical {
+                Error::at(
+                    span,
+                    format!(
+                        "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
+                    ),
+                )
+            } else {
+                Error::at(
+                    span,
+                    format!(
+                        "{name} is not proved terminating: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
+                    ),
+                )
+            }
+        };
+        if let Some(msg) = check_local_knot_cycles(self, body, members) {
+            bad.push(msg);
+        }
+        if !bad.is_empty() {
+            return Err(refusal(&bad[0]));
+        }
+        // A site whose callee is this definition is a self-call: a dispatched
+        // recursive method call and a reference that descends nowhere both
+        // arrive here rather than as a walk self-graph. Convert each into the
+        // self-graph the single-function check reads; an empty-argument one
+        // descends nowhere and contributes an all-`None` graph, which fails.
+        let self_key = id.0.rsplit_once('.').map(|(m, n)| (m.to_string(), n.to_string()));
+        if let Some(self_key) = &self_key {
+            for site in &calls {
+                if site.callee != *self_key {
+                    continue;
+                }
+                if site.args.is_empty() {
+                    graphs.push(crate::sct::SizeGraph::new(0, 0, params.len(), params.len()));
+                    continue;
+                }
+                if site.args.len() < params.len() {
+                    bad.push("a recursive use without its complete parameter telescope".into());
+                    continue;
+                }
+                let mut graph = crate::sct::SizeGraph::new(0, 0, params.len(), params.len());
+                for (dst_col, (_, origins)) in site.args[..params.len()].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        graph.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(graph);
+            }
+        }
+        if members.is_empty() {
+            if !bad.is_empty() {
+                return Err(refusal(&bad[0]));
+            }
+            if let Err(failure) = crate::sct::verify_single_fn(params.len(), &graphs) {
+                return Err(refusal(&failure.describe(&[name])));
+            }
+            return Ok(calls);
+        }
+        // The component: the definition, then each member, then any method
+        // unit a site names. The definition's own self-graphs are keyed 0.
+        let mut ids: Vec<GlobalId> = vec![id.clone()];
+        let mut arities: Vec<usize> = vec![params.len()];
+        let mut sites: Vec<Vec<LogicalCallSite>> = vec![calls.clone()];
+        let mut calls = calls;
+        for (mid, core) in members {
+            let (mparams, mbody) = member_body(core);
+            let prefix = group.iter().find(|(gid, _, _)| gid == mid).map(|(_, _, p)| *p).unwrap_or(0);
+            let (_, member_sites) =
+                self.termination_sites_in_group(mid, &mparams, mbody, mid, &group, prefix, &mut bad)?;
+            // A member's call to a unit outside the group (`other k`) is the
+            // definition's call: the group runs inside it. Merge each such
+            // site into the definition's row, descent-less, so the global
+            // cycle through that unit is not cut.
+            for site in &member_sites {
+                if group.iter().any(|(gid, _, _)| gid.0 == format!("{}.{}", site.callee.0, site.callee.1)) {
+                    continue;
+                }
+                // Push unconditionally: the body's own site to the same callee
+                // may carry descent from a different argument, and dropping
+                // this descent-less one would let a cycle that turns on the
+                // member's call pass. A duplicate descent-less site is
+                // harmless; a missing one is not.
+                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: site.in_cancellable_scope });
+            }
+            ids.push(mid.clone());
+            arities.push(prefix + mparams.len());
+            sites.push(member_sites);
+        }
+        let mut index: HashMap<(String, String), usize> = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, gid)| gid.0.rsplit_once('.').map(|(m, n)| ((m.to_string(), n.to_string()), i)))
+            .collect();
+        // A method unit a site names is a node too: its own body is a separate
+        // definition, so it contributes no sites here, but without the node the
+        // cycle through it would be cut.
+        let named: Vec<(String, String)> =
+            sites.iter().flatten().map(|site| site.callee.clone()).collect();
+        for callee in named {
+            if index.contains_key(&callee) {
+                continue;
+            }
+            if let Some(method_arity) = self.method_unit_arity(&callee) {
+                index.insert(callee.clone(), ids.len());
+                ids.push(GlobalId(format!("{}.{}", callee.0, callee.1).into()));
+                arities.push(method_arity);
+                sites.push(Vec::new());
+            }
+        }
+        for (src_idx, src_sites) in sites.iter().enumerate() {
+            for site in src_sites {
+                let Some(&dst_idx) = index.get(&site.callee) else { continue };
+                // A definition's own self-call is already a graph: the walk
+                // recorded it with the capture prefix stripped, so reading it
+                // again here would count those captured words as arguments.
+                if src_idx == dst_idx {
+                    continue;
+                }
+                let dst_arity = arities[dst_idx];
+                if site.args.is_empty() {
+                    // A reference with no recorded arguments descends nowhere:
+                    // an all-`None` graph, which makes any cycle through it
+                    // fail. Skipping it would cut the cycle and pass.
+                    graphs.push(crate::sct::SizeGraph::new(src_idx, dst_idx, arities[src_idx], dst_arity));
+                    continue;
+                }
+                if site.args.len() < dst_arity {
+                    bad.push("a recursive use without its complete parameter telescope".into());
+                    continue;
+                }
+                let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, arities[src_idx], dst_arity);
+                for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        g.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(g);
+            }
+        }
+        if !bad.is_empty() {
+            return Err(refusal(&bad[0]));
+        }
+        if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+            let names: Vec<String> = ids.iter().map(|gid| gid.0.to_string()).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            return Err(refusal(&failure.describe(&refs)));
+        }
+        Ok(calls)
+    }
+
+    /// Collect the size-change call sites of one body as graphs keyed by
+    /// `graph_key` (the function whose parameters the graphs describe), with
+    /// the enclosing definition's local `letrec` group supplied as `group`
+    /// (each member's unit, its parameters, and its capture prefix).
+    ///
+    /// A `letrec` member's body is checked with the member's own unit as its
+    /// graph key, and the group is what lets a call into a sibling become a
+    /// site in the same component.
+    #[allow(clippy::too_many_arguments)]
+    fn termination_sites_in_group(
+        &self,
+        _id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        graph_key: &GlobalId,
+        group: &[(GlobalId, Vec<LocalId>, usize)],
+        offset: usize,
+        bad: &mut Vec<String>,
+    ) -> Result<(Vec<crate::sct::SizeGraph>, Vec<LogicalCallSite>)> {
         use crate::sct::{SizeGraph, SizeRel};
 
         type Origins = HashMap<LocalId, Vec<(usize, SizeRel)>>;
@@ -18278,10 +21157,7 @@ impl Checker {
         }
 
         fn is_erased_prefix_arg(arg: &ECore) -> bool {
-            matches!(
-                arg,
-                ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit
-            )
+            matches!(arg, ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_))
         }
 
         fn flatten_app<'a>(e: &'a ECore) -> (&'a ECore, Vec<&'a ECore>) {
@@ -18299,15 +21175,13 @@ impl Checker {
             loop {
                 match e {
                     ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
-                    ECore::Proj(inner, _, _, _) => e = inner,
                     ECore::App(_, _) => {
                         let (head, args) = flatten_app(e);
-                        let is_nonzero = match head {
-                            ECore::Ctor(gid, _) | ECore::Global(gid, _) => {
-                                gid.0 == "NonZero" || gid.0.ends_with(".NonZero")
-                            }
-                            _ => false,
-                        };
+                        let is_nonzero = matches!(
+                            head,
+                            ECore::Ctor(gid, _)
+                                if gid.0 == "algebra/arithmetic.NonZero" || gid.0 == "data/nonzero.NonZero"
+                        );
                         if is_nonzero {
                             if let Some(val) = args.iter().find(|a| !is_erased_prefix_arg(a)) {
                                 e = val;
@@ -18400,6 +21274,21 @@ impl Checker {
             Some((method_name.clone(), is_nat))
         }
 
+        fn is_canonical_nat_method(unit: &str) -> bool {
+            matches!(
+                unit,
+                "data/nat.Sub_Nat.-"
+                    | "data/nat.Div_Nat./"
+                    | "data/nat.Rem_Nat.%"
+                    | "data/nat.Eq_Nat.=="
+                    | "data/nat.Eq_Nat./="
+                    | "data/nat.Ord_Nat.<"
+                    | "data/nat.Ord_Nat.<="
+                    | "data/nat.Ord_Nat.>"
+                    | "data/nat.Ord_Nat.>="
+            )
+        }
+
         fn nat_arith_op<'a>(
             checker: &Checker,
             head: &'a ECore,
@@ -18426,6 +21315,10 @@ impl Checker {
                     _ => None,
                 },
                 ECore::DictProj(dict, slot, _, ty) => {
+                    let unit = selected_concrete_method_unit(checker, dict, *slot)?;
+                    if !is_canonical_nat_method(unit.0.as_str()) {
+                        return None;
+                    }
                     let (method, is_nat_dict) = dict_proj_info(checker, dict, *slot)?;
                     if !(is_nat_dict || is_nat_dict_or_ty(checker, dict, ty)) {
                         return None;
@@ -18476,6 +21369,10 @@ impl Checker {
                     None
                 }
                 ECore::DictProj(dict, slot, _, _) => {
+                    let unit = selected_concrete_method_unit(checker, dict, *slot)?;
+                    if !is_canonical_nat_method(unit.0.as_str()) {
+                        return None;
+                    }
                     let (method, _) = dict_proj_info(checker, dict, *slot)?;
                     match method.as_str() {
                         "==" => Some(("==", lhs, rhs)),
@@ -18487,7 +21384,7 @@ impl Checker {
                         _ => None,
                     }
                 }
-                ECore::Global(gid, _) => {
+                ECore::Global(gid, _) if gid.0.starts_with("data/nat.") => {
                     let tail = gid.0.rsplit('.').next().unwrap_or(&gid.0);
                     match tail {
                         "==" => Some(("==", lhs, rhs)),
@@ -18532,8 +21429,7 @@ impl Checker {
             }
             let (head, args) = flatten_app(cond);
             if let ECore::Global(gid, _) = head {
-                let tail = gid.0.rsplit('.').next().unwrap_or(&gid.0);
-                if tail == "not" && args.len() == 1 {
+                if gid.0 == "data/bool.not" && args.len() == 1 {
                     let (t, f) = extract_nat_guards(checker, args[0], aliases);
                     return (f, t);
                 }
@@ -18653,7 +21549,9 @@ impl Checker {
                         }
                     }
                     match cur {
-                        ECore::Ctor(gid, _) if gid.0 == "NonZero" || gid.0.ends_with(".NonZero") => {
+                        ECore::Ctor(gid, _)
+                            if gid.0 == "algebra/arithmetic.NonZero" || gid.0 == "data/nonzero.NonZero" =>
+                        {
                             if let Some(val) = flat.iter().find(|a| !is_erased_prefix_arg(a)) {
                                 return term_origins(checker, val, origins, aliases, ctors, positive_vars, depth + 1);
                             }
@@ -18782,9 +21680,8 @@ impl Checker {
                     let ECore::Ctor(gid, _) = head else {
                         return None;
                     };
-                    let tail = gid.0.rsplit('.').next().unwrap_or(gid.0.as_str());
                     let (tag_opt, val_args): (Option<usize>, Vec<&ECore>) =
-                        if gid.0.starts_with("Tuple.") || tail.starts_with("#Tuple") || tail.starts_with("Tuple") || tail.starts_with("(,") {
+                        if gid.0.starts_with("Tuple.") || gid.0.starts_with("#Tuple") || gid.0.starts_with("(,") {
                             let args: Vec<&ECore> = flat
                                 .iter()
                                 .copied()
@@ -18818,22 +21715,206 @@ impl Checker {
             }
         }
 
-        fn ho_combinator_kind(checker: &Checker, head: &ECore) -> Option<&'static str> {
-            match head {
-                ECore::Global(gid, _) => match gid.0.as_str() {
-                    "data/list.map" | "list.map" | "map" | "data/array.array-map" => Some("map"),
-                    "data/list.foldr" | "list.foldr" | "foldr" | "data/array.array-foldr" => Some("foldr"),
-                    "data/list.foldl" | "list.foldl" | "foldl" | "data/array.array-foldl" => Some("foldl"),
-                    _ => None,
-                },
-                ECore::DictProj(dict, slot, _, _) => {
-                    let (method, _) = dict_proj_info(checker, dict, *slot)?;
-                    match method.as_str() {
-                        "map" | "fmap" => Some("map"),
-                        "foldr" => Some("foldr"),
-                        "foldl" => Some("foldl"),
-                        _ => None,
+        /// The method unit a `DictProj` dispatches to, when its dictionary
+        /// selects a named instance. A dictionary a caller passes in selects
+        /// nothing here.
+        /// The dictionaries a resolved dictionary passes to its instance's
+        /// own parameters, in the instance's signature order, read from the
+        /// resolution tree before lowering. An instance that requires
+        /// `Run a` to provide `Run (List a)` receives that sub-dictionary
+        /// here; the instance's method dispatches through it.
+        fn ecore_dict_actual(checker: &Checker, sub: &ECore) -> Option<DictActual> {
+            match identity_let_value(sub) {
+                ECore::InstDict(id, subs, ..) => Some(DictActual::Instance(
+                    id.clone(),
+                    subs.iter()
+                        .map(|s| ecore_dict_actual(checker, s).unwrap_or(DictActual::Unknown))
+                        .collect(),
+                )),
+                ECore::Var(local) => Some(
+                    checker
+                        .supplied_dicts
+                        .get(local)
+                        .cloned()
+                        .unwrap_or(DictActual::Binder(*local)),
+                ),
+                _ => None,
+            }
+        }
+
+        fn dict_expr_actual(checker: &Checker, sub: &DictExpr) -> Option<DictActual> {
+            match sub {
+                DictExpr::Instance(id, subs, _) => Some(DictActual::Instance(
+                    id.clone(),
+                    subs.iter()
+                        .map(|s| dict_expr_actual(checker, s).unwrap_or(DictActual::Unknown))
+                        .collect(),
+                )),
+                DictExpr::Binder(local) => Some(
+                    checker
+                        .supplied_dicts
+                        .get(local)
+                        .cloned()
+                        .unwrap_or(DictActual::Binder(*local)),
+                ),
+                _ => None,
+            }
+        }
+
+        fn sub_dict_actuals(checker: &Checker, dict: &ECore) -> Vec<DictActual> {
+            match identity_let_value(dict) {
+                ECore::InstDict(_, subs, _, _) => subs
+                    .iter()
+                    .map(|s| ecore_dict_actual(checker, s).unwrap_or(DictActual::Unknown))
+                    .collect(),
+                ECore::Var(local) => checker
+                    .supplied_dicts
+                    .get(local)
+                    .map(|a| a.subs().to_vec())
+                    .unwrap_or_default(),
+                ECore::Hole(want_id) => {
+                    let Some(want) = checker.wants.iter().find(|w| w.id == *want_id).cloned() else {
+                        return Vec::new();
+                    };
+                    match checker.live_dispatch_dict_expr(&want) {
+                        Some(DictExpr::Instance(_, subs, _)) => subs
+                            .iter()
+                            .map(|s| dict_expr_actual(checker, s).unwrap_or(DictActual::Unknown))
+                            .collect(),
+                        Some(DictExpr::Binder(local)) => checker
+                            .supplied_dicts
+                            .get(&local)
+                            .map(|a| a.subs().to_vec())
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
                     }
+                }
+                _ => Vec::new(),
+            }
+        }
+
+        fn selected_concrete_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
+            let instance = match identity_let_value(dict) {
+                ECore::InstDict(id, ..) => id.clone(),
+                ECore::Var(local) => checker.supplied_dicts.get(local)?.instance()?.clone(),
+                ECore::Hole(want_id) => {
+                    let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
+                    if let Some(DictExpr::Binder(local)) = &want.solved {
+                        return checker
+                            .supplied_dicts
+                            .get(local)
+                            .and_then(|a| a.instance())
+                            .and_then(|inst| {
+                                let info = checker.instance_header(inst)?;
+                                let class = info.target.class.rsplit_once('.')?;
+                                let sig = checker.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+                                let (method, _) = sig.methods.get(slot)?;
+                                Some(GlobalId(format!("{}.{}.{method}", info.module, info.name).into()))
+                            });
+                    }
+                    checker.live_dispatch(&want)?.base_id.clone()
+                }
+                _ => return None,
+            };
+            let info = checker.instance_header(&instance)?;
+            let class = info.target.class.rsplit_once('.')?;
+            let sig = checker.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+            let (method, _) = sig.methods.get(slot)?;
+            Some(GlobalId(format!("{}.{}.{method}", info.module, info.name).into()))
+        }
+
+        fn selected_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
+            selected_method_unit_with(checker, dict, slot, None)
+        }
+
+        fn selected_method_unit_with(
+            checker: &Checker,
+            dict: &ECore,
+            slot: usize,
+            origins: Option<&[(bool, Vec<(usize, SizeRel)>)]>,
+        ) -> Option<GlobalId> {
+            let instance = match identity_let_value(dict) {
+                ECore::InstDict(id, ..) => id.clone(),
+                ECore::Var(local) => match checker.supplied_dicts.get(local) {
+                    Some(DictActual::Instance(id, _)) => id.clone(),
+                    _ => return None,
+                },
+                ECore::Hole(want_id) => {
+                    let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
+                    if let Some(DictExpr::Binder(local)) = &want.solved {
+                        match checker.supplied_dicts.get(local) {
+                            Some(DictActual::Instance(id, _)) => id.clone(),
+                            Some(DictActual::Opaque(_)) => return None,
+                            _ => {
+                                checker.record_param_dispatch(
+                                    *local, &want.class.class, slot,
+                                    origins.unwrap_or_default().to_vec(),
+                                );
+                                return None;
+                            }
+                        }
+                    } else {
+                        match checker.live_dispatch(&want) {
+                            Some(selected) => selected.base_id.clone(),
+                            None => {
+                                if let Some(local) = checker.live_dispatch_dict(&want) {
+                                    if !matches!(checker.supplied_dicts.get(&local), Some(DictActual::Opaque(_))) {
+                                        checker.record_param_dispatch(
+                                            local, &want.class.class, slot,
+                                            origins.unwrap_or_default().to_vec(),
+                                        );
+                                    }
+                                }
+                                return None;
+                            }
+                        }
+                    }
+                }
+                _ => return None,
+            };
+            let info = checker.instance_list.iter().find(|info| info.base_id == instance)?;
+            let class = info.target.class.rsplit_once('.')?;
+            let sig = checker.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+            let (method, _) = sig.methods.get(slot)?;
+            Some(GlobalId(format!("{}.{}.{method}", info.module, info.name).into()))
+        }
+
+        /// The base definitions that really visit a container's elements one
+        /// level down. A combinator is identified by the checked unit its call
+        /// dispatches to, never by a method's spelling: any class may declare
+        /// `map`/`fmap`/`foldr`/`foldl`, and a user instance's `map` may
+        /// recurse or reverse instead of descending.
+        ///
+        /// A method head is read through the instance its dictionary selects,
+        /// and only a base instance whose body is the structural one counts.
+        /// `Foldable_List.foldr`, `Functor_List.map` and the concrete
+        /// `data/list.map` all descend; `Functor_Option.map` rebuilds one
+        /// level (`f x` on the single element, never recursing), and a
+        /// module's own instance is never trusted.
+        fn structural_combinator(checker: &Checker, head: &ECore) -> Option<&'static str> {
+            let meaning = |unit: &str| -> Option<&'static str> {
+                match unit {
+                    "data/list.map"
+                    | "data/array.array-map"
+                    | "data/list.Functor_List.map"
+                    | "data/array.Functor_Array.map" => Some("map"),
+                    "data/list.foldr"
+                    | "data/array.array-foldr"
+                    | "data/list.Foldable_List.foldr"
+                    | "data/array.Foldable_Array.foldr"
+                    | "data/option.Foldable_Option.foldr" => Some("foldr"),
+                    "data/list.foldl"
+                    | "data/array.array-foldl"
+                    | "data/list.Foldable_List.foldl"
+                    | "data/array.Foldable_Array.foldl" => Some("foldl"),
+                    _ => None,
+                }
+            };
+            match head {
+                ECore::Global(gid, _) => meaning(gid.0.as_str()),
+                ECore::DictProj(dict, slot, _, _) => {
+                    let unit = selected_concrete_method_unit(checker, dict, *slot)?;
+                    meaning(unit.0.as_str())
                 }
                 _ => None,
             }
@@ -18875,6 +21956,10 @@ impl Checker {
             ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             params: &[LocalId],
+            group: &[(GlobalId, Vec<LocalId>, usize)],
+            offset: usize,
+            pending_span: Option<ast::Span>,
+            in_cancel_scope: Option<ast::Span>,
             self_graphs: &mut Vec<SizeGraph>,
             peer_calls: &mut Vec<LogicalCallSite>,
             bad: &mut Vec<String>,
@@ -18888,40 +21973,83 @@ impl Checker {
                             bad.push("a recursive use with no decreasing argument".to_string());
                         }
                     } else if let Some((m, n)) = g.0.rsplit_once('.') {
+                        // A reference that is not the head of a direct
+                        // application (`apply vb n`, `let g = vb`, a tuple or
+                        // record field, `list/map vb`) still reaches the unit
+                        // it names: whatever holds the reference can apply it,
+                        // at a size this site says nothing about. That covers a
+                        // group member and a top-level definition alike. A
+                        // descent-less site is the honest record, and a cycle
+                        // that turns on one is refused; the SCC filter drops it
+                        // when the callee is not in the same cycle.
                         let key = (m.to_string(), n.to_string());
-                        if checker.logical.contains(&key) {
+                        if group.iter().any(|(mid, _, _)| mid == g)
+                            || checker.logical.contains(&key)
+                            || checker.top_schemes.contains_key(&key)
+                        {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
-                                args: Vec::new(),
-                            });
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                         }
                     }
                 }
                 ECore::App(f, args) => {
                     // `fn_ref` may already apply dictionaries and implicit
-                    // indices. Audit the complete spine once.
+                    // indices. Audit the complete spine once. A call wrapped in
+                    // `At` carries its source span, which is how a resolved
+                    // dictionary want is matched to its own call.
+                    let call_span = pending_span;
                     let (head, arguments) = flatten_app(e);
+                    if let ECore::Prim(crate::core::PrimOp::Conc(op)) = head {
+                        let scope_span = call_span.unwrap_or_else(|| ast::Span::new(0, 0));
+                        match op {
+                            crate::core::ConcOp::Spawn | crate::core::ConcOp::Timeout if arguments.len() >= 2 => {
+                                walk(checker, arguments[0], id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                for a in &arguments[1..] {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            crate::core::ConcOp::WithBackground if arguments.len() >= 2 => {
+                                walk(checker, arguments[0], id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                for a in &arguments[1..] {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            crate::core::ConcOp::Race => {
+                                for a in &arguments {
+                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, Some(scope_span), self_graphs, peer_calls, bad);
+                                }
+                                return;
+                            }
+                            _ => {}
+                        }
+                    }
                     // Higher-order structural descent through `map`/`foldr`/`foldl`:
                     // elements visited from a collection `xs` are strictly smaller
                     // than `xs`'s enclosing container.
-                    if let Some(kind) = ho_combinator_kind(checker, head) {
+                    if let Some(kind) = structural_combinator(checker, head) {
                         let val_args: Vec<&ECore> = arguments
                             .iter()
                             .copied()
-                            .filter(|a| !is_erased_prefix_arg(a))
+                            .skip_while(|a| is_erased_prefix_arg(a))
                             .collect();
                         let (func_arg, extra_args, xs_arg, elem_pos): (Option<&ECore>, Vec<&ECore>, Option<&ECore>, usize) = match kind {
                             "map" if val_args.len() >= 2 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 2]), val_args[..n - 2].to_vec(), Some(val_args[n - 1]), 0)
+                                (Some(val_args[0]), val_args[2..].to_vec(), Some(val_args[1]), 0)
                             }
                             "foldr" if val_args.len() >= 3 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 0)
+                                let extras = std::iter::once(val_args[1])
+                                    .chain(val_args[3..].iter().copied())
+                                    .collect();
+                                (Some(val_args[0]), extras, Some(val_args[2]), 0)
                             }
                             "foldl" if val_args.len() >= 3 => {
-                                let n = val_args.len();
-                                (Some(val_args[n - 3]), vec![val_args[n - 2]], Some(val_args[n - 1]), 1)
+                                let extras = std::iter::once(val_args[1])
+                                    .chain(val_args[3..].iter().copied())
+                                    .collect();
+                                (Some(val_args[0]), extras, Some(val_args[2]), 1)
                             }
                             _ => (None, Vec::new(), None, 0),
                         };
@@ -18931,10 +22059,10 @@ impl Checker {
                                 let elem_origins = strictify_origins(&xs_origins);
                                 if let Some((lam_origins, lam_body)) = bind_lam_element(func_arg, elem_pos, &elem_origins, origins) {
                                     for a in extra_args {
-                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                     }
-                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
-                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                     return;
                                 }
                                 // Eta-reduced `map f xs` or `map (f prefix...) xs` where `f` is a direct SCC callee.
@@ -18942,15 +22070,9 @@ impl Checker {
                                     let (f_head, f_args) = flatten_app(func_arg);
                                     if let ECore::Global(callee_gid, _) = f_head {
                                         if callee_gid == id {
-                                            let total_len = f_args.len() + 1;
-                                            let prefix = total_len.saturating_sub(params.len());
-                                            if total_len >= params.len()
-                                                && f_args[..prefix.min(f_args.len())]
-                                                    .iter()
-                                                    .all(|a| is_erased_prefix_arg(a))
-                                            {
+                                            if !params.is_empty() && f_args.len() + 1 == params.len() {
                                                 let mut graph = SizeGraph::new(0, 0, params.len(), params.len());
-                                                for (dst_col, argument) in f_args[prefix..].iter().enumerate() {
+                                                for (dst_col, argument) in f_args.iter().enumerate() {
                                                     for (src_col, rel) in term_origins(checker, argument, origins, aliases, ctors, positive_vars, 0) {
                                                         graph.add_edge(src_col, dst_col, rel);
                                                     }
@@ -18961,12 +22083,12 @@ impl Checker {
                                                 }
                                                 self_graphs.push(graph);
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         } else if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
@@ -18982,14 +22104,14 @@ impl Checker {
                                                     })
                                                     .collect();
                                                 recorded.push((false, elem_origins));
-                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded });
+                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         }
@@ -19000,80 +22122,210 @@ impl Checker {
                     }
                     if let ECore::Global(g, _) = head {
                         if g == id {
-                            let prefix = arguments.len().saturating_sub(params.len());
-                            if arguments.len() < params.len()
-                                || arguments[..prefix]
-                                    .iter()
-                                    .any(|argument| !is_erased_prefix_arg(argument))
-                            {
+                            // A `letrec` member's self-call carries the
+                            // definition's captured words first
+                            // (`subst_rec_refs`), then its own arguments; the
+                            // capture prefix is stripped before the telescope
+                            // rule applies.
+                            let captured = group
+                                .iter()
+                                .find(|(mid, _, _)| mid == id)
+                                .map(|(_, _, prefix)| *prefix)
+                                .unwrap_or(0);
+                            let value_args: Vec<&ECore> =
+                                arguments.iter().copied().skip(captured.min(arguments.len())).collect();
+                            if value_args.len() < params.len() {
                                 bad.push("a recursive use without its complete parameter telescope".into());
                             } else {
-                                let mut graph = SizeGraph::new(0, 0, params.len(), params.len());
-                                for (dst_col, argument) in arguments[prefix..].iter().enumerate() {
+                                let mut graph = SizeGraph::new(0, 0, offset + params.len(), offset + params.len());
+                                for (dst_col, argument) in value_args[..params.len()].iter().enumerate() {
                                     for (src_col, rel) in
                                         term_origins(checker, argument, origins, aliases, ctors, positive_vars, 0)
                                     {
-                                        graph.add_edge(src_col, dst_col, rel);
+                                        graph.add_edge(src_col, offset + dst_col, rel);
                                     }
                                 }
                                 self_graphs.push(graph);
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                             }
-                        } else {
-                            if let Some((m, n)) = g.0.rsplit_once('.') {
-                                let key = (m.to_string(), n.to_string());
-                                if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
-                                    let recorded = arguments
-                                        .iter()
-                                        .map(|arg| {
-                                            (
-                                                is_erased_prefix_arg(arg),
-                                                term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
-                                            )
-                                        })
-                                        .collect();
-                                    peer_calls.push(LogicalCallSite {
-                                        callee: key,
-                                        args: recorded,
-                                    });
+                        } else if let Some((m, n)) = g.0.rsplit_once('.') {
+                            // A direct application of any unit is a call into
+                            // it, with this call's own arguments: a group
+                            // member, a top-level definition, and a
+                            // method-shaped unit alike.
+                            let key = (m.to_string(), n.to_string());
+                            if let Some((_, _, prefix)) = group.iter().find(|(mid, _, _)| mid == g) {
+                                // A call into a group member from outside the
+                                // member supplies the member's own arguments;
+                                // the member's component arity also counts the
+                                // words its closure captured. The leading
+                                // prefix positions are the captured words the
+                                // closure already holds, so they are recorded
+                                // as erased (they are not arguments of this
+                                // call) and the real arguments follow.
+                                let mut recorded: Vec<(bool, Vec<(usize, SizeRel)>)> =
+                                    vec![(true, Vec::new()); *prefix];
+                                recorded.extend(arguments.iter().map(|arg| {
+                                    (
+                                        is_erased_prefix_arg(arg),
+                                        term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
+                                    )
+                                }));
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
+                            } else if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
+                                let recorded = arguments
+                                    .iter()
+                                    .map(|arg| {
+                                        (
+                                            is_erased_prefix_arg(arg),
+                                            term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
+                                        )
+                                    })
+                                    .collect();
+                                let mut dict_wants = Vec::new();
+                                let mut dict_actuals = Vec::new();
+                                for (pos, arg) in arguments.iter().enumerate() {
+                                    match identity_let_value(arg) {
+                                        ECore::Hole(want_id) => {
+                                            dict_wants.push((pos, *want_id));
+                                            dict_actuals.push(DictActual::Unknown);
+                                        }
+                                        other => dict_actuals.push(
+                                            ecore_dict_actual(checker, other).unwrap_or(DictActual::Unknown),
+                                        ),
+                                    }
                                 }
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals, dict_wants, span: call_span, in_cancellable_scope: in_cancel_scope });
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                            }
+                        } else {
+                            for argument in arguments {
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                             }
                         }
-                    } else {
-                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    } else if let ECore::DictProj(dict, slot, _, _) = head {
+                        // A class method call dispatches to the selected
+                        // instance's unit. Record it as a call with this
+                        // call's own arguments, so a back edge through the
+                        // method is an edge in the cycle the graph checks.
+                        let recorded: Vec<(bool, Vec<(usize, SizeRel)>)> = arguments
+                            .iter()
+                            .map(|arg| {
+                                (
+                                    is_erased_prefix_arg(arg),
+                                    term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
+                                )
+                            })
+                            .collect();
+                        if let Some(unit) = selected_method_unit_with(checker, dict, *slot, Some(&recorded)) {
+                            if let ECore::Hole(want_id) = &**dict {
+                                checker.walk_resolved_wants.borrow_mut().insert(*want_id);
+                            }
+                            if let Some((m, n)) = unit.0.rsplit_once('.') {
+                                let mut dict_actuals = sub_dict_actuals(checker, dict);
+                                let sub_count = dict_actuals.len();
+                                let mut dict_wants = Vec::new();
+                                for (arg_i, arg) in arguments.iter().enumerate() {
+                                    match identity_let_value(arg) {
+                                        ECore::Hole(want_id) => {
+                                            dict_wants.push((sub_count + arg_i, *want_id));
+                                            dict_actuals.push(DictActual::Unknown);
+                                        }
+                                        other => dict_actuals.push(
+                                            ecore_dict_actual(checker, other).unwrap_or(DictActual::Unknown),
+                                        ),
+                                    }
+                                }
+                                let args = pad_subdict_args(sub_count, &recorded);
+                                peer_calls.push(LogicalCallSite {
+                                    callee: (m.to_string(), n.to_string()),
+                                    args, dict_actuals, dict_wants, span: call_span, in_cancellable_scope: in_cancel_scope });
+                            }
+                        }
+                        // Walk the dictionary, not the projection: this call
+                        // already recorded its site with the real arguments,
+                        // and walking the projection would add a descent-less
+                        // site for the same callee.
+                        walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                        }
+                    } else {
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                        for argument in args {
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                         }
                     }
                 }
-                ECore::DictProj(d, ..)
-                | ECore::Proj(d, ..)
+                // A method value that is not the head of an application
+                // (`apply run t n`, `let f = run`, a tuple field) still
+                // reaches the selected instance's unit: whatever holds it can
+                // apply it, at a size this reference says nothing about. A
+                // descent-less site is the honest record, and a cycle
+                // that turns on one is refused.
+                ECore::DictProj(dict, slot, _, _) => {
+                    if let Some(unit) = selected_method_unit(checker, dict, *slot) {
+                        if let Some((m, n)) = unit.0.rsplit_once('.') {
+                            peer_calls.push(LogicalCallSite {
+                                callee: (m.to_string(), n.to_string()),
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope });
+                        }
+                    }
+                    walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
+                }
+                ECore::At(span, d) => {
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, Some(*span), in_cancel_scope, self_graphs, peer_calls, bad)
+                }
+                ECore::LitFold { body: d, .. }
+                | ECore::WithRepr { body: d, .. }
+                | ECore::PolyIntro { body: d, .. } => {
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, pending_span, in_cancel_scope, self_graphs, peer_calls, bad)
+                }
+                ECore::Proj(d, ..)
                 | ECore::Demand(d, _)
                 | ECore::BoxGet(d, _)
                 | ECore::BoxClear(d, _)
                 | ECore::RefSet(_, d, _)
-                | ECore::LitFold { body: d, .. }
-                | ECore::WithRepr { body: d, .. }
-                | ECore::At(_, d)
-                | ECore::PolyIntro { body: d, .. }
                 | ECore::BoxInit(_, d, _) => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
-                ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
+                ECore::InstDict(_, args, _, _) => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    }
+                }
+                ECore::MkClos { fn_id, env } => {
+                    if fn_id == id {
+                        if params.is_empty() {
+                            self_graphs.push(SizeGraph::new(0, 0, 0, 0));
+                        } else {
+                            bad.push("a recursive closure value with no decreasing argument".to_string());
+                        }
+                    } else if let Some((m, n)) = fn_id.0.rsplit_once('.') {
+                        let key = (m.to_string(), n.to_string());
+                        if group.iter().any(|(mid, _, _)| mid == fn_id)
+                            || checker.logical.contains(&key)
+                            || checker.top_schemes.contains_key(&key)
+                        {
+                            peer_calls.push(LogicalCallSite {
+                                callee: key,
+                                args: Vec::new(), dict_actuals: Vec::new(), dict_wants: Vec::new(), span: None, in_cancellable_scope: in_cancel_scope,
+                            });
+                        }
+                    }
+                    for a in env {
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::Lam { body, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Let(l, v, b) => {
-                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
                     let mut nested_ctors = ctors.clone();
@@ -19087,38 +22339,55 @@ impl Checker {
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
-                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
                     for arg in args {
-                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::If(c, t, f) => {
-                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let (pos_then, pos_else) = extract_nat_guards(checker, c, aliases);
                     let mut then_pos = positive_vars.clone();
                     then_pos.extend(pos_then);
                     let mut else_pos = positive_vars.clone();
                     else_pos.extend(pos_else);
-                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, self_graphs, peer_calls, bad);
-                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, self_graphs, peer_calls, bad);
+                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                 }
                 ECore::LazyInit(_, t) => {
-                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
-                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                }
+                // An evidence-passing handler runs its body under the handler,
+                // and a perform site runs the operation's arguments: both are
+                // ordinary evaluation, so a recursive call under either is a
+                // call. Without these arms a loop that recurses through an
+                // effectful call is invisible to the reader.
+                ECore::HandleEvidence { handler, body, .. } => {
+                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                }
+                ECore::Perform { args, .. } => {
+                    for a in args {
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
+                    }
+                }
+                ECore::EffCheck(inner, _) => {
+                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad)
                 }
                 ECore::Case { scrut, alts } => {
-                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
                     let scrut_inline = if scrut_origins.is_empty() {
                         inline_ctor_components(checker, scrut, origins, aliases, ctors, positive_vars, 0)
@@ -19167,53 +22436,41 @@ impl Checker {
                             }
                             CPat::Wild => {}
                         }
-                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, group, offset, None, in_cancel_scope, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
             }
         }
 
+        // A member's parameters occupy the component columns after its
+        // captured words, so a descent onto parameter `i` lands in column
+        // `offset + i`.
         let mut init_origins = Origins::new();
         for (col, &param) in params.iter().enumerate() {
-            init_origins.insert(param, vec![(col, SizeRel::Le)]);
+            init_origins.insert(param, vec![(offset + col, SizeRel::Le)]);
         }
         let init_pos = PositiveVars::new();
         let mut self_graphs = Vec::new();
         let mut peer_calls = Vec::new();
-        let mut bad = Vec::new();
         walk(
             self,
             body,
-            id,
+            graph_key,
             &init_origins,
             &Aliases::new(),
             &CtorCtx::default(),
             &init_pos,
             params,
+            group,
+            offset,
+            None,
+            None,
             &mut self_graphs,
             &mut peer_calls,
-            &mut bad,
+            bad,
         );
-        if !bad.is_empty() {
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural or size-change decrease)",
-                    bad[0]
-                ),
-            ));
-        }
-        if let Err(failure) = crate::sct::verify_single_fn(params.len(), &self_graphs) {
-            let detail = failure.describe(&[name]);
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
-                ),
-            ));
-        }
-        Ok(peer_calls)
+        Ok((self_graphs, peer_calls))
     }
 
     /// Solve the equation's dictionary wants, reify implicit index
@@ -19277,6 +22534,9 @@ impl Checker {
         if !self.pending_optic_combinators.is_empty() {
             self.resolve_pending_optic_combinators(&mut body, &mut recs_pre)?;
         }
+        self.uni
+            .check_closed_skolem_escapes()
+            .map_err(|m| Error::at(fallback_span, m))?;
         for r in recs_pre {
             self.pending_rec.push(r);
         }
@@ -19286,6 +22546,28 @@ impl Checker {
         // Definition-recursion recurrence claims (core specification section
         // 10) read the same resolved write log.
         self.check_definition_recurrences(&id)?;
+        let pre_rec_caps: HashMap<GlobalId, Vec<LocalId>> = if self.pending_rec.is_empty() {
+            HashMap::new()
+        } else {
+            let computed = compute_rec_capture_envs(&self.pending_rec);
+            let mut caps: HashMap<GlobalId, Vec<LocalId>> = self
+                .pending_rec
+                .iter()
+                .zip(computed)
+                .map(|((mid, _), c)| (mid.clone(), c))
+                .collect();
+            let rec_id_set: HashSet<GlobalId> =
+                self.pending_rec.iter().map(|(mid, _)| mid.clone()).collect();
+            let mut observed = HashMap::new();
+            scan_rec_mkclos_caps(&body, &rec_id_set, &mut observed);
+            for (_, core) in &self.pending_rec {
+                scan_rec_mkclos_caps(core, &rec_id_set, &mut observed);
+            }
+            for (gid, obs) in observed {
+                caps.insert(gid, obs);
+            }
+            caps
+        };
         self.fill_evidence(&mut body, &sol)?;
         for (module, span, mut expression) in std::mem::take(&mut self.pending_erasure_checks) {
             self.fill_evidence(&mut expression, &sol)?;
@@ -19345,6 +22627,22 @@ impl Checker {
             self.maybe_save_poly_repr_template(&id, &tparams_snap, &param_ids, &body, &meta);
             self.lower_represent_in_fn(&id, &mut body, &mut recs)?;
         }
+        if !recs.is_empty() {
+            let new_envs = compute_rec_capture_envs(&recs);
+            let mut updates: HashMap<GlobalId, (Vec<LocalId>, Vec<LocalId>)> = HashMap::new();
+            for ((mid, _), new_env) in recs.iter().zip(new_envs) {
+                let old_cap = pre_rec_caps.get(mid).cloned().unwrap_or_default();
+                if new_env != old_cap {
+                    updates.insert(mid.clone(), (old_cap, new_env));
+                }
+            }
+            if !updates.is_empty() {
+                rewrite_rec_captures(&mut body, &updates);
+                for (_, core) in recs.iter_mut() {
+                    rewrite_rec_captures(core, &updates);
+                }
+            }
+        }
         let is_diverges = self.is_opaque_diverging_id(id.0.as_str());
         if !erased && !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             if let Some(result) = total_result { self.remember_total_body(&id, &param_ids, result, &body); }
@@ -19371,6 +22669,7 @@ impl Checker {
             let mut env: Vec<LocalId> =
                 free.into_iter().filter(|l| !params.contains(l)).collect();
             env.sort_by_key(|l| l.0);
+            env.dedup();
             let mut fn_params = env.clone();
             fn_params.extend(params.iter().copied());
             hoisted.push(HoistedFn {
@@ -19527,6 +22826,59 @@ impl Checker {
                         .with_closure_type(unit.closure_original))
                 }).collect();
                 self.source_captures.extend(lifted);
+            }
+            if !erased && prim.is_none() && ctor.is_none() && !meta.prim_body {
+                let fn_span = if fallback_span != ast::Span::new(0, 0) {
+                    fallback_span
+                } else {
+                    first_ecore_span(&body).unwrap_or(fallback_span)
+                };
+                let (main_cfn, unit_items) = {
+                    let ctor_lookup = |gid_str: &str| self.lookup_cancel_ctor_repr(gid_str);
+                    let zonk_ty = |t: &Ty| self.uni.zonk(t);
+                    let main_cfn = crate::cancellable::lower_ecore_fn(
+                        &param_ids,
+                        false,
+                        &body,
+                        &self.supplied_dicts,
+                        &ctor_lookup,
+                        &zonk_ty,
+                    );
+                    let mut items = Vec::with_capacity(hoisted.len());
+                    for unit in &hoisted {
+                        let suspended =
+                            unit.poly.is_none() && unit.params.len() == unit.capture_prefix;
+                        let unit_span = first_ecore_span(&unit.body).unwrap_or(fn_span);
+                        let u_cfn = crate::cancellable::lower_ecore_fn(
+                            &unit.params,
+                            suspended,
+                            &unit.body,
+                            &self.supplied_dicts,
+                            &ctor_lookup,
+                            &zonk_ty,
+                        );
+                        let poly_id = unit
+                            .poly
+                            .is_some()
+                            .then(|| crate::check::poly_instance_id(&unit.id).0.to_string());
+                        items.push((unit.id.0.to_string(), suspended, u_cfn, unit_span, poly_id));
+                    }
+                    (main_cfn, items)
+                };
+                self.cancel_fns.insert(id.0.to_string(), main_cfn);
+                self.cancel_spans.insert(id.0.to_string(), fn_span);
+                self.cancel_owned_fns.insert(id.0.to_string());
+                for (uid, suspended, u_cfn, unit_span, poly_id) in unit_items {
+                    self.cancel_fns.insert(uid.clone(), u_cfn);
+                    self.cancel_spans.insert(uid.clone(), unit_span);
+                    self.cancel_owned_fns.insert(uid.clone());
+                    if suspended {
+                        self.cancel_suspended_fns.insert(uid.clone());
+                    }
+                    if let Some(pid) = poly_id {
+                        self.cancel_poly_instances.insert(pid, uid);
+                    }
+                }
             }
             let mut done = Vec::with_capacity(hoisted.len() + 1);
             let mut polys = Vec::new();
@@ -20915,7 +24267,7 @@ impl Checker {
                     vars.push(var.to_string());
                     cur = self.uni.zonk(&cod);
                 }
-                Ty::Fun(_, _, _, c) => {
+                Ty::Fun(_, _, _, _c) => {
                     return Err(shape_err(
                         "the justification quantifies its arguments by name (`(x :: T) -> ...`)",
                     ))
@@ -21016,7 +24368,7 @@ impl Checker {
     /// inline target IR specification section 5).
     fn check_law_samples(&mut self, ob: &LawObligation) -> Result<()> {
         let scope = format!("{}.{}", ob.module, ob.instance);
-        let mut row = |status: String| crate::core::LawRow {
+        let row = |status: String| crate::core::LawRow {
             instance: scope.clone(),
             class: ob.class.clone(),
             law: ob.law.clone(),
@@ -21047,7 +24399,7 @@ impl Checker {
                     binders.push((var.to_string(), *dom));
                     cur = *cod;
                 }
-                Ty::Fun(_, _, _, c) => {
+                Ty::Fun(_, _, _, _c) => {
                     self.law_rows.push(row(
                         "not checked (the law's binders must be named: `(x :: T) -> ...`)"
                             .to_string(),
@@ -21202,7 +24554,7 @@ impl Checker {
     fn check_preservation(&mut self, ob: &PresObligation) -> Result<()> {
         let scope = format!("{}.{}", ob.module, ob.instance);
         let law_name = format!("{}.preserve-{}", ob.refine, ob.method);
-        let mut row = |status: String| crate::core::LawRow {
+        let row = |status: String| crate::core::LawRow {
             instance: scope.clone(),
             class: ob.class.clone(),
             law: law_name.clone(),
@@ -21407,7 +24759,7 @@ impl Checker {
             law: law.to_string(),
             status,
         };
-        let mut bail = |rows: &mut Vec<crate::core::LawRow>, reason: String| {
+        let bail = |rows: &mut Vec<crate::core::LawRow>, reason: String| {
             Self::push_row(rows, row(&law_name, format!("not checked ({reason})")));
             Self::push_row(
                 rows,
@@ -22951,7 +26303,7 @@ impl Checker {
     /// renders from.
     fn prim_use_abi(
         &self,
-        p: &ast::PrimDecl,
+        _p: &ast::PrimDecl,
         u: &ast::PrimUse,
         ty: &Ty,
     ) -> Result<(
@@ -25158,7 +28510,7 @@ fn parse_temporal_attr(
     let target = attr_machine_target(head, a.span, &attr)?;
     let mut to: Option<ast::Term> = None;
     let mut assume: Option<ast::Term> = None;
-    let mut measure: Option<ast::Term> = None;
+    let _measure: Option<ast::Term> = None;
     let mut fair: Vec<ast::Name> = Vec::new();
     let mut strong_fair: Vec<ast::Name> = Vec::new();
     let mut fair_each: Vec<ast::Name> = Vec::new();
@@ -25358,12 +28710,6 @@ impl ReprSpec {
     fn has_fields(&self) -> bool {
         self.unboxed || self.niche || self.c_layout || self.value || self.transparent || self.align.is_some() || self.packed.is_some()
     }
-
-    /// The field-level forms: `align(N)` and `packed(N)` (the section 9
-    /// open decision admits them on fields of `repr(C)` or `repr(value)` records).
-    fn field_only(&self) -> bool {
-        !self.unboxed && !self.niche && !self.c_layout && !self.value && !self.transparent && self.discriminant.is_none()
-    }
 }
 
 /// Split a raw argument list at top-level commas (attribute annotations
@@ -25435,7 +28781,7 @@ fn parse_repr_args(a: &crate::ast::Attribute) -> Result<ReprSpec> {
                 None => return Err(Error::at(a.span, repr_item_error(t))),
             }
         }
-        let mut once = |set: bool| -> Result<()> {
+        let once = |set: bool| -> Result<()> {
             if set {
                 Err(Error::at(
                     a.span,
@@ -27605,9 +30951,7 @@ fn is_zero_alloc_builtin(name: &str) -> bool {
             | "bytes-copy"
             | "bytes-compare"
             | "array-len"
-            | "array-get"
             | "array-set"
-            | "string-length"
             | "char-code"
     )
 }
@@ -29510,6 +32854,487 @@ fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
     }
 }
 
+fn peel_ecore_lams<'a>(mut inner: &'a ECore) -> (Vec<LocalId>, &'a ECore) {
+    let mut lambda_params = Vec::new();
+    while let ECore::Lam { params, body: lambda_body } = inner {
+        lambda_params.extend(params.iter().copied());
+        inner = lambda_body;
+    }
+    (lambda_params, inner)
+}
+
+fn pad_subdict_args(
+    k: usize,
+    args: &[(bool, Vec<(usize, crate::sct::SizeRel)>)],
+) -> Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> {
+    if args.is_empty() {
+        return Vec::new();
+    }
+    if k == 0 {
+        return args.to_vec();
+    }
+    let mut padded = vec![(true, Vec::new()); k];
+    padded.extend_from_slice(args);
+    padded
+}
+
+fn check_local_knot_cycles(
+    checker: &Checker,
+    root: &ECore,
+    members: &[(GlobalId, ECore)],
+) -> Option<String> {
+    #[derive(Clone, PartialEq, Eq, Hash)]
+    enum KnotNode {
+        Slot(LocalId),
+        Unit(GlobalId),
+    }
+
+    fn collect_inits<'a>(checker: &Checker, e: &'a ECore, out: &mut Vec<(LocalId, &'a ECore, bool)>) {
+        match e {
+            ECore::BoxInit(slot, init, _) => {
+                if !checker.later_fix_boxes.contains(slot) {
+                    out.push((*slot, init, true));
+                }
+                collect_inits(checker, init, out);
+            }
+            ECore::LazyInit(slot, init) => {
+                out.push((*slot, init, false));
+                collect_inits(checker, init, out);
+            }
+            ECore::LitFold { body, .. }
+            | ECore::WithRepr { body, .. }
+            | ECore::At(_, body)
+            | ECore::PolyIntro { body, .. }
+            | ECore::Lam { body, .. }
+            | ECore::EffCheck(body, _)
+            | ECore::Proj(body, ..)
+            | ECore::Demand(body, _)
+            | ECore::BoxGet(body, _)
+            | ECore::BoxClear(body, _)
+            | ECore::RefSet(_, body, _)
+            | ECore::DictProj(body, ..) => collect_inits(checker, body, out),
+            ECore::App(f, args) => {
+                collect_inits(checker, f, out);
+                for a in args { collect_inits(checker, a, out); }
+            }
+            ECore::InstDict(_, args, ..) | ECore::MkClos { env: args, .. } | ECore::Jump { args, .. } => {
+                for a in args { collect_inits(checker, a, out); }
+            }
+            ECore::Let(_, v, b) | ECore::Join { body: v, rest: b, .. } => {
+                collect_inits(checker, v, out);
+                collect_inits(checker, b, out);
+            }
+            ECore::If(c, t, f) => {
+                collect_inits(checker, c, out);
+                collect_inits(checker, &t.body, out);
+                collect_inits(checker, &f.body, out);
+            }
+            ECore::Case { scrut, alts } => {
+                collect_inits(checker, scrut, out);
+                for a in alts { collect_inits(checker, &a.body, out); }
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                collect_inits(checker, handler, out);
+                collect_inits(checker, body, out);
+            }
+            ECore::Perform { args, .. } => {
+                for a in args { collect_inits(checker, a, out); }
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes { collect_inits(checker, h, out); }
+                collect_inits(checker, body, out);
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes { collect_inits(checker, h, out); }
+            }
+            _ => {}
+        }
+    }
+
+    fn ty_may_carry_callable(checker: &Checker, ty: &Ty) -> bool {
+        let tz = checker.uni.zonk(ty);
+        if matches!(
+            tz,
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_)
+        ) {
+            return false;
+        }
+        if let Ty::Meta(m) = tz {
+            if checker
+                .literal_pends
+                .iter()
+                .any(|lit| matches!(checker.uni.zonk(&lit.ty), Ty::Meta(lm) if lm == m))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn unwrap_simple<'a>(mut e: &'a ECore) -> &'a ECore {
+        loop {
+            match e {
+                ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => e = body,
+                _ => return e,
+            }
+        }
+    }
+
+    fn expr_may_carry_callable(checker: &Checker, e: &ECore) -> bool {
+        match unwrap_simple(e) {
+            ECore::Var(l) => checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t)),
+            ECore::BoxGet(_, ty) | ECore::Demand(_, ty) => ty_may_carry_callable(checker, ty),
+            _ => true,
+        }
+    }
+
+    fn add_edge_set(
+        edges: &mut HashMap<KnotNode, HashSet<KnotNode>>,
+        src_node: Option<&KnotNode>,
+        set: impl IntoIterator<Item = KnotNode>,
+    ) {
+        let Some(src) = src_node else { return };
+        let mut it = set.into_iter().peekable();
+        if it.peek().is_some() {
+            edges.entry(src.clone()).or_default().extend(it);
+        }
+    }
+
+    #[crate::grows_stack]
+    fn walk_init(
+        checker: &Checker,
+        e: &ECore,
+        taint: &HashMap<LocalId, HashSet<KnotNode>>,
+        src_node: Option<&KnotNode>,
+        unit_set: &HashSet<GlobalId>,
+        slot_set: &HashSet<LocalId>,
+        join_taints: &mut HashMap<crate::core::JoinId, Vec<HashSet<KnotNode>>>,
+        edges: &mut HashMap<KnotNode, HashSet<KnotNode>>,
+    ) -> HashSet<KnotNode> {
+        match e {
+            ECore::Var(l) => taint.get(l).cloned().unwrap_or_default(),
+            ECore::Global(g, _) => {
+                let mut res = HashSet::new();
+                if unit_set.contains(g) {
+                    res.insert(KnotNode::Unit(g.clone()));
+                }
+                res
+            }
+            ECore::MkClos { fn_id, env } => {
+                let mut env_taint = HashSet::new();
+                for a in env {
+                    let mut at = walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
+                    if let ECore::Var(l) = unwrap_simple(a) {
+                        if slot_set.contains(l) && expr_may_carry_callable(checker, a) {
+                            at.insert(KnotNode::Slot(*l));
+                        }
+                    }
+                    if expr_may_carry_callable(checker, a) {
+                        env_taint.extend(at);
+                    }
+                }
+                let mut res = HashSet::new();
+                if unit_set.contains(fn_id) {
+                    if !env_taint.is_empty() {
+                        edges
+                            .entry(KnotNode::Unit(fn_id.clone()))
+                            .or_default()
+                            .extend(env_taint.iter().cloned());
+                    }
+                    res.insert(KnotNode::Unit(fn_id.clone()));
+                }
+                res.extend(env_taint);
+                res
+            }
+            ECore::BoxGet(inner, ty) => {
+                let mut res = walk_init(checker, inner, taint, src_node, unit_set, slot_set, join_taints, edges);
+                if let ECore::Var(b) = unwrap_simple(inner) {
+                    if slot_set.contains(b) && ty_may_carry_callable(checker, ty) {
+                        res.insert(KnotNode::Slot(*b));
+                    }
+                }
+                res
+            }
+            ECore::Demand(inner, ty) => {
+                let t = walk_init(checker, inner, taint, src_node, unit_set, slot_set, join_taints, edges);
+                add_edge_set(edges, src_node, t.iter().cloned());
+                let mut res = t;
+                if let ECore::Var(cell) = unwrap_simple(inner) {
+                    if slot_set.contains(cell) && ty_may_carry_callable(checker, ty) {
+                        let node = KnotNode::Slot(*cell);
+                        add_edge_set(edges, src_node, std::iter::once(node.clone()));
+                        res.insert(node);
+                    }
+                }
+                res
+            }
+            ECore::WithRepr { body, .. }
+            | ECore::LitFold { body, .. }
+            | ECore::At(_, body)
+            | ECore::PolyIntro { body, .. }
+            | ECore::EffCheck(body, _) => {
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges)
+            }
+            ECore::Proj(d, _, fty, _) => {
+                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, join_taints, edges);
+                if ty_may_carry_callable(checker, fty) { t } else { HashSet::new() }
+            }
+            ECore::DictProj(d, ..) => {
+                let t = walk_init(checker, d, taint, src_node, unit_set, slot_set, join_taints, edges);
+                add_edge_set(edges, src_node, t.iter().cloned());
+                t
+            }
+            ECore::App(head, args) => {
+                let hw = unwrap_simple(head);
+                if matches!(hw, ECore::Prim(PrimOp::Delay)) {
+                    let mut out = HashSet::new();
+                    for a in args {
+                        out.extend(walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges));
+                    }
+                    return out;
+                }
+                let ht = walk_init(checker, head, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let arg_ts: Vec<HashSet<KnotNode>> = args
+                    .iter()
+                    .map(|a| walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges))
+                    .collect();
+                match hw {
+                    ECore::Prim(_) => {
+                        let mut out = HashSet::new();
+                        for at in arg_ts {
+                            if !at.is_empty() {
+                                add_edge_set(edges, src_node, at.iter().cloned());
+                                out.extend(at);
+                            }
+                        }
+                        out
+                    }
+                    ECore::Ctor(..) => {
+                        let mut out = HashSet::new();
+                        for (arg, at) in args.iter().zip(arg_ts) {
+                            if !at.is_empty() && expr_may_carry_callable(checker, arg) {
+                                out.extend(at);
+                            }
+                        }
+                        out
+                    }
+                    _ => {
+                        let mut out = HashSet::new();
+                        if !ht.is_empty() {
+                            add_edge_set(edges, src_node, ht.iter().cloned());
+                            out.extend(ht);
+                        }
+                        for (arg, at) in args.iter().zip(arg_ts) {
+                            if !at.is_empty() && expr_may_carry_callable(checker, arg) {
+                                add_edge_set(edges, src_node, at.iter().cloned());
+                                out.extend(at);
+                            }
+                        }
+                        out
+                    }
+                }
+            }
+            ECore::Lam { params, body } => {
+                let mut scoped = taint.clone();
+                for p in params {
+                    scoped.remove(p);
+                }
+                walk_init(checker, body, &scoped, src_node, unit_set, slot_set, join_taints, edges)
+            }
+            ECore::Let(l, v, b) => {
+                let vt = walk_init(checker, v, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let mut next = taint.clone();
+                if !vt.is_empty()
+                    && checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t))
+                {
+                    next.insert(*l, vt);
+                } else {
+                    next.remove(l);
+                }
+                walk_init(checker, b, &next, src_node, unit_set, slot_set, join_taints, edges)
+            }
+            ECore::If(c, t, f) => {
+                walk_init(checker, c, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let mut res = walk_init(checker, &t.body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                res.extend(walk_init(checker, &f.body, taint, src_node, unit_set, slot_set, join_taints, edges));
+                res
+            }
+            ECore::Case { scrut, alts } => {
+                let st = walk_init(checker, scrut, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let mut res = HashSet::new();
+                for alt in alts {
+                    let mut next = taint.clone();
+                    match &alt.pat {
+                        CPat::Var(l, _) => {
+                            if !st.is_empty()
+                                && checker.local_tys.get(l).is_none_or(|t| ty_may_carry_callable(checker, t))
+                            {
+                                next.insert(*l, st.clone());
+                            } else {
+                                next.remove(l);
+                            }
+                        }
+                        CPat::Con { fields, .. } => {
+                            for f in fields {
+                                if !st.is_empty()
+                                    && checker.local_tys.get(f).is_none_or(|t| ty_may_carry_callable(checker, t))
+                                {
+                                    next.insert(*f, st.clone());
+                                } else {
+                                    next.remove(f);
+                                }
+                            }
+                        }
+                        CPat::Wild => {}
+                    }
+                    res.extend(walk_init(checker, &alt.body, &next, src_node, unit_set, slot_set, join_taints, edges));
+                }
+                res
+            }
+            ECore::BoxInit(slot, body, _) | ECore::LazyInit(slot, body) => {
+                if slot_set.contains(slot) {
+                    let slot_node = KnotNode::Slot(*slot);
+                    let ret = walk_init(checker, body, taint, Some(&slot_node), unit_set, slot_set, join_taints, edges);
+                    if !ret.is_empty() {
+                        edges.entry(slot_node).or_default().extend(ret);
+                    }
+                    HashSet::new()
+                } else {
+                    walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges)
+                }
+            }
+            ECore::BoxClear(body, _) | ECore::RefSet(_, body, _) => {
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                HashSet::new()
+            }
+            ECore::InstDict(_, args, ..) => {
+                let mut out = HashSet::new();
+                for a in args {
+                    let at = walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
+                    if !at.is_empty() {
+                        add_edge_set(edges, src_node, at.iter().cloned());
+                        out.extend(at);
+                    }
+                }
+                out
+            }
+            ECore::Jump { id: target, args } => {
+                let mut arg_ts = Vec::with_capacity(args.len());
+                for a in args {
+                    arg_ts.push(walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges));
+                }
+                if arg_ts.iter().any(|at| !at.is_empty()) {
+                    let slots = join_taints.entry(*target).or_default();
+                    if slots.len() < arg_ts.len() {
+                        slots.resize_with(arg_ts.len(), HashSet::new);
+                    }
+                    for (slot, at) in slots.iter_mut().zip(arg_ts) {
+                        slot.extend(at);
+                    }
+                }
+                HashSet::new()
+            }
+            ECore::Join { id, params, body, rest } => {
+                let mut res = walk_init(checker, rest, taint, src_node, unit_set, slot_set, join_taints, edges);
+                let arg_taints = join_taints.remove(id).unwrap_or_default();
+                let mut scoped = taint.clone();
+                for (i, (p, _)) in params.iter().enumerate() {
+                    if let Some(at) = arg_taints.get(i).filter(|s| !s.is_empty()) {
+                        scoped.insert(*p, at.clone());
+                    } else {
+                        scoped.remove(p);
+                    }
+                }
+                res.extend(walk_init(checker, body, &scoped, src_node, unit_set, slot_set, join_taints, edges));
+                res
+            }
+            ECore::HandleEvidence { handler, body, .. } => {
+                let mut res = walk_init(checker, handler, taint, src_node, unit_set, slot_set, join_taints, edges);
+                res.extend(walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges));
+                res
+            }
+            ECore::Perform { args, .. } => {
+                let mut out = HashSet::new();
+                for a in args {
+                    let at = walk_init(checker, a, taint, src_node, unit_set, slot_set, join_taints, edges);
+                    if !at.is_empty() {
+                        add_edge_set(edges, src_node, at.iter().cloned());
+                        out.extend(at);
+                    }
+                }
+                out
+            }
+            ECore::Quote { holes, body, .. } => {
+                for h in holes {
+                    walk_init(checker, h, taint, src_node, unit_set, slot_set, join_taints, edges);
+                }
+                walk_init(checker, body, taint, src_node, unit_set, slot_set, join_taints, edges);
+                HashSet::new()
+            }
+            ECore::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    walk_init(checker, h, taint, src_node, unit_set, slot_set, join_taints, edges);
+                }
+                HashSet::new()
+            }
+            _ => HashSet::new(),
+        }
+    }
+
+    let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+    collect_local_units(root, &mut units);
+    for (_, core) in members {
+        collect_local_units(core, &mut units);
+    }
+    let mut rewritten_members: Vec<(GlobalId, ECore)> = Vec::with_capacity(members.len());
+    for (mid, core) in members {
+        let (_, mbody) = member_body(core);
+        let mut rewritten = mbody.clone();
+        rewrite_local_units(&mut rewritten, &units);
+        rewritten_members.push((mid.clone(), rewritten));
+    }
+
+    let mut inits = Vec::new();
+    collect_inits(checker, root, &mut inits);
+    for (_, mbody) in &rewritten_members {
+        collect_inits(checker, mbody, &mut inits);
+    }
+    if inits.is_empty() {
+        return None;
+    }
+
+    let slot_set: HashSet<LocalId> = inits.iter().map(|(s, _, _)| *s).collect();
+    let unit_set: HashSet<GlobalId> = rewritten_members.iter().map(|(id, _)| id.clone()).collect();
+    let mut edges: HashMap<KnotNode, HashSet<KnotNode>> = HashMap::new();
+    let mut join_taints: HashMap<crate::core::JoinId, Vec<HashSet<KnotNode>>> = HashMap::new();
+    let empty = HashMap::new();
+    walk_init(checker, root, &empty, None, &unit_set, &slot_set, &mut join_taints, &mut edges);
+    for (mid, mbody) in &rewritten_members {
+        let src = KnotNode::Unit(mid.clone());
+        let mut member_join_taints = HashMap::new();
+        let ret = walk_init(checker, mbody, &empty, Some(&src), &unit_set, &slot_set, &mut member_join_taints, &mut edges);
+        if !ret.is_empty() {
+            edges.entry(src).or_default().extend(ret);
+        }
+    }
+    for &(start_slot, _, _) in &inits {
+        let start = KnotNode::Slot(start_slot);
+        let mut stack: Vec<KnotNode> = edges.get(&start).into_iter().flatten().cloned().collect();
+        let mut seen: HashSet<KnotNode> = HashSet::new();
+        while let Some(cur) = stack.pop() {
+            if cur == start {
+                return Some("a recursive value knot invokes itself without a termination proof".to_string());
+            }
+            if seen.insert(cur.clone()) {
+                if let Some(nexts) = edges.get(&cur) {
+                    stack.extend(nexts.iter().cloned());
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether `next` is strictly below `cur` because it is `cur` divided by a
 /// constant `k >= 2` under `cur >= 1`.
 ///
@@ -30066,7 +33891,6 @@ impl Checker {
     /// verified set is read from the converged `meta/machine-actions`
     /// table (column 2, `kernel_fn`), which is the same fact.
     fn machine_kernel_units(&self) -> Vec<String> {
-        use crate::meta_tables::MetaValue;
         let Some(rows) = self.meta_state.last_tables.get("meta/machine-actions") else {
             return Vec::new();
         };
@@ -30075,24 +33899,6 @@ impl Checker {
             .filter(|sym| !sym.is_empty())
             .map(crate::meta_tables::global_of_meta_symbol)
             .collect()
-    }
-
-    /// Whether a rule in `rule_module` writes to a target in the same
-    /// package (a target unit's module is the part before its final dot).
-    fn wrap_rule_same_package(
-        &self,
-        scx: &StagingCx,
-        rule_module: &str,
-        target: &str,
-    ) -> bool {
-        let target_mod = target.rsplit_once('.').map(|(m, _)| m).unwrap_or(target);
-        let rule_owner = scx.module_owners.get(rule_module);
-        let target_owner = scx.module_owners.get(target_mod);
-        match (rule_owner, target_owner) {
-            (Some(a), Some(b)) => a == b,
-            (None, None) => true,
-            _ => false,
-        }
     }
 
     /// Record the AOP exclusion/opt-in attributes of one declaration.
@@ -30655,6 +34461,17 @@ impl Checker {
         } else if self.diverges_defs.contains(key) {
             fact_strings.push("diverges=uncancellable".to_string());
         }
+        if let Some(existing) = self.safety_facts.get(key) {
+            for s in existing {
+                if (s.starts_with("cancellable-param=")
+                    || s.starts_with("cancellable-class=")
+                    || s.starts_with("cancellable-flow="))
+                    && !fact_strings.iter().any(|x| x == s)
+                {
+                    fact_strings.push(s.clone());
+                }
+            }
+        }
         fact_strings.sort();
         fact_strings.dedup();
         self.safety_records.push(SafetyRecord {
@@ -30923,15 +34740,6 @@ impl Checker {
             _ => {}
         }
     }
-}
-
-/// The formula term of a rendered `always (...)` formula (the
-/// establishment error spells the entry condition with it).
-fn render_formula_term_of(formula: &str) -> &str {
-    formula
-        .split_once(" (")
-        .and_then(|(_, rest)| rest.strip_suffix(')'))
-        .unwrap_or(formula)
 }
 
 /// Re-state the verified P20 assertion rows as the LLVM contract
@@ -34408,14 +38216,7 @@ pub(crate) fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile)
     Ok(view)
 }
 
-/// One declaration under the target: a false `#[when(...)]` drops it, a
-/// true one keeps the declaration it wraps, and every other attribute
-/// survives around whatever does.
-fn prune_decl(d: &ast::Decl, profile: &crate::core::TargetProfile) -> Result<Option<ast::Decl>> {
-    prune_decl_recording(d, profile, &mut Vec::new())
-}
-
-/// [`prune_decl`], recording the imports a false condition removes so
+/// [`prune_decl_recording`], recording the imports a false condition removes so
 /// their re-exports go with them (modules specification section 11's
 /// re-export rule).
 #[crate::grows_stack]
@@ -34486,13 +38287,6 @@ fn _unused_export_retained(export: &ast::ExportDecl, dropped: &[String]) -> bool
         }
         ast::ExportItem::Name(_) => true,
     })
-}
-
-/// The name a declaration defines, and whether it defines one at all. A
-/// signature is not a definition: `f : T` declares the name its equation
-/// defines, so the pair is one definition, not two.
-fn ti_or_di_name(path: &ast::ConPath) -> String {
-    path.parts().join("/")
 }
 
 #[crate::grows_stack]
@@ -34665,226 +38459,6 @@ fn target_views(
     profile: &crate::core::TargetProfile,
 ) -> Result<Vec<ast::Module>> {
     modules.iter().map(|m| target_view(m, profile)).collect()
-}
-
-/// One JSON document's compile-time shape (surface grammar local
-/// amendments section 11): the `json` converter's parsed form, before it
-/// becomes constant code.
-enum JsonVal {
-    Null,
-    Bool(bool),
-    /// The raw digit run of a JSON number.
-    Num(String),
-    Str(String),
-    Arr(Vec<JsonVal>),
-    Obj(Vec<(String, JsonVal)>),
-}
-
-/// Parse a JSON document (RFC 8259 shapes) for the `json` converter.
-fn parse_json(buf: &[u8]) -> Result<JsonVal, String> {
-    let mut p = JsonParser { buf, i: 0 };
-    p.ws();
-    let v = p.value(0)?;
-    p.ws();
-    if p.i != buf.len() {
-        return Err(format!("trailing content at byte {}", p.i));
-    }
-    Ok(v)
-}
-
-struct JsonParser<'a> {
-    buf: &'a [u8],
-    i: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn ws(&mut self) {
-        while matches!(self.buf.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.i += 1;
-        }
-    }
-
-    #[crate::grows_stack]
-    fn value(&mut self, depth: usize) -> Result<JsonVal, String> {
-        // The converter budget (P9 discipline) bounds recursion too.
-        if depth > 64 {
-            return Err("the JSON document nests deeper than 64 levels".to_string());
-        }
-        match self.buf.get(self.i) {
-            Some(b'n') => self.word("null").map(|_| JsonVal::Null),
-            Some(b't') => self.word("true").map(|_| JsonVal::Bool(true)),
-            Some(b'f') => self.word("false").map(|_| JsonVal::Bool(false)),
-            Some(b'"') => Ok(JsonVal::Str(self.string()?)),
-            Some(b'[') => {
-                self.i += 1;
-                let mut out = Vec::new();
-                self.ws();
-                if self.buf.get(self.i) == Some(&b']') {
-                    self.i += 1;
-                    return Ok(JsonVal::Arr(out));
-                }
-                loop {
-                    self.ws();
-                    out.push(self.value(depth + 1)?);
-                    self.ws();
-                    match self.buf.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b']') => {
-                            self.i += 1;
-                            return Ok(JsonVal::Arr(out));
-                        }
-                        _ => return Err(format!("expected `,` or `]` at byte {}", self.i)),
-                    }
-                }
-            }
-            Some(b'{') => {
-                self.i += 1;
-                let mut out = Vec::new();
-                self.ws();
-                if self.buf.get(self.i) == Some(&b'}') {
-                    self.i += 1;
-                    return Ok(JsonVal::Obj(out));
-                }
-                loop {
-                    self.ws();
-                    let k = self.string()?;
-                    self.ws();
-                    if self.buf.get(self.i) != Some(&b':') {
-                        return Err(format!("expected `:` at byte {}", self.i));
-                    }
-                    self.i += 1;
-                    self.ws();
-                    let v = self.value(depth + 1)?;
-                    out.push((k, v));
-                    self.ws();
-                    match self.buf.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b'}') => {
-                            self.i += 1;
-                            return Ok(JsonVal::Obj(out));
-                        }
-                        _ => return Err(format!("expected `,` or `}}` at byte {}", self.i)),
-                    }
-                }
-            }
-            Some(b'-' | b'0'..=b'9') => Ok(JsonVal::Num(self.number()?)),
-            Some(c) => Err(format!("unexpected byte {c:#04x} at {}", self.i)),
-            None => Err("unexpected end of the JSON document".to_string()),
-        }
-    }
-
-    fn word(&mut self, w: &str) -> Result<(), String> {
-        if self.buf[self.i..].starts_with(w.as_bytes()) {
-            self.i += w.len();
-            Ok(())
-        } else {
-            Err(format!("expected `{w}` at byte {}", self.i))
-        }
-    }
-
-    fn number(&mut self) -> Result<String, String> {
-        let start = self.i;
-        if self.buf.get(self.i) == Some(&b'-') {
-            self.i += 1;
-        }
-        while matches!(self.buf.get(self.i), Some(b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-')) {
-            self.i += 1;
-        }
-        let s = std::str::from_utf8(&self.buf[start..self.i])
-            .map_err(|_| "a JSON number is not UTF-8".to_string())?
-            .to_string();
-        if s.is_empty() || s == "-" {
-            return Err(format!("expected a number at byte {start}"));
-        }
-        Ok(s)
-    }
-
-    #[crate::grows_stack]
-    fn string(&mut self) -> Result<String, String> {
-        if self.buf.get(self.i) != Some(&b'"') {
-            return Err(format!("expected a string at byte {}", self.i));
-        }
-        self.i += 1;
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            match self.buf.get(self.i) {
-                Some(b'"') => {
-                    self.i += 1;
-                    return String::from_utf8(out)
-                        .map_err(|_| "a JSON string is not UTF-8".to_string());
-                }
-                Some(b'\\') => {
-                    self.i += 1;
-                    let esc = *self
-                        .buf
-                        .get(self.i)
-                        .ok_or_else(|| "truncated escape".to_string())?;
-                    self.i += 1;
-                    match esc {
-                        b'"' => out.push(b'"'),
-                        b'\\' => out.push(b'\\'),
-                        b'/' => out.push(b'/'),
-                        b'b' => out.push(0x08),
-                        b'f' => out.push(0x0c),
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'u' => {
-                            let cp = self.hex4()?;
-                            let cp = if (0xD800..=0xDBFF).contains(&cp) {
-                                if self.buf.get(self.i) == Some(&b'\\')
-                                    && self.buf.get(self.i + 1) == Some(&b'u')
-                                {
-                                    self.i += 2;
-                                    let lo = self.hex4()?;
-                                    if !(0xDC00..=0xDFFF).contains(&lo) {
-                                        return Err(format!(
-                                            "invalid surrogate pair at byte {}",
-                                            self.i
-                                        ));
-                                    }
-                                    0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-                                } else {
-                                    return Err(format!(
-                                        "unpaired surrogate at byte {}",
-                                        self.i
-                                    ));
-                                }
-                            } else {
-                                cp
-                            };
-                            out.extend(
-                                char::from_u32(cp)
-                                    .ok_or_else(|| {
-                                        format!("invalid Unicode scalar value {cp:#x}")
-                                    })?
-                                    .to_string()
-                                    .as_bytes(),
-                            );
-                        }
-                        _ => return Err(format!("unknown escape at byte {}", self.i)),
-                    }
-                }
-                Some(c) => {
-                    out.push(*c);
-                    self.i += 1;
-                }
-                None => return Err("unterminated JSON string".to_string()),
-            }
-        }
-    }
-
-    fn hex4(&mut self) -> Result<u32, String> {
-        if self.i + 4 > self.buf.len() {
-            return Err("truncated `\\u` escape".to_string());
-        }
-        let s = std::str::from_utf8(&self.buf[self.i..self.i + 4])
-            .map_err(|_| "a `\\u` escape is not UTF-8".to_string())?;
-        let v = u32::from_str_radix(s, 16)
-            .map_err(|_| format!("invalid `\\u` escape `{s}`"))?;
-        self.i += 4;
-        Ok(v)
-    }
 }
 
 impl Checker {
@@ -35440,6 +39014,38 @@ impl Checker {
                         // facts (attribute annotations specification
                         // section 10; decision D112): recorded exactly
                         // like `repr` facts, hashed into `iface_hash`.
+                        // The dictionary-parameter dispatch summary: which
+                        // method slots this definition dispatches through each
+                        // of its dictionary parameters. A source-removed
+                        // dependency needs it so a caller can tell a descending
+                        // instance from a diverging one.
+                        if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
+                            let callee_arity = self
+                                .runtime_call_sites
+                                .get(&(d.module.clone(), d.name.clone()))
+                                .or_else(|| self.logical_call_sites.get(&(d.module.clone(), d.name.clone())))
+                                .map(|(a, _)| *a as u32)
+                                .unwrap_or_else(|| {
+                                    self.top_schemes
+                                        .get(&(d.module.clone(), d.name.clone()))
+                                        .map(|scheme| {
+                                            let mut n = scheme.ctx.len() + scheme.val_params.len();
+                                            let mut cur = &scheme.ty;
+                                            loop {
+                                                match cur {
+                                                    Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                                        n += 1;
+                                                        cur = cod;
+                                                    }
+                                                    _ => break,
+                                                }
+                                            }
+                                            n as u32
+                                        })
+                                        .unwrap_or(0)
+                                });
+                            self.push_dispatch_facts(&local, callee_arity, dispatch, &mut iface);
+                        }
                         if let Some(facts) =
                             self.safety_facts.get(fn_id(&d.module, &d.name).0.as_str())
                         {
@@ -35778,6 +39384,36 @@ impl Checker {
                     .unwrap_or_default(),
                 implicit: i.implicit,
             });
+            if let Some(definition) = definition {
+                let mod_prefix = format!("{module}.");
+                for method_gid in &definition.methods {
+                    let Some((owner, method_name)) = method_gid.0.rsplit_once('.') else { continue };
+                    let unit_key = (owner.to_string(), method_name.to_string());
+                    let export_name = method_gid
+                        .0
+                        .strip_prefix(&mod_prefix)
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{}.{}", i.name, method_name));
+                    if let Some(dispatch) = self.param_dispatch.borrow().get(&unit_key) {
+                        let callee_arity = self
+                            .runtime_call_sites
+                            .get(&unit_key)
+                            .map(|(a, _)| *a as u32)
+                            .unwrap_or_else(|| self.method_unit_arity(&unit_key).unwrap_or(0) as u32);
+                        self.push_dispatch_facts(&export_name, callee_arity, dispatch, &mut iface);
+                    }
+                    if method_gid.0.starts_with(&mod_prefix) {
+                        if let Some(facts) = self.safety_facts.get(method_gid.0.as_str()) {
+                            if !iface.assertions.iter().any(|a| a.name == export_name) {
+                                iface.assertions.push(crate::interface::AssertionFact {
+                                    name: export_name,
+                                    facts: facts.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
         }
         // A value may require a private class without exporting any of
         // its methods. Retain that class's full dictionary contract and
@@ -36520,14 +40156,14 @@ fn finish_prepared_source(
     parts.seal().map_err(Error::plain)
 }
 
-/// [`check_program_multi_full`] with the instance-search rows the checks
-/// recorded: `(declaration unit, class, head symbol)`, one row per bucket
-/// consulted, whether or not it held an instance.
-///
-/// These are the query graph's negative-lookup dependencies
-/// (design/compilation-speed.md section 3). The plain entry discards
-/// them, so no existing caller's behaviour, interface, or manifest
-/// changes; the incremental session is the one consumer that files them.
+// [`check_program_multi_full`] with the instance-search rows the checks
+// recorded: `(declaration unit, class, head symbol)`, one row per bucket
+// consulted, whether or not it held an instance.
+//
+// These are the query graph's negative-lookup dependencies
+// (design/compilation-speed.md section 3). The plain entry discards
+// them, so no existing caller's behaviour, interface, or manifest
+// changes; the incremental session is the one consumer that files them.
 thread_local! {
     static RECORD_INSTANCE_SEARCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMPACT_NATIVE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -36733,7 +40369,7 @@ impl PreparedCheck {
         Vec<SafetyRecord>,
         Vec<(String, String, String)>,
     )> {
-        let mut checker = self.checker;
+        let checker = self.checker;
         let program = checker.finish(&self.scx.entry_modules, &self.prelude_name)?;
         Ok((
             program,
@@ -36772,27 +40408,6 @@ pub fn check_program_multi_full_probe(
         profile,
         probe,
         None,
-        &HashMap::new(),
-    )?;
-    Ok((program, checked.interfaces, report, diags, probe))
-}
-
-/// The editor uses the same check and receives the actual binding targets of
-/// references, including operands that only become terms during expansion.
-pub(crate) fn check_program_multi_full_probe_indexed(
-    prelude: &[ast::Module], modules: &[ast::Module], source_hashes: &HashMap<String, String>,
-    scx: &StagingCx, wit: &[crate::interface::WitAdapter], profile: &crate::core::TargetProfile,
-    probe: Option<&ProbeTerm<'_>>, references: &mut Vec<CheckedReference>,
-) -> Result<(Program, Vec<crate::interface::Iface>, StageReport, Vec<Diagnostic>, Option<ProbeResult>)> {
-    let (program, checked, report, diags, probe) = check_program_multi_full_impl(
-        prelude,
-        modules,
-        source_hashes,
-        scx,
-        wit,
-        profile,
-        probe,
-        Some(references),
         &HashMap::new(),
     )?;
     Ok((program, checked.interfaces, report, diags, probe))
@@ -38450,10 +42065,9 @@ fn check_program_multi_full_prepared_core(
     {
         if let (Some(prelude_mut), Some(modules_mut)) = (prelude_buf.as_mut_slice(), modules_buf.as_mut_slice()) {
             if let Ok(mut spill_file) = tempfile::tempfile() {
-                use std::io::Write;
                 let saved_scope = c.current_module.clone();
                 let mut offset: u64 = 0;
-                let mut spill_ok = true;
+                let spill_ok = true;
                 let mut json_buf = String::new();
                 for source in prelude_mut.iter_mut().chain(modules_mut.iter_mut()) {
                     let module = source.name.text.clone();
@@ -38508,6 +42122,7 @@ fn check_program_multi_full_prepared_core(
     for module in prelude.iter().chain(modules) {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
+            c.import_iface_dispatch(iface);
             for fact in &iface.sealed {
                 if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }
                 let name = fact.name.strip_prefix(&iface.module).and_then(|s| s.strip_prefix('.'))
@@ -38532,6 +42147,14 @@ fn check_program_multi_full_prepared_core(
         if probe.is_none() { BodyRelease::All } else { BodyRelease::Program })?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
     c.check_assumption_order()?;
+    c.propagate_param_dispatches();
+    // The propagated edges close cycles that span modules, which no per-module
+    // pass saw. One final pass judges them.
+    c.runtime_refs_dirty = true;
+    c.check_runtime_cycles()?;
+    c.logical_refs_dirty = true;
+    c.check_logical_cycles()?;
+    c.emit_unit_wrappers()?;
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {
@@ -39682,7 +43305,7 @@ impl Checker {
     fn schedule_units(&self) -> Result<Vec<UnitKey>> {
         let mut desc: HashMap<UnitKey, String> = HashMap::new();
         let mut edges: HashMap<UnitKey, Vec<UnitKey>> = HashMap::new();
-        let mut add_unit = |key: UnitKey, desc: &mut HashMap<UnitKey, String>,
+        let add_unit = |key: UnitKey, desc: &mut HashMap<UnitKey, String>,
                             edges: &mut HashMap<UnitKey, Vec<UnitKey>>| {
             desc.entry(key.clone()).or_insert_with(|| key.desc(self));
             edges.entry(key.clone()).or_default();
@@ -40616,209 +44239,6 @@ impl Checker {
     /// naming the file and the converter.
     fn collect_data_imports(&mut self, _module: &str, _m: &ast::Module) -> Result<()> {
         Ok(())
-    }
-
-    /// The constant value of one JSON document at `ty` (surface grammar
-    /// local amendments section 11): the `Json`-shaped tree at `Json`, a
-    /// decoded value at a declared type (scalars, `String`, `List`,
-    /// `Option`, and records decoded field by name).
-    #[crate::grows_stack]
-    fn json_const(&mut self, v: &JsonVal, ty: &Ty, span: ast::Span) -> Result<ECore, String> {
-        // The constructors resolve through the prelude surface to their
-        // Data.* homes (see `prelude_ctor_id`); the map is resolved
-        // once so the recursive descent below borrows no checker.
-        let mut ctors: HashMap<String, crate::core::GlobalId> = HashMap::new();
-        for n in [
-            "JNull", "JBool", "JNum", "JFloat", "JStr", "JArr", "JObj", "JArrEnd", "JObjEnd", "Nil",
-            "Cons", "None", "Some",
-        ] {
-            ctors.insert(n.to_string(), self.prelude_ctor_id(n));
-        }
-        // Decoded constants carry no element types here: their
-        // constructors' instantiations are unrecorded.
-        let pctor = |n: &str| ECore::Ctor(ctors[n].clone(), Vec::new());
-        let unit = |n: &str, arg: ECore| -> ECore { app_spine(pctor(n), vec![arg]) };
-        if let Ty::Adt(name, args) = ty {
-            match (name.as_str(), args.as_slice()) {
-                (crate::known::JSON, []) => {
-                    return Ok(match v {
-                        JsonVal::Null => pctor("JNull"),
-                        JsonVal::Bool(b) => unit("JBool", ECore::Bool(*b)),
-                        JsonVal::Num(d) => {
-                            if d.contains('.') || d.contains('e') || d.contains('E') {
-                                let f: f64 = d
-                                    .parse()
-                                    .map_err(|_| format!("{d} is not a JSON number"))?;
-                                unit("JFloat", ECore::Int(f.to_bits() as i64))
-                            } else {
-                                unit(
-                                    "JNum",
-                                    ECore::ConstBig {
-                                        nat: false,
-                                        digits: d.clone(),
-                                    },
-                                )
-                            }
-                        }
-                        JsonVal::Str(s) => unit("JStr", self.string_const(s)),
-                        JsonVal::Arr(xs) => {
-                            let mut spine = pctor("JArrEnd");
-                            for x in xs.iter().rev() {
-                                let ic = self.json_const(x, ty, span)?;
-                                spine = app_spine(pctor("JArr"), vec![ic, spine]);
-                            }
-                            spine
-                        }
-                        JsonVal::Obj(kvs) => {
-                            let mut spine = pctor("JObjEnd");
-                            for (k, x) in kvs.iter().rev() {
-                                let ic = self.json_const(x, ty, span)?;
-                                spine = app_spine(
-                                    pctor("JObj"),
-                                    vec![self.string_const(k), ic, spine],
-                                );
-                            }
-                            spine
-                        }
-                    });
-                }
-                (crate::known::STRING, []) => {
-                    return match v {
-                        JsonVal::Str(s) => Ok(self.string_const(s)),
-                        _ => Err(format!("a JSON string is required for String")),
-                    };
-                }
-                (crate::known::LIST, [t]) => {
-                    let xs = match v {
-                        JsonVal::Arr(xs) => xs,
-                        _ => return Err(format!("a JSON array is required for List")),
-                    };
-                    let t = t.clone();
-                    let mut spine = pctor("Nil");
-                    for x in xs.iter().rev() {
-                        let ic = self.json_const(x, &t, span)?;
-                        spine = app_spine(pctor("Cons"), vec![ic, spine]);
-                    }
-                    return Ok(spine);
-                }
-                (crate::known::OPTION, [t]) => {
-                    return match v {
-                        JsonVal::Null => Ok(pctor("None")),
-                        _ => {
-                            let t = t.clone();
-                            let ic = self.json_const(v, &t, span)?;
-                            Ok(app_spine(pctor("Some"), vec![ic]))
-                        }
-                    };
-                }
-                _ => {}
-            }
-            // A record decoded field by field (the declared-type form).
-            if args.is_empty() {
-                if let Some(t) = self.lookup_known_type(name).ok() {
-                    if let Some(fields) = t.fields.clone() {
-                        let kvs = match v {
-                            JsonVal::Obj(kvs) => kvs,
-                            _ => {
-                                return Err(format!(
-                                    "a JSON object is required for the record {name}"
-                                ))
-                            }
-                        };
-                        let (cname, _) = t
-                            .ctors
-                            .first()
-                            .ok_or_else(|| format!("the record {name} has no constructor"))?;
-                        let vinfo = self
-                            .qualified
-                            .get(&(t.module.clone(), cname.clone()))
-                            .cloned()
-                            .ok_or_else(|| {
-                                format!("the record {name} has no construction plan")
-                            })?;
-                        let field_tys = match &vinfo.kind {
-                            ValueKind::Ctor { field_tys, field_erased, .. } => {
-                                if field_erased.iter().any(|e| *e) {
-                                    return Err(format!(
-                                        "the record {name} has erased fields the converter cannot fill"
-                                    ));
-                                }
-                                field_tys.clone()
-                            }
-                            _ => return Err(format!("the record {name} has no construction plan")),
-                        };
-                        let mut args: Vec<ECore> = Vec::new();
-                        for (i, f) in fields.iter().enumerate() {
-                            let x = kvs.iter().find(|(k, _)| k == f).map(|(_, x)| x);
-                            let x = x.ok_or_else(|| {
-                                format!("the JSON object has no field `{f}` of {name}")
-                            })?;
-                            args.push(self.json_const(x, &field_tys[i], span)?);
-                        }
-                        return Ok(app_spine(
-                            ECore::Ctor(fn_id(&t.module, cname), Vec::new()),
-                            args,
-                        ));
-                    }
-                }
-            }
-            return Err(crate::diagnostic!("the `json` converter cannot produce the type {}", ty));
-        }
-        match (v, ty) {
-            (JsonVal::Str(s), Ty::Bytes) => Ok(ECore::ConstBytes(s.as_bytes().to_vec())),
-            (JsonVal::Bool(b), Ty::Bool) => Ok(ECore::Bool(*b)),
-            (JsonVal::Num(d), Ty::Nat | Ty::Int) => {
-                if d.contains('.') || d.contains('e') || d.contains('E') {
-                    return Err(format!("{d} is not an integer"));
-                }
-                if *ty == Ty::Nat && d.starts_with('-') {
-                    return Err(format!("the JSON number {d} is out of range for Nat"));
-                }
-                Ok(ECore::ConstBig {
-                    nat: *ty == Ty::Nat,
-                    digits: d.clone(),
-                })
-            }
-            (JsonVal::Num(d), Ty::Prim(s @ (Scalar::F64 | Scalar::F32))) => {
-                // Round once at the requested precision. Rounding a decimal
-                // through f64 first can erase which side of an f32 midpoint
-                // it lies on, including overflow and subnormal boundaries.
-                let w = if *s == Scalar::F64 {
-                    let f: f64 = d.parse().map_err(|_| format!("{d} is not a JSON number"))?;
-                    f.to_bits() as i64
-                } else {
-                    let f: f32 = d.parse().map_err(|_| format!("{d} is not a JSON number"))?;
-                    i64::from(f.to_bits())
-                };
-                Ok(ECore::Int(w))
-            }
-            (JsonVal::Num(d), Ty::Prim(s)) if s.is_wide() => {
-                let bits = crate::check::literal_wide(*s, d, span).map_err(|e| e.message)?;
-                Ok(ECore::Wide(bits))
-            }
-            (JsonVal::Num(d), t @ Ty::Prim(_)) => {
-                let w = self.literal_word(t, d, span).map_err(|e| e.message)?;
-                Ok(ECore::Int(w))
-            }
-            _ => Err(crate::diagnostic!("the `json` converter cannot produce the type {}", ty)),
-        }
-    }
-
-    /// The core id behind a prelude surface name: the facade's `export`
-    /// set names the home definition (the prelude split put every
-    /// constructor in its Data.* home), so the data-import desugarings
-    /// resolve `String`/`Nil`/`Some` through the surface instead of
-    /// assuming a home module. The facade is fixed compiler input, so
-    /// the names below resolve or the compilation failed earlier.
-    fn prelude_ctor_id(&self, name: &str) -> crate::core::GlobalId {
-        let d = self
-            .surface_def(&self.prelude_module, name)
-            .expect("the prelude surface names the desugaring constructors");
-        let v = self
-            .qualified
-            .get(&(d.module.clone(), d.name.clone()))
-            .expect("the prelude surface names the desugaring constructors");
-        fn_id(&v.module, &v.name)
     }
 
     /// The runtime `String` representation constructor (`StrBuf`, one
@@ -44910,7 +48330,7 @@ impl Checker {
         if !env_name.is_empty() {
             cmd.env(env_name, env_value);
         }
-        let mut child = cmd
+        let child = cmd
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
@@ -46306,6 +49726,7 @@ pub(crate) fn eval_llvm_prim_fragment(
     args: &[Value],
 ) -> Result<Value> {
     use crate::core::PrimAbiTy;
+    #[allow(dead_code)]
     #[derive(Clone, Copy)]
     enum Ssa {
         Int(u32, u128),
@@ -48909,12 +52330,12 @@ impl Checker {
         out: &mut Vec<Ty>,
     ) {
         let mentions_param = |t: &Ty| params.iter().any(|p| t.mentions_param(p));
-        let mut push = |t: Ty, out: &mut Vec<Ty>| {
+        let push = |t: Ty, out: &mut Vec<Ty>| {
             if !out.contains(&t) {
                 out.push(t);
             }
         };
-        let mut visit = |t: &Ty, out: &mut Vec<Ty>| {
+        let visit = |t: &Ty, out: &mut Vec<Ty>| {
             self.collect_context_subjects(sig, t, params, source_inst_needs, type_needs, derived_params, subjects, out)
         };
         match ty {

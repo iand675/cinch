@@ -1451,6 +1451,7 @@ pub(crate) fn validate_provenance(document: &J, table: &J) -> R<()> {
 pub(crate) struct HeaderModule {
     pub(crate) module: ast::Module,
     /// The display path diagnostics name the module by.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) file: String,
 }
 

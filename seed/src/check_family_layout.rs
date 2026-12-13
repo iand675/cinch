@@ -304,8 +304,36 @@ impl Checker {
             self.source_captures.extend(captures);
         }
         let own: HashSet<GlobalId> = spec_hoisted.iter().map(|h| h.id.clone()).collect();
+        let (spec_cfn, spec_unit_cfns) = {
+            let ctor_lookup = |gid_str: &str| self.lookup_cancel_ctor_repr(gid_str);
+            let zonk_ty = |t: &Ty| self.uni.zonk(t);
+            let main_cfn = crate::cancellable::lower_ecore_fn(
+                &def.param_ids,
+                false,
+                &spec_body,
+                &self.supplied_dicts,
+                &ctor_lookup,
+                &zonk_ty,
+            );
+            let mut unit_cfns = Vec::with_capacity(spec_hoisted.len());
+            for h in &spec_hoisted {
+                let suspended = h.poly.is_none() && h.params.len() == h.capture_prefix;
+                let u_cfn = crate::cancellable::lower_ecore_fn(
+                    &h.params,
+                    suspended,
+                    &h.body,
+                    &self.supplied_dicts,
+                    &ctor_lookup,
+                    &zonk_ty,
+                );
+                unit_cfns.push((h.id.0.to_string(), u_cfn));
+            }
+            (main_cfn, unit_cfns)
+        };
         let mut done = Vec::with_capacity(spec_hoisted.len() + 1);
         let mut polys = Vec::new();
+        let mut spec_suspended = Vec::new();
+        let mut spec_poly_map = Vec::new();
         {
             let mut cx = LowerCx::new(self, &def.tparams, &own);
             done.push(finalize_fn(
@@ -320,9 +348,14 @@ impl Checker {
             )?);
             for h in spec_hoisted {
                 let unit_tparams: Vec<String> = def.tparams.iter().chain(&h.extra).cloned().collect();
+                if h.poly.is_none() && h.params.len() == h.capture_prefix {
+                    spec_suspended.push(h.id.0.to_string());
+                }
                 if let Some((k, captures)) = h.poly {
+                    let poly_id = crate::check::poly_instance_id(&h.id);
+                    spec_poly_map.push((poly_id.0.to_string(), h.id.0.to_string()));
                     polys.push(InstanceDef {
-                        id: crate::check::poly_instance_id(&h.id),
+                        id: poly_id,
                         method_count: 1,
                         subdict_count: captures,
                         methods: vec![h.id.clone()],
@@ -349,6 +382,19 @@ impl Checker {
             }
             done.extend(cx.extra_fns.borrow_mut().drain(..));
         }
+        let parent_span = self
+            .cancel_spans
+            .get(g.0.as_str())
+            .copied()
+            .unwrap_or_else(|| ast::Span::new(0, 0));
+        self.cancel_fns.insert(spec_id.0.to_string(), spec_cfn);
+        self.cancel_spans.insert(spec_id.0.to_string(), parent_span);
+        self.cancel_owned_fns.insert(spec_id.0.to_string());
+        for (uid, u_cfn) in spec_unit_cfns {
+            self.cancel_fns.insert(uid.clone(), u_cfn);
+            self.cancel_spans.insert(uid.clone(), parent_span);
+            self.cancel_owned_fns.insert(uid);
+        }
         // Move the one canonical substituted checker environment;
         // all units finalized against it share that same authority.
         let instantiated_locals = std::mem::replace(&mut self.local_tys, saved_local_tys);
@@ -367,6 +413,8 @@ impl Checker {
         for unit in &done {
             self.specialization_owners.insert(unit.id, self.current_module.clone());
         }
+        self.cancel_suspended_fns.extend(spec_suspended);
+        self.cancel_poly_instances.extend(spec_poly_map);
         self.fns.extend(done);
         self.instance_defs.extend(polys);
         Ok(None)

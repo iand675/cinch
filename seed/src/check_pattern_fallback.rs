@@ -256,7 +256,7 @@ impl Checker {
     ) -> Result<ECore> {
         {
             let frame = frame.borrow();
-            if !effects_dirty && self.matrix_fallback_scope_matches(&frame, expected) {
+            if !effects_dirty && self.ev_writes.len() == frame.writes && self.matrix_fallback_scope_matches(&frame, expected) {
                 if let Some(target) = &frame.target {
                     // A stored target was checked without reading ambient
                     // evidence. New path facts cannot change its proof or
@@ -271,7 +271,7 @@ impl Checker {
         let (mut rows, cols, types, target_expected, candidate) = {
             let frame = frame.borrow();
             (frame.rows.clone(), frame.cols.clone(), frame.types.clone(), frame.expected.clone(),
-                !effects_dirty && frame.target.is_none() && self.matrix_fallback_scope_matches(&frame, expected))
+                !effects_dirty && frame.target.is_none() && self.ev_writes.len() == frame.writes && self.matrix_fallback_scope_matches(&frame, expected))
         };
         // Replay the actual branch operations over every original row, with
         // their own aliases and the original evidence epochs. The generated
@@ -297,7 +297,7 @@ impl Checker {
         let scope_matches = self.matrix_fallback_scope_matches(&frame, expected);
         let free_ok = free.iter().all(|local| frame.outer.contains(local));
         let settled = self.matrix_body_is_settled(&body, &frame.outer, frame.usage_boundary);
-        if candidate && !scope_read && scope_matches && free_ok && settled {
+        if candidate && !scope_read && scope_matches && free_ok && settled && self.ev_writes.len() == writes {
             let (outer_uses, inner_uses): (HashMap<_, _>, HashMap<_, _>) = uses.into_iter()
                 .partition(|(local, _)| local.0 < frame.usage_boundary);
             for (local, usage) in &outer_uses {

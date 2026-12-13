@@ -25,7 +25,9 @@ pub(crate) struct RuntimeParameter {
 
 impl RuntimeParameter {
     pub(crate) fn original(self) -> LocalId { self.original }
+    #[cfg(test)]
     pub(crate) fn slot(self) -> usize { self.slot }
+    #[cfg(test)]
     pub(crate) fn lowered(self) -> LocalId { LocalId(self.slot) }
 }
 

@@ -422,6 +422,7 @@ pub(crate) fn read_interfaces_with_abi(path: &Path) -> crate::Result<(Vec<(Iface
     read_contract_package(path, true, None)
 }
 
+#[cfg(test)]
 pub(crate) fn read_meta_units(path: &Path) -> crate::Result<Option<JsonValue>> {
     let (_, abi) = read_interfaces_with_abi(path)?;
     Ok(abi.and_then(|v| match v {

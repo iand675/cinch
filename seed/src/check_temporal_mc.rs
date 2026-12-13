@@ -712,8 +712,6 @@ struct ExploredMachine {
     symmetry_merged: usize,
     /// Pairs of action names proven independent by static field-footprint analysis (POR).
     por_independent_pairs: Vec<(String, String)>,
-    /// Number of transitions that POR could commute (reported in verification receipt).
-    por_commuting_pairs: usize,
     /// Whether exploration hit `max_states`.
     capped: bool,
     /// Record field names for pretty-printing traces.
@@ -1343,12 +1341,6 @@ fn resolve_machine_target(
 }
 
 impl Checker {
-    /// Check all declared `machine`s, their temporal `contract`s, and `refines`
-    /// simulation witnesses after module bodies have been elaborated.
-    fn check_machines_and_refines(&mut self) -> Result<()> {
-        self.check_machines_and_refines_mode(true, None)
-    }
-
     /// Run machine exploration, contract verification, and refinement verification.
     /// When `fail_fast` is `true`, returns the first error (normal `cinch check` mode).
     /// When `fail_fast` is `false`, records every pass/fail verdict on `self.machine_reports`
@@ -1796,7 +1788,7 @@ impl Checker {
         let mut weak_each = explored.get(&mkey).unwrap().fair_each.clone();
         let mut strong_each = explored.get(&mkey).unwrap().strong_fair_each.clone();
         let mut assumptions: Vec<String> = Vec::new();
-        let mut add_fair = |names: &[ast::Name],
+        let add_fair = |names: &[ast::Name],
                             set: &mut HashSet<usize>,
                             label: &str,
                             actions: &[String],
@@ -3413,7 +3405,6 @@ impl Checker {
                 }
             }
         }
-        let por_commuting_pairs = por_independent_pairs.len();
 
         // BFS state-space exploration with symmetry canonicalization.
         let max_states = decl.max_states.unwrap_or(4096);
@@ -3517,7 +3508,6 @@ impl Checker {
             parent,
             symmetry_merged,
             por_independent_pairs,
-            por_commuting_pairs,
             capped,
             record_fields,
             has_liveness: false,
