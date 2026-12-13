@@ -15996,7 +15996,20 @@ impl Checker {
                 self.stage_reference(v, ptys, stage_types, span)?
             }
             ValueKind::StageBuiltin(op) => ECore::Global(op.global_id(), ptys),
-            ValueKind::Prim(op) => ECore::Prim(*op),
+            ValueKind::Prim(op) => {
+                if matches!(op, PrimOp::Conc(ConcOp::RunBlocking)) {
+                    self.cur_run_blocking_sites.push(span);
+                } else if matches!(op, PrimOp::Conc(ConcOp::RunBlockingOrAbandon)) {
+                    self.cur_run_blocking_abandon_sites.push(span);
+                }
+                if matches!(op, PrimOp::Conc(_) | PrimOp::Par { .. }) {
+                    // Constraints (`Concurrent`, `ParSafe`, `Share`) have already been
+                    // registered via `new_context_want` above; these runtime primitives
+                    // take no dictionary arguments in `Core`, codegen, or Flow IR.
+                    holes.clear();
+                }
+                ECore::Prim(*op)
+            }
             ValueKind::Foreign { unit, .. } => ECore::Foreign(unit.clone()),
             ValueKind::Ctor { .. } => ECore::Ctor(fn_id(&v.module, &v.name), ptys),
             ValueKind::Method { idx, .. } => {

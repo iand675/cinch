@@ -6662,3 +6662,230 @@ main =
         );
     }
 }
+
+#[test]
+fn round15_audit_bypasses_indirect_run_blocking_conc_dict_desync_and_hoisted_quote_hole() {
+    let common = r#"
+import data/result (Result, Ok, Err)
+import effect/concurrent
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+raw-block: Int -> [Blocking] Int
+raw-block x = x
+
+blocking-helper: forall (r: Region). Runtime r => Int -> [Async r] Int
+blocking-helper x = run-blocking (raw-block x)
+"#;
+
+    let negatives: &[(&str, String)] = &[
+        (
+            "finding-a-indirect-run-blocking-timeout",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main = case timeout 50 (blocking-helper 1) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding-a-indirect-run-blocking-bg",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main = with-background (let _ = blocking-helper 1 in ()) 0
+"#
+            ),
+        ),
+        (
+            "finding-a-indirect-jpl-run-blocking",
+            format!(
+                r#"{common}
+#[profile "jpl"]
+jpl-indirect: forall (r: Region). Runtime r => Unit -> [Async r] Int
+jpl-indirect _ =
+  let rb = run-blocking in
+  rb (raw-block 1)
+
+main: [IO r] Int
+main = 0
+"#
+            ),
+        ),
+        (
+            "finding-a-indirect-jpl-run-blocking-or-abandon",
+            format!(
+                r#"{common}
+#[profile "jpl"]
+jpl-abandon: forall (r: Region). Runtime r => Unit -> [Async r, Cancel r] Option Int
+jpl-abandon _ =
+  let rba = run-blocking-or-abandon in
+  rba (raw-block 1)
+
+main: [IO r] Int
+main = 0
+"#
+            ),
+        ),
+        (
+            "finding-b-concurrent-poly-indirect-with-background",
+            format!(
+                r#"{common}
+bypass: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r] Int
+bypass bg =
+  let wb = with-background in
+  wb (bg ()) 0
+
+main: [IO r] Int
+main = bypass (\() -> spin ())
+"#
+            ),
+        ),
+        (
+            "finding-b-concurrent-poly-indirect-timeout",
+            format!(
+                r#"{common}
+bypass-to: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Int) -> [Async r, Cancel r, ..e] Option Int
+bypass-to work =
+  let to = timeout in
+  to 10 (work ())
+
+main: [IO r] Int
+main = case bypass-to (\() -> let _ = spin () in 1) of
+  None -> 0
+  Some x -> x
+"#
+            ),
+        ),
+        (
+            "finding-b-concurrent-poly-indirect-race",
+            format!(
+                r#"{common}
+bypass-race: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r, ..e] Unit
+bypass-race branch =
+  let rc = race in
+  rc (ok ()) (branch ())
+
+main: [IO r] Int
+main =
+  let _ = bypass-race (\() -> spin ()) in
+  0
+"#
+            ),
+        ),
+        (
+            "finding-b-if-with-background",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let wb = if True then with-background else with-background in
+  wb (spin ()) 0
+"#
+            ),
+        ),
+        (
+            "finding-c-quote-hoisted-lambda-splice",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let q = [| \() -> spin () |] in
+  let r = [| \() -> $(q) () |] in
+  with-background ((eval r) ()) 0
+"#
+            ),
+        ),
+        (
+            "finding-c-quote-mixed-direct-and-hoisted-splice",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let q = [| \() -> spin () |] in
+  let r = [| let _ = $(q) in \() -> $(q) () |] in
+  with-background ((eval r) ()) 0
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in negatives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write negative test");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch check");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: unsafe program must be rejected; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run")
+                || stderr.contains("diverge")
+                || stderr.contains("run-blocking")
+                || stderr.contains("jpl"),
+            "{tag}: expected cancellable/jpl diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    let positives: &[(&str, String)] = &[
+        (
+            "round15-safe-run-blocking-before-conc-and-indirect-safe-controls",
+            format!(
+                r#"{common}
+safe-bypass: forall r e. (Runtime r, Concurrent e) => (Unit -> [..e] Unit) -> [Async r, Cancel r] Int
+safe-bypass bg =
+  let wb = with-background in
+  wb (bg ()) 0
+
+main: [IO r] Int
+main =
+  let x = blocking-helper 1 in
+  let _ = with-background (ok ()) x in
+  let _ = safe-bypass ok in
+  let wb = if True then with-background else with-background in
+  let _ = wb (ok ()) 0 in
+  let q = [| ok |] in
+  let r = [| \() -> $(q) () |] in
+  let _ = with-background ((eval r) ()) 0 in
+  x
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in positives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

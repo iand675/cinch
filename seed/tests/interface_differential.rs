@@ -2376,7 +2376,7 @@ import data/mutable (run-mut)
 import data/result (Result, Ok, Err)
 import effect/concurrent
 
-export ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, CellBox, CellBoxOf
+export ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf
 
 #[diverges]
 spin-util: Unit -> Unit
@@ -2455,9 +2455,15 @@ make-cell-pair _ = CellBoxOf (private-lazy ())
 
 make-cell-pair-ok: Unit -> CellBox
 make-cell-pair-ok _ = CellBoxOf (private-lazy-ok ())
+
+raw-block-util: Int -> [Blocking] Int
+raw-block-util x = x
+
+blocking-helper-util: forall (r: Region). Runtime r => Int -> [Async r] Int
+blocking-helper-util x = run-blocking (raw-block-util x)
 "#;
     let header = r#"
-import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, CellBox, CellBoxOf)
+import text/util (ok-cb, run-eff-ty-arg, run-eff-ty-arg-ok, run-mut-cb, run-mut-cb-ok, join-cb, join-cb-ok, make-cell-pair, make-cell-pair-ok, blocking-helper-util, CellBox, CellBoxOf)
 
 #[diverges]
 spin: Unit -> Unit
@@ -2490,6 +2496,10 @@ spin u = spin u
             "cell-helper",
             "main: [IO r] Int\nmain = case make-cell-pair () of\n  CellBoxOf f -> with-background (f ()) 0\n",
         ),
+        (
+            "indirect-run-blocking",
+            "main: [IO r] Int\nmain = case timeout 50 (blocking-helper-util 1) of\n  None -> 0\n  Some x -> x\n",
+        ),
     ] {
         std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
             .expect("write negative main");
@@ -2512,7 +2522,7 @@ spin u = spin u
             "{tag}: source-removed round13 flow must refuse uncancellable diverges; stderr:\n{stderr}"
         );
         assert!(
-            stderr.contains("cannot run") || stderr.contains("diverge"),
+            stderr.contains("cannot run") || stderr.contains("diverge") || stderr.contains("run-blocking"),
             "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}"
         );
     }

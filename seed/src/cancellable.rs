@@ -600,12 +600,22 @@ fn lower_prim_app(prim: &PrimOp, mut args: Vec<CExpr>, st: &mut LowerState) -> C
             ParOp::Workers => CExpr::Seq(args, Box::new(CExpr::Triv)),
         },
         PrimOp::Conc(op) => match op {
-            ConcOp::WithScope | ConcOp::RunBlocking | ConcOp::RunBlockingOrAbandon => {
+            ConcOp::WithScope | ConcOp::RunBlockingOrAbandon => {
                 if args.is_empty() {
                     eta_pad_prim(prim, args, 1, st)
                 } else {
                     let f = args.remove(0);
                     apply_excess(CExpr::ForceThunk(Box::new(f)), args)
+                }
+            }
+            ConcOp::RunBlocking => {
+                if args.is_empty() {
+                    eta_pad_prim(prim, args, 1, st)
+                } else {
+                    let f = args.remove(0);
+                    let rb = CExpr::Div("run-blocking".to_string());
+                    let call = apply_excess(CExpr::ForceThunk(Box::new(f)), args);
+                    CExpr::Seq(vec![rb], Box::new(call))
                 }
             }
             ConcOp::RunBlockingWithCancel => {
@@ -852,13 +862,14 @@ fn lower_ecore_expr(
         | ECore::BoxClear(inner, _) => {
             lower_ecore_expr(inner, st, supplied_dicts, ctor_repr_of, zonk_ty)
         }
-        ECore::Var(l) => {
-            if let Some(actual) = supplied_dicts.get(l) {
-                lower_dict_actual(actual, st)
-            } else {
-                st.vars.get(l).copied().map_or(CExpr::Triv, CExpr::Var)
+        ECore::Var(l) => match (st.vars.get(l).copied(), supplied_dicts.get(l)) {
+            (Some(vid), Some(DictActual::Opaque(cls))) => {
+                CExpr::Join(vec![CExpr::Var(vid), CExpr::OpaqueDict(cls.clone())])
             }
-        }
+            (Some(vid), _) => CExpr::Var(vid),
+            (None, Some(actual)) => lower_dict_actual(actual, st),
+            (None, None) => CExpr::Triv,
+        },
         ECore::Global(gid, _) => CExpr::Fn(gid.0.to_string()),
         ECore::Foreign(_) => CExpr::ForeignCall(Vec::new()),
         ECore::Ctor(gid, _) => build_ctor_ref(ctor_repr_of(gid.0.as_str()), st),
@@ -886,16 +897,7 @@ fn lower_ecore_expr(
             field.slot as u16,
         ),
         ECore::App(_, _) => {
-            let (head, mut raw_args) = flatten_ecore_app(e);
-            if matches!(
-                head,
-                ECore::Prim(PrimOp::Conc(
-                    ConcOp::WithBackground | ConcOp::Timeout | ConcOp::Race
-                ))
-            ) && matches!(raw_args.first(), Some(ECore::Unit))
-            {
-                raw_args.remove(0);
-            }
+            let (head, raw_args) = flatten_ecore_app(e);
             let args: Vec<CExpr> = raw_args
                 .iter()
                 .map(|a| lower_ecore_expr(a, st, supplied_dicts, ctor_repr_of, zonk_ty))
@@ -1097,8 +1099,19 @@ fn lower_ecore_expr(
                 .collect();
             let hole_vars: Vec<u32> = (0..lholes.len()).map(|_| st.fresh_var()).collect();
             st.quote_holes.push(hole_vars.clone());
-            let lbody = lower_ecore_expr(body, st, supplied_dicts, ctor_repr_of, zonk_ty);
+            let mut lbody = lower_ecore_expr(body, st, supplied_dicts, ctor_repr_of, zonk_ty);
             st.quote_holes.pop();
+            if !hole_vars.is_empty()
+                && (hole_vars.iter().any(|&hv| !free_in(&lbody, hv))
+                    || expr_contains_hoisted_unit(&lbody))
+            {
+                lbody = CExpr::Seq(
+                    vec![CExpr::ForeignCall(
+                        hole_vars.iter().map(|&hv| CExpr::Var(hv)).collect(),
+                    )],
+                    Box::new(lbody),
+                );
+            }
             let p = st.fresh_var();
             let mut res = CExpr::Lam {
                 params: vec![p],
@@ -1113,7 +1126,7 @@ fn lower_ecore_expr(
             if let Some(&hv) = st.quote_holes.last().and_then(|hs| hs.get(*idx)) {
                 CExpr::ForceThunk(Box::new(CExpr::Var(hv)))
             } else {
-                CExpr::ForeignCall(Vec::new())
+                CExpr::ForceThunk(Box::new(CExpr::ForeignCall(Vec::new())))
             }
         }
         ECore::DeclsQuote { holes, .. } => {
@@ -1190,16 +1203,7 @@ fn lower_core_expr(
             build_ctor_app(ctor_repr_of(ctor.0.as_str()), largs, st)
         }
         Core::App(_, _) => {
-            let (head, mut raw_args) = flatten_core_app(e);
-            if matches!(
-                head,
-                Core::Prim(PrimOp::Conc(
-                    ConcOp::WithBackground | ConcOp::Timeout | ConcOp::Race
-                ))
-            ) && matches!(raw_args.first(), Some(Core::Unit))
-            {
-                raw_args.remove(0);
-            }
+            let (head, raw_args) = flatten_core_app(e);
             let args: Vec<CExpr> = raw_args
                 .iter()
                 .map(|a| lower_core_expr(a, st, ctor_repr_of))
@@ -1345,8 +1349,19 @@ fn lower_core_expr(
             if let Some(b) = body {
                 let hole_vars: Vec<u32> = (0..lholes.len()).map(|_| st.fresh_var()).collect();
                 st.quote_holes.push(hole_vars.clone());
-                let lbody = lower_core_expr(b, st, ctor_repr_of);
+                let mut lbody = lower_core_expr(b, st, ctor_repr_of);
                 st.quote_holes.pop();
+                if !hole_vars.is_empty()
+                    && (hole_vars.iter().any(|&hv| !free_in(&lbody, hv))
+                        || expr_contains_hoisted_unit(&lbody))
+                {
+                    lbody = CExpr::Seq(
+                        vec![CExpr::ForeignCall(
+                            hole_vars.iter().map(|&hv| CExpr::Var(hv)).collect(),
+                        )],
+                        Box::new(lbody),
+                    );
+                }
                 let p = st.fresh_var();
                 let mut res = CExpr::Lam {
                     params: vec![p],
@@ -1364,7 +1379,7 @@ fn lower_core_expr(
             if let Some(&hv) = st.quote_holes.last().and_then(|hs| hs.get(*idx)) {
                 CExpr::ForceThunk(Box::new(CExpr::Var(hv)))
             } else {
-                CExpr::ForeignCall(Vec::new())
+                CExpr::ForceThunk(Box::new(CExpr::ForeignCall(Vec::new())))
             }
         }
         Core::DeclsQuote { holes, .. } => {
@@ -1574,10 +1589,46 @@ fn has_cell_ops(e: &CExpr) -> bool {
     }
 }
 
+fn expr_contains_hoisted_unit(e: &CExpr) -> bool {
+    match e {
+        CExpr::MkClos(..) | CExpr::Dict { .. } => true,
+        CExpr::InConc(_, x)
+        | CExpr::ForceThunk(x)
+        | CExpr::ForceErased(x)
+        | CExpr::DictProj(x, _)
+        | CExpr::Proj(x, ..)
+        | CExpr::CellRead(x, _)
+        | CExpr::CellInit(_, x)
+        | CExpr::Lam { body: x, .. } => expr_contains_hoisted_unit(x),
+        CExpr::MkLocalClos(_, xs)
+        | CExpr::LocalDict(_, xs)
+        | CExpr::Ctor(_, xs)
+        | CExpr::Join(xs)
+        | CExpr::Jump(_, xs)
+        | CExpr::ForeignCall(xs)
+        | CExpr::Perform { args: xs, .. } => xs.iter().any(expr_contains_hoisted_unit),
+        CExpr::App(h, xs) => {
+            expr_contains_hoisted_unit(h) || xs.iter().any(expr_contains_hoisted_unit)
+        }
+        CExpr::Seq(es, r) => {
+            expr_contains_hoisted_unit(r) || es.iter().any(expr_contains_hoisted_unit)
+        }
+        CExpr::Let(_, r, b) => expr_contains_hoisted_unit(r) || expr_contains_hoisted_unit(b),
+        CExpr::JoinPoint { body, rest, .. } => {
+            expr_contains_hoisted_unit(body) || expr_contains_hoisted_unit(rest)
+        }
+        CExpr::Handle { handler, body, .. } => {
+            expr_contains_hoisted_unit(handler) || expr_contains_hoisted_unit(body)
+        }
+        _ => false,
+    }
+}
+
 fn is_effect_barrier(e: &CExpr) -> bool {
     match e {
         CExpr::CellAlloc(_)
         | CExpr::CellInit(..)
+        | CExpr::Div(_)
         | CExpr::Handle { .. }
         | CExpr::Perform { .. }
         | CExpr::ForeignCall(_)
@@ -4505,6 +4556,15 @@ impl<'a> Evaluator<'a> {
     }
 
     fn diverge_err(&self, callee_id: &str, kind: ConcKind) -> Error {
+        if callee_id == "run-blocking" {
+            return Error::at(
+                self.err_span(callee_id),
+                format!(
+                    "`run-blocking` cannot be used inside `{}`: use `run-blocking-with-cancel` or `run-blocking-or-abandon`",
+                    kind.label()
+                ),
+            );
+        }
         Error::at(
             self.err_span(callee_id),
             format!(
@@ -5857,6 +5917,12 @@ pub(crate) fn check_cancellable_flows(
                     ),
                 ));
             }
+            return Err(Error::at(
+                root_span,
+                format!(
+                    "`run-blocking` cannot be used inside `cancellable scope`: abstract flow analysis in `{root_id}` did not converge"
+                ),
+            ));
         }
     }
     Ok(())
@@ -7071,5 +7137,119 @@ mod tests {
         assert!(eff_label_key(&lbl_idx, &id_zonk).ends_with("@*"));
         assert!(eff_label_key(&lbl_prp, &id_zonk).ends_with("@*"));
         assert!(eff_label_key(&lbl_lazy, &id_zonk).ends_with("@*"));
+    }
+
+    #[test]
+    fn round15_finding_d_var_prefers_resolved_let_dict_over_supplied_unknown() {
+        let d_id = LocalId(0);
+        let opq_param = LocalId(1);
+        let body = ECore::Let(
+            d_id,
+            Box::new(ECore::InstDict(
+                crate::core::GlobalId("M.Inst".into()),
+                vec![ECore::Var(opq_param)],
+                vec![],
+                false,
+            )),
+            Box::new(ECore::App(
+                Box::new(ECore::Ctor(crate::core::GlobalId("Pair".into()), vec![])),
+                vec![ECore::Var(d_id), ECore::Var(opq_param)],
+            )),
+        );
+        let mut supplied = HashMap::new();
+        supplied.insert(
+            d_id,
+            DictActual::Instance(
+                crate::core::GlobalId("M.Inst".into()),
+                vec![DictActual::Unknown],
+            ),
+        );
+        supplied.insert(opq_param, DictActual::Opaque("M.Cls".into()));
+        let ctor_repr_of = |name: &str| {
+            if name == "Pair" {
+                CtorFlowRepr::Normal { tag: 0, arity: 2 }
+            } else {
+                CtorFlowRepr::Unknown
+            }
+        };
+        let zonk_ty = |t: &Ty| t.clone();
+        let cfn = lower_ecore_fn(&[opq_param], false, &body, &supplied, &ctor_repr_of, &zonk_ty);
+        assert!(
+            matches!(
+                &cfn.body,
+                CExpr::Ctor(0, xs)
+                    if matches!(&xs[0], CExpr::Dict { inst, subs } if inst == "M.Inst" && matches!(subs.as_slice(), [CExpr::Join(_)]))
+                        && matches!(&xs[1], CExpr::Join(_))
+            ),
+            "resolved Let dict must retain OpaqueDict-backed sub-dictionary instead of Unknown->Triv: {:?}",
+            cfn.body
+        );
+    }
+
+    #[test]
+    fn round15_finding_a_run_blocking_outside_conc_not_pushed_into_inconc() {
+        let mut st = LowerState::new(&[]);
+        let rb_call = lower_prim_app(
+            &PrimOp::Conc(ConcOp::RunBlocking),
+            vec![CExpr::Lam { params: vec![0], body: Box::new(CExpr::Triv) }],
+            &mut st,
+        );
+        let mut fns = HashMap::new();
+        fns.insert(
+            "M.rb".to_string(),
+            CFn { arity: 1, suspended: false, locals: vec![], body: rb_call },
+        );
+        fns.insert(
+            "M.safe".to_string(),
+            CFn {
+                arity: 0,
+                suspended: false,
+                locals: vec![],
+                body: simplify_and_normalize(
+                    0,
+                    CExpr::Let(
+                        10,
+                        Box::new(CExpr::App(Box::new(CExpr::Fn("M.rb".to_string())), vec![CExpr::Triv])),
+                        Box::new(CExpr::InConc(ConcKind::WithBackground, Box::new(CExpr::Var(10)))),
+                    ),
+                ),
+            },
+        );
+        fns.insert(
+            "M.bad".to_string(),
+            CFn {
+                arity: 0,
+                suspended: false,
+                locals: vec![],
+                body: simplify_and_normalize(
+                    0,
+                    CExpr::InConc(
+                        ConcKind::Timeout,
+                        Box::new(CExpr::App(Box::new(CExpr::Fn("M.rb".to_string())), vec![CExpr::Triv])),
+                    ),
+                ),
+            },
+        );
+        let uncancellable_div = HashSet::new();
+        let inst_methods = HashMap::new();
+        let class_all_methods = HashMap::new();
+        let spans = HashMap::new();
+        let env = CancelEnv {
+            fns: &fns,
+            uncancellable_div: &uncancellable_div,
+            inst_methods: &inst_methods,
+            class_all_methods: &class_all_methods,
+            spans: &spans,
+        };
+        assert!(
+            check_cancellable_flows(&env, &["M.safe".into()].into()).is_ok(),
+            "run-blocking outside cancellable scope must not be pushed into InConc"
+        );
+        let err = check_cancellable_flows(&env, &["M.bad".into()].into()).unwrap_err();
+        assert!(
+            err.message.contains("run-blocking") && err.message.contains("timeout"),
+            "unexpected error for run-blocking inside timeout: {}",
+            err.message
+        );
     }
 }
