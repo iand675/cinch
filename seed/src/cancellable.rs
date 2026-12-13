@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::arrays::ArrayComputeOp;
 use crate::ast::Span;
 use crate::check::{DictActual, ECore};
-use crate::core::{AllocOp, ConcOp, Core, FnDef, LocalId, PlatformOp, PrimOp};
+use crate::core::{AllocOp, ConcOp, Core, FnDef, LocalId, ParOp, PlatformOp, PrimOp};
 use crate::slots::SlotOp;
 use crate::types::{effect_label_hash, EffLabel, EffRow, Mult, RowTail, Ty};
 use crate::{Error, Result};
@@ -145,6 +145,7 @@ pub(crate) enum CExpr {
 struct LowerState {
     vars: HashMap<LocalId, u32>,
     joins: HashMap<u32, u32>,
+    quote_holes: Vec<Vec<u32>>,
     next_var: u32,
     next_cell: u32,
     next_join: u32,
@@ -159,6 +160,7 @@ impl LowerState {
         Self {
             vars,
             joins: HashMap::new(),
+            quote_holes: Vec::new(),
             next_var: param_ids.len() as u32,
             next_cell: 0,
             next_join: 0,
@@ -392,7 +394,10 @@ fn ty_has_ungrounded_vars(ty: &Ty) -> bool {
         | Ty::Forall(_)
         | Ty::Qual(..)
         | Ty::Ref(..)
-        | Ty::Mut(..) => true,
+        | Ty::Mut(..)
+        | Ty::Idx(_)
+        | Ty::Prp(_)
+        | Ty::Lazy { .. } => true,
         Ty::Later { clock: Some(_), .. } => true,
         Ty::Fun(_, m, eff, _) => {
             if matches!(m, Mult::Flex) || row_has_ungrounded_vars(eff) {
@@ -410,7 +415,7 @@ fn ty_has_ungrounded_vars(ty: &Ty) -> bool {
             ty.visit_shallow(&mut |sub| found |= ty_has_ungrounded_vars(sub));
             found
         }
-        Ty::Thunk { eff, .. } | Ty::Lazy { eff, .. } | Ty::Row(eff) => {
+        Ty::Thunk { eff, .. } | Ty::Row(eff) => {
             if row_has_ungrounded_vars(eff) {
                 return true;
             }
@@ -418,10 +423,11 @@ fn ty_has_ungrounded_vars(ty: &Ty) -> bool {
             ty.visit_shallow(&mut |sub| found |= ty_has_ungrounded_vars(sub));
             found
         }
-        Ty::Handler { label, eff, .. } => {
+        Ty::Handler { label, eff, resumption, .. } => {
             if label.arg.is_some()
                 || label.ty_arg.as_deref().is_some_and(ty_has_ungrounded_vars)
                 || row_has_ungrounded_vars(eff)
+                || matches!(resumption, Mult::Flex)
             {
                 return true;
             }
@@ -556,9 +562,43 @@ fn lower_prim_app(prim: &PrimOp, mut args: Vec<CExpr>, st: &mut LowerState) -> C
             }
         }
         PrimOp::ViewProxyIs => CExpr::Seq(args, Box::new(CExpr::Triv)),
-        PrimOp::Par { .. } if !args.is_empty() => {
-            CExpr::Join(args.into_iter().map(|a| CExpr::ForceThunk(Box::new(a))).collect())
-        }
+        PrimOp::Par { op, .. } => match op {
+            ParOp::Both => {
+                if args.len() < 2 {
+                    return eta_pad_prim(prim, args, 2, st);
+                }
+                let f = args.remove(0);
+                let g = args.remove(0);
+                let pair = CExpr::Ctor(
+                    0,
+                    vec![CExpr::ForceThunk(Box::new(f)), CExpr::ForceThunk(Box::new(g))],
+                );
+                apply_excess(pair, args)
+            }
+            ParOp::Tabulate => {
+                if args.len() < 2 {
+                    return eta_pad_prim(prim, args, 2, st);
+                }
+                let n = args.remove(0);
+                let f = args.remove(0);
+                let call = CExpr::App(Box::new(f), vec![CExpr::ForeignCall(Vec::new())]);
+                let mut fargs = vec![n, call];
+                fargs.extend(args);
+                CExpr::ForeignCall(fargs)
+            }
+            ParOp::MapArray => {
+                if args.len() < 2 {
+                    return eta_pad_prim(prim, args, 2, st);
+                }
+                let f = args.remove(0);
+                let arr = args.remove(0);
+                let call = CExpr::App(Box::new(f), vec![CExpr::ForeignCall(Vec::new())]);
+                let mut fargs = vec![arr, call];
+                fargs.extend(args);
+                CExpr::ForeignCall(fargs)
+            }
+            ParOp::Workers => CExpr::Seq(args, Box::new(CExpr::Triv)),
+        },
         PrimOp::Conc(op) => match op {
             ConcOp::WithScope | ConcOp::RunBlocking | ConcOp::RunBlockingOrAbandon => {
                 if args.is_empty() {
@@ -710,6 +750,7 @@ fn lower_prim_app(prim: &PrimOp, mut args: Vec<CExpr>, st: &mut LowerState) -> C
             ]);
             CExpr::Let(bv, Box::new(bytes), Box::new(apply_excess(joined, args)))
         }
+        PrimOp::Platform(PlatformOp::ArenaEscapeAbort) => CExpr::ForeignCall(args),
         PrimOp::ArrayCompute { op, .. } => match op {
             ArrayComputeOp::TabulateU8
             | ArrayComputeOp::TabulateI32
@@ -779,7 +820,7 @@ fn lower_prim_app(prim: &PrimOp, mut args: Vec<CExpr>, st: &mut LowerState) -> C
             let x = args.remove(0);
             let y = args.remove(0);
             let primal = CExpr::App(Box::new(f), vec![x]);
-            let tangent = CExpr::Seq(vec![y], Box::new(CExpr::ForeignCall(Vec::new())));
+            let tangent = CExpr::ForeignCall(vec![y]);
             apply_excess(CExpr::Ctor(0, vec![primal, tangent]), args)
         }
         PrimOp::Slots { .. }
@@ -1054,16 +1095,25 @@ fn lower_ecore_expr(
                 .iter()
                 .map(|h| lower_ecore_expr(h, st, supplied_dicts, ctor_repr_of, zonk_ty))
                 .collect();
-            let p = st.fresh_var();
+            let hole_vars: Vec<u32> = (0..lholes.len()).map(|_| st.fresh_var()).collect();
+            st.quote_holes.push(hole_vars.clone());
             let lbody = lower_ecore_expr(body, st, supplied_dicts, ctor_repr_of, zonk_ty);
-            let thunk = CExpr::Lam {
+            st.quote_holes.pop();
+            let p = st.fresh_var();
+            let mut res = CExpr::Lam {
                 params: vec![p],
                 body: Box::new(lbody),
             };
-            if lholes.is_empty() {
-                thunk
+            for (hv, lh) in hole_vars.into_iter().zip(lholes).rev() {
+                res = CExpr::Let(hv, Box::new(lh), Box::new(res));
+            }
+            res
+        }
+        ECore::QuoteHole(idx) => {
+            if let Some(&hv) = st.quote_holes.last().and_then(|hs| hs.get(*idx)) {
+                CExpr::ForceThunk(Box::new(CExpr::Var(hv)))
             } else {
-                CExpr::Seq(lholes, Box::new(thunk))
+                CExpr::ForeignCall(Vec::new())
             }
         }
         ECore::DeclsQuote { holes, .. } => {
@@ -1292,19 +1342,29 @@ fn lower_core_expr(
                 .iter()
                 .map(|h| lower_core_expr(h, st, ctor_repr_of))
                 .collect();
-            let ret = if let Some(b) = body {
+            if let Some(b) = body {
+                let hole_vars: Vec<u32> = (0..lholes.len()).map(|_| st.fresh_var()).collect();
+                st.quote_holes.push(hole_vars.clone());
+                let lbody = lower_core_expr(b, st, ctor_repr_of);
+                st.quote_holes.pop();
                 let p = st.fresh_var();
-                CExpr::Lam {
+                let mut res = CExpr::Lam {
                     params: vec![p],
-                    body: Box::new(lower_core_expr(b, st, ctor_repr_of)),
+                    body: Box::new(lbody),
+                };
+                for (hv, lh) in hole_vars.into_iter().zip(lholes).rev() {
+                    res = CExpr::Let(hv, Box::new(lh), Box::new(res));
                 }
+                res
             } else {
-                CExpr::Triv
-            };
-            if lholes.is_empty() {
-                ret
+                CExpr::ForeignCall(lholes)
+            }
+        }
+        Core::SpliceVal(idx) => {
+            if let Some(&hv) = st.quote_holes.last().and_then(|hs| hs.get(*idx)) {
+                CExpr::ForceThunk(Box::new(CExpr::Var(hv)))
             } else {
-                CExpr::Seq(lholes, Box::new(ret))
+                CExpr::ForeignCall(Vec::new())
             }
         }
         Core::DeclsQuote { holes, .. } => {
@@ -1402,16 +1462,16 @@ fn max_var_id(e: &CExpr) -> u32 {
         | CExpr::LocalDict(_, xs)
         | CExpr::Ctor(_, xs)
         | CExpr::Join(xs)
-        | CExpr::Jump(_, xs)
         | CExpr::ForeignCall(xs)
         | CExpr::Perform { args: xs, .. } => xs.iter().map(max_var_id).max().unwrap_or(0),
+        CExpr::Jump(id, xs) => xs.iter().map(max_var_id).fold(*id, u32::max),
         CExpr::App(h, xs) => xs.iter().map(max_var_id).fold(max_var_id(h), u32::max),
         CExpr::Seq(es, r) => es.iter().map(max_var_id).fold(max_var_id(r), u32::max),
         CExpr::Let(v, r, b) => (*v).max(max_var_id(r)).max(max_var_id(b)),
-        CExpr::JoinPoint { params, body, rest, .. } => params
+        CExpr::JoinPoint { id, params, body, rest } => params
             .iter()
             .copied()
-            .fold(max_var_id(body).max(max_var_id(rest)), u32::max),
+            .fold((*id).max(max_var_id(body)).max(max_var_id(rest)), u32::max),
         CExpr::Handle { handler, body, .. } => max_var_id(handler).max(max_var_id(body)),
         _ => 0,
     }
@@ -2187,15 +2247,10 @@ impl NormState {
         v
     }
 
-    fn join_id(&mut self, j: u32) -> u32 {
-        if let Some(&id) = self.joins.get(&j) {
-            id
-        } else {
-            let id = self.next_join;
-            self.next_join += 1;
-            self.joins.insert(j, id);
-            id
-        }
+    fn fresh_join(&mut self) -> u32 {
+        let id = self.next_join;
+        self.next_join += 1;
+        id
     }
 }
 
@@ -2274,7 +2329,8 @@ fn alpha_norm_expr(e: CExpr, st: &mut NormState) -> CExpr {
             CExpr::Let(nv, Box::new(nr), Box::new(nb))
         }
         CExpr::JoinPoint { id, params, body, rest } => {
-            let nj = st.join_id(id);
+            let nj = st.fresh_join();
+            let prev_j = st.joins.insert(id, nj);
             let nrest = alpha_norm_expr(*rest, st);
             let mut saved = Vec::with_capacity(params.len());
             let mut new_params = Vec::with_capacity(params.len());
@@ -2291,6 +2347,11 @@ fn alpha_norm_expr(e: CExpr, st: &mut NormState) -> CExpr {
                     st.vars.remove(&p);
                 }
             }
+            if let Some(pj) = prev_j {
+                st.joins.insert(id, pj);
+            } else {
+                st.joins.remove(&id);
+            }
             CExpr::JoinPoint {
                 id: nj,
                 params: new_params,
@@ -2299,7 +2360,7 @@ fn alpha_norm_expr(e: CExpr, st: &mut NormState) -> CExpr {
             }
         }
         CExpr::Jump(id, args) => {
-            let nj = st.join_id(id);
+            let nj = *st.joins.get(&id).unwrap_or(&id);
             CExpr::Jump(nj, args.into_iter().map(|x| alpha_norm_expr(x, st)).collect())
         }
         CExpr::ForeignCall(args) => {
@@ -4092,6 +4153,7 @@ struct HandlerFrame {
     abort_mask: u64,
     capture_mask: u64,
     handler: VSet,
+    widened: bool,
 }
 
 struct AbstractStores {
@@ -4605,7 +4667,8 @@ impl<'a> Evaluator<'a> {
                 .widened_handlers
                 .remove(target)
                 .unwrap_or_default();
-            for frame in incoming {
+            for mut frame in incoming {
+                frame.widened = true;
                 if let Some(existing) = frames.iter_mut().find(|f| {
                     f.owner == frame.owner
                         && f.site == frame.site
@@ -4613,6 +4676,7 @@ impl<'a> Evaluator<'a> {
                         && f.abort_mask == frame.abort_mask
                         && f.capture_mask == frame.capture_mask
                 }) {
+                    existing.widened = true;
                     if self.stores.join_vset_into(&mut existing.handler, &frame.handler) {
                         self.stores.store_dirty = true;
                     }
@@ -5455,6 +5519,7 @@ impl<'a> Evaluator<'a> {
                     abort_mask: u64::from(*abort_lo) | (u64::from(*abort_hi) << 32),
                     capture_mask: u64::from(*capture_lo) | (u64::from(*capture_hi) << 32),
                     handler: hval,
+                    widened: false,
                 };
                 self.effect_handlers.push(frame);
                 let body_res = self.eval_expr(body, cur_fn, lex_env, joins, active_jumps, body_conc);
@@ -5564,7 +5629,7 @@ impl<'a> Evaluator<'a> {
                     })();
                     self.effect_handlers.extend(saved_suffix);
                     step_res?;
-                    if !perf_wild && !eff_label_is_wildcard(&frame.label) {
+                    if !perf_wild && !eff_label_is_wildcard(&frame.label) && !frame.widened {
                         break;
                     }
                 }
@@ -6793,5 +6858,218 @@ mod tests {
             matches!(simplified, CExpr::Lam { .. }),
             "DictProj inside Lam must not eta-reduce: {simplified:?}"
         );
+    }
+
+    #[test]
+    fn round14_finding3_join_point_id_collision_on_inline_and_alpha_norm() {
+        let mut fns = HashMap::new();
+        fns.insert(
+            "M.spin".to_string(),
+            CFn { arity: 1, suspended: false, locals: vec![], body: CExpr::Triv },
+        );
+        // Helper with arity=1, locals=empty, JoinPoint id=1 returning M.spin.
+        fns.insert(
+            "M.priv-jp".to_string(),
+            CFn {
+                arity: 1,
+                suspended: false,
+                locals: vec![],
+                body: CExpr::JoinPoint {
+                    id: 1,
+                    params: vec![],
+                    body: Box::new(CExpr::Fn("M.spin".to_string())),
+                    rest: Box::new(CExpr::Jump(1, vec![])),
+                },
+            },
+        );
+        // Caller has arity=0, empty-param JoinPoints 0, 1, 2 (max_var_id previously 0).
+        fns.insert(
+            "M.root".to_string(),
+            CFn {
+                arity: 0,
+                suspended: false,
+                locals: vec![],
+                body: CExpr::JoinPoint {
+                    id: 2,
+                    params: vec![],
+                    body: Box::new(CExpr::InConc(
+                        ConcKind::Spawn,
+                        Box::new(CExpr::App(
+                            Box::new(CExpr::App(
+                                Box::new(CExpr::MkClos("M.priv-jp".to_string(), vec![])),
+                                vec![CExpr::Triv],
+                            )),
+                            vec![CExpr::Triv],
+                        )),
+                    )),
+                    rest: Box::new(CExpr::Jump(2, vec![])),
+                },
+            },
+        );
+        let owned: HashSet<String> = ["M.priv-jp".into(), "M.root".into()].into();
+        let exported: HashSet<String> = ["M.root".into()].into();
+        let uncancellable_div: HashSet<String> = ["M.spin".into()].into();
+        let bundled = bundle_for_export(
+            "M.root",
+            &fns,
+            &owned,
+            &exported,
+            &uncancellable_div,
+            &HashSet::new(),
+            &HashMap::new(),
+        )
+        .expect("M.root must bundle");
+
+        let mut check_fns = HashMap::new();
+        check_fns.insert("M.spin".to_string(), fns["M.spin"].clone());
+        check_fns.insert("M.root".to_string(), bundled);
+        let inst_methods = HashMap::new();
+        let class_all_methods = HashMap::new();
+        let spans = HashMap::new();
+        let env = CancelEnv {
+            fns: &check_fns,
+            uncancellable_div: &uncancellable_div,
+            inst_methods: &inst_methods,
+            class_all_methods: &class_all_methods,
+            spans: &spans,
+        };
+        let err = check_cancellable_flows(&env, &["M.root".into()].into()).unwrap_err();
+        assert!(err.message.contains("cannot run") && err.message.contains("diverges"));
+    }
+
+    #[test]
+    fn round14_finding4_widened_handlers_do_not_shadow_earlier_diverging_handler() {
+        let mut fns = HashMap::new();
+        fns.insert(
+            "M.spin".to_string(),
+            CFn { arity: 1, suspended: false, locals: vec![], body: CExpr::Triv },
+        );
+        let eff_key = eff_label_key(&EffLabel::with_ty("M.Throw", Ty::Int), &|t| t.clone());
+        // Recursive function (widens on self-call) that performs M.Throw#Int and invokes result inside Spawn.
+        fns.insert(
+            "M.hot".to_string(),
+            CFn {
+                arity: 1,
+                suspended: false,
+                locals: vec![],
+                body: CExpr::InConc(
+                    ConcKind::Spawn,
+                    Box::new(CExpr::Join(vec![
+                        CExpr::App(
+                            Box::new(CExpr::Perform {
+                                label: eff_key.clone(),
+                                slot: 0,
+                                args: vec![CExpr::Triv],
+                            }),
+                            vec![CExpr::Triv],
+                        ),
+                        CExpr::App(
+                            Box::new(CExpr::Fn("M.hot".to_string())),
+                            vec![CExpr::Var(0)],
+                        ),
+                    ])),
+                ),
+            },
+        );
+        // Main calls M.hot first under diverging H_div, then under safe H_ok.
+        fns.insert(
+            "M.main".to_string(),
+            CFn {
+                arity: 0,
+                suspended: false,
+                locals: vec![
+                    CLocalFn { arity: 1, suspended: false, body: CExpr::Fn("M.spin".to_string()) },
+                    CLocalFn { arity: 1, suspended: false, body: CExpr::Triv },
+                ],
+                body: CExpr::Seq(
+                    vec![CExpr::Handle {
+                        site: 0,
+                        label: eff_key.clone(),
+                        abort_lo: 0,
+                        abort_hi: 0,
+                        capture_lo: 0,
+                        capture_hi: 0,
+                        handler: Box::new(CExpr::Ctor(0, vec![CExpr::LocalUnit(0)])),
+                        body: Box::new(CExpr::App(
+                            Box::new(CExpr::Fn("M.hot".to_string())),
+                            vec![CExpr::Triv],
+                        )),
+                    }],
+                    Box::new(CExpr::Handle {
+                        site: 1,
+                        label: eff_key,
+                        abort_lo: 0,
+                        abort_hi: 0,
+                        capture_lo: 0,
+                        capture_hi: 0,
+                        handler: Box::new(CExpr::Ctor(0, vec![CExpr::LocalUnit(1)])),
+                        body: Box::new(CExpr::App(
+                            Box::new(CExpr::Fn("M.hot".to_string())),
+                            vec![CExpr::Triv],
+                        )),
+                    }),
+                ),
+            },
+        );
+        let uncancellable_div: HashSet<String> = ["M.spin".into()].into();
+        let inst_methods = HashMap::new();
+        let class_all_methods = HashMap::new();
+        let spans = HashMap::new();
+        let env = CancelEnv {
+            fns: &fns,
+            uncancellable_div: &uncancellable_div,
+            inst_methods: &inst_methods,
+            class_all_methods: &class_all_methods,
+            spans: &spans,
+        };
+        let err = check_cancellable_flows(&env, &["M.main".into()].into()).unwrap_err();
+        assert!(err.message.contains("cannot run") && err.message.contains("diverges"));
+    }
+
+    #[test]
+    fn round14_finding5_canon_ty_mult_flex_nested_and_idx_prp_ungrounded() {
+        let fn_many = Ty::fun(Ty::Unit, Ty::Unit);
+        let fn_flex = Ty::Fun(Box::new(Ty::Unit), Mult::Flex, EffRow::pure(), Box::new(Ty::Unit));
+        let thunk_many = Ty::Thunk { eff: EffRow::pure(), inner: Box::new(fn_many.clone()) };
+        let thunk_flex = Ty::Thunk { eff: EffRow::pure(), inner: Box::new(fn_flex.clone()) };
+        assert_eq!(
+            effect_label_hash("E", Some(&thunk_many)),
+            effect_label_hash("E", Some(&thunk_flex))
+        );
+        let app_many = Ty::Adt("Box".into(), vec![thunk_many]);
+        let app_flex = Ty::Adt("Box".into(), vec![thunk_flex]);
+        assert_eq!(
+            effect_label_hash("E", Some(&app_many)),
+            effect_label_hash("E", Some(&app_flex))
+        );
+        let pi_many = Ty::Pi {
+            var: "x".into(),
+            dom: Box::new(Ty::Int),
+            mult: Mult::Many,
+            eff: EffRow::pure(),
+            cod: Box::new(Ty::Unit),
+        };
+        let pi_flex = Ty::Pi {
+            var: "x".into(),
+            dom: Box::new(Ty::Int),
+            mult: Mult::Flex,
+            eff: EffRow::pure(),
+            cod: Box::new(Ty::Unit),
+        };
+        assert_eq!(
+            effect_label_hash("E", Some(&pi_many)),
+            effect_label_hash("E", Some(&pi_flex))
+        );
+
+        let id_zonk = |t: &Ty| t.clone();
+        let lbl_idx = EffLabel::with_ty("E", Ty::Idx(Box::new(crate::types::ITerm::Var("n".into()))));
+        let lbl_prp = EffLabel::with_ty("E", Ty::Prp(Box::new(crate::types::PTerm::App("P".into(), vec![]))));
+        let lbl_lazy = EffLabel::with_ty(
+            "E",
+            Ty::Lazy { eff: EffRow::pure(), region: "r".into(), inner: Box::new(Ty::Int) },
+        );
+        assert!(eff_label_key(&lbl_idx, &id_zonk).ends_with("@*"));
+        assert!(eff_label_key(&lbl_prp, &id_zonk).ends_with("@*"));
+        assert!(eff_label_key(&lbl_lazy, &id_zonk).ends_with("@*"));
     }
 }

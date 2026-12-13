@@ -420,6 +420,50 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
         h
     }
     #[crate::grows_stack]
+    fn canon_eff_row(eff: &EffRow, out: &mut String) {
+        out.push('[');
+        for (i, l) in eff.labels.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            out.push_str(l.head.as_str());
+            if let Some(a) = &l.arg {
+                out.push(' ');
+                out.push_str(a.as_str());
+            } else if let Some(t) = &l.ty_arg {
+                out.push(' ');
+                canon_ty(t, out);
+            }
+        }
+        match &eff.tail {
+            RowTail::Closed => {}
+            RowTail::Meta(m) => {
+                if !eff.labels.is_empty() {
+                    out.push_str(", ");
+                }
+                use std::fmt::Write;
+                let _ = write!(out, "..?r{}", m.0);
+            }
+            RowTail::Rigid(r) => {
+                if !eff.labels.is_empty() {
+                    out.push_str(", ");
+                }
+                out.push_str("..");
+                out.push_str(r.as_str());
+            }
+        }
+        out.push(']');
+    }
+    #[crate::grows_stack]
+    fn canon_mult(m: Mult, out: &mut String) {
+        if let Some(sp) = m.spelling() {
+            if !matches!(m, Mult::Many) {
+                out.push(' ');
+                out.push_str(sp);
+            }
+        }
+    }
+    #[crate::grows_stack]
     fn canon_ty(ty: &Ty, out: &mut String) {
         match ty {
             Ty::Int => out.push_str("Int"),
@@ -446,21 +490,122 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
                 }
                 out.push(')');
             }
+            Ty::App(h, args) => {
+                out.push_str("App(");
+                canon_ty(h, out);
+                for a in args {
+                    out.push(' ');
+                    canon_ty(a, out);
+                }
+                out.push(')');
+            }
             Ty::Fun(a, m, e, b) => {
                 out.push_str("Fun(");
                 canon_ty(a, out);
-                if let Some(sp) = m.spelling() {
-                    if !matches!(m, Mult::Many) {
-                        out.push(' ');
-                        out.push_str(sp);
-                    }
-                }
+                canon_mult(*m, out);
                 if !e.is_pure() {
-                    use std::fmt::Write;
-                    let _ = write!(out, " {e}");
+                    out.push(' ');
+                    canon_eff_row(e, out);
                 }
                 out.push_str("->");
                 canon_ty(b, out);
+                out.push(')');
+            }
+            Ty::Pi { var, dom, mult, eff, cod } => {
+                out.push_str("Pi(");
+                out.push_str(var.as_str());
+                out.push(':');
+                canon_ty(dom, out);
+                canon_mult(*mult, out);
+                if !eff.is_pure() {
+                    out.push(' ');
+                    canon_eff_row(eff, out);
+                }
+                out.push_str("->");
+                canon_ty(cod, out);
+                out.push(')');
+            }
+            Ty::Sigma { var, dom, cod } => {
+                out.push_str("Sigma(");
+                out.push_str(var.as_str());
+                out.push(':');
+                canon_ty(dom, out);
+                out.push(',');
+                canon_ty(cod, out);
+                out.push(')');
+            }
+            Ty::Thunk { eff, inner } => {
+                out.push_str("Thunk(");
+                canon_eff_row(eff, out);
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Lazy { eff, region, inner } => {
+                out.push_str("Lazy(");
+                canon_eff_row(eff, out);
+                out.push(' ');
+                out.push_str(region.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Row(eff) => canon_eff_row(eff, out),
+            Ty::Later { clock, inner } => {
+                out.push_str("Later(");
+                if let Some(c) = clock {
+                    out.push_str(c.as_str());
+                    out.push(' ');
+                }
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Ref(r, inner) => {
+                out.push_str("Ref(");
+                out.push_str(r.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Mut(r, inner) => {
+                out.push_str("Mut(");
+                out.push_str(r.as_str());
+                out.push(' ');
+                canon_ty(inner, out);
+                out.push(')');
+            }
+            Ty::Via(inner, inst) => {
+                out.push_str("Via(");
+                canon_ty(inner, out);
+                out.push(' ');
+                out.push_str(inst.as_str());
+                out.push(')');
+            }
+            Ty::Ptr { role, pointee } => {
+                use std::fmt::Write;
+                let _ = write!(out, "Ptr({role} ");
+                canon_ty(pointee, out);
+                out.push(')');
+            }
+            Ty::Handler { label, input, output, eff, resumption } => {
+                out.push_str("Handler(");
+                out.push_str(label.head.as_str());
+                if let Some(a) = &label.arg {
+                    out.push(' ');
+                    out.push_str(a.as_str());
+                } else if let Some(t) = &label.ty_arg {
+                    out.push(' ');
+                    canon_ty(t, out);
+                }
+                out.push(' ');
+                canon_ty(input, out);
+                out.push_str("=>");
+                canon_ty(output, out);
+                if !eff.is_pure() {
+                    out.push(' ');
+                    canon_eff_row(eff, out);
+                }
+                canon_mult(*resumption, out);
                 out.push(')');
             }
             other => {

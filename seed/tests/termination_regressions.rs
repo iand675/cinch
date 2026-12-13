@@ -6527,3 +6527,138 @@ main =
         );
     }
 }
+
+#[test]
+fn round14_audit_bypasses_quote_splice_par_both_widened_handlers_and_join_ids() {
+    let common = r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+ok: Unit -> Unit
+ok _ = ()
+
+unused: Unit -> Unit
+unused _ = spin ()
+
+effect GetFn
+  get-fn: Unit -> [GetFn] (Unit -> Unit)
+
+rec-get: forall (r: Region). Runtime r => Int -> [GetFn, Async r, Cancel r] Int
+rec-get n =
+  let f = get-fn () in
+  let _ = with-background (f ()) 0 in
+  if n <= 0 then 0 else rec-get (n - 1)
+"#;
+
+    let negatives: &[(&str, String)] = &[
+        (
+            "finding1-quote-splice-eval",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let q = [| \() -> spin () |] in
+  with-background ((eval [| $(q) |]) ()) 0
+"#
+            ),
+        ),
+        (
+            "finding1-quote-nested-splice-eval",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let q = [| \() -> spin () |] in
+  let r = [| let g = $(q) in g () |] in
+  with-background (eval r) 0
+"#
+            ),
+        ),
+        (
+            "finding2-par-both-tuple-destructure",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let (h, _) = parBoth (\() -> \() -> spin ()) (\() -> ()) in
+  with-background (h ()) 0
+"#
+            ),
+        ),
+        (
+            "finding4-widened-handlers-first-diverges-second-ok",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let _ = handle (rec-get 1) with (handler GetFn
+    return x -> x
+    get-fn _ resume k -> k (\() -> spin ())) in
+  handle (rec-get 1) with (handler GetFn
+    return x -> x
+    get-fn _ resume k -> k ok)
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in negatives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write negative test");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch check");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: uncancellable diverges must be rejected; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains("cannot run") || stderr.contains("diverge"),
+            "{tag}: expected cancellable-diverges diagnostic; stderr:\n{stderr}",
+        );
+    }
+
+    let positives: &[(&str, String)] = &[
+        (
+            "round14-safe-quote-splice-par-both-widened",
+            format!(
+                r#"{common}
+main: [IO r] Int
+main =
+  let q = [| ok |] in
+  let _ = with-background ((eval [| $(q) |]) ()) 0 in
+  let (h, _) = parBoth (\() -> ok) (\() -> ()) in
+  let _ = with-background (h ()) 0 in
+  handle (rec-get 1) with (handler GetFn
+    return x -> x
+    get-fn _ resume k -> k ok)
+"#
+            ),
+        ),
+    ];
+
+    for (tag, source) in positives {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: safe control must pass; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}

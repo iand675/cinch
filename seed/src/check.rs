@@ -2236,7 +2236,8 @@ fn ecore_has_ev(e: &ECore) -> bool {
         ECore::Jump { args, .. } => args.iter().any(ecore_has_ev),
         ECore::If(c, t, f) => ecore_has_ev(c) || ecore_has_ev(&t.body) || ecore_has_ev(&f.body),
         ECore::Case { scrut, alts } => ecore_has_ev(scrut) || alts.iter().any(|a| ecore_has_ev(&a.body)),
-        ECore::Quote { holes, .. } | ECore::DeclsQuote { holes, .. } => holes.iter().any(ecore_has_ev),
+        ECore::Quote { holes, body, .. } => holes.iter().any(ecore_has_ev) || ecore_has_ev(body),
+        ECore::DeclsQuote { holes, .. } => holes.iter().any(ecore_has_ev),
         _ => false,
     }
 }
@@ -2297,6 +2298,13 @@ fn ecore_uses_poly_ev(e: &ECore, tparams: &[String], poly_defs: &HashMap<GlobalI
         }
         ECore::Lam { body, .. } | ECore::PolyIntro { body, .. } => {
             ecore_uses_poly_ev(body, tparams, poly_defs, uni)
+        }
+        ECore::Quote { holes, body, .. } => {
+            holes.iter().any(|h| ecore_uses_poly_ev(h, tparams, poly_defs, uni))
+                || ecore_uses_poly_ev(body, tparams, poly_defs, uni)
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            holes.iter().any(|h| ecore_uses_poly_ev(h, tparams, poly_defs, uni))
         }
         _ => false,
     }
@@ -4771,6 +4779,61 @@ fn lower_ev(
                 }
             }
             let mut core = C::InstDict(symbol, arg_cores.into(), cx.classes(tys).into());
+            for (l, c, expr) in lifts.into_iter().rev() {
+                let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
+                core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
+            }
+            core
+        }
+        ECore::Quote { template, holes, body } => {
+            let mut lifts = Vec::new();
+            let mut hole_cores = Vec::with_capacity(holes.len());
+            for h in holes {
+                if ecore_has_ev(h) {
+                    let hl = fresh(next_id);
+                    let hc = cx.expr_class(h).unwrap_or(Class::Obj);
+                    cx.inferred.borrow_mut().insert(hl, hc);
+                    lifts.push((hl, hc, h));
+                    hole_cores.push(C::Var(hl));
+                } else {
+                    hole_cores.push(lower_plain(h, cx));
+                }
+            }
+            let body_core = if ecore_has_ev(body) {
+                lower_ev(body, cx, next_id, &C::Bubble)
+            } else {
+                lower_plain(body, cx)
+            };
+            let mut core = C::Quote {
+                template: cx.ck.lower_code_expectation(template),
+                holes: hole_cores.into(),
+                body: Some(Box::new(body_core)),
+            };
+            for (l, c, expr) in lifts.into_iter().rev() {
+                let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
+                core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
+            }
+            core
+        }
+        ECore::DeclsQuote { template, holes, name_holes } => {
+            let mut lifts = Vec::new();
+            let mut hole_cores = Vec::with_capacity(holes.len());
+            for h in holes {
+                if ecore_has_ev(h) {
+                    let hl = fresh(next_id);
+                    let hc = cx.expr_class(h).unwrap_or(Class::Obj);
+                    cx.inferred.borrow_mut().insert(hl, hc);
+                    lifts.push((hl, hc, h));
+                    hole_cores.push(C::Var(hl));
+                } else {
+                    hole_cores.push(lower_plain(h, cx));
+                }
+            }
+            let mut core = C::DeclsQuote {
+                template: template.clone().into(),
+                holes: hole_cores.into(),
+                name_holes: name_holes.clone().into(),
+            };
             for (l, c, expr) in lifts.into_iter().rev() {
                 let lv = lower_ev(expr, cx, next_id, &C::Zero(c));
                 core = ev_bind_yielding(cx, next_id, l, c, lv, core, Some(Class::Obj), bubble);
