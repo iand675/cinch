@@ -1828,3 +1828,108 @@ main = generic-wrapper Bad0 (\\() -> spin ())
         "expected diverges diagnostic; stderr:\n{stderr}"
     );
 }
+
+#[test]
+fn a_source_removed_dependency_eta_class_method_and_hof_wrappers_refuse_diverges() {
+    let util = "\
+export Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+ignore-first: forall a b. a -> b -> b
+ignore-first _ b = b
+
+generic-wrapper-eta: forall a (r: Region). (Runner a, Runtime r) => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+generic-wrapper-eta c = \\g -> run-item c g
+
+eta-wrapper: forall a (r: Region). (Runner a, Runtime r) => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+eta-wrapper c = run-item c
+";
+    let header = "\
+import text/util (Runner, run-item, apply-hof, ignore-first, generic-wrapper-eta, eta-wrapper)
+
+data Bad | Bad0: Bad
+
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+instance Runner_Bad: Runner Bad
+  run-item _ g = with-background (g ()) 0
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        ("main.cinch", "main: Int\nmain = 0\n"),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove dependency source");
+
+    for (tag, body) in [
+        ("generic-wrapper-eta", "main: [IO r] Int\nmain = generic-wrapper-eta Bad0 (\\() -> spin ())\n"),
+        ("eta-wrapper", "main: [IO r] Int\nmain = eta-wrapper Bad0 (\\() -> spin ())\n"),
+        ("apply-hof-eta-wrapper", "main: [IO r] Int\nmain = apply-hof (eta-wrapper Bad0) (\\() -> spin ())\n"),
+        ("apply-hof-ignore-first-bad", "main: [IO r] Int\nmain = apply-hof (ignore-first noop run-bg) (\\() -> spin ())\n"),
+    ] {
+        std::fs::write(dir.path().join("main.cinch"), format!("{header}\n{body}"))
+            .expect("write negative main");
+        let caches = tempfile::tempdir().expect("cache dir");
+        let result = isolated_command(dir.path(), caches.path())
+            .args([
+                "check",
+                "main.cinch",
+                "--package-object",
+                object.to_str().unwrap(),
+                "--dependency-checking",
+                "interface",
+            ])
+            .output()
+            .expect("run cinch");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_ne!(
+            result.status.code(),
+            Some(0),
+            "{tag}: source-removed wrapper must refuse uncancellable diverges; stderr:\n{stderr}"
+        );
+        assert!(
+            stderr.contains("diverges"),
+            "{tag}: expected diverges diagnostic; stderr:\n{stderr}"
+        );
+    }
+
+    std::fs::write(
+        dir.path().join("main.cinch"),
+        format!("{header}\nmain: [IO r] Int\nmain = apply-hof (ignore-first run-bg noop) (\\() -> spin ())\n"),
+    )
+    .expect("write positive main");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let ok = isolated_command(dir.path(), caches.path())
+        .args([
+            "check",
+            "main.cinch",
+            "--package-object",
+            object.to_str().unwrap(),
+            "--dependency-checking",
+            "interface",
+        ])
+        .output()
+        .expect("run cinch");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "source-removed safe-main control must pass; stderr:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

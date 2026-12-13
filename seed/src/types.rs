@@ -5892,8 +5892,9 @@ pub(crate) struct MetaWatermarks {
 
 #[derive(Clone, Debug)]
 #[derive(crate::Snap)]
-struct SkolemScope {
+pub(crate) struct SkolemScope {
     id: usize,
+    depth: usize,
     subst_wm: usize,
     row_wm: usize,
     idx_wm: usize,
@@ -5933,6 +5934,9 @@ pub struct Unifier {
     /// proposition mentioning that scope's skolems (design/rank-n-polymorphism.md
     /// section 3).
     skolem_scopes: Vec<SkolemScope>,
+    /// Closed skolem scopes within the current definition, retained until
+    /// deferred constraint solving (`finish_fn`) verifies no skolem escaped.
+    closed_skolem_scopes: Vec<SkolemScope>,
     /// Strictly monotonic identifier assigned to each `enter_skolems` call.
     next_skolem_scope_id: usize,
     /// Names the next polytype comparison's skolems.
@@ -6520,6 +6524,7 @@ enum Undo {
     BindRegion(Interned, Option<Interned>),
     NewFlexRegion,
     PushFamilyEq,
+    PushClosedSkolemScope,
 }
 
 /// An open speculation scope on a `Unifier`. It must be closed exactly
@@ -6584,6 +6589,7 @@ impl Unifier {
                 },
                 Undo::NewFlexRegion => { self.flex_regions.pop(); }
                 Undo::PushFamilyEq => { self.pending_family_eqs.pop(); }
+                Undo::PushClosedSkolemScope => { self.closed_skolem_scopes.pop(); }
             }
         }
         self.open_snapshots -= 1;
@@ -6636,7 +6642,8 @@ impl Unifier {
             | Undo::NewRow
             | Undo::BindRow(..)
             | Undo::NewIndex | Undo::NewProp | Undo::BindProp(..) | Undo::PushLacks
-            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq => false,
+            | Undo::ReplaceLacks(_) | Undo::BindRegion(..) | Undo::NewFlexRegion | Undo::PushFamilyEq
+            | Undo::PushClosedSkolemScope => false,
         })
     }
 
@@ -7605,7 +7612,11 @@ impl Unifier {
     /// Reclaim metavariables allocated after `wm` once no surviving type,
     /// scheme, or constraint references them.
     pub(crate) fn reclaim_to(&mut self, wm: &MetaWatermarks) {
-        if self.open_snapshots > 0 || self.pending_bindings > 0 || !self.skolem_scopes.is_empty() {
+        if self.open_snapshots > 0
+            || self.pending_bindings > 0
+            || !self.skolem_scopes.is_empty()
+            || !self.closed_skolem_scopes.is_empty()
+        {
             return;
         }
         self.subst.truncate(wm.subst);
@@ -8150,29 +8161,27 @@ impl Unifier {
         if a.head != b.head {
             return false;
         }
+        let snap = self.snapshot();
         let arg_ok = match (&a.arg, &b.arg) {
             (None, None) => true,
-            // A failed region unification changes nothing, so no trial
-            // scope is needed.
             (Some(x), Some(y)) => self.unify_regions(x, y).is_ok(),
             _ => false,
         };
         if !arg_ok {
+            self.rollback_to(snap);
             return false;
         }
-        match (&a.ty_arg, &b.ty_arg) {
+        let ty_ok = match (&a.ty_arg, &b.ty_arg) {
             (None, None) => true,
-            (Some(x), Some(y)) => {
-                let snap = self.snapshot();
-                if self.unify(x, y).is_ok() {
-                    self.commit(snap);
-                    true
-                } else {
-                    self.rollback_to(snap);
-                    false
-                }
-            }
+            (Some(x), Some(y)) => self.unify(x, y).is_ok(),
             _ => false,
+        };
+        if ty_ok {
+            self.commit(snap);
+            true
+        } else {
+            self.rollback_to(snap);
+            false
         }
     }
 
@@ -8640,6 +8649,7 @@ impl Unifier {
         self.next_skolem_scope_id += 1;
         self.skolem_scopes.push(SkolemScope {
             id,
+            depth: mark,
             subst_wm: self.subst.len(),
             row_wm: self.row_subst.len(),
             idx_wm: self.idx_subst.len(),
@@ -8650,7 +8660,102 @@ impl Unifier {
     }
 
     pub fn exit_skolems(&mut self, mark: usize) {
-        self.skolem_scopes.truncate(mark);
+        let drained: Vec<SkolemScope> = self.skolem_scopes.drain(mark..).collect();
+        for scope in drained {
+            self.closed_skolem_scopes.push(scope);
+            self.log(|| Undo::PushClosedSkolemScope);
+        }
+    }
+
+    pub(crate) fn take_closed_skolem_scopes(&mut self) -> Vec<SkolemScope> {
+        std::mem::take(&mut self.closed_skolem_scopes)
+    }
+
+    pub(crate) fn restore_closed_skolem_scopes(&mut self, prev: Vec<SkolemScope>) {
+        self.closed_skolem_scopes = prev;
+    }
+
+    pub(crate) fn check_closed_skolem_escapes(&mut self) -> std::result::Result<(), String> {
+        let scopes = std::mem::take(&mut self.closed_skolem_scopes);
+        for scope in scopes {
+            for m in 0..self.subst.len() {
+                if self.subst[m].is_none() {
+                    continue;
+                }
+                let level = self.level_floor.get(&m).copied().unwrap_or(m);
+                let floor = self.type_scope_floor.get(&m).copied();
+                if level < scope.subst_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Meta(MetaId(m)));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for r in 0..self.row_subst.len() {
+                if self.row_subst[r].is_none() {
+                    continue;
+                }
+                let floor = self.row_scope_floor.get(&r).copied();
+                if r < scope.row_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Row(EffRow { labels: Vec::new(), tail: RowTail::Meta(RowMetaId(r)) }));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic effect/region variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for i in 0..self.idx_subst.len() {
+                if self.idx_subst[i].is_none() {
+                    continue;
+                }
+                let floor = self.idx_scope_floor.get(&i).copied();
+                if i < scope.idx_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Idx(Box::new(ITerm::MVar(i))));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for p in 0..self.prop_subst.len() {
+                if self.prop_subst[p].is_none() {
+                    continue;
+                }
+                let floor = self.prop_scope_floor.get(&p).copied();
+                if p < scope.prop_wm || floor.is_some_and(|f| f <= scope.id) {
+                    let z = self.zonk(&Ty::Prp(Box::new(PTerm::MVar(p))));
+                    if let Some(skolem) = scope.names.iter().find(|k| z.mentions_skolem(k)) {
+                        return Err(crate::diagnostic!(
+                            "the polymorphic type variable `{}` would escape its `forall` (through {})",
+                            skolem_spelling(skolem),
+                            z
+                        ));
+                    }
+                }
+            }
+            for &(r, depth) in &self.flex_regions {
+                if depth <= scope.depth {
+                    let resolved = self.resolve_region(r);
+                    if let Some(skolem) = scope.names.iter().find(|k| k.as_str() == resolved.as_str()) {
+                        return Err(format!(
+                            "the region/clock variable `{}` would escape its `forall`",
+                            skolem_spelling(skolem)
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     #[crate::grows_stack]

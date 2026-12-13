@@ -4668,3 +4668,310 @@ main = apply-to-total (\f -> with-background (f ()) 0)
         );
     }
 }
+
+#[test]
+fn round9_boxed_eta_hof_composition_return_flow_and_safe_controls() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn scratch(name: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "cinch_round9_{name}_{}_{}",
+            std::process::id(),
+            nanos
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    for (tag, source, needle) in [
+        (
+            "boxed-inline-lam-cancellable",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+data BoxFn (r: Region) | BoxFn ((Unit -> Unit) -> [Async r, Cancel r] Int)
+
+main: [IO r] Int
+main =
+  let b = BoxFn (\g -> with-background (g ()) 0) in
+  case b of
+    BoxFn h -> h (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "inline-lam-poly-hof-arg",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = with-background (g ()) 0
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+main: [IO r] Int
+main = apply-hof (\g -> run-item BadRunner0 g) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "eta-reduced-alias-cancellable",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+signature Runner a
+  run-item: forall (r: Region). Runtime r => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+
+data BadRunner | BadRunner0: BadRunner
+
+instance Runner_Bad: Runner BadRunner
+  run-item _ g = with-background (g ()) 0
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+alias-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+alias-bg = run-bg
+
+eta-wrapper: forall a (r: Region). (Runner a, Runtime r) => a -> (Unit -> Unit) -> [Async r, Cancel r] Int
+eta-wrapper c = run-item c
+
+main: [IO r] Int
+main =
+  let _ = apply-hof alias-bg (\() -> spin ()) in
+  apply-hof (eta-wrapper BadRunner0) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "let-returned-closure-cancellable",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+make-runner: Runtime r => Unit -> (Unit -> Unit) -> [Async r, Cancel r] Int
+make-runner _ = let f = \g -> with-background (g ()) 0 in f
+
+main: [IO r] Int
+main = apply-hof (make-runner ()) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "branching-global-fn-cancellable",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+pick-runner: Runtime r => Bool -> (Unit -> Unit) -> [Async r, Cancel r] Int
+pick-runner b = if b then noop else run-bg
+
+main: [IO r] Int
+main = apply-hof (pick-runner False) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "partial-param-hof-offset",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+wrap-partial: Runtime r => (Int -> (Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-partial h = apply-hof (h 0) (\() -> spin ())
+
+main: [IO r] Int
+main = wrap-partial (\_ g -> with-background (g ()) 0)
+"#,
+            "diverges",
+        ),
+        (
+            "hof-to-hof-composition",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+apply2: forall a b c (e: Row). (a -> b -> [..e] c) -> a -> b -> [..e] c
+apply2 f g x = f g x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+main: [IO r] Int
+main = apply2 apply-hof run-bg (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "ignore-first-returns-second-bad",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+ignore-first: forall a b. a -> b -> b
+ignore-first _ b = b
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main = apply-hof (ignore-first noop run-bg) (\() -> spin ())
+"#,
+            "diverges",
+        ),
+        (
+            "forward-declared-pick-second-bad",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main = apply-hof (pick-second noop run-bg) (\() -> spin ())
+
+pick-second: forall a b. a -> b -> b
+pick-second _ b = b
+"#,
+            "diverges",
+        ),
+        (
+            "captured-param-inline-lam-bad",
+            r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+wrap-cap: Runtime r => ((Unit -> Unit) -> [Async r, Cancel r] Int) -> [Async r, Cancel r] Int
+wrap-cap h = apply-hof (\x -> h x) (\() -> spin ())
+
+main: [IO r] Int
+main = wrap-cap run-bg
+"#,
+            "diverges",
+        ),
+    ] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write test case");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch on real stdlib");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success(),
+            "{tag}: expected soundness rejection; stderr:\n{stderr}",
+        );
+        assert!(
+            stderr.contains(needle),
+            "{tag}: expected `{needle}` diagnostic (not unrelated error); stderr:\n{stderr}",
+        );
+    }
+
+    for (tag, source) in [(
+        "ignore-first-discarded-cancellable-ok",
+        r#"
+#[diverges]
+spin: Unit -> Unit
+spin u = spin u
+
+apply-hof: forall a b (e: Row). (a -> [..e] b) -> a -> [..e] b
+apply-hof k x = k x
+
+ignore-first: forall a b. a -> b -> b
+ignore-first _ b = b
+
+run-bg: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+run-bg g = with-background (g ()) 0
+
+noop: Runtime r => (Unit -> Unit) -> [Async r, Cancel r] Int
+noop _ = 0
+
+main: [IO r] Int
+main = apply-hof (ignore-first run-bg noop) (\() -> spin ())
+"#,
+    )] {
+        let dir = scratch(tag);
+        let entry = dir.join("Main.cinch");
+        std::fs::write(&entry, source).expect("write positive control");
+        let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .arg("check")
+            .arg(&entry)
+            .output()
+            .expect("run cinch positive control");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            out.status.success(),
+            "{tag}: discarded cancellable argument must not cause false positive; stderr:\n{}",
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+}
