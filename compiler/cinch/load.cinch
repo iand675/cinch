@@ -900,10 +900,11 @@ envelope-valid bodies doc =
   && text (field "language" doc) == "draft-0.2+amendments"
   && strings-p (field "params" doc) && objects-p (field "units" doc)
   && objects-p (field "assertions" doc) && objects-p (field "contracts" doc)
-  && objects-p (field "laws" doc) && objects-p (field "upgrades" doc)
+  && objects-p (field "laws" doc)
+  && (not (has-field "upgrades" doc) || objects-p (field "upgrades" doc))
   && native-module-valid doc
   && core-value-foreign-valid (text (field "module" doc)) (field "foreign" (field "exports" doc))
-  && strings-p (field "must_use" doc)
+  && (not (has-field "must_use" doc) || strings-p (field "must_use" doc))
   && (let assumptions = field "assumptions" doc in object-p assumptions
     && strings-p (field "primitives" assumptions) && strings-p (field "foreign" assumptions)
     && strings-p (field "declared" assumptions))
@@ -920,7 +921,7 @@ core-value-foreign-valid: String -> Json -> Bool
 core-value-foreign-valid home rows = case rows of
   JArr row rest ->
     (if text (field "external" row) == "cinch.compiler.core-value" then
-      home == "Effect.Test.Mutate" && text (field "symbol" row) == "core-value"
+      (home == "Effect.Test.Mutate" || home == "effect/test/mutate") && text (field "symbol" row) == "core-value"
       && text (field "kind" row) == "intrinsic" && text (field "abi" row) == "ccall"
       && text (field "effects" row) == "" && (case field "params" row of JArrEnd -> True; other -> False)
       else True) && core-value-foreign-valid home rest

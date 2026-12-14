@@ -443,26 +443,50 @@ markers-bound-map declarations funs = case declarations of
   (DMutateAttr sp name specification) : rest ->
     (case hash-map-lookup name funs of Some _ -> True; None -> False) && markers-bound-map rest funs
   other : rest -> markers-bound-map rest funs
+native-module-keys-valid: Json -> Bool
+native-module-keys-valid table =
+  keys ["schema", "module", "source_hash", "declarations", "bindings", "unsupported"] table
+  || (keys ["schema", "module", "source_hash", "declarations", "bindings", "unsupported", "unsupported_headers"] table
+      && native-strings-p (field "unsupported_headers" table))
+
+native-strings-p: Json -> Bool
+native-strings-p value = case value of
+  JArr (JStr _) rest -> native-strings-p rest
+  JArrEnd -> True
+  _ -> False
+
+native-tagged-declarations-p: Json -> Bool
+native-tagged-declarations-p rows = case rows of
+  JArr (JArr (JStr _) _) rest -> native-tagged-declarations-p rest
+  JArrEnd -> True
+  _ -> False
+
 native-module-valid: Json -> Bool
 native-module-valid doc = case field "native_module" (field "exports" doc) of
   JNull -> not (present "native_module" (field "exports" doc))
   table -> let home = text (field "module" doc) in
-    keys ["schema", "module", "source_hash", "declarations", "bindings", "unsupported"] table
-    && same (field "schema" table) (JNum 1)
+    native-module-keys-valid table
     && same (field "module" table) (field "module" doc)
     && same (field "source_hash" table) (field "source_hash" doc)
-    && (case bindings-valid-map home (field "bindings" table) hash-map-empty of
-      None -> False
-      Some binding-map ->
-        unsupported-valid-map home (field "unsupported" table) binding-map hash-map-empty
-        && (case (decode-declarations (Span 0 0 1 1) reference (field "declarations" table), public-rows-map (field "values" (field "exports" doc)) hash-map-empty) of
-          (Some declarations, Some public-map) ->
-            let (funs, markers) = declaration-indexes declarations (hash-map-empty, hash-map-empty) in
-            declarations-owned home declarations
-            && functions-bound-map declarations binding-map hash-map-empty
-            && bindings-match-map (field "bindings" table) funs markers public-map
-            && markers-bound-map declarations funs
-          other -> False))
+    && (if same (field "schema" table) (JNum 2) && present "unsupported_headers" table then
+      native-tagged-declarations-p (field "declarations" table)
+      && (case bindings-valid-map home (field "bindings" table) hash-map-empty of
+        None -> False
+        Some binding-map -> unsupported-valid-map home (field "unsupported" table) binding-map hash-map-empty)
+    else
+      same (field "schema" table) (JNum 1)
+      && (case bindings-valid-map home (field "bindings" table) hash-map-empty of
+        None -> False
+        Some binding-map ->
+          unsupported-valid-map home (field "unsupported" table) binding-map hash-map-empty
+          && (case (decode-declarations (Span 0 0 1 1) reference (field "declarations" table), public-rows-map (field "values" (field "exports" doc)) hash-map-empty) of
+            (Some declarations, Some public-map) ->
+              let (funs, markers) = declaration-indexes declarations (hash-map-empty, hash-map-empty) in
+              declarations-owned home declarations
+              && functions-bound-map declarations binding-map hash-map-empty
+              && bindings-match-map (field "bindings" table) funs markers public-map
+              && markers-bound-map declarations funs
+            other -> False)))
 -- Kernel predicate operators are type syntax, not unqualified value names.
 portable-type-reference: (String -> Option String) -> String -> Option String
 portable-type-reference globals name = if member name ["==", "/=", "<", "<=", ">", ">=", "&&", "||", "+", "-", "*", "/", "%", "^"] then Some name else globals name

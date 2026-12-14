@@ -2,7 +2,7 @@
 -- snapshot alive and never expose its address.
 
 import cinch/body-scope (BodyScope, body-scope-from-list, push-body-slot, body-slot)
-import cinch/interface (sha256-hex, fnv-byte, fnv-json-value, fnv-json-string, u64-decimal)
+import cinch/interface (sha256-hex, fnv-byte, fnv-json-value, fnv-json-string, u64-decimal, iface-hash-document)
 import cinch/packed-body (Region, PackedSignature, package-offset, hold-package-source, CheckedBodyTable, PackedTerm, retain-checked-body-table, checked-body-id, checked-definition, checked-term)
 import cinch/package-hash (HashSummary, summarize-row, compose-hashes, apply-summary)
 import cinch/total-rules (valid-sort, decimal-number, operation-type)
@@ -176,8 +176,11 @@ sections address size end at previous =
 
 package-header: I64 -> Nat -> Result String Package
 package-header address size =
-  if size < 88 || word address 0 /= 1129204035 || word address 4 /= 877350984 ||
-     word address 8 /= size || word address 12 /= 4 then Err "invalid interface package header" else
+  let version-tag = word address 4 in
+  let format-num = word address 12 in
+  let valid-version = (version-tag == 877350984 && format-num == 4) || (version-tag == 827019336 && format-num == 1) in
+  if size < 88 || word address 0 /= 1129204035 || not valid-version ||
+     word address 8 /= size then Err "invalid interface package header" else
     (case sections address size 88 16 88 of
       Some [strings, modules, values, bodies, edges, nodes, operands, documents, abi] ->
         if region-size nodes % 16 /= 0 || region-size operands % 4 /= 0 then Err "mis-sized packed body node or operand section"
@@ -1004,6 +1007,13 @@ packed-definition-for (PackedBodyTable table rows) name row = case checked-body-
     other -> None)
   None -> None
 
+document-is-schema-twelve: Json -> Bool
+document-is-schema-twelve doc = case doc of
+  JObj key value rest ->
+    if key == "schema" then (case value of JNum version -> version == 12; _ -> False)
+    else document-is-schema-twelve rest
+  _ -> False
+
 #[decreases(count - index)]
 read-rows: forall r. Bytes -> I64 -> Region -> StringTable -> Array String -> Region -> Definitions -> Nat -> Nat -> Nat -> List PackageContract -> [IO r] Result String (List PackageContract, Definitions)
 read-rows source address raw table strings documents definitions base count index items =
@@ -1019,8 +1029,10 @@ read-rows source address raw table strings documents definitions base count inde
             Err message -> Err message
             Ok region -> case read-hashed-document address strings definitions region (Some table) of
               Err message -> Err message
-              Ok (document, computed, decoded) -> read-rows source address raw table strings documents decoded base count (index + 1)
-                ((PackageContract name digest document (u64-decimal computed) None) : items))
+              Ok (document, computed, decoded) ->
+                let resolved-hash = if document-is-schema-twelve document then iface-hash-document document else u64-decimal computed in
+                read-rows source address raw table strings documents decoded base count (index + 1)
+                  ((PackageContract name digest document resolved-hash None) : items))
 
 decode-package: forall r. Bytes -> [IO r] Result String (List PackageContract, StringTable, Array String, Region)
 decode-package source =
