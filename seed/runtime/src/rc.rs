@@ -1220,7 +1220,7 @@ mod tests {
         let digits = b"340282366920938463463374607431768211456";
         let big = unsafe { crate::abi::cinch_nat_from_decimal(digits.as_ptr(), digits.len()) };
         assert!(is_block_word(big));
-        let small = unsafe { crate::abi::cinch_nat_from_i64(41) };
+        let small = crate::abi::cinch_nat_from_i64(41);
         assert!(!is_block_word(small));
         let tail = ctor(CONS_T, &[small, immortal_nil()]);
         let xs = ctor(CONS_T, &[big, tail]);
@@ -1264,7 +1264,7 @@ mod tests {
     fn closures_scan_their_filled_slots_by_shape() {
         crate::block::install_test_layouts();
         let obj = ctor(NIL, &[]);
-        let boxed = unsafe { crate::abi::cinch_int_from_i64(i64::MIN) };
+        let boxed = crate::abi::cinch_int_from_i64(i64::MIN);
         // Two of three parameters filled: the raw third slot is not there.
         let clo = unsafe { allocate_described(5 * 8, KIND_CLOSURE, CLOSURE_OTR, false) }.cast::<i64>();
         unsafe {
@@ -1507,7 +1507,7 @@ mod tests {
         let shared = ctor(NIL, &[]);
         unsafe { cinch_dup(shared) };
         let other = ctor(NIL, &[]);
-        let boxed = unsafe { crate::abi::cinch_int_from_i64(i64::MIN) };
+        let boxed = crate::abi::cinch_int_from_i64(i64::MIN);
         // Three filled parameters `(Obj, TObj, Raw)`: the raw word is an
         // even non-pointer that must not be read as a block.
         let clo = unsafe { allocate_described(6 * 8, KIND_CLOSURE, CLOSURE_OTR, false) }.cast::<i64>();

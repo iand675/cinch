@@ -184,11 +184,6 @@ fn load_meta_of(ir: &str, body: &str, width: &str, kind: &str) -> Option<String>
     None
 }
 
-/// The metadata node definition attached as `!range` to the first
-/// `i64` word load of `body` (a `Word` field), if any.
-fn word_range_of(ir: &str, body: &str) -> Option<String> {
-    load_meta_of(ir, body, "i64", "range")
-}
 
 fn expect_err(name: &str, src: &str, needle: &str) {
     match common::source_frontend::check_sources(src, "<test>") {

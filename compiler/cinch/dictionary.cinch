@@ -3,7 +3,7 @@
 
 import cinch/type/syntax (KFun, KRegion, KType, Kind, Quant, Store, UApp, UArg, UCon, UError, UFun, UFunEff, UMeta, UProofFun, USigma, UTuple, UType, add-error, store-error-count, type-text)
 import cinch/type/pretty (enter-level, restore-level)
-import cinch/type/subst (free-metas, kind-equal, normalize, type-kind, unify, unify-kind, valid-type)
+import cinch/type/subst (free-metas, kind-equal, normalize, type-kind, unify, unify-kind, valid-app-arg-kind, valid-type)
 import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, default-numbers-for, finish-numbers, kernel-marker-carrier, map-kind-types, map-requirements, mono, nonempty-marker-carrier, open-qualified, scheme-body, scheme-params, scheme-requirements, share-marker-carrier, substitute-bound)
 import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CENonempty, CEShare, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CMethod, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CWith, CoreEvidence, CoreGiven, CoreTerm, core-type, evidence-type)
 import cinch/core/ops (CoreClause, CoreDefinition)
@@ -25,7 +25,7 @@ class-root: UType -> Option (String, Kind)
 class-root ty = case ty of UCon name kind -> Some (name, kind); UApp f x -> class-root f; other -> None
 applications-valid: UType -> Bool
 applications-valid ty = case ty of
-  UApp f x -> applications-valid f && applications-valid x && (case type-kind f of KFun domain result -> kind-equal domain (type-kind x); other -> False)
+  UApp f x -> applications-valid f && applications-valid x && (case type-kind f of KFun domain result -> valid-app-arg-kind domain x; other -> False)
   UFun a b -> applications-valid a && applications-valid b && kind-equal (type-kind a) KType && kind-equal (type-kind b) KType
   UFunEff a row b -> valid-type ty
   UProofFun predicate row result -> valid-type ty

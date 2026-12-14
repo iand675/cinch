@@ -805,10 +805,7 @@ closure-word-classes params ret-class =
   word-codes params <> (if apply-ret-needs-sret ret-class then [0] else [])
 request-shape-for: Span -> List Nat -> Nat -> Writer -> (Writer, Nat)
 request-shape-for sp classes ret-class w =
-  let wclasses = closure-word-classes classes ret-class in
-  let has-special = val-code classes || wide-code classes || apply-ret-needs-sret ret-class in
-  if not has-special && list-length wclasses > 13 then (refuse w sp "closure shape needs an extended runtime descriptor", 0)
-  else (w, shape-description 2 0 wclasses)
+  (w, shape-description 2 0 (closure-word-classes classes ret-class))
 constructor-context: CoreData -> List Nat -> Writer -> Option RuntimeContext
 constructor-context d classes w = case class-bindings (core-data-params d) classes of
   None -> None

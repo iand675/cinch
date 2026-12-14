@@ -92,10 +92,6 @@ pub(super) fn open(_path: &[u8], _flags: i32) -> (i64, i64) {
     unsupported()
 }
 
-pub(super) fn open_read(_name: &[u8]) -> (i64, i64) {
-    unsupported()
-}
-
 /// A module has no environment, so no name is set.
 pub(super) fn getenv(_name: &[u8]) -> *const u8 {
     core::ptr::null()

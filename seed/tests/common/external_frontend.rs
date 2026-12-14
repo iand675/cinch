@@ -20,6 +20,7 @@ pub struct Request {
     pub diagnostics_only: bool,
     pub discard_interfaces: bool,
     pub no_prelude_discovery: bool,
+    pub emit_core: bool,
     pub flags: Vec<String>,
     pub program_args: Vec<String>,
     source_profile: Option<TargetProfile>,
@@ -364,14 +365,37 @@ fn sources(root: &Path, dir: &Path, found: &mut Vec<PathBuf>) -> Result<(), Stri
 
 // Inventory headers only to choose source inputs. Program parsing, checking,
 // diagnostics and code generation remain the selected compiler's work.
-fn reachable_sources(files: &[PathBuf], entry: &Path, profile: &TargetProfile) -> Vec<PathBuf> {
+fn project_module_root(dir: &Path, entry: &Path, path: &Path) -> String {
+    if path == entry {
+        return "Main".to_string();
+    }
+    let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+    let stripped = rel
+        .strip_prefix("./").unwrap_or(&rel);
+    let stripped = stripped
+        .strip_prefix("seed/prelude/")
+        .or_else(|| stripped.strip_prefix("prelude/"))
+        .or_else(|| stripped.strip_prefix("src/"))
+        .or_else(|| stripped.strip_prefix("compiler/"))
+        .unwrap_or(stripped);
+    let stem = stripped.strip_suffix(".cinch").unwrap_or(stripped);
+    if stem.is_empty() || stem == "main" {
+        "Main".to_string()
+    } else {
+        stem.to_string()
+    }
+}
+
+fn reachable_sources(dir: &Path, files: &[PathBuf], entry: &Path, profile: &TargetProfile) -> Vec<PathBuf> {
     // The caller has verified the entry is present. With no sibling sources,
     // a header scan cannot add any input to the selected compiler's bundle.
     if files.len() == 1 {
         return files.to_vec();
     }
     let headers = files.iter().map(|path| {
-        std::fs::read_to_string(path).ok().and_then(|text| cinch::driver::scan_file_for(&text, &path.display().to_string(), profile).ok())
+        let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        let root = project_module_root(dir, entry, path);
+        std::fs::read_to_string(path).ok().and_then(|text| cinch::driver::scan_file_with_root(&text, &rel, &root, profile).ok())
     }).collect::<Vec<_>>();
     let mut providers = HashMap::<&str, Vec<usize>>::new();
     for (index, header) in headers.iter().enumerate() {
@@ -468,6 +492,22 @@ pub fn check_diagnostics(frontend: &Frontend, dir: &Path, entry: &str) -> Result
 pub fn check_diagnostics_no_prelude_discovery(frontend: &Frontend, dir: &Path, entry: &str) -> Result<(), String> {
     let request = Request { diagnostics_only: true, no_prelude_discovery: true, ..Request::default() };
     drive_profile(frontend, Mode::Check, dir, entry, None, &request).map(|_| ())
+}
+
+/// Check the entire project and return combined stdout/stderr diagnostics.
+#[allow(dead_code)]
+pub fn check_output(frontend: &Frontend, dir: &Path, entry: &str) -> Result<String, String> {
+    let request = Request { diagnostics_only: true, ..Request::default() };
+    let (_, text) = drive_request_captured(frontend, Mode::Check, dir, entry, None, None, &request)?;
+    Ok(text)
+}
+
+/// Elaborate `entry` and return its emitted core summary.
+#[allow(dead_code)]
+pub fn emit_core(frontend: &Frontend, dir: &Path, entry: &str) -> Result<String, String> {
+    let request = Request { emit_core: true, ..Request::default() };
+    let (_, text) = drive_request_captured(frontend, Mode::Check, dir, entry, None, None, &request)?;
+    Ok(text)
 }
 
 pub fn drive(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>) -> Result<i32, String> {
@@ -572,6 +612,11 @@ fn resolve_prelude_sources(
 }
 
 fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>, objects: Option<PathBuf>, request: &Request) -> Result<i32, String> {
+    let (status, _) = drive_request_captured(frontend, mode, dir, entry, out, objects, request)?;
+    Ok(status)
+}
+
+fn drive_request_captured(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>, objects: Option<PathBuf>, request: &Request) -> Result<(i32, String), String> {
     let compiler = frontend.compiler.canonicalize().map_err(|e| format!("selected compiler (no Native fallback): {e}"))?;
     let interfaces = frontend.interfaces.canonicalize().map_err(|e| format!("selected interfaces: {e}"))?;
     let iface_modules = validate_interfaces(&interfaces)?;
@@ -585,7 +630,7 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
         Some(profile) => profile.clone(),
         None => implemented_profile(triple)?,
     };
-    let files = reachable_sources(&files, &entry, &profile);
+    let files = reachable_sources(&dir, &files, &entry, &profile);
     let prelude_files = if request.no_prelude_discovery {
         Vec::new()
     } else {
@@ -615,7 +660,9 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
     let exe = out.map(|p| if p.is_absolute() { p } else { std::env::current_dir().unwrap_or_else(|_| dir.clone()).join(p) }).unwrap_or_else(|| if mode == Mode::EmitObject { entry.with_extension("o") } else { work.join("program") });
     let report = work.join("link-report.txt");
     let flag = match mode { Mode::Check => "--check", Mode::EmitIr => "--emit-ir", Mode::EmitObject => "--emit-object", Mode::Build | Mode::Run => "--compile-only" };
-    let flag = if mode == Mode::Check && request.diagnostics_only && std::env::var_os("CINCH_TEST_CHECK_TYPES").as_deref() == Some(std::ffi::OsStr::new("1")) {
+    let flag = if request.emit_core {
+        "--emit-core"
+    } else if mode == Mode::Check && request.diagnostics_only && std::env::var_os("CINCH_TEST_CHECK_TYPES").as_deref() == Some(std::ffi::OsStr::new("1")) {
         "--check-types"
     } else if request.link.is_some() {
         "--emit-ir"
@@ -630,7 +677,7 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
         ir = exe.with_extension("ll");
         if exe == ir || exe == exe.with_extension("cpk") { return Err("object output collides with its companions".into()); }
     }
-    if mode != Mode::Check || request.link.is_some() {
+    if (mode != Mode::Check || request.link.is_some()) && !request.emit_core {
         if let Some(configuration) = &objects {
             let configuration = configuration.canonicalize().map_err(|e| format!("selected library object configuration: {e}"))?;
             args.extend(["--objects".into(), configuration.display().to_string()]);
@@ -678,25 +725,48 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
         }
         cinch::driver::link_emitted_ir(&ir, &exe, library, &profile, &options).map_err(|e| e.to_string())?;
         if mode == Mode::Run && profile.arch == "wasm32" {
-            return cinch::driver::run_wasm_module(&exe, &profile).map_err(|e| e.to_string());
+            let captured = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return cinch::driver::run_wasm_module(&exe, &profile)
+                .map(|code| (code, captured))
+                .map_err(|e| e.to_string());
         }
     }
+    let captured = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
     match mode {
-        Mode::Check => Ok(0),
+        Mode::Check if request.emit_core => {
+            let core = std::fs::read_to_string(&ir)
+                .map_err(|e| format!("read emitted core {}: {e}", ir.display()))?;
+            Ok((0, core))
+        }
+        Mode::Check => Ok((0, captured)),
         Mode::Build => if exe.is_file() {
             // Match the development driver's inspectable LLVM companion so
             // consumers can verify the actual selected compiler's kernels.
             std::fs::copy(&ir, exe.with_extension("ll")).map_err(|e| e.to_string())?;
-            Ok(0)
+            Ok((0, captured))
         } else { Err("selected compiler succeeded without an executable".into()) },
         // Match the Native driver: programs inherit the test caller's working directory.
-        Mode::Run => std::process::Command::new(&exe).args(&request.program_args).status().map_err(|e| e.to_string())?.code().ok_or_else(|| "external test artifact terminated without an exit code".into()),
+        Mode::Run => std::process::Command::new(&exe)
+            .args(&request.program_args)
+            .status()
+            .map_err(|e| e.to_string())?
+            .code()
+            .map(|c| (c, captured))
+            .ok_or_else(|| "external test artifact terminated without an exit code".into()),
         Mode::EmitIr => if ir.is_file() {
             if requested_output { std::fs::copy(&ir, &exe).map_err(|e| e.to_string())?; }
             else { print!("{}", std::fs::read_to_string(&ir).map_err(|e| e.to_string())?); }
-            Ok(0)
+            Ok((0, captured))
         } else { Err("selected compiler succeeded without LLVM output".into()) },
-        Mode::EmitObject => if exe.is_file() && ir.is_file() && exe.with_extension("cpk").is_file() { Ok(0) }
+        Mode::EmitObject => if exe.is_file() && ir.is_file() && exe.with_extension("cpk").is_file() { Ok((0, captured)) }
             else { Err("selected compiler succeeded without object companions".into()) },
     }
 }

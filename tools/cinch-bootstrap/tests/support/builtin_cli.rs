@@ -61,12 +61,15 @@ impl Suite {
         run(&mut command, self.temp.path(), Duration::from_secs(180))
     }
     pub fn raw(&self, flags: &[&str]) -> Run { let mut cmd = Command::new(&self.compiler); cmd.arg("--interfaces").arg(&self.interfaces).arg("--objects").arg(&self.objects).args(flags); run(&mut cmd, self.temp.path(), Duration::from_secs(180)) }
+    #[allow(dead_code)]
     pub fn effect_test(&self) -> String { fs::read_to_string(self.root.join("seed/prelude/effect/test.cinch")).or_else(|_| fs::read_to_string(self.root.join("compiler/prelude/effect/test.cinch"))).unwrap() }
+    #[allow(dead_code)]
     pub fn effect_benchmark(&self) -> String { fs::read_to_string(cinch_bootstrap::bootstrap::seed_source_root(&self.root).join("prelude/effect/benchmark.cinch")).unwrap() }
     pub fn report(&self, name: &str) -> Json { json::parse(&fs::read_to_string(self.path(name)).unwrap()).unwrap() }
     pub fn diagnostics(&self, prefix: &str, output: &Run) -> String { fs::read_to_string(self.path(&format!("{prefix}.ll.diagnostics"))).unwrap_or_else(|_| format!("{}{}", output.stdout, output.stderr)) }
 }
 pub fn clang() -> String { env::var("CINCH_CLANG").unwrap_or_else(|_| sys::which("clang-19").or_else(|| sys::which("clang")).expect("clang required").to_string_lossy().into_owned()) }
 pub fn rows<'a>(json: &'a Json, key: &str) -> &'a [Json] { json.get(key).unwrap().as_array().unwrap() }
+#[allow(dead_code)]
 pub fn number(value: &Json) -> f64 { match value { Json::Int(n) => *n as f64, Json::Float(n) => *n, _ => panic!("not numeric: {value:?}") } }
 pub fn field<'a>(json: &'a Json, name: &str) -> &'a Json { json.get(name).unwrap() }

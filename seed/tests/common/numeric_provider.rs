@@ -100,6 +100,7 @@ module Prelude where
 
 /// Replace the requested method equation in its actual checked provider.
 /// Classes, instance identities, slots and all other definitions remain.
+#[allow(dead_code)]
 pub fn replace_method(family: &mut cinch::driver::PreludeSources, module: &str, original: &str, old: &str, replacement: &str) -> cinch::Result<()> {
     assert_eq!(original.matches(old).count(), 1);
     let parsed = cinch::driver::parse_source(&original.replace(old, replacement), "selected-provider.cinch", &family.base, &family.exported_fixities)?;

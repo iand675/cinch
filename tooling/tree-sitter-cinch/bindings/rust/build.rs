@@ -37,5 +37,6 @@ fn main() {
         .file(generated.join("parser.c"))
         .file(scanner)
         .flag_if_supported("-std=c11")
+        .flag_if_supported("-Wno-unused-but-set-variable")
         .compile("tree-sitter-cinch");
 }

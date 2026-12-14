@@ -767,7 +767,7 @@ fn an_instance_search_is_a_recorded_dependency() {
     // makes a checked identity and a rendered interface target agree.
     assert!(
         rows.iter()
-            .any(|(class, head)| class.ends_with(".Eq") || class == "Eq")
+            .any(|(class, _head)| class.ends_with(".Eq") || class == "Eq")
             .then_some(())
             .is_some(),
         "the searched class is recorded: {rows:?}"

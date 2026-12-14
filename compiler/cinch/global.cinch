@@ -13,7 +13,7 @@ import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CAr
 import cinch/core/ops (CoreClause, CoreDefinition, TotalCoreSources, core-definition-has-proof-todo, opening-value-types, scheme-concludes-prop, unique)
 import cinch/core/total (make-proof-scope, with-checked-body-bindings)
 import cinch/core/grind/simplex (core-definition-identical, indexed-source-definition, structural-core-definition-authorized, with-guarded-bindings, with-proof-core-sources)
-import cinch/core/reduce (core-proof-definitions-total)
+import cinch/core/reduce (core-proof-definitions-total, core-proof-first-non-total)
 import cinch/core/bytes (contract-scheme-closed, contract-scheme-refusal, core-definition-result-types-with-sources, core-total-function-names, decision-constructor-scheme, indexed-source-function, replace-source-definition, structural-core-context-valid, structural-core-registry)
 import cinch/core (structural-core-definitions-authorized, total-core-sources-with-declarations)
 import cinch/target (TargetProfile)
@@ -30,7 +30,7 @@ export globals-bodies, GlobalGuardedBody
 export GlobalDeclarations, empty-global-declarations, insert-global-declaration, indexed-global-declaration
 export CoreGlobals, add-global, globals-closed, close-globals, global-definition-closed, global-definition-closed-with, global-definition-closed-in
 export global-definition-typed-contracts-referenced-in
-export close-globals-with-definitions, close-globals-with-source-data, close-indexed-globals
+export close-globals-with-definitions, close-globals-with-source-data, close-indexed-globals, global-bodies-refusal
 export globals-refusal
 export constructor-pattern-supported
 
@@ -295,6 +295,46 @@ add-body-dependencies binding names table = case names of
   [] -> table
   name : rest -> let prior = case hash-map-lookup name table of Some members -> members; None -> [] in
     add-body-dependencies binding rest (hash-map-insert name (binding : prior) table)
+first-unmatched-body: List BodyBinding -> List BodyBinding -> TotalCoreSources -> List CoreData -> Option String
+first-unmatched-body all bindings sources datas = case bindings of
+  [] -> None
+  binding : rest -> if binding-role binding /= "value" then
+    first-unmatched-body all rest sources datas
+    else case indexed-source-definition sources (binding-name binding) of
+      None -> Some ("missing source definition for " <> binding-name binding)
+      Some definition ->
+        if not (scheme-equivalent (binding-scheme binding) (definition.scheme)) then
+          Some ("scheme mismatch for " <> binding-name binding)
+        else case indexed-source-function all sources datas (binding-native binding) of
+          None -> Some ("missing indexed source function for " <> binding-name binding)
+          Some actual ->
+            if not (total-function-equal actual (binding-function binding)) then
+              Some ("total function mismatch for " <> binding-name binding)
+            else first-unmatched-body all rest sources datas
+
+global-bodies-refusal: Option TargetProfile -> List CoreGlobal -> List CoreDefinition -> List CoreData -> String
+global-bodies-refusal profile declarations definitions datas =
+  let bindings = declaration-bodies declarations in
+  let guarded = declaration-guarded-bodies declarations in
+  let sources = total-core-sources-with-declarations profile definitions datas (declaration-primitives declarations) in
+  if not (guarded-bindings-closed guarded) then "the source body closure refused: guarded bindings are not closed"
+  else if not (proof-declarations-backed sources declarations) then "the source body closure refused: proof declarations are not backed"
+  else case check-body-bindings bindings of
+    None -> "the source body closure refused: duplicate or ill-formed body bindings"
+    Some base -> let bodies = structural-core-registry definitions base in
+      if not (structural-core-context-valid definitions bodies) then "the source body closure refused: structural core context invalid"
+      else if not (structural-core-definitions-authorized bodies definitions) then "the source body closure refused: structural core definitions not authorized"
+      else if not (checked-declarations-authorized bodies declarations) then "the source body closure refused: checked declarations not authorized"
+      else case first-unmatched-body bindings bindings sources datas of
+        Some reason -> "the source body closure refused: " <> reason
+        None ->
+          let scope = with-proof-core-sources sources (with-guarded-bindings guarded (with-checked-body-bindings bodies (make-proof-scope [] []))) in
+          if not (core-proof-definitions-total scope definitions) then
+            (case core-proof-first-non-total scope definitions of
+              Some who -> "the source body closure refused: core proof definitions not total (" <> who <> ")"
+              None -> "the source body closure refused: core proof definitions not total")
+          else "the source body closure refused: unknown closure check"
+
 bodies-match: List BodyBinding -> List BodyBinding -> TotalCoreSources -> List CoreData -> Bool
 bodies-match all bindings sources datas = case bindings of
   [] -> True

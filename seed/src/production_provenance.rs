@@ -337,7 +337,7 @@ mod tests {
     #[test]
     fn actual_checked_bool_u8_entries_survive_core_and_collector() {
         let input = crate::driver::check_sources(
-            "module Main where\n  choose :: Bool -> U8 -> U8\n  choose flag byte = if flag then byte else byte\n", "projection.cinch").unwrap();
+            "module Main\n  choose: Bool -> U8 -> U8\n  choose flag byte = if flag then byte else byte\n", "projection.cinch").unwrap();
         let mut profile = TargetProfile::native();
         profile.fuel = 0;
         let options = crate::simplify::SimplifyOptions { max_iterations: 0, ..Default::default() };

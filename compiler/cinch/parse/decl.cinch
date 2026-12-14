@@ -642,7 +642,7 @@ parse-decl fuel toks src fix =
     t : rest -> case lt-token t of
       TWord w ->
         if w == "when" then parse-conditional-decl (fuel - 1) toks src fix
-        else if w == "meta" || w == "fact" then
+        else if w == "meta" || w == "fact" || w == "scoped" then
           (case parse-meta-dispatch (sp-of t) w rest src fix of
             POk d tail -> POk d tail
             PBad -> decl-by-word (fuel - 1) w toks src fix)

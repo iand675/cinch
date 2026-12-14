@@ -77,23 +77,6 @@ pub(super) fn assert_attached_source_disproof(
     eprintln!("SOURCE attached-proof negative {tag}: {proof} at {span}; not a native appended-claim receipt");
 }
 
-pub(super) fn assert_definition_source_refusal(
-    tag: &str, source: &str, error: &cinch::Error, expected_proof: &str,
-) {
-    let span = error.span.expect("definitional refusal retains its actual proof site");
-    let equation = source.lines().nth(span.line().saturating_sub(1) as usize)
-        .expect("actual source proof equation");
-    assert!(equation.trim_start().strip_prefix(expected_proof)
-        .is_some_and(|tail| tail.starts_with(' ') && tail.ends_with("= by refl")),
-        "{tag}: expected original definitional proof site, not another declaration: {error}");
-    let payload = error.message.strip_prefix("tactic plan `refl` could not prove `")
-        .unwrap_or_else(|| panic!("{tag}: require the producer's actual reflexivity-plan refusal, not a parse/type/unsupported error: {error}"));
-    let (goal, facts) = payload.rsplit_once("`; scoped facts: [")
-        .expect("normal refl refusal retains its proposition and scoped facts");
-    assert!(!goal.is_empty() && facts.ends_with(']'), "{tag}: malformed ordinary reflexivity refusal: {error}");
-    eprintln!("SOURCE definitional-proof refusal {tag}: {expected_proof} at {span}; no SAT/model or native appended-claim receipt claimed");
-}
-
 
 // These are assertions over the actual store/load trace, not an alternative codec.
 // A state-indexed proof must establish True for every argument and initial heap.

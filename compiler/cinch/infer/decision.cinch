@@ -1,21 +1,26 @@
 -- | cinch/infer/decision: executable decision-predicate elaboration.
 
 import cinch/ast
-import cinch/type/syntax (KType, Kind, Store, UApp, UCompare, UCon, UError, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, URefine, UType, add-error)
+import cinch/type/syntax (KFun, KType, Kind, Store, UApp, UCompare, UCon, UError, UMeta, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, URefine, UType, add-error)
+import cinch/type/pretty (fresh-id)
+import cinch/type (mono)
 import cinch/type/subst (ascii-carrier, float-carrier, fresh-meta, length-carrier, normalize, ordered-carrier, refinement-view, unify)
+import data/machine (wrapping-i64-to-u64)
+import data/nat (checked-nat-to-i64, saturating-sub)
+import text/scan (string-drop, string-ends-with, string-starts-with, string-take)
 import cinch/promote
 import cinch/index
 import cinch/total
 import cinch/body-contract
 import cinch/guarded
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CArgument, CArgumentsEnd, CCase, CDecision, CError, CForget, CIf, CInt, CPrimitive, CProved, CoreTerm, core-type)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CArgument, CArgumentsEnd, CCase, CDecision, CError, CForget, CIf, CInt, CLet, CLocal, CPrimitive, CProved, CoreTerm, core-type)
 import cinch/core/ops (normalize-term-types)
 import cinch/core/grind/simplex (decision-type)
 import cinch/core/reduce (scoped-decision-valid)
 import cinch/core/bytes (scoped-prove-subtraction)
 import cinch/instance
 import cinch/global
-import cinch/nominal (global-data-core-cons, global-data-core-nil)
+import cinch/nominal (global-data-core-cons, global-data-core-err, global-data-core-nil, global-data-core-none, global-data-core-ok, global-data-core-option, global-data-core-result, global-data-core-some)
 import cinch/document
 import text/lex (Span)
 import algebra/semigroup
@@ -32,7 +37,7 @@ import cinch/infer/imports (bind-pattern, checked-literal, indexed, proof-branch
 import cinch/infer/singleton (checked-float-literal)
 import cinch/infer/record (collection-list, decision-boolean, decision-call-name, decision-carrier, decision-copy-out, decision-failure, decision-index, decision-local, decision-math-operator, decision-operand-timeout, decision-operator, negate-float-text, project-comparison)
 
-export DecisionHooks, decision-unary, infer-decision-with, infer-decision-expected-with
+export DecisionHooks, check-try-bind, decision-unary, infer-decision-with, infer-decision-expected-with
 
 data DecisionHooks = {
   hook-infer: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (CoreTerm, Store),
@@ -208,4 +213,94 @@ infer-decision-expected-with hooks classes kinds families env locals sp syntax e
         (CDecision sp (normalize checked expected) predicate condition, checked) else (term, checked)
       other -> (term, checked))
     other -> (term, checked)
+
+try-take-u64: Nat -> U64
+try-take-u64 n = case checked-nat-to-i64 n of
+  Some i -> if i >= 0 then wrapping-i64-to-u64 i else 0
+  None -> 0
+
+try-ctor-symbol: String -> String -> String -> String -> String
+try-ctor-symbol con canon-con canon-ctor short-ctor =
+  if con == canon-con then canon-ctor
+  else if string-ends-with ".Result" con || string-ends-with ".Option" con then
+    let prefix = string-take (try-take-u64 (saturating-sub (string-length con) 6)) con in
+    prefix <> short-ctor
+  else if string-ends-with "$2eResult" con || string-ends-with "$2eOption" con then
+    let prefix = string-take (try-take-u64 (saturating-sub (string-length con) 6)) con in
+    prefix <> short-ctor
+  else canon-ctor
+
+classify-try-type: UType -> Option (Bool, String)
+classify-try-type ty = case ty of
+  UApp (UApp (UCon con _) _) _ ->
+    if con == global-data-core-result || con == "m.data$2fcore.Result" || string-ends-with ".Result" con || string-ends-with "$2eResult" con then
+      Some (True, con)
+    else None
+  UApp (UCon con _) _ ->
+    if con == global-data-core-option || con == "m.data$2fcore.Option" || string-ends-with ".Option" con || string-ends-with "$2eOption" con then
+      Some (False, con)
+    else None
+  other -> None
+
+check-try-bind: DecisionHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Span -> String -> Expr -> Expr -> UType -> Store -> (CoreTerm, Store)
+check-try-bind hooks classes kinds families env locals sp location raw-name rhs rest expected st =
+  let binder = string-drop 5 raw-name in
+  case (hooks.hook-infer) classes kinds families env locals rhs st of
+    (value, s1) ->
+      let rhs-ty = normalize s1 (core-type value) in
+      let exp-ty = normalize s1 expected in
+      let kind-opt = case classify-try-type rhs-ty of
+            Some k -> Some k
+            None -> case rhs-ty of
+              UMeta _ _ -> classify-try-type exp-ty
+              other -> None in
+      case kind-opt of
+        None -> term-error location "`<-?` requires `Result` or `Option`" s1
+        Some (True, con) ->
+          case fresh-meta KType s1 of
+            (err-ty, s2) -> case fresh-meta KType s2 of
+              (in-ok, s3) -> case fresh-meta KType s3 of
+                (out-ok, s4) ->
+                  let res-con = UCon con (KFun KType (KFun KType KType)) in
+                  let s5 = unify location rhs-ty (UApp (UApp res-con err-ty) in-ok) s4 in
+                  let s6 = unify location expected (UApp (UApp res-con err-ty) out-ok) s5 in
+                  let rhs-n = normalize s6 rhs-ty in
+                  let exp-n = normalize s6 expected in
+                  let ok-sym = try-ctor-symbol con global-data-core-result global-data-core-ok "Ok" in
+                  let err-sym = try-ctor-symbol con global-data-core-result global-data-core-err "Err" in
+                  let inner-pat = if binder == "_" then PWild location else PVar location binder in
+                  let surf-ok = PCon location ok-sym (PArg location inner-pat (PArgsEnd location)) in
+                  let surf-err = PCon location err-sym (PArg location (PVar location "$do_err") (PArgsEnd location)) in
+                  case fresh-id s6 of
+                    (scrut-id, s7) -> case bind-pattern classes kinds families env locals surf-ok rhs-n s7 of
+                      (ok-env, ok-pat, s8) -> case (hooks.hook-check) classes kinds families ok-env locals (EDo sp rest) exp-n s8 of
+                        (ok-body, s9) -> case bind-pattern classes kinds families env locals surf-err rhs-n s9 of
+                          (err-env, err-pat, s10) -> case (hooks.hook-check) classes kinds families err-env locals (EApp location (ECon location err-sym (EArgsEnd location)) (EVar location "$do_err")) exp-n s10 of
+                            (err-body, s11) ->
+                              let scrut-var = CLocal location rhs-n scrut-id "$do_try" [] in
+                              let alts = CAlternative location ok-pat ok-body (CAlternative location err-pat err-body (CAlternativesEnd location)) in
+                              (CLet location exp-n scrut-id "$do_try" (mono rhs-n) value (CCase location exp-n scrut-var alts), s11)
+        Some (False, con) ->
+          case fresh-meta KType s1 of
+            (in-some, s2) -> case fresh-meta KType s2 of
+              (out-some, s3) ->
+                let opt-con = UCon con (KFun KType KType) in
+                let s4 = unify location rhs-ty (UApp opt-con in-some) s3 in
+                let s5 = unify location expected (UApp opt-con out-some) s4 in
+                let rhs-n = normalize s5 rhs-ty in
+                let exp-n = normalize s5 expected in
+                let some-sym = try-ctor-symbol con global-data-core-option global-data-core-some "Some" in
+                let none-sym = try-ctor-symbol con global-data-core-option global-data-core-none "None" in
+                let inner-pat = if binder == "_" then PWild location else PVar location binder in
+                let surf-some = PCon location some-sym (PArg location inner-pat (PArgsEnd location)) in
+                let surf-none = PCon location none-sym (PArgsEnd location) in
+                case fresh-id s5 of
+                  (scrut-id, s6) -> case bind-pattern classes kinds families env locals surf-some rhs-n s6 of
+                    (some-env, some-pat, s7) -> case (hooks.hook-check) classes kinds families some-env locals (EDo sp rest) exp-n s7 of
+                      (some-body, s8) -> case bind-pattern classes kinds families env locals surf-none rhs-n s8 of
+                        (none-env, none-pat, s9) -> case (hooks.hook-check) classes kinds families none-env locals (ECon location none-sym (EArgsEnd location)) exp-n s9 of
+                          (none-body, s10) ->
+                            let scrut-var = CLocal location rhs-n scrut-id "$do_try" [] in
+                            let alts = CAlternative location some-pat some-body (CAlternative location none-pat none-body (CAlternativesEnd location)) in
+                            (CLet location exp-n scrut-id "$do_try" (mono rhs-n) value (CCase location exp-n scrut-var alts), s10)
 

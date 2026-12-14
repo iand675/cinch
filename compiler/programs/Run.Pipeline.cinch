@@ -22,7 +22,7 @@ import cinch/document (Json, JObj, JStr, parse-json)
 import cinch/driver (read-argv)
 import cinch/report (render-diagnostic)
 import cinch/parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, tuning-with-proof-cache, parse-compile-strategy, parse-nat-word, apply-worker-budget)
-import cinch/pipeline/cli (PipelineMode, TypesOnly, CheckOnly, BodiesOnly, IrOnly, EmitOnly, EmitWithInterfaces, InterfacesOnly, ObjectOnly, CompileOnly, CompileAndRun, compile-source-profile-mode-tuned, compile-manifest-profile-mode-tuned, compile-source-with-object, compile-source-with-object-interfaces, four-words, pipeline-bad-args)
+import cinch/pipeline/cli (PipelineMode, TypesOnly, CheckOnly, BodiesOnly, EmitCore, IrOnly, EmitOnly, EmitWithInterfaces, InterfacesOnly, ObjectOnly, CompileOnly, CompileAndRun, compile-source-profile-mode-tuned, compile-manifest-profile-mode-tuned, compile-source-with-object, compile-source-with-object-interfaces, four-words, pipeline-bad-args)
 import cinch/pipeline (compile-source-library-object)
 import cinch/pipeline/cli (ServeIr, ServeStream, compile-object-profile-mode-tuned, compile-object-lss-stats-tuned, compile-source-lss-stats-tuned, report-target-refusal)
 import cinch/pipeline (link-source-with-object-tuned, compile-source-library-object-at-tuned, compile-requested-library-object-tuned, test-source-with-object-tuned, test-source-standalone-tuned, bench-source-with-object-tuned, bench-source-standalone-tuned, verify-codegen-source-tuned, mutate-source-tuned)
@@ -93,6 +93,7 @@ pipeline-specs =
   [ FlagSpec "check"
   , FlagSpec "check-types"
   , FlagSpec "emit-bodies"
+  , FlagSpec "emit-core"
   , FlagSpec "compile-only"
   , FlagSpec "emit-ir-only"
   , FlagSpec "serve-ir"
@@ -283,6 +284,7 @@ apply-option opt opts = case opt-name opt of
   "check" -> set-mode CheckOnly opts
   "check-types" -> set-mode TypesOnly opts
   "emit-bodies" -> set-mode BodiesOnly opts
+  "emit-core" -> set-mode EmitCore opts
   "compile-only" -> set-mode CompileOnly opts
   "emit-ir-only" -> set-mode IrOnly opts
   "serve-ir" -> set-mode ServeIr opts
@@ -832,6 +834,9 @@ run-selected tuning mode manifest object-config wanted debug reclaim inlining ls
   BodiesOnly -> case (debug, ws) of
     (False, [source, out]) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source out out out
     _ -> pipeline-bad-args
+  EmitCore -> case (debug, ws) of
+    (False, [source, out]) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source out out out
+    _ -> pipeline-bad-args
   _ -> case four-words ws of
     None -> pipeline-bad-args
     Some (source, ir, exe, report) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir exe report
@@ -864,6 +869,7 @@ emits-code mode = case mode of
   TypesOnly -> False
   CheckOnly -> False
   BodiesOnly -> False
+  EmitCore -> False
   InterfacesOnly -> False
   _ -> True
 

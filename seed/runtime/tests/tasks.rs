@@ -4,7 +4,6 @@
 //! records over the closure apply-stub ABI (`seed/src/core.rs`).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 use cinchruntime::abi::{
     cinch_scope_close, cinch_scope_open, cinch_task_join_all_or_cancel, cinch_task_poll_cancel,

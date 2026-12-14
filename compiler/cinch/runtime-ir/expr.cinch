@@ -3,7 +3,7 @@ import cinch/runtime-ir/cache
 import cinch/runtime-ir/discovery
 import cinch/elaboration (checked-name, checked-scheme, checked-role, checked-conditional-target, scalar-intrinsic-scheme)
 import cinch/body-contract (ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
-import cinch/total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
+import cinch/total (TotalFunction, TotalTerm, TotalArguments, total-identity, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
 import cinch/object (RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-string-layout, object-constructor-layout, llvm-object-symbol, llvm-data-bytes)
 import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENonempty, CEShare, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, NicheCtor, NicheNanF64, NicheNullary, NichePacked, NichePayload, NichePtr, NicheShifted, OrdinarySlot, PackedField, ProductSlot, RecordSlot, TransparentData, UnboxedData, UniformData, UnpackedRecord, ValueData, ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-params, core-effects, core-type, evidence-type, handler-abort-mask, handler-capture-mask, handler-closure-classify, handler-is-evidence, handler-parts, map-recursive-functions, mutable-borrow, recursive-box-slots, recursive-functions, recursive-member-use)
 import cinch/core/ops (CoreClause, CoreDefinition, borrowed-carrier, handler-strip-evidence, map-term-types, opening-value-types, string-length-function, unique)
@@ -15,9 +15,9 @@ import cinch/runtime-abi (runtime-header-format, runtime-header-frame-rc, runtim
 import cinch/layout (fixed-array-parts, pod-type-layout)
 import cinch/builtin (array-plan, mvar-plan, mvar-arity, mvar-optional, fast-bytes-intrinsic, platform-intrinsic, ScalarOperation, scalar-intrinsic)
 import cinch/index
-import cinch/nominal (global-data-core-cons, global-data-core-err, global-data-core-none, global-data-core-ok, global-data-core-option, global-data-core-result, global-data-core-some, global-data-string-length)
+import cinch/nominal (encode-identity, global-data-core-cons, global-data-core-err, global-data-core-none, global-data-core-ok, global-data-core-option, global-data-core-result, global-data-core-some, global-data-string-length, interface-global)
 import cinch/instance
-import cinch/type/syntax (BufferLength, KEffect, KFun, KType, Quant, UApp, UBound, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexByteLength, UIndexConstructor, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UPi, UProofFun, URigid, URow, UType, UUsageArrow, WordToNat, carrier-tree, cell, index-of-type, mapped, quant-id-list, quants-list, quants-of, type-text, value-carrier)
+import cinch/type/syntax (BufferLength, KEffect, KFun, KType, Quant, UApp, UBound, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UPi, UProofFun, URigid, URow, UType, UUsageArrow, WordToNat, carrier-tree, cell, index-of-type, mapped, quant-id-list, quants-list, quants-of, type-text, value-carrier)
 import cinch/type/subst (borrow-type-parts, float-carrier, foreign-pointer, substitute-rigid-types, type-kind, typed-index-admissible, typed-index-carrier)
 import cinch/type (Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, mono, nonempty-marker-carrier, qualified, reduce-types, scheme-body, scheme-params, scheme-requirements, share-marker-carrier, shared-pattern-carrier, substitute-bound)
 import cinch/report
@@ -623,7 +623,7 @@ try-move-into-alloc definitions locals w id ty value body =
                         if not (all-i64-llvms (value-llvms ctx (core-constructor-fields c))) then None
                         else (case request-data at d classes w of
                           (planned, descriptor) -> case eval-args-moving definitions locals planned slot value 0 args of
-                            (ready, values) -> Some (allocate-typed ready (data-descriptor descriptor tag) (typed-values (value-llvms (ready.context) (term-types args)) values)))
+                            (ready, values) -> Some (allocate-typed ready (concrete-ctor-descriptor ready (data-descriptor descriptor tag) tag (term-types args)) (typed-values (value-llvms (ready.context) (term-types args)) values)))
                       None -> None)
                     None -> None)
                   other -> None)
@@ -2401,13 +2401,22 @@ builtin-worker name w =
               (count-op False nat "%arg1" (count-op False nat "%arg0" done), result)
           None -> bytes-access-worker started "len") in
   case lowered of (done, result) -> line (insn4 done "  ret " (builtin-result-llvm name) " " result) "}"
+concrete-ctor-descriptor: Writer -> Nat -> Nat -> List UType -> Nat
+concrete-ctor-descriptor w fallback-desc tag arg-tys = case class-vector (w.context) arg-tys of
+  Some codes -> shape-description 1 tag (word-codes codes)
+  None -> fallback-desc
+
 box-constructor: List CoreDefinition -> List Local -> Writer -> Span -> CoreData -> List Nat -> Nat -> List CoreTerm -> (Writer, String)
 box-constructor definitions locals w sp d classes tag args = case request-data sp d classes w of
   (planned, descriptor) -> case core-data-layout d of
     UnpackedRecord slots -> case flatten-unpacked-terms definitions locals planned slots args of
       (ready, physical) -> allocate-typed ready (data-descriptor descriptor tag) physical
     other -> case expressions definitions locals planned args of
-      (ready, values) -> allocate-constructor-fields d ready (data-descriptor descriptor tag) (term-types args) values
+      (ready, values) ->
+        let arg-tys = term-types args in
+        case class-vector (ready.context) arg-tys of
+          Some codes -> allocate-constructor-fields d ready (shape-description 1 tag (word-codes codes)) arg-tys values
+          None -> allocate-constructor-fields d ready (data-descriptor descriptor tag) arg-tys values
 
 flatten-unpacked-terms: List CoreDefinition -> List Local -> Writer -> List RecordSlot -> List CoreTerm -> (Writer, List (String, String))
 flatten-unpacked-terms definitions locals w slots args = case (slots, args) of
@@ -2436,12 +2445,15 @@ flatten-unpacked-terms definitions locals w slots args = case (slots, args) of
               (ready, tail) -> (ready, physical <> tail))))
   other -> (refuse w (Span 0 0 1 1) "logical constructor arity disagrees with unpack layout", [])
 box-gadt-constructor: List CoreDefinition -> List Local -> Writer -> Span -> CoreData -> RuntimeContext -> CoreConstructor -> Nat -> List CoreTerm -> (Writer, String)
-box-gadt-constructor definitions locals w sp d cctx c tag args = case class-vector cctx (storage-fields d c) of
-  None -> unsupported w sp "constructor field representation is unknown"
-  Some codes ->
-    let desc = shape-description 1 tag (word-codes codes) in
-    case expressions definitions locals w args of
-      (ready, values) -> allocate-constructor-fields d ready desc (term-types args) values
+box-gadt-constructor definitions locals w sp d cctx c tag args =
+  case expressions definitions locals w args of
+    (ready, values) ->
+      let arg-tys = term-types args in
+      case class-vector (ready.context) arg-tys of
+        Some codes -> allocate-constructor-fields d ready (shape-description 1 tag (word-codes codes)) arg-tys values
+        None -> case class-vector cctx (storage-fields d c) of
+          None -> unsupported ready sp "constructor field representation is unknown"
+          Some codes -> allocate-constructor-fields d ready (shape-description 1 tag (word-codes codes)) arg-tys values
 
 allocate-constructor-fields: CoreData -> Writer -> Nat -> List UType -> List String -> (Writer, String)
 allocate-constructor-fields d w descriptor tys values = case core-data-layout d of
@@ -3203,7 +3215,6 @@ external-call-unit definitions locals w sp unit sc givens args =
                 else if wide-code (result : expected) then unsupported w sp wide-refusal
                 else if list-length args < list-length params then
                   (let ready = request-demand (ExternalDemand eff-unit) w in
-                  if native-count > 13 then unsupported w sp "closure shape needs an extended runtime descriptor" else
                   case call ready (llvm-object-symbol (unit.closure)) [] of
                     (next, closure-value) -> case apply-words next closure-value givens of (applied, value) -> apply-terms definitions locals applied value args)
                 else
@@ -3254,9 +3265,11 @@ index-expression locals w sp value = if not (typed-index-admissible value) then 
   UIndexMath op first second -> (case value-carrier (type-kind first) of
     Some carrier -> index-math-expression locals w sp carrier op first second
     None -> unsupported w sp "index arithmetic has no checked carrier")
+  UIndexCall function UEnd -> direct-call [] locals w sp (index-global-target w (total-identity function)) [] []
   other -> (case value-carrier (type-kind value) of
     Some carrier -> case index-of-type value of
       Some (IRigid id name level) -> read-index-local locals w sp id carrier
+      Some (IGlobal name) -> direct-call [] locals w sp (index-global-target w name) [] []
       Some (ICharacter c) -> if named carrier "Char" then (w, nat-to-string (char-code c)) else unsupported w sp "character index needs its Char carrier"
       Some (IInteger n) -> if number carrier then decimal w carrier (int-to-string n) else if raw-integer carrier then (w, int-to-string n) else if wide-scalar carrier then (w, wide-literal carrier (int-to-string n)) else unsupported w sp "index literal needs a runtime integer carrier"
       Some (IAdd first second) -> index-math-expression locals w sp carrier "+" (UIndex carrier first) (UIndex carrier second)
@@ -3264,6 +3277,18 @@ index-expression locals w sp value = if not (typed-index-admissible value) then 
       Some (IMultiply first second) -> index-math-expression locals w sp carrier "*" (UIndex carrier first) (UIndex carrier second)
       other -> unsupported w sp "index witness needs checked runtime reification"
     None -> unsupported w sp "index witness needs checked runtime reification")
+index-global-target: Writer -> String -> String
+index-global-target w name = case worker-definition name w of
+  Some _ -> name
+  None -> case external-binding name (writer-program w) of
+    Some _ -> name
+    None ->
+      let local-name = case string-split-on "." name of
+            [home, member] -> pack ('m' : '.' : encode-identity (unpack home) ('.' : (encode-identity (unpack member) [])))
+            _ -> name in
+      case worker-definition local-name w of
+        Some _ -> local-name
+        None -> interface-global name
 index-math-expression: List Local -> Writer -> Span -> UType -> String -> UType -> UType -> (Writer, String)
 index-math-expression locals w sp carrier operation first second = if not (number carrier) then unsupported w sp "index arithmetic requires a mathematical runtime carrier" else
   let suffix = if operation == "+" then "add" else if operation == "*" then "mul" else "sub" in
@@ -4677,7 +4702,7 @@ rebuild-case-cell definitions locals w ty value pointer is-uniq pattern body = i
               UniformData -> case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) params of
                 Some classes | not (val-code classes) && all-i64-llvms (value-llvms (w.context) (term-types args)) -> (case rebuilding-fields definitions locals w fields args of
                   Some moves -> (case request-data sp d classes w of
-                    (planned, descriptor) -> Some (emit-rebuilt-cell planned ty value pointer is-uniq (data-descriptor descriptor tag) (value-llvms (w.context) (term-types args)) moves))
+                    (planned, descriptor) -> Some (emit-rebuilt-cell planned ty value pointer is-uniq (concrete-ctor-descriptor planned (data-descriptor descriptor tag) tag (term-types args)) (value-llvms (w.context) (term-types args)) moves))
                   None -> None)
                 other -> None
               other -> None)

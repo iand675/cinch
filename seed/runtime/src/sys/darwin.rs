@@ -26,8 +26,6 @@ pub(crate) type Key = usize;
 /// excluded.
 pub(crate) const PATH_MAX: usize = 1024;
 
-/// `O_RDONLY`.
-const O_RDONLY: i32 = 0;
 /// `O_CLOEXEC`: the descriptor must not survive an `exec`.
 const O_CLOEXEC: i32 = 0x100_0000;
 
@@ -299,10 +297,6 @@ pub(crate) fn close(fd: i64) -> (i64, i64) {
 pub(crate) fn open(name: &[u8], flags: i32) -> (i64, i64) {
     // The mode is read only with `O_CREAT`, which no caller here sets.
     pair(i64::from(unsafe { c::open(name.as_ptr(), flags, 0i32) }))
-}
-
-pub(crate) fn open_read(name: &[u8]) -> (i64, i64) {
-    open(name, O_RDONLY | O_CLOEXEC)
 }
 
 pub(crate) fn getenv(name: &[u8]) -> *const u8 {

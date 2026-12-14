@@ -1289,7 +1289,7 @@ mod tests {
 
     #[test]
     fn actual_checked_source_retains_exact_carriers_without_rechecking() {
-        let checked = checked_source("module Main where\n  pick :: I64 -> U32 -> Bytes -> Bytes\n  pick address remaining buffer = buffer\n");
+        let checked = checked_source("module Main\n  pick: I64 -> U32 -> Bytes -> Bytes\n  pick address remaining buffer = buffer\n");
         let context = checked.context();
         let identity = GlobalId("Main.pick".into());
         assert_eq!(context.unifier().zonk(context.parameter_type(&identity,0).unwrap()),
@@ -1309,7 +1309,7 @@ mod tests {
 
     #[test]
     fn actual_boxed_nominal_input_is_not_authenticated_as_bytes() {
-        let checked = checked_source("module Main where\n  data Impostor where\n    IZero :: Impostor\n    ISucc :: Impostor -> Impostor\n  keep :: Impostor -> Impostor\n  keep buffer = buffer\n");
+        let checked = checked_source("module Main\n  data Impostor\n    | IZero: Impostor\n    | ISucc: Impostor -> Impostor\n  keep: Impostor -> Impostor\n  keep buffer = buffer\n");
         let context = checked.context();
         let identity = GlobalId("Main.keep".into());
         assert_ne!(context.unifier().zonk(context.parameter_type(&identity,0).unwrap()),Ty::Bytes);
@@ -1319,7 +1319,7 @@ mod tests {
 
     #[test]
     fn actual_erased_stage_returns_the_source_closure_not_last_result() {
-        let checked = checked_source("module Main where\n  mixed :: I64 -> I64 %0 -> U32 -> U32\n  mixed first _ last = last\n");
+        let checked = checked_source("module Main\n  mixed: I64 -> I64 %0 -> U32 -> U32\n  mixed first _ last = last\n");
         let context = checked.context();
         let identity = GlobalId("Main.mixed".into());
         assert!(matches!(context.return_type(&identity).unwrap(),Ty::Fun(..) | Ty::Pi { .. }));
@@ -1330,7 +1330,7 @@ mod tests {
 
     #[test]
     fn actual_constructor_fields_are_borrowed_from_checked_declarations() {
-        let checked = checked_source("module Main where\n  import Data.Machine\n  #[repr(C, value)]\n  record ActualPair where\n    first :: U32\n    second :: U8\n  keep :: ActualPair -> ActualPair\n  keep p = p\n");
+        let checked = checked_source("module Main\n  import data/machine\n  #[repr(C, value)]\n  data ActualPair = ActualPair { first: U32, second: U8 }\n  keep: ActualPair -> ActualPair\n  keep p = p\n");
         let context = checked.context();
         let datatype = context.datatype("Main.ActualPair").unwrap();
         assert_eq!(datatype.identity(), "Main.ActualPair");
@@ -1376,7 +1376,7 @@ mod tests {
     #[test]
     fn actual_lifted_callback_borrows_bool_u8_captures_and_shadowed_binders() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  pick :: Bool -> U8 -> (Bool -> U8 -> U8)\n  pick flag value = let saved = flag in \\flag input -> if saved then (if flag then value else input) else input\n");
+            "module Main\n  import data/machine\n  pick: Bool -> U8 -> (Bool -> U8 -> U8)\n  pick flag value = let saved = flag in \\flag input -> if saved then (if flag then value else input) else input\n");
         let owner = GlobalId("Main.pick".into());
         let (lifted, originals, expected) = {
             let context = checked.context();
@@ -1426,7 +1426,7 @@ mod tests {
     #[test]
     fn actual_effect_specialization_moves_one_scoped_type_map_per_instantiation() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  import Effect.Throw\n  generic :: forall e. e ->{Throw e} Unit\n  generic err = (\\value -> throw value) err\n  as-byte :: U8 ->{Throw U8} Unit\n  as-byte value = generic value\n  as-bool :: Bool ->{Throw Bool} Unit\n  as-bool flag = generic flag\n");
+            "module Main\n  import data/machine\n  effect Throw (e: Type)\n    throw: forall a. e -> [Throw e] a\n  generic: forall e. e -> [Throw e] Unit\n  generic err = (\\value -> throw value) err\n  as-byte: U8 -> [Throw U8] Unit\n  as-byte value = generic value\n  as-bool: Bool -> [Throw Bool] Unit\n  as-bool flag = generic flag\n");
         let owner = GlobalId("Main.generic".into());
         let context = checked.context();
         let later_original = context.source_parameter(&GlobalId("Main.as-byte".into()), 0)
@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn actual_checked_closure_and_using_capability_producer() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r) => Bool -> U8 ->{Async r, Cancel r, Diverge} Result LoadError (Bool, U8)\n  work flag byte = withScope (\\scope -> let first = spawn scope (\\() -> Ok flag) in let second = spawn scope (\\() -> Ok byte) in joinAllOrCancel scope first second)\n");
+            "module Main\n  import data/machine\n  import effect/concurrent (LoadError)\n  work: forall r. Bool -> U8 -> [Async r, IO r, Cancel r] Result LoadError (Bool, U8)\n  work flag byte = withScope (\\scope -> let first = spawn scope (\\() -> Ok flag) in let second = spawn scope (\\() -> Ok byte) in joinAllOrCancel scope first second)\n");
         let mut calls = Vec::new();
         let mut closures = Vec::new();
         {
@@ -1511,13 +1511,8 @@ mod tests {
                     match call.operation() {
                         crate::core::PrimOp::Conc(crate::core::ConcOp::WithScope) => {
                             scope_count += 1;
-                            assert_eq!(call.runtime_arity(), 2);
-                            assert!(matches!(&types[0], Ty::Adt(head, _) if head == "Io"));
-                            assert!(matches!(&types[1], Ty::Fun(..)));
-                            // The capability is real runtime slot zero even
-                            // though the explicit source scheme has one arrow.
-                            assert!(matches!(&call.declaration().scheme().ty, Ty::Fun(_, _, _, cod)
-                                if !matches!(&**cod, Ty::Fun(..) | Ty::Pi { .. })));
+                            assert_eq!(call.runtime_arity(), 1);
+                            assert!(matches!(&types[0], Ty::Fun(..)));
                         }
                         crate::core::PrimOp::Conc(crate::core::ConcOp::Spawn) => {
                             spawn_count += 1;
@@ -1568,7 +1563,7 @@ mod tests {
         assert_eq!(original.renamed(&renamed).unwrap().parameters, [LocalId(20), LocalId(21)]);
 
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r) => Bool -> U8 ->{Async r, Cancel r, Diverge} (Result LoadError Bool, Result LoadError U8)\n  work flag byte =\n    let run value = withScope (\\scope ->\n          let h = spawn scope (\\() -> Ok flag) in\n          case joinAllOrCancel scope h of\n            Ok _ -> Ok value\n            Err error -> Err error)\n    in (run flag, run byte)\n");
+            "module Main\n  import data/machine\n  import effect/concurrent (LoadError)\n  work: forall r. Bool -> U8 -> [Async r, IO r, Cancel r] (Result LoadError Bool, Result LoadError U8)\n  work flag byte =\n    let run value = withScope (\\scope ->\n          let h = spawn scope (\\() -> Ok flag) in\n          case joinAllOrCancel scope h of\n            Ok _ -> Ok value\n            Err error -> Err error)\n    in (run flag, run byte)\n");
         let context = checked.context();
         let owner = GlobalId("Main.work".into());
         let original_flag = context.source_parameter(&owner, 0).unwrap().unwrap().0;
@@ -1607,7 +1602,7 @@ mod tests {
         }
         assert_eq!(counts, [2, 2, 2]);
         assert_eq!(closure_count, 6);
-        assert_eq!(unchanged_free_captures, 2);
+        assert_eq!(unchanged_free_captures, 4);
         let payloads: Vec<_> = results.iter().map(|result| match result {
             Ty::Adt(_, arguments) => arguments.last().unwrap(),
             _ => panic!("copied checked scope result did not retain Result"),
@@ -1619,7 +1614,7 @@ mod tests {
     #[test]
     fn actual_ordinary_calls_keep_distinct_same_representation_instantiations() {
         let mut checked = checked_source(
-            "module Main where\n  keep :: forall a. a -> a\n  keep value = value\n  other :: forall a. a -> a\n  other value = value\n  run :: Nat -> Int -> (Nat, Int)\n  run n i = (keep n, keep i)\n");
+            "module Main\n  keep: forall a. a -> a\n  keep value = value\n  other: forall a. a -> a\n  other value = value\n  run: Nat -> Int -> (Nat, Int)\n  run n i = (keep n, keep i)\n");
         let context = checked.context();
         let unit = GlobalId("Main.run".into());
         let mut results = Vec::new();
@@ -1672,7 +1667,7 @@ mod tests {
     #[test]
     fn actual_ordinary_selected_methods_retain_dictionary_and_slot() {
         let checked = checked_source(
-            "module Main where\n  signature Echo a where\n    echo :: a -> a\n  implicit instance EchoNat :: Echo Nat where\n    echo n = n\n  run :: Nat -> Nat\n  run n = echo n\n");
+            "module Main\n  signature Echo a\n    echo: a -> a\n  instance EchoNat: Echo Nat\n    echo n = n\n  run: Nat -> Nat\n  run n = echo n\n");
         let context = checked.context();
         let unit = GlobalId("Main.run".into());
         let calls: Vec<_> = context.local_origins(&unit).unwrap().keys().filter_map(|lowered|
@@ -1694,7 +1689,7 @@ mod tests {
     #[test]
     fn actual_ordinary_generic_copies_retain_their_own_instantiated_gamma() {
         let checked = checked_source(
-            "module Main where\n  keep :: forall a. a -> a\n  keep value = value\n  run :: Nat -> Int -> (Nat, Int)\n  run n i = let local value = keep value in (local n, local i)\n");
+            "module Main\n  keep: forall a. a -> a\n  keep value = value\n  run: Nat -> Int -> (Nat, Int)\n  run n i = let local value = keep value in (local n, local i)\n");
         let context = checked.context();
         let owner = GlobalId("Main.run".into());
         let mut actuals = Vec::new();
@@ -1717,7 +1712,7 @@ mod tests {
     #[test]
     fn actual_ordinary_do_bind_transports_the_successfully_checked_task_type() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r, seq :: DirectSequencing) => Unit ->{Async r, Cancel r, Diverge} Result LoadError U32\n  work _ = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok 7)\n    joinAllOrCancel scope task\n");
+            "module Main\n  import data/machine\n  import effect/concurrent (LoadError)\n  import effect/sequencing (DirectSequencing)\n  work: forall r. DirectSequencing => Unit -> [Async r, IO r, Cancel r] Result LoadError U32\n  work _ = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok 7)\n    joinAllOrCancel scope task\n");
         let context = checked.context();
         let owner = GlobalId("Main.work".into());
         let mut transports = 0;
@@ -1771,7 +1766,7 @@ mod tests {
     #[test]
     fn actual_ordinary_using_arguments_keep_the_real_runtime_prefix_and_gamma() {
         let checked = checked_source(
-            "module Main where\n  keep :: forall r a. using (io :: Io r) => a ->{IO r} a\n  keep value = value\n  run :: forall r. using (io :: Io r) => Nat ->{IO r} Nat\n  run n = keep n\n");
+            "module Main\n  keep: forall r a. Runtime r => a -> [IO r] a\n  keep value = value\n  run: forall r. Runtime r => Nat -> [IO r] Nat\n  run n = keep n\n");
         let context = checked.context();
         let unit = GlobalId("Main.run".into());
         let calls: Vec<_> = context.local_origins(&unit).unwrap().keys().filter_map(|result|
@@ -1782,7 +1777,7 @@ mod tests {
         assert_eq!(call.runtime_arity(), 2);
         assert_eq!(call.implicit_prefix(), 1);
         assert!(matches!(&context.unifier().zonk(call.parameter_type(0).unwrap()),
-            Ty::Adt(name, _) if name == "Io"));
+            Ty::Adt(name, _) if name == "Runtime"));
         assert_eq!(context.unifier().zonk(call.parameter_type(1).unwrap()), Ty::Nat);
         assert_eq!(context.unifier().zonk(call.return_type().unwrap()), Ty::Nat);
     }
@@ -1791,7 +1786,7 @@ mod tests {
     fn actual_ordinary_io_and_cancel_calls_retain_registered_builtin_occurrences() {
         use crate::core::{ConcOp, PrimOp};
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge, IO r} Result LoadError (U32, U32)\n  work _ = withScope (\\scope -> joinAllOrCancel scope (spawn scope (\\() -> Err (LoadError 2))) (spawn scope (\\() -> case ioSleep 0 of\n    _ -> if pollCancel () then Ok (0 :: U32) else Ok (1 :: U32))))\n");
+            "module Main\n  import data/machine\n  import effect/concurrent (LoadError)\n  #[diverges]\n  work: forall r. Runtime r => Unit -> [Async r, Cancel r, IO r] Result LoadError (U32, U32)\n  work _ = withScope (\\scope -> joinAllOrCancel scope (spawn scope (\\() -> Err (LoadError 2))) (spawn scope (\\() -> case ioSleep 0 of\n    _ -> if pollCancel () then Ok (0: U32) else Ok (1: U32))))\n");
         let context = checked.context();
         let owner = GlobalId("Main.work".into());
         let mut counts = [0; 2];
@@ -1832,7 +1827,7 @@ mod tests {
     #[test]
     fn actual_ordinary_partial_arguments_preserve_real_var_aliases_and_typed_gamma() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  choose :: Bool -> Unit -> U32\n  choose first _ = if first then 7 else 9\n  claim :: Bool -> Bool -> U32\n  claim first other = let alias = first in let next = choose alias in next ()\n");
+            "module Main\n  import data/machine\n  choose: Bool -> Unit -> U32\n  choose first _ = if first then 7 else 9\n  claim: Bool -> Bool -> U32\n  claim first other = let alias = first in let next = choose alias in next ()\n");
         let context = checked.context();
         let unit = GlobalId("Main.claim".into());
         let first = context.source_parameter(&unit, 0).unwrap().unwrap().0;

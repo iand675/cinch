@@ -1320,8 +1320,7 @@ materialize-dependent-view classes sp env fun value projection st =
         case materialized-argument-index sp bound value actual sv of
           (index, si) -> case open-pi sp (core-type fun) index si of
             (out, row, so) -> case discharge-call classes sp bound (applied-core sp out row fun actual) so of
-              (call, done) -> let result = core-type call in
-                (CLet sp result value-id value-name value-scheme value call, done)
+              (call, done) -> let result = core-type call in (CLet sp result value-id value-name value-scheme value call, done)
   else case fresh-id st of
     (function-id, sf) -> case fresh-id sf of
       (value-id, sv) ->

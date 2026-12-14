@@ -13,14 +13,14 @@ fn main() {
     std::fs::create_dir(&project).expect("fresh external frontend probe project");
     std::env::set_var("CINCH_TEST_COMPILER", &compiler);
     std::env::set_var("CINCH_TEST_INTERFACES", &interfaces);
-    std::fs::write(project.join("A with\na newline.cinch"), "module A where\n  answer :: Int\n  answer = 37\n").unwrap();
-    std::fs::write(project.join("Main.cinch"), "module Main where\n  import A\n  main :: Int\n  main = answer\n").unwrap();
+    std::fs::write(project.join("A with\na newline.cinch"), "module A\n  answer: Int\n  answer = 37\n").unwrap();
+    std::fs::write(project.join("Main.cinch"), "module Main\n  import A\n  main: Int\n  main = answer\n").unwrap();
     assert_eq!(common::drive(Mode::Check, &project, "Main.cinch", None).unwrap(), 0);
     let built = common::build(&project, "Main.cinch", "separately-built").unwrap();
     assert!(built.is_file());
     assert_eq!(std::process::Command::new(&built).status().unwrap().code(), Some(37));
     assert_eq!(common::run(&project, "Main.cinch"), 37);
-    std::fs::write(project.join("Main.cinch"), "module Main where\n  main :: Int\n  main = missing\n").unwrap();
+    std::fs::write(project.join("Main.cinch"), "module Main\n  main: Int\n  main = missing\n").unwrap();
     let error = common::check(&project, "Main.cinch").unwrap_err();
     assert!(error.contains("missing"), "{error}");
     let count = std::fs::read_dir(project.join(".cinch-self-tests")).unwrap().count();

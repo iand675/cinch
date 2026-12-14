@@ -4940,7 +4940,7 @@ mod tests {
     #[test]
     fn shadowed_binders_print_as_distinct_dense_names() {
         let (text, _) = checked_dump(
-            "module main\n  shadow : Int -> Int\n  shadow x = let x = x + 1 in case x of\n    n -> let n = n + 1 in n\n  main : Int\n  main = shadow 1\n",
+            "module main\n  shadow: Int -> Int\n  shadow x = let x = x + 1 in case x of\n    n -> let n = n + 1 in n\n  main: Int\n  main = shadow 1\n",
         );
         // The parameter is `t0`, and the two shadowing binders are `t1` and
         // `t2`: one name per binder, numbered by first appearance.
@@ -5025,7 +5025,7 @@ mod tests {
     #[test]
     fn a_checked_dump_prints_the_header_units_and_sorted_records() {
         let (text, _ifaces) = checked_dump(
-            "module main\n  zed : Int\n  zed = 1\n  alpha : Int\n  alpha = zed\n  main : Int\n  main = alpha\n",
+            "module main\n  zed: Int\n  zed = 1\n  alpha: Int\n  alpha = zed\n  main: Int\n  main = alpha\n",
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "core 1");
@@ -5044,7 +5044,7 @@ mod tests {
         assert!(units.contains(&"main.alpha"));
         // Determinism: printing the same program twice is the same text.
         let (again, _) = checked_dump(
-            "module main\n  zed : Int\n  zed = 1\n  alpha : Int\n  alpha = zed\n  main : Int\n  main = alpha\n",
+            "module main\n  zed: Int\n  zed = 1\n  alpha: Int\n  alpha = zed\n  main: Int\n  main = alpha\n",
         );
         assert_eq!(text, again);
         // And the reader accepts it.
@@ -5056,7 +5056,7 @@ mod tests {
     #[test]
     fn print_without_signatures_leaves_the_type_slot_empty() {
         let (program, ifaces) = {
-            let src = "module main\n  main : Int\n  main = 0\n";
+            let src = "module main\n  main: Int\n  main = 0\n";
             std::thread::Builder::new()
                 .stack_size(64 * 1024 * 1024)
                 .spawn(move || crate::driver::check_sources_ifaces(src, "test.cinch").expect("check"))

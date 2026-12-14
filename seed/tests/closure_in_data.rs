@@ -10,7 +10,6 @@
 
 mod common;
 use cinch::driver::Mode;
-use std::path::Path;
 use std::process::Command;
 
 fn program_units(text: &str) -> Vec<&str> {

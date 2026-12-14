@@ -18,7 +18,6 @@ pub(crate) const PATH_MAX: usize = 260;
 pub(crate) const EWOULDBLOCK: i64 = 10035; // WSAEWOULDBLOCK
 pub(crate) const EINPROGRESS: i64 = 10036; // WSAEINPROGRESS
 
-const _O_RDONLY: i32 = 0x0000;
 const _O_BINARY: i32 = 0x8000;
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
@@ -77,10 +76,6 @@ pub(crate) fn close(fd: i64) -> (i64, i64) {
 
 pub(crate) fn open(name: &[u8], flags: i32) -> (i64, i64) {
     check_i32(unsafe { _open(name.as_ptr(), flags | _O_BINARY, 0i32) })
-}
-
-pub(crate) fn open_read(name: &[u8]) -> (i64, i64) {
-    check_i32(unsafe { _open(name.as_ptr(), _O_RDONLY | _O_BINARY, 0i32) })
 }
 
 pub(crate) fn getenv(name: &[u8]) -> *const u8 {

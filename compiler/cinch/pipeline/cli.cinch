@@ -2,7 +2,12 @@
 import cinch/ast (Program, Module, module-decls, module-name-index, Decl, DClass, strip-test-declarations)
 import cinch/check (CheckedProgram, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check-dynamic, with-generated)
 import cinch/core-body (dense-claims-verified)
-import cinch/elaboration (elaboration-core, elaboration-proof-todos, elaboration-repr-sites)
+import cinch/elaboration (elaboration-class-context, elaboration-core, elaboration-instances, elaboration-proof-todos, elaboration-repr-sites)
+import cinch/instance (CoreClass, CoreClassContext, CoreClassMethod, CoreDictionaryField, CoreInstance, class-method-name, class-method-slot)
+import cinch/type (Scheme, scheme-body)
+import cinch/type/syntax (UApp, UCon, UType)
+import cinch/export-type (export-global)
+import cinch/core/ops (CoreDefinition)
 import cinch/driver (link-and-report, link-only-and-report)
 import cinch/ir (emit-checked-diagnostics, emit-checked-program)
 import cinch/runtime-ir/post-pass (check-runtime-entry)
@@ -10,7 +15,7 @@ import cinch/runtime-ir (emit-runtime-program-for-profile-tuned, emit-runtime-pr
 import cinch/runtime-ir/cache (empty-unit-ir-cache)
 import cinch/parallel (CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-release, tuning-lowering-scope, parse-compile-strategy, parse-nat-word, apply-worker-budget)
 import cinch/host (compiler-epoch)
-import cinch/lowering-scope (lowering-scope-name)
+import cinch/lowering-scope (LoweringScope, lowering-scope-name)
 import cinch/query/persist (query-cache-build-module, query-cache-build-module-for-epoch)
 import effect/concurrent/mvar (MVar, mvar-new, mvar-take, mvar-swap)
 import cinch/incremental (index-body-count, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, session-for-target, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
@@ -26,6 +31,7 @@ import cinch/report (Diagnostic, render-diagnostics, render-source-diagnostics)
 import cinch/export (export-interfaces-aliased, export-interfaces-aliased-hashed, interface-hash, build-generated-manifest-hashed, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries)
 import cinch/interface (sha256-hex)
 import cinch/target-literals (target-literal-errors)
+import cinch/meta/driver (collect-snapshot-paths, has-meta-work, run-meta-program)
 import cinch/target (TargetProfile, selection-arch, target-ir-header, target-profile, target-view-program)
 import cinch/mutate (CompileFailCase, extract-compile-fail-program, inject-compile-fail-case, verify-compile-fail-result, has-any-compile-fail-or-mutation-attr, check-program-mutations)
 import cinch/mutate (collect-mutation-entries, prepare-mutation-baseline)
@@ -46,7 +52,7 @@ import text/show (int-to-string, nat-to-string)
 import text/string-builder (with-string-sink-file, sb-sink-push-str)
 import relation/eq (Eq)
 
-export BodiesOnly, CheckOnly, CompileAndRun, CompileOnly, EmitOnly, EmitWithInterfaces, Eq_PipelineMode
+export BodiesOnly, CheckOnly, CompileAndRun, CompileOnly, EmitCore, EmitOnly, EmitWithInterfaces, Eq_PipelineMode
 export compile-source-with-query-cache, emit-object-client-query-cached, query-cache-config-epoch
 export compile-object-lss-stats-tuned, compile-source-lss-stats-tuned
 export IncrementalStep, InterfacesOnly, IrOnly, ObjectOnly, PipelineMode, RuntimeOutput, ServeEnv, ServeIr
@@ -81,7 +87,7 @@ export recheck-source-overlays, refresh-resident-file, refusal-path, replace-obj
 export replace-overlay-interface, report-target-refusal, retain-resolved-source, run-incremental-request-env
 export serialize-artifacts, serialize-artifacts-hashed, serialize-exported-hashed, serve-object-builds
 export serve-object-client, serve-object-client-tuned, serve-stream-client-tuned, serve-stream-loop
-export source-overlay-error, stream-ir-to-file, verify-compile-fail-cases, write-build-artifacts-hashed
+export source-overlay-error, stream-ir-to-file, target-and-meta-view-io, verify-compile-fail-cases, write-build-artifacts-hashed
 export write-failure, write-interface-output, write-interface-output-hashed, write-interface-package
 export write-module, write-proof-cache-entries, write-proof-cache-files, write-resident-output
 export write-runtime-module, write-runtime-output, write-stream-text
@@ -96,6 +102,7 @@ data PipelineMode
   | TypesOnly: PipelineMode
   | CheckOnly: PipelineMode
   | BodiesOnly: PipelineMode
+  | EmitCore: PipelineMode
   | IrOnly: PipelineMode
   | ServeIr: PipelineMode
   | ServeStream: PipelineMode
@@ -111,6 +118,7 @@ instance Eq_PipelineMode: Eq PipelineMode
     (TypesOnly, TypesOnly) -> True
     (CheckOnly, CheckOnly) -> True
     (BodiesOnly, BodiesOnly) -> True
+    (EmitCore, EmitCore) -> True
     (IrOnly, IrOnly) -> True
     (ServeIr, ServeIr) -> True
     (ServeStream, ServeStream) -> True
@@ -287,11 +295,7 @@ emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode man
     Ok (checked, provider, metadata, object-path, code) ->
       if not (provider-matches-profile metadata profile) then
         write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
-      else case mode of
-        IrOnly ->
-          let cfg-epoch = query-cache-config-epoch tuning profile inlining debug reclaim (sha256-hex (canonical-bytes metadata)) (sha256-hex code) in
-          emit-object-client-ir-only-query-cached cfg-epoch tuning profile inlining debug reclaim checked provider source ir
-        _ -> emit-object-client-tuned tuning inlining debug reclaim profile mode checked provider source ir) in
+      else emit-object-client-tuned tuning inlining debug reclaim profile mode checked provider source ir) in
   case arena-leave arena of _ -> status
 
 load-object-client: forall r. Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> [IO r] Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
@@ -351,7 +355,7 @@ run-incremental-request-env streaming tuning env src incoming-session = case env
       Parsed program (err : more) ->
         let msg = render-bundle (Bundle source src (err : more)) in
         StepFailure (failure-output msg pipeline-parse-failed) (invalidate-incremental-session session) msg pipeline-parse-failed
-      Parsed program [] -> case target-view-program profile program of
+      Parsed program [] -> case target-and-meta-view-io source profile src program of
         Err message ->
           StepFailure (failure-output message pipeline-check-refused) (invalidate-incremental-session session) message pipeline-check-refused
         Ok view -> case object-source-conflict (view.modules) interfaces of
@@ -628,29 +632,95 @@ emit-object-client-tuned tuning inlining debug reclaim profile mode admitted pro
 emit-object-client-using: forall r. Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r] Int
 emit-object-client-using inlining debug reclaim profile mode interfaces provider parse check source ir =
   emit-object-client-using-tuned default-tuning inlining debug reclaim profile mode interfaces provider parse check source ir
+try-read-snapshot-dirs: forall r. List String -> String -> [IO r] Option Bytes
+try-read-snapshot-dirs dirs rel = case dirs of
+  [] -> None
+  dir : rest ->
+    if dir == "" then try-read-snapshot-dirs rest rel
+    else case fs-read (path-join (path-from-string dir) (path-from-string rel)) of
+      Ok bytes -> Some bytes
+      Err _ -> try-read-snapshot-dirs rest rel
+
+load-snapshot-dirs: String -> List String
+load-snapshot-dirs source =
+  let d0 = path-dirname (path-from-string source) in
+  let d1 = path-dirname (path-from-string d0) in
+  let d2 = path-dirname (path-from-string d1) in
+  let d3 = path-dirname (path-from-string d2) in
+  [d0, d1, d2, d3]
+
+load-snapshot-files: forall r. String -> List String -> HashMap String Bytes -> [IO r] HashMap String Bytes
+load-snapshot-files source paths acc = case paths of
+  [] -> acc
+  rel : rest ->
+    if rel == "" then load-snapshot-files source rest acc
+    else case hash-map-lookup rel acc of
+      Some _ -> load-snapshot-files source rest acc
+      None -> case fs-read (path-from-string rel) of
+        Ok bytes -> load-snapshot-files source rest (hash-map-insert rel bytes acc)
+        Err _ -> case try-read-snapshot-dirs (load-snapshot-dirs source) rel of
+          Some bytes -> load-snapshot-files source rest (hash-map-insert rel bytes acc)
+          None -> load-snapshot-files source rest acc
+
+emit-meta-notes: forall r. List String -> [IO r] Unit
+emit-meta-notes notes = case notes of
+  [] -> ()
+  note : rest -> case ioWrite (string-to-bytes (note <> "\n")) of
+    _ -> emit-meta-notes rest
+
+expand-meta-io: forall r. String -> Program -> [IO r] Result (List Diagnostic) Program
+expand-meta-io source prog =
+  if not (has-meta-work prog) then Ok prog
+  else
+    let snaps = load-snapshot-files source (collect-snapshot-paths prog) hash-map-empty in
+    case run-meta-program prog snaps of
+      (updated, notes, errors) -> case emit-meta-notes notes of
+        _ -> case errors of
+          [] -> Ok updated
+          _ -> Err errors
+
+target-and-meta-view-io: forall r. String -> TargetProfile -> Bytes -> Program -> [IO r] Result String Program
+target-and-meta-view-io source profile src program = case target-view-program profile program of
+  Err message -> Err message
+  Ok raw-view -> case expand-meta-io source raw-view of
+    Err errors -> Err (render-source-diagnostics src errors)
+    Ok view -> Ok view
+
 emit-object-client-using-tuned: forall r. CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> [IO r] Int
 emit-object-client-using-tuned tuning inlining debug reclaim profile mode interfaces provider parse check source ir =
   case fs-read (path-from-string source) of
     Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
-    Ok src -> case checked-object-bytes profile parse check source src of
-      Err (message, status) -> write-failure ir message status
-      Ok (view, checked) -> case mode of
-        IrOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider))
-        other -> let admitted = unshadowed-interfaces (view.modules) interfaces in
-          let entry = path-stem (path-from-string source) in
-          let exported = export-interfaces-aliased-hashed checked admitted src in
-          case serialize-exported-hashed checked profile entry admitted [] exported of
-            done -> after-object-client-hashed-tuned tuning profile inlining debug reclaim (case mode of EmitWithInterfaces -> True; other -> False) admitted provider checked entry exported ir
+    Ok src -> case parse source src of
+      Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
+      Parsed program [] -> case target-and-meta-view-io source profile src program of
+        Err message -> write-failure ir message pipeline-check-refused
+        Ok view -> case check src view of
+          Err message -> write-failure ir message pipeline-check-refused
+          Ok checked -> case mode of
+            IrOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider))
+            other -> let admitted = unshadowed-interfaces (view.modules) interfaces in
+              let entry = path-stem (path-from-string source) in
+              let exported = export-interfaces-aliased-hashed checked admitted src in
+              case serialize-exported-hashed checked profile entry admitted [] exported of
+                done -> after-object-client-hashed-tuned tuning profile inlining debug reclaim (case mode of EmitWithInterfaces -> True; other -> False) admitted provider checked entry exported ir
+      Parsed program errors -> write-failure ir (render-bundle (Bundle source src errors)) pipeline-parse-failed
 
-checked-object-bytes: TargetProfile -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Bytes -> Result (String, Int) (Program, CheckedProgram)
-checked-object-bytes profile parse check source src = case parse source src of
+checked-object-bytes-with-snapshots: HashMap String Bytes -> TargetProfile -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Bytes -> Result (String, Int) (Program, CheckedProgram)
+checked-object-bytes-with-snapshots snapshots profile parse check source src = case parse source src of
   Failed bundle -> Err (render-bundle bundle, pipeline-parse-failed)
   Parsed program [] -> case target-view-program profile program of
     Err message -> Err (message, pipeline-check-refused)
-    Ok view -> case check src view of
-      Err message -> Err (message, pipeline-check-refused)
-      Ok checked -> Ok (view, checked)
+    Ok raw-view -> case (if has-meta-work raw-view then run-meta-program raw-view snapshots else (raw-view, [], [])) of
+      (view, notes, meta-errs) -> case meta-errs of
+        _ : _ -> Err (render-source-diagnostics src meta-errs, pipeline-check-refused)
+        [] -> case check src view of
+          Err message -> Err (message, pipeline-check-refused)
+          Ok checked -> Ok (view, checked)
   Parsed program errors -> Err (render-bundle (Bundle source src errors), pipeline-parse-failed)
+
+checked-object-bytes: TargetProfile -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Bytes -> Result (String, Int) (Program, CheckedProgram)
+checked-object-bytes profile parse check source src =
+  checked-object-bytes-with-snapshots hash-map-empty profile parse check source src
 
 -- Interface publication and ordinary compilation share the same checked rows.
 after-object-client-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path -> [IO r] Int
@@ -888,7 +958,7 @@ emit-source-interfaces-tuned tuning profile interfaces source prefix = case fs-r
   Err error -> write-failure prefix "bootstrap.export: cannot read source" pipeline-read-failed
   Ok src -> case parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces)) of
     Failed bundle -> write-failure prefix (render-bundle bundle) pipeline-parse-failed
-    Parsed program [] -> case target-view-program profile program of
+    Parsed program [] -> case target-and-meta-view-io source profile src program of
       Err message -> write-failure prefix message pipeline-check-refused
       Ok view -> (case recheck-source-overlays profile src view interfaces interfaces [] of
         Err message -> write-failure prefix message pipeline-check-refused
@@ -942,7 +1012,7 @@ write-interface-output-hashed prefix output = case output of
 after-parse-tuned: forall r. CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r] Int
 after-parse-tuned tuning inlining reclaim profile mode name src outcome ir exe report = case outcome of
   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
-  Parsed prog [] -> case target-view-program profile prog of
+  Parsed prog [] -> case target-and-meta-view-io name profile src prog of
     Err message -> write-failure ir message pipeline-check-refused
     Ok view -> after-resolve-tuned tuning profile inlining reclaim mode src view ir exe report
   Parsed prog recoverable -> write-failure ir (render-bundle (Bundle name src recoverable)) pipeline-parse-failed
@@ -950,7 +1020,7 @@ after-parse-tuned tuning inlining reclaim profile mode name src outcome ir exe r
 after-parse-with-tuned: forall r. CompileTuning -> Bool -> Bool -> TargetProfile -> PipelineMode -> ValidatedInterfaces -> String -> Bytes -> ParseOutcome Program -> Path -> Path -> Path -> [IO r] Int
 after-parse-with-tuned tuning inlining reclaim profile mode admitted name src outcome ir exe report = case outcome of
   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
-  Parsed prog [] -> let interfaces = admitted.interfaces-members in case target-view-program profile prog of
+  Parsed prog [] -> let interfaces = admitted.interfaces-members in case target-and-meta-view-io name profile src prog of
     Err message -> write-failure ir message pipeline-check-refused
     Ok view -> (if checks-only mode then case recheck-source-overlays profile src view interfaces interfaces [] of
         Err message -> write-failure ir (source-overlay-error profile src view interfaces message) pipeline-check-refused
@@ -981,6 +1051,7 @@ checks-only mode = case mode of
   TypesOnly -> True
   CheckOnly -> True
   BodiesOnly -> True
+  EmitCore -> True
   other -> False
 
 -- A checked check, build or run leaves the driver's artifacts in the
@@ -995,6 +1066,7 @@ after-check-artifacts-tuned tuning profile inlining reclaim mode name src interf
   (IrOnly, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
   (TypesOnly, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
   (BodiesOnly, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
+  (EmitCore, other) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
   (other, Err found) -> after-check-tuned tuning profile inlining reclaim mode src result ir exe report
   (other, Ok checked) -> let admitted = unshadowed-interfaces (checked.surface.modules) interfaces in
     case serialize-exported-hashed checked profile (path-stem (path-from-string name)) admitted (map object-package-row replaced) (export-interfaces-aliased-hashed checked admitted src) of
@@ -1155,10 +1227,65 @@ finish-check ir = case fs-write (refusal-path ir) (string-to-bytes "") of
   Err e -> pipeline-write-failed
 
 after-check-tuned: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> PipelineMode -> Bytes -> Result (List Diagnostic) CheckedProgram -> Path -> Path -> Path -> [IO r] Int
+core-unit-readable: String -> String
+core-unit-readable s = case export-global s of
+  Ok clean -> clean
+  Err _ -> s
+
+core-head-raw: UType -> String
+core-head-raw ty = case ty of
+  UCon name _ -> name
+  UApp f _ -> core-head-raw f
+  _ -> "-"
+
+core-find-method-name: String -> Nat -> List CoreClass -> String
+core-find-method-name owner slot classes = case classes of
+  [] -> "method_" <> nat-to-string slot
+  cls : rest ->
+    if cls.name == owner then core-find-slot-name slot (cls.methods)
+    else core-find-method-name owner slot rest
+
+core-find-slot-name: Nat -> List CoreClassMethod -> String
+core-find-slot-name slot ms = case ms of
+  [] -> "method_" <> nat-to-string slot
+  m : rest -> if class-method-slot m == slot then class-method-name m else core-find-slot-name slot rest
+
+emit-core-fields: String -> String -> List CoreClass -> List CoreDictionaryField -> String
+emit-core-fields inst-name owner classes fields = case fields of
+  [] -> ""
+  fld : rest ->
+    let mname = core-find-method-name owner (fld.field-slot) classes in
+    "unit " <> inst-name <> "." <> mname <> " :: -\n" <> emit-core-fields inst-name owner classes rest
+
+emit-core-instances: List CoreClass -> List CoreInstance -> String
+emit-core-instances classes insts = case insts of
+  [] -> ""
+  inst : rest ->
+    let iname = core-unit-readable (inst.name) in
+    let cls-raw = core-head-raw (scheme-body (inst.scheme)) in
+    let cname = core-unit-readable cls-raw in
+    "unit " <> iname <> " :: " <> cname <> "\n"
+      <> emit-core-fields iname cls-raw classes (inst.fields)
+      <> emit-core-instances classes rest
+
+emit-core-defs: List CoreDefinition -> String
+emit-core-defs defs = case defs of
+  [] -> ""
+  def : rest -> "unit " <> core-unit-readable (def.name) <> " :: -\n" <> emit-core-defs rest
+
+emit-core-summary: CheckedProgram -> String
+emit-core-summary prog =
+  let elab = prog.elaboration in
+  let classes = (elaboration-class-context elab).classes in
+  emit-core-instances classes (elaboration-instances elab) <> emit-core-defs (elaboration-core elab)
+
 after-check-tuned tuning profile inlining reclaim mode src result ir exe report = case result of
   Ok prog -> case mode of
     TypesOnly -> finish-check ir
     CheckOnly -> finish-check ir
+    EmitCore -> case fs-write ir (string-to-bytes (emit-core-summary prog)) of
+      Ok written -> pipeline-ok
+      Err e -> pipeline-write-failed
     BodiesOnly -> case dense-bodies-document prog of
       Some doc -> (case fs-write ir (canonical-bytes doc) of
         Ok written -> pipeline-ok
@@ -1238,7 +1365,7 @@ compile-source-lss-stats-tuned tuning inlining reclaim selection source ir = cas
       Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
       Parsed prog recoverable -> case recoverable of
         _ : _ -> write-failure ir (render-bundle (Bundle source src recoverable)) pipeline-parse-failed
-        [] -> case target-view-program profile prog of
+        [] -> case target-and-meta-view-io source profile src prog of
           Err message -> write-failure ir message pipeline-check-refused
           Ok view -> case check-source-phase-tuned tuning profile [] resolve-program view of
             Err found -> write-failure ir (render-source-diagnostics src found) pipeline-check-refused
@@ -1287,6 +1414,7 @@ write-module mode ir text exe report = if not (stream-ir-to-file ir text) then p
     TypesOnly -> pipeline-emit-refused
     CheckOnly -> pipeline-emit-refused
     BodiesOnly -> pipeline-emit-refused
+    EmitCore -> pipeline-emit-refused
     IrOnly -> pipeline-emit-refused
     ServeIr -> pipeline-emit-refused
     ServeStream -> pipeline-emit-refused
@@ -1387,6 +1515,61 @@ query-cache-config-epoch tuning profile inlining debug reclaim package-hash obje
 -- duplicating or JSON-escaping the `.ll` text). On a Salsa hit, `ir` on disk
 -- is verified against that digest; if missing or damaged, it cleanly
 -- regenerates from source.
+data QueryClientCtx = {
+  qcc-tuning: CompileTuning,
+  qcc-profile: TargetProfile,
+  qcc-inlining: Bool,
+  qcc-debug: Bool,
+  qcc-reclaim: Bool,
+  qcc-admitted: ValidatedInterfaces,
+  qcc-headers: HashMap String Module,
+  qcc-provider: RuntimeObject,
+  qcc-snapshots: HashMap String Bytes,
+  qcc-source: String,
+  qcc-checked-slot: MVar (Option CheckedProgram),
+  qcc-emitted-slot: MVar (Option Bytes),
+  qcc-err-slot: MVar (Option (String, Int)),
+}
+
+run-qcc-check-bytes: QueryClientCtx -> Bytes -> Result (String, Int) (Program, CheckedProgram)
+run-qcc-check-bytes ctx src-bytes =
+  let parse = \name input -> parse-for-tuning (ctx.qcc-tuning) name input (ctx.qcc-headers) in
+  let check = \bytes program -> check-object-client-tuned (ctx.qcc-tuning) (ctx.qcc-profile) bytes program (ctx.qcc-admitted) in
+  checked-object-bytes-with-snapshots (ctx.qcc-snapshots) (ctx.qcc-profile) parse check (ctx.qcc-source) src-bytes
+
+run-qcc-check: QueryClientCtx -> String -> List String -> [MVar] Result String String
+run-qcc-check ctx src deps =
+  case run-qcc-check-bytes ctx (string-to-bytes src) of
+    Err (msg, status) ->
+      let _ = mvar-swap (ctx.qcc-err-slot) (Some (msg, status)) in
+      Err msg
+    Ok (view, checked) ->
+      let _ = mvar-swap (ctx.qcc-checked-slot) (Some checked) in
+      Ok "checked"
+
+run-qcc-emit: QueryClientCtx -> LoweringScope -> String -> [MVar] Result String String
+run-qcc-emit ctx sc src =
+  let checked-res = case mvar-swap (ctx.qcc-checked-slot) None of
+        Some c -> Ok c
+        None ->
+          case run-qcc-check-bytes ctx (string-to-bytes src) of
+            Err (msg, status) ->
+              let _ = mvar-swap (ctx.qcc-err-slot) (Some (msg, status)) in
+              Err msg
+            Ok (view, c) -> Ok c in
+  case checked-res of
+    Err msg -> Err msg
+    Ok checked ->
+      case emit-target-program-tuned (ctx.qcc-tuning) (ctx.qcc-profile) (ctx.qcc-inlining) (ctx.qcc-debug) (ctx.qcc-reclaim) checked (Some (ctx.qcc-provider)) of
+        Err errors ->
+          let msg = render-diagnostics errors in
+          let _ = mvar-swap (ctx.qcc-err-slot) (Some (msg, pipeline-emit-refused)) in
+          Err msg
+        Ok ir-text ->
+          let ir-bytes = string-to-bytes ir-text in
+          let _ = mvar-swap (ctx.qcc-emitted-slot) (Some ir-bytes) in
+          Ok ("ir-sha256:" <> sha256-hex ir-bytes)
+
 emit-object-client-query-cached-core: forall r. String
   -> CompileTuning
   -> TargetProfile
@@ -1401,43 +1584,22 @@ emit-object-client-query-cached-core: forall r. String
 emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug reclaim admitted provider source ir =
   let interfaces = admitted.interfaces-members in
   let headers = module-name-index (interface-fixity-headers interfaces) in
-  let parse = \name input -> parse-for-tuning tuning name input headers in
-  let check = \bytes program -> check-object-client-tuned tuning profile bytes program admitted in
+  let snapshots = case fs-read (path-from-string source) of
+        Err _ -> hash-map-empty
+        Ok initial-bytes -> case parse-for-tuning tuning source initial-bytes headers of
+          Parsed initial-prog [] ->
+            if has-meta-work initial-prog then load-snapshot-files source (collect-snapshot-paths initial-prog) hash-map-empty
+            else hash-map-empty
+          _ -> hash-map-empty in
   let scope = tuning-lowering-scope tuning in
   let cache-path = path-to-string ir <> ".query-cache.json" in
   let checked-slot = mvar-new (None: Option CheckedProgram) in
   let emitted-slot = mvar-new (None: Option Bytes) in
   let err-slot = mvar-new (None: Option (String, Int)) in
+  let ctx = QueryClientCtx tuning profile inlining debug reclaim admitted headers provider snapshots source checked-slot emitted-slot err-slot in
   case query-cache-build-module-for-epoch cfg-epoch cache-path source [] scope
-    (\src deps ->
-      case checked-object-bytes profile parse check source (string-to-bytes src) of
-        Err (msg, status) ->
-          let _ = mvar-swap err-slot (Some (msg, status)) in
-          Err msg
-        Ok (view, checked) ->
-          let _ = mvar-swap checked-slot (Some checked) in
-          Ok "checked")
-    (\sc src ->
-      let checked-res = case mvar-swap checked-slot None of
-            Some c -> Ok c
-            None ->
-              case checked-object-bytes profile parse check source (string-to-bytes src) of
-                Err (msg, status) ->
-                  let _ = mvar-swap err-slot (Some (msg, status)) in
-                  Err msg
-                Ok (view, c) -> Ok c in
-      case checked-res of
-        Err msg -> Err msg
-        Ok checked ->
-          case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of
-            Err errors ->
-              let msg = render-diagnostics errors in
-              let _ = mvar-swap err-slot (Some (msg, pipeline-emit-refused)) in
-              Err msg
-            Ok ir-text ->
-              let ir-bytes = string-to-bytes ir-text in
-              let _ = mvar-swap emitted-slot (Some ir-bytes) in
-              Ok ("ir-sha256:" <> sha256-hex ir-bytes)) of
+    (\src deps -> run-qcc-check ctx src deps)
+    (\sc src -> run-qcc-emit ctx sc src) of
     Ok tag ->
       case mvar-take emitted-slot of
         Some fresh-bytes -> (RuntimeOutput fresh-bytes (string-to-bytes "") pipeline-ok, False)
@@ -1452,7 +1614,7 @@ emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug rec
               case fs-read (path-from-string source) of
                 Err _ -> (failure-output "bootstrap.object: cannot read source" pipeline-read-failed, False)
                 Ok src-bytes ->
-                  case checked-object-bytes profile parse check source src-bytes of
+                  case run-qcc-check-bytes ctx src-bytes of
                     Err (msg, status) -> (failure-output msg status, False)
                     Ok (view, checked) ->
                       case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of

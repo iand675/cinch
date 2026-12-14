@@ -402,6 +402,7 @@ fn parse_aarch64_token(norm: &str) -> u64 {
     }
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn parse_x86_64_token(norm: &str) -> u64 {
     match norm {
         "sse3" => ISA_SSE3,

@@ -224,7 +224,10 @@ where
             }
             return result;
         }
-        if matches!(mode, "--emit-ir-with-interfaces" | "--check" | "--check-types") {
+        if matches!(
+            mode,
+            "--emit-ir-with-interfaces" | "--check" | "--check-types" | "--emit-core"
+        ) {
             let mut cmd = vec![compiler.to_string()];
             cmd.extend(profile);
             cmd.extend(args.iter().cloned());

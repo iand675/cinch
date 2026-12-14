@@ -290,13 +290,6 @@ pub(crate) fn open(path: &[u8], flags: i32) -> (i64, i64) {
     with_name(path, |name| back::open(name, flags)).unwrap_or_else(|e| (-1, e))
 }
 
-/// Open `path` read only, close on exec: a descriptor, or `-1` and the
-/// error number. The one open every file read starts with, so the flags
-/// stay on this side of the seam.
-pub(crate) fn open_read(path: &[u8]) -> (i64, i64) {
-    with_name(path, back::open_read).unwrap_or_else(|e| (-1, e))
-}
-
 /// The environment entry `name` names (bytes without a NUL), or `None`
 /// when it is unset. The answer borrows the environment block, which
 /// lives as long as the process, and costs no allocation: this is what

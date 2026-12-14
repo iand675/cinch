@@ -249,12 +249,12 @@ unzip-pg-params ps =
   ((\p -> (p: PgParam).oid) <$> ps, (\p -> ((p: PgParam).format, (p: PgParam).payload)) <$> ps)
 
 -- | Dependently-versioned (`ver: Nat`) and access-typed (`access`) PostgreSQL connection handle!
--- The constructor carries an erased dependent proof `(ver <= actual_ver)` discharged at handshake
--- via `decide (min-ver <= actual-ver)`, so zero runtime proof overhead is incurred!
+-- The constructor carries an erased dependent proof `(ver <= actual)` discharged at handshake
+-- via `decide (min-ver <= actual)`, so zero runtime proof overhead is incurred!
 data PgConn (r: Region) (ver: Nat) access
-  -- | Internal GADT constructor sealing `(actual_ver: Nat)` and erased proof `(ver <= actual_ver)`.
+  -- | Internal GADT constructor sealing `(actual: Nat)` and erased proof `(ver <= actual)`.
   | MkPgConn:
-      forall (r: Region) (ver: Nat) (actual_ver: Nat) access.
+      forall (r: Region) (ver: Nat) access.
       PgRawConn r ->
       (actual: Nat) ->
       (ver <= actual) ->

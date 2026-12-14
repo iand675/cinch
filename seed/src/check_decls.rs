@@ -15086,7 +15086,7 @@ impl Checker {
                         .map(|k| ITerm::Num((1i128 << k).to_string().into())),
                     _ => None,
                 },
-                "nat-div" | "div-u64" | "raw-div-u64" => literal(rhs),
+                "nat-div" | "div-u64" | "raw-div-u64" | "/" => literal(rhs),
                 _ => None,
             }
         }
@@ -59311,16 +59311,16 @@ mod sealed_array_positivity_tests {
     #[test]
     fn checked_data_payloads_preserve_strict_positivity() {
         let source = r#"
-module Main where
-  data Payload a where
-    Payload :: a -> Payload a
-  data Chain a where
-    End :: Chain a
-    Link :: a -> Chain a -> Chain a
-  data Tree where
-    Leaf :: Tree
-    Branch :: Payload (Chain Tree) -> Tree
-  main :: Unit -> Int
+module Main
+  data Payload a
+    | Payload: a -> Payload a
+  data Chain a
+    | End: Chain a
+    | Link: a -> Chain a -> Chain a
+  data Tree
+    | Leaf: Tree
+    | Branch: Payload (Chain Tree) -> Tree
+  main: Unit -> Int
   main _ = 0
 "#;
         crate::driver::check_sources(source, "<checked-positive-payload>").unwrap();
@@ -59329,11 +59329,11 @@ module Main where
     #[test]
     fn checked_data_payloads_reject_negative_and_nonregular_parameters() {
         for declaration in [
-            "data Container a where { Container :: (a -> Unit) -> Container a }",
-            "data Container a where { Container :: ((a -> Unit) -> Unit) -> Container a }",
-            "data Container a where { Container :: Container (a -> Unit) -> Container a }",
+            "data Container a\n    | Container: (a -> Unit) -> Container a",
+            "data Container a\n    | Container: ((a -> Unit) -> Unit) -> Container a",
+            "data Container a\n    | Container: Container (a -> Unit) -> Container a",
         ] {
-            let source = format!("module Main where {{ {declaration}; data Bad where {{ Bad :: Container Bad -> Bad }}; main :: Unit -> Int; main _ = 0 }}");
+            let source = format!("module Main\n  {declaration}\n  data Bad\n    | Bad: Container Bad -> Bad\n  main: Unit -> Int\n  main _ = 0\n");
             let error = crate::driver::check_sources(&source, "<checked-negative-payload>").unwrap_err();
             assert!(error.to_string().contains("checked strict positivity"), "{error}");
         }
@@ -59396,7 +59396,7 @@ module Main where
     /// Genuine API-produced contracts retain defining identities after source deletion and cannot mint primitive evidence.
     #[test]
     fn serialized_source_absent_contract_headers_do_not_mint_primitive_certificates() {
-        let source = "-- | Produce an ordinary private carrier contract.\nmodule PayloadFixture where\n  export Carrier, make\n  -- | An ordinary positive-looking carrier still has no primitive authority.\n  data Carrier a where\n    -- | Retain the actual defining private constructor.\n    Held :: a -> Carrier a\n  -- | Expose the carrier's defining nominal contract.\n  make :: forall a. a -> Carrier a\n  make value = Held value\nmodule Main where\n  -- | Keep contract production independent from construction.\n  main :: Int\n  main = 0\n";
+        let source = "-- | Produce an ordinary private carrier contract.\nmodule PayloadFixture\n  export Carrier, make\n  -- | An ordinary positive-looking carrier still has no primitive authority.\n  data Carrier a\n    -- | Retain the actual defining private constructor.\n    | Held: a -> Carrier a\n  -- | Expose the carrier's defining nominal contract.\n  make: forall a. a -> Carrier a\n  make value = Held value\nmodule Main\n  -- | Keep contract production independent from construction.\n  main: Int\n  main = 0\n";
         let directory = tempfile::tempdir().unwrap();
         let producer = directory.path().join("Producer.cinch");
         std::fs::write(&producer, source).unwrap();
@@ -64221,7 +64221,7 @@ secret-api: Int -> Int
 secret-api x = x
 
 meta rule hide-secret = do
-  m <- meta/modules
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api \"internal only\")
 
 main: Int
@@ -65595,10 +65595,17 @@ meta test \"snippet local table\" =
 main: Int
 main = 0
 ";
-        let mut scx = StagingCx::default();
-        scx.run_meta_tests = true;
-        scx.entry_modules = vec!["Main".into()];
-        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], scx)
+        let (_prog, report, _diags) = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let mut scx = StagingCx::default();
+                scx.run_meta_tests = true;
+                scx.entry_modules = vec!["Main".into()];
+                check_d03_meta(&[("Main", src)], scx)
+            })
+            .expect("spawn meta test thread")
+            .join()
+            .expect("meta test thread")
             .expect("meta test with snippet-local table must compile");
         assert_eq!(report.meta_tests.len(), 1);
         assert!(

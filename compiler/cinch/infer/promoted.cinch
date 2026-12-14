@@ -9,9 +9,11 @@ import cinch/index
 import cinch/total
 import cinch/body-contract
 import cinch/guarded
+import data/bytes (bytes-len, bytes-get)
 import data/nat (nat-to-int)
+import data/string (string-to-bytes)
 import text/show (nat-to-string)
-import text/scan (string-split-on)
+import text/scan (string-contains, string-split-on, string-starts-with)
 import cinch/layout (fixed-array-parts)
 import cinch/instance
 import cinch/global
@@ -994,6 +996,143 @@ convert-spine external kinds locals xs st = case xs of
 -- Infer the ordinary Type -> ... -> Type constructor arity of an
 -- unannotated forall parameter. Explicit kinds remain authoritative;
 -- conversion below still checks every use against the inferred kind.
+is-lower-type-var: String -> Bool
+is-lower-type-var name =
+  if name == "_" || name == "" then False
+  else if string-contains "." name || string-contains "/" name || string-starts-with "#" name then False
+  else
+    let bs = string-to-bytes name in
+    if 0 < bytes-len bs then
+      let b0 = bytes-get bs 0 in
+      97 <= b0 && b0 <= 122
+    else False
+
+add-free-using-var: TypeContext -> String -> List String -> List String -> List String
+add-free-using-var kinds name bound acc =
+  if not (is-lower-type-var name) || has name bound || has name acc then acc
+  else case context-kind name kinds of
+    Some _ -> acc
+    None -> case lookup-promoted-ctor kinds name of
+      Some _ -> acc
+      None -> name : acc
+
+quant-param-names: TypeExpr -> List String
+quant-param-names ps = case ps of
+  TQuantifier _ name _ _ rest -> name : quant-param-names rest
+  _ -> []
+
+#[diverges]
+collect-all-binder-names: TypeExpr -> List String -> List String
+collect-all-binder-names ty acc = case ty of
+  TBound _ name carrier rest ->
+    let acc1 = if name == "" || has name acc then acc else name : acc in
+    collect-all-binder-names rest (collect-all-binder-names carrier acc1)
+  TForall _ vs body -> collect-all-binder-names body (collect-all-binder-names vs acc)
+  TQuantifier _ name _ kind rest ->
+    let acc1 = if name == "" || has name acc then acc else name : acc in
+    collect-all-binder-names rest (collect-all-binder-names kind acc1)
+  TUsing _ bounds body -> collect-all-binder-names body (collect-all-binder-names bounds acc)
+  TFun _ a b -> collect-all-binder-names b (collect-all-binder-names a acc)
+  TFunEff _ a row b -> collect-all-binder-names b (collect-all-binder-names row (collect-all-binder-names a acc))
+  TUsageArrow _ _ arrow -> collect-all-binder-names arrow acc
+  TRefined _ pred carrier -> collect-all-binder-names carrier acc
+  TApp _ h args -> collect-all-binder-names args (collect-all-binder-names h acc)
+  TArg _ x rest -> collect-all-binder-names rest (collect-all-binder-names x acc)
+  TSigma _ name dom body ->
+    let acc1 = if name == "" || has name acc then acc else name : acc in
+    collect-all-binder-names body (collect-all-binder-names dom acc1)
+  TExists _ name dom body ->
+    let acc1 = if name == "" || has name acc then acc else name : acc in
+    collect-all-binder-names body (collect-all-binder-names dom acc1)
+  TIndexLambda _ name body ->
+    let acc1 = if name == "" || has name acc then acc else name : acc in
+    collect-all-binder-names body acc1
+  _ -> acc
+
+#[diverges]
+collect-using-constraint-vars: TypeContext -> TypeExpr -> List String -> List String -> List String
+collect-using-constraint-vars kinds bounds bound acc = case bounds of
+  TBoundsEnd _ -> acc
+  TBound _ name app rest ->
+    let next-bound = if name == "" then bound else name : bound in
+    let acc1 = if predicate-syntax-in kinds app then acc else collect-using-free-vars kinds app bound acc in
+    collect-using-constraint-vars kinds rest next-bound acc1
+  _ -> acc
+
+#[diverges]
+collect-using-free-vars: TypeContext -> TypeExpr -> List String -> List String -> List String
+collect-using-free-vars kinds ty bound acc = case ty of
+  TName _ s -> add-free-using-var kinds s bound acc
+  TIndex _ _ -> acc
+  TNegate _ x -> collect-using-free-vars kinds x bound acc
+  TIndexLambda _ name body -> collect-using-free-vars kinds body (name : bound) acc
+  TProj _ base _ -> collect-using-free-vars kinds base bound acc
+  TInfix _ _ a b -> collect-using-free-vars kinds b bound (collect-using-free-vars kinds a bound acc)
+  TRefined _ pred carrier -> collect-using-free-vars kinds carrier bound acc
+  TApp _ head args -> collect-using-free-vars kinds args bound (collect-using-free-vars kinds head bound acc)
+  TFun _ a b -> collect-using-free-vars kinds b bound (collect-using-free-vars kinds a bound acc)
+  TFunEff _ a row b -> collect-using-free-vars kinds b bound (collect-using-free-vars kinds row bound (collect-using-free-vars kinds a bound acc))
+  TUsageArrow _ _ arrow -> collect-using-free-vars kinds arrow bound acc
+  TRow _ labels tail ->
+    let acc1 = collect-using-free-vars kinds labels bound acc in
+    case tail of
+      Some t -> add-free-using-var kinds t bound acc1
+      None -> acc1
+  TTuple _ xs -> collect-using-free-vars kinds xs bound acc
+  TList _ x -> collect-using-free-vars kinds x bound acc
+  TStrLit _ _ -> acc
+  TSigma _ name dom body -> collect-using-free-vars kinds body (name : bound) (collect-using-free-vars kinds dom bound acc)
+  TExists _ name dom body -> collect-using-free-vars kinds body (name : bound) (collect-using-free-vars kinds dom bound acc)
+  TForall _ vs body ->
+    let bound1 = quant-param-names vs <> bound in
+    collect-using-free-vars kinds body bound1 (collect-using-free-vars kinds vs bound acc)
+  TQuantifier _ _ _ kind rest -> collect-using-free-vars kinds rest bound (collect-using-free-vars kinds kind bound acc)
+  TQuantifiersEnd _ -> acc
+  TNoKind _ -> acc
+  TUsing _ bounds body ->
+    let acc1 = collect-using-constraint-vars kinds bounds bound acc in
+    collect-using-free-vars kinds body (bound-arg-names bounds <> bound) acc1
+  TArg _ x rest -> collect-using-free-vars kinds rest bound (collect-using-free-vars kinds x bound acc)
+  TBound _ name t rest ->
+    let next-bound = if name == "" then bound else name : bound in
+    collect-using-free-vars kinds rest next-bound (collect-using-free-vars kinds t bound acc)
+  TBoundsEnd _ -> acc
+  TEvidenceField _ _ t -> collect-using-free-vars kinds t bound acc
+  TUnpackField _ _ t -> collect-using-free-vars kinds t bound acc
+  TVia _ base _ -> collect-using-free-vars kinds base bound acc
+  TMultishotOp _ t -> collect-using-free-vars kinds t bound acc
+  _ -> acc
+
+bound-arg-names: TypeExpr -> List String
+bound-arg-names bounds = case bounds of
+  TBound _ name _ rest -> if name == "" then bound-arg-names rest else name : bound-arg-names rest
+  _ -> []
+
+merge-bound-spines: TypeExpr -> TypeExpr -> TypeExpr
+merge-bound-spines first second = case first of
+  TBound s name ty rest -> TBound s name ty (merge-bound-spines rest second)
+  TBoundsEnd _ -> second
+  _ -> second
+
+#[diverges]
+flatten-leading-usings: TypeExpr -> (Span, TypeExpr, TypeExpr)
+flatten-leading-usings ty = case ty of
+  TUsing s bounds body -> case body of
+    TUsing _ _ _ -> case flatten-leading-usings body of
+      (_, more-bounds, inner) -> (s, merge-bound-spines bounds more-bounds, inner)
+    _ -> (s, bounds, body)
+  _ -> (type-expr-span ty, TBoundsEnd (type-expr-span ty), ty)
+
+reverse-vars: List String -> List String -> List String
+reverse-vars xs acc = case xs of
+  [] -> acc
+  x : rest -> reverse-vars rest (x : acc)
+
+make-implicit-params: Span -> List String -> List TypeParam
+make-implicit-params sp names = case names of
+  [] -> []
+  name : rest -> TypeParam sp name None False : make-implicit-params sp rest
+
 #[diverges]
 make-scheme: Bool -> List (String, Kind) -> TypeContext -> List Quant -> TypeExpr -> Store -> (Scheme, Store)
 make-scheme external classes kinds inherited ty st = case ty of
@@ -1004,6 +1143,21 @@ make-scheme external classes kinds inherited ty st = case ty of
       (inferred-forall-parameters kinds (quant-locals inherited) (region-parameters raw-ps (region-names body)) body)
       (quant-next inherited) (quant-names inherited) (if quantifiers-ok binders then st else add-error s "malformed quantified parameter spine" st) of
         (local, checked) -> scheme-body-from-with external classes kinds clocals (implicit-row-regions (inherited <> local) (latent-regions body)) body checked
+  TUsing s _ _ ->
+    if external then
+      scheme-body-from external classes kinds (case inherited of [] -> implicit-row-regions [] (latent-regions ty); more -> inherited) ty st
+    else
+      let region-bound = collect-all-binder-names ty (quant-names inherited <> latent-regions ty) in
+      let raw-vars = reverse-vars (collect-using-free-vars kinds ty region-bound []) [] in
+      case raw-vars of
+        [] -> scheme-body-from external classes kinds (case inherited of [] -> implicit-row-regions [] (latent-regions ty); more -> inherited) ty st
+        _ ->
+          let raw-ps = make-implicit-params s raw-vars in
+          let clocals = param-carrier-locals kinds raw-ps in
+          case parameters False kinds (quant-locals inherited)
+            (inferred-forall-parameters kinds (quant-locals inherited) (region-parameters raw-ps (region-names ty)) ty)
+            (quant-next inherited) (quant-names inherited) st of
+              (local, checked) -> scheme-body-from-with False classes kinds clocals (implicit-row-regions (inherited <> local) (latent-regions ty)) ty checked
   other -> scheme-body-from external classes kinds (case inherited of [] -> implicit-row-regions [] (latent-regions ty); more -> inherited) ty st
 
 #[diverges]
@@ -1017,9 +1171,10 @@ scheme-body-from-with: Bool -> List (String, Kind) -> TypeContext -> List (Strin
 scheme-body-from-with external classes kinds clocals qs ty st =
   let q-locals = quant-locals qs <> clocals in
   case ty of
-    TUsing s bounds body -> case convert-requirements classes kinds q-locals bounds [] st of
-      (requirements, sr) -> case convert-contracted external kinds q-locals bounds body sr of
-        (out, so) -> (qualified qs requirements out, expect-declared s out so)
+    TUsing _ _ _ -> case flatten-leading-usings ty of
+      (s, bounds, body) -> case convert-requirements classes kinds q-locals bounds [] st of
+        (requirements, sr) -> case convert-contracted external kinds q-locals bounds body sr of
+          (out, so) -> (qualified qs requirements out, expect-declared s out so)
     other -> case convert external kinds q-locals ty st of (out, so) -> (MkScheme qs out, expect-declared (type-expr-span ty) out so)
 #[diverges]
 convert-requirements: List (String, Kind) -> TypeContext -> List (String, UType) -> TypeExpr -> List String -> Store -> (List Requirement, Store)

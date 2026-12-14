@@ -23261,24 +23261,24 @@ main = case work () of
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("Main.cinch");
         let ll = dir.path().join("Main.ll");
-        std::fs::write(&src, r#"module Main where
+        std::fs::write(&src, r#"module Main
   export main, bump-left
 
-  data Tree a where
-    Leaf :: Tree a
-    Node :: Tree a -> Int -> Tree a -> Tree a
+  data Tree a
+    | Leaf: Tree a
+    | Node: Tree a -> Int -> Tree a -> Tree a
 
-  bump-left :: Int -> Tree Int -> Tree Int
+  bump-left: Int -> Tree Int -> Tree Int
   bump-left d t = case t of
     Leaf -> Leaf
     Node l k r -> Node (bump-left d l) (k + d) r
 
-  build-tree :: Int -> Tree Int
+  build-tree: Int -> Tree Int
   build-tree n =
     if n <= 0 then Leaf
     else Node (build-tree (n - 1)) n (build-tree (n - 1))
 
-  main :: Unit -> Int
+  main: Unit -> Int
   main () = case bump-left 1 (build-tree 3) of
     Leaf -> 0
     Node _ k _ -> k
@@ -23331,10 +23331,10 @@ main = case work () of
         let ll = dir.join("Main.ll");
         std::fs::write(
             &src,
-            "module Main where\n\
-             \x20\x20add1 :: Int -> Int\n\
+            "module Main\n\
+             \x20\x20add1: Int -> Int\n\
              \x20\x20add1 x = x + 1\n\
-             \x20\x20main :: Int\n\
+             \x20\x20main: Int\n\
              \x20\x20main = add1 41\n",
         )
         .unwrap();

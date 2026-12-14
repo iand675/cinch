@@ -301,7 +301,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
         refuses(
             &format!(
                 r#"
-  proof bad: (x: Int) -> (y: Int) -> [..goal] 
+  proof bad: (x: Int) -> (y: Int) -> {goal}
   bad x y = by simp
 "#
             ),

@@ -12904,11 +12904,11 @@ mod join_instantiation_tests {
         }
         assert_eq!(seen.len(), 6, "each template and both bound-value insertions need separate targets");
         let source = r#"
-module Main where
-  pick :: Bool -> Bool -> Bool
+module Main
+  pick: Bool -> Bool -> Bool
   pick True value = value
   pick _ value = if value then False else True
-  main :: Int
+  main: Int
   main = if pick True True && pick False False && (if pick False True then False else True) && (if pick True False then False else True) then 0 else 1
 "#;
         assert_eq!(crate::driver::run_source(source).expect("native driving keeps nested boolean target identities"), 0);
@@ -12917,15 +12917,15 @@ module Main where
     #[test]
     fn actual_unfolding_preserves_guard_order_and_strict_argument_values() {
         let source = r#"
-module Main where
-  select :: Bool -> Bool -> Bool
+module Main
+  select: Bool -> Bool -> Bool
   select True value = value
   select _ _ = False
-  choose :: Bool -> Int -> Bool -> Int
+  choose: Bool -> Int -> Bool -> Int
   choose True value flag | value > 0 = if flag then value + 10 else value + 20
   choose _ 0 True = 99
   choose _ value _ = value - 1
-  main :: Int
+  main: Int
   main = if select True (select True True) && choose True 3 True == 13 && choose True 3 False == 23 && choose False 3 True == 2 && choose True 0 True == 99 && choose True 0 False == -1 then 0 else 1
 "#;
         let checked = crate::driver::check_sources(source, "<unfolded-matrix-consumer>")

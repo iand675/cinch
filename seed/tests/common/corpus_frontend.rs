@@ -3,7 +3,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     env,
-    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -44,19 +43,6 @@ impl Frontend {
                 );
             }
             Self::Rust(rust_runtime.to_owned())
-        }
-    }
-
-    pub fn arguments(&self) -> Vec<OsString> {
-        match self {
-            Self::Rust(runtime) => vec![
-                "--rust".into(),
-                env!("CARGO_BIN_EXE_cinch").into(),
-                "--rust-runtime".into(),
-                runtime.into(),
-                "--initialize-rust-runtime".into(),
-            ],
-            Self::Native(directory) => vec!["--native".into(), directory.into()],
         }
     }
 

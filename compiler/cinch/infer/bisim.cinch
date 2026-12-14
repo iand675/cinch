@@ -1,9 +1,9 @@
 
 import cinch/ast
 import cinch/ast/codec (source-identity-expr)
-import cinch/type/syntax (IntrinsicOrigin, KType, Store, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UPropAnd, URefine, URow, URowJoin, UType, UUsageArrow, add-error, integer-carrier, store-error-count, type-all-ids, value-kind)
+import cinch/type/syntax (IntrinsicOrigin, KType, Kind, Store, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UPropAnd, URefine, URow, URowJoin, UType, UUsageArrow, add-error, integer-carrier, store-error-count, type-all-ids, value-kind)
 import cinch/type/pretty (fresh-id)
-import cinch/type/subst (normalize, refinement-view, same-shape, store-errors, unify)
+import cinch/type/subst (borrow-type-parts, normalize, refinement-view, same-shape, store-errors, unify)
 import cinch/type (MkScheme, mono, scheme-body, scheme-params, substitute-bound)
 import cinch/promote
 import cinch/index
@@ -11,8 +11,8 @@ import cinch/total
 import cinch/body-contract
 import cinch/guarded
 import cinch/proof (Proof, Conjunction, Proposition)
-import cinch/core/syntax (CApply, CApplyEff, CForget, CIf, CLambda, CLet, CLocal, CPrimitive, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRefine, CUse, CoreEffect, CoreTerm, core-type, term-children)
-import cinch/core/ops (ProofScope, abstract-term, normalize-term-types)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CForget, CIf, CLambda, CLet, CLocal, CPrimitive, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRefine, CString, CUnit, CUse, CoreEffect, CoreTerm, core-type, term-children)
+import cinch/core/ops (ProofScope, abstract-term, normalize-term-types, thunk-function-parts)
 import cinch/core/total (mutable-predicate-write)
 import cinch/core/bytes (scoped-prove-refinement)
 import cinch/instance
@@ -25,23 +25,23 @@ import algebra/semigroup
 import data/array
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import cinch/closed-mutation (quotation-key, same-quotation-span)
-import cinch/elaboration (CheckedBinding)
+import cinch/elaboration (CheckedBinding, ConstructorFamilies)
 import cinch/elaboration (MkBodyContext)
 import cinch/elaboration (MkGivenBinding)
 import cinch/elaboration (MkLocalBinding)
-import cinch/elaboration (MkSyntaxBinding, MkValueBinding)
+import cinch/elaboration (MkSyntaxBinding, MkValueBinding, primitive-type)
 import cinch/elaboration (checked-role, checked-scheme)
 import cinch/elaboration (has)
 import cinch/elaboration (lookup-binding)
-import cinch/infer/context (AmbiguousRecordField, RecordField, RecordIndex, RecordScope, RecordShape, TypeContext, UniqueRecordField, field, function-type, has-observations, proof-context, proof-gamma, root-name)
+import cinch/infer/context (AmbiguousRecordField, RecordField, RecordIndex, RecordScope, RecordShape, TypeContext, UniqueRecordField, context-records, field, function-type, has-observations, proof-context, proof-gamma, root-name)
 import cinch/infer/type-conv (record-storage-name, result-type)
 import cinch/infer/promoted (convert-predicate)
-import cinch/infer/imports (LocalStep, StrictValueStep, comparison-refinement, indexed, poly-head, proof-branch, proof-facts, rigid-ids)
+import cinch/infer/imports (LocalStep, StrictValueStep, bind-pattern, comparison-refinement, indexed, poly-head, proof-branch, proof-facts, rigid-ids, term-error)
 import cinch/infer/singleton (application-spine, contains-meta, obligation-text, proof-let-env, strict-value-scheme)
 import cinch/infer/record (par-syntax-name)
-import cinch/infer/pattern (RecursiveDefinition, edges-from, lambda-arity, later-combinator-head, lookup-expression-value, ownership-syntax-names, reaches-recursive-member, record-local-name, recursive-callable, recursive-definition-value, task-syntax-name, with-region)
+import cinch/infer/pattern (RecordUpdateHooks, RecursiveDefinition, edges-from, lambda-arity, later-combinator-head, lookup-expression-value, lookup-record-field-type, ownership-syntax-names, reaches-recursive-member, record-local-name, recursive-callable, recursive-definition-value, task-syntax-name, with-region)
 
-export align-handler-row, checked-quotation-origin-present, checked-recursive-closures, comparable, comparable-names, conjuncts, first-guard-error, forget-predicates, handled-do-error, handler-answer-type, handler-opening-scope, hint-record-receiver, index-record-scopes, inferred-if-result, is-capability-target, later-combinator-call, maybe-upgrade-finite-float-app, ownership-syntax-call, par-syntax-head, proof-combinator-symbol, record-projection-pattern, recursive-dependency-graph, recursive-function-exports, recursive-group-bindings, recursive-knot-name, recursive-use-graph, recursive-value-spine, remaining-conjunction, source-effect, source-handler-lambda-type, synthesizes-polytype, take-supply, task-syntax-head
+export align-handler-row, checked-quotation-origin-present, checked-recursive-closures, comparable, comparable-names, conjuncts, first-guard-error, forget-predicates, handled-do-error, handler-answer-type, handler-opening-scope, hint-record-receiver, index-record-scopes, infer-record-projection-with, inferred-if-result, is-capability-target, later-combinator-call, maybe-upgrade-finite-float-app, ownership-syntax-call, par-syntax-head, proof-combinator-symbol, record-projection-pattern, recursive-dependency-graph, recursive-function-exports, recursive-group-bindings, recursive-knot-name, recursive-use-graph, recursive-value-spine, remaining-conjunction, source-effect, source-handler-lambda-type, synthesizes-polytype, take-supply, task-syntax-head
 
 checked-quotation-origin-present: String -> Span -> Expr -> List IntrinsicOrigin -> Bool
 checked-quotation-origin-present owner site operand origins = case origins of
@@ -541,3 +541,40 @@ hint-record-receiver sp label receiver kinds env st = case normalize st receiver
     Some AmbiguousRecordField -> add-error sp ("ambiguous record field " <> label <> ": annotate the operand") st
     None -> add-error sp ("unknown record field " <> label) st)
   other -> st
+
+infer-record-projection-with: RecordUpdateHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> String -> Store -> (CoreTerm, Store)
+infer-record-projection-with hooks classes kinds families env locals sp value label st =
+  let infer-fn = hooks.ru-infer in
+  case infer-fn classes kinds families env locals value st of
+    (scrutinee, inferred) ->
+      let norm-scrut = normalize inferred (core-type scrutinee) in
+      case borrow-type-parts norm-scrut of
+        Some (is-mut, region, carrier) ->
+          (case lookup-record-field-type kinds env sp carrier label inferred of
+            (Some fty, s1) ->
+              let path-str = CString sp (primitive-type "String") label in
+              (CPrimitive sp fty "val-place-load" (CArgument sp scrutinee (CArgument sp path-str (CArgumentsEnd sp))), s1)
+            (None, s1) -> term-error sp ("unknown record field " <> label) s1)
+        None -> case scrutinee of
+          CPrimitive psp pty "val-place-load" (CArgument at root (CArgument bt (CString st2 sty prev-path) (CArgumentsEnd end))) ->
+            (case lookup-record-field-type kinds env sp norm-scrut label inferred of
+              (Some fty, s1) ->
+                let path-str = CString sp (primitive-type "String") (prev-path <> "." <> label) in
+                (CPrimitive sp fty "val-place-load" (CArgument sp root (CArgument sp path-str (CArgumentsEnd sp))), s1)
+              (None, s1) -> term-error sp ("unknown record field " <> label) s1)
+          other ->
+            let checked = hint-record-receiver sp label (core-type scrutinee) kinds env inferred in
+            (case root-name (normalize checked (core-type scrutinee)) of
+            Some owner -> (case hash-map-lookup owner (context-records kinds) of
+              Some (RecordShape name fields observations) -> if has label fields then
+                (case bind-pattern classes kinds families env locals (PCon sp (record-storage-name (has-observations observations) owner) (pat-spine sp (record-projection-pattern sp label fields))) (core-type scrutinee) checked of
+                  (bound, pattern, prepared) -> (case lookup-expression-value sp kinds (record-local-name label) bound prepared of
+                    (selected, done) -> (case (has-observations observations, thunk-function-parts (normalize done (core-type selected))) of
+                      (True, Some (row, result)) ->
+                        let observed = CApply sp result selected (CUnit sp (primitive-type "Unit")) in
+                        (CCase sp result scrutinee (CAlternative sp pattern observed (CAlternativesEnd sp)), done)
+                      (True, None) -> term-error sp "codata observation needs its checked closure" done
+                      (False, parts) -> (CCase sp (core-type selected) scrutinee (CAlternative sp pattern selected (CAlternativesEnd sp)), done))))
+                else term-error sp ("unknown record field " <> label) checked
+              other2 -> term-error sp "field projection needs the checked defining record contract" checked)
+            None -> term-error sp "field projection needs a known record type" checked)

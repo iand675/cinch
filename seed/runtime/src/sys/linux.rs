@@ -42,8 +42,6 @@ pub(crate) const PATH_MAX: usize = 4096;
 /// `openat` takes.
 const AT_FDCWD: i64 = -100;
 
-/// `O_RDONLY`.
-const O_RDONLY: i32 = 0;
 /// `O_CLOEXEC`: the descriptor must not survive an `exec`.
 const O_CLOEXEC: i32 = 0o2000000;
 
@@ -624,10 +622,6 @@ pub(crate) fn open(name: &[u8], flags: i32) -> (i64, i64) {
         )
     };
     split(raw)
-}
-
-pub(crate) fn open_read(name: &[u8]) -> (i64, i64) {
-    open(name, O_RDONLY | O_CLOEXEC)
 }
 
 pub(crate) fn exit(code: i32) -> ! {

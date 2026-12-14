@@ -74,7 +74,7 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -129,13 +129,6 @@ impl LiveStream {
         match self {
             LiveStream::Tcp(s) => s.shutdown(how),
             LiveStream::Unix(s) => s.shutdown(how),
-        }
-    }
-
-    fn as_raw_fd(&self) -> RawFd {
-        match self {
-            LiveStream::Tcp(s) => s.as_raw_fd(),
-            LiveStream::Unix(s) => s.as_raw_fd(),
         }
     }
 }

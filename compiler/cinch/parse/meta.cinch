@@ -29,7 +29,7 @@ import algebra/semigroup
 import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
   , parse-path, parse-type, parse-type-app, parse-type-atom, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
-import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, parse-pat, parse-value-name, record-field-label)
+import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, parse-pat, parse-tick-symbol-tail, parse-value-name, record-field-label)
 import cinch/parse/expr (parse-ctor-name, parse-expr)
 
 export parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta
@@ -331,7 +331,9 @@ fact-cell fuel sp scoped table toks src fix keys =
 parse-atom-for-key: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
 parse-atom-for-key toks src fix = case toks of
   t : rest -> case lt-token t of
-    TTickName name -> POk (ELitSym (sp-of t) name) rest
+    TTickName name ->
+      let (full, sym-sp, tail) = parse-tick-symbol-tail (sp-of t) name rest in
+      POk (ELitSym sym-sp full) tail
     TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote in a lattice key") rest
     TStr b -> POk (ELitStr (sp-of t) (bytes-to-string b)) rest
     TInt s -> POk (ELitInt (sp-of t) s) rest
@@ -497,6 +499,9 @@ parse-meta-dispatch sp word toks src fix =
     (case toks of
       t : rest -> case lt-token t of
         TVar w -> if w == "meta" then parse-meta-decl (sp-of t) True rest src fix
+          else if w == "fact" then parse-fact-decl (sp-of t) True rest src fix
+          else PBad
+        TWord w -> if w == "meta" then parse-meta-decl (sp-of t) True rest src fix
           else if w == "fact" then parse-fact-decl (sp-of t) True rest src fix
           else PBad
         _ -> PBad

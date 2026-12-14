@@ -52,7 +52,7 @@ import text/show (nat-to-string)
 import cinch/pipeline/cli (IrOnly, PipelineMode, RuntimeOutput, ServeEnv, after-check-artifacts-tuned, after-check-tuned)
 import cinch/pipeline/cli (after-object-client-tuned, after-parse-tuned, after-parse-with-tuned, after-resolve-tuned, arena-leave, arena-new)
 import cinch/pipeline/cli (check-expanded-source, check-expanded-source-raw, check-object-client-tuned)
-import cinch/pipeline/cli (checked-admitted-source-tuned, checked-object-bytes, checked-source-tuned)
+import cinch/pipeline/cli (checked-admitted-source-tuned, checked-object-bytes, checked-source-tuned, target-and-meta-view-io)
 import cinch/pipeline/cli (compile-source-interfaces-tuned, complete-build-interfaces-hashed, effective-inlining)
 import cinch/pipeline/cli (emit-object-client-query-cached, emit-object-client-tuned, emit-source-interfaces-tuned, emit-target-program-tuned, failure-output)
 import cinch/pipeline/cli (load-object-client, manifest-target, object-field, object-input-overlaps, object-package-row)
@@ -512,7 +512,7 @@ compile-source-library-object-roots-tuned tuning inlining profile requested mani
                 Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
                 Ok bytes -> case parse-for-tuning tuning source bytes (module-name-index (interface-fixity-headers interfaces)) of
                   Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
-                  Parsed program [] -> case target-view-program profile program of
+                  Parsed program [] -> case target-and-meta-view-io source profile bytes program of
                     Err message -> write-failure ir message pipeline-check-refused
                     Ok view -> (case check-object-client-tuned tuning profile bytes view admitted of
                       Err message -> write-failure ir message pipeline-check-refused
@@ -711,7 +711,7 @@ test-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-
       None ->
         case parse-program-with-index-tuned test-tuning source src hash-map-empty of
           Failed bundle -> report-test-failure ir (render-bundle bundle) pipeline-parse-failed
-          Parsed program [] -> case target-view-program profile program of
+          Parsed program [] -> case target-and-meta-view-io source profile src program of
             Err msg -> report-test-failure ir msg pipeline-check-refused
             Ok view -> case checked-source-tuned test-tuning profile view [] of
               Err errors -> report-test-failure ir (render-source-diagnostics src errors) pipeline-check-refused
@@ -890,7 +890,7 @@ bench-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest
         None ->
           case parse-program-with-index-tuned bench-tuning source src hash-map-empty of
             Failed bundle -> report-bench-failure ir (render-bundle bundle) pipeline-parse-failed
-            Parsed program [] -> case target-view-program profile program of
+            Parsed program [] -> case target-and-meta-view-io source profile raw-src program of
               Err msg -> report-bench-failure ir msg pipeline-check-refused
               Ok view -> case checked-source-tuned bench-tuning profile view [] of
                 Err errors -> report-bench-failure ir (render-source-diagnostics src errors) pipeline-check-refused
@@ -1019,7 +1019,7 @@ verify-codegen-source-tuned tuning profile manifest-opt object-opt module-name l
           Failed bundle -> do
             _ <- ioWrite (string-to-bytes ("cinch verify-codegen: parse failed:\n" <> render-bundle bundle <> "\n"))
             1
-          Parsed program [] -> case target-view-program profile program of
+          Parsed program [] -> case target-and-meta-view-io source profile src program of
             Err msg -> do
               _ <- ioWrite (string-to-bytes ("cinch verify-codegen: " <> msg <> "\n"))
               1
@@ -1247,7 +1247,7 @@ mutate-source-with-library tuning profile manifest-opt provider-opt library-opt 
               Failed bundle -> do
                 _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle bundle <> "\n"))
                 1
-              Parsed program [] -> case target-view-program profile program of
+              Parsed program [] -> case target-and-meta-view-io source profile src program of
                 Err msg -> do
                   _ <- ioWrite (string-to-bytes ("cinch mutate: " <> msg <> "\n"))
                   1
@@ -1268,7 +1268,7 @@ mutate-source-with-library tuning profile manifest-opt provider-opt library-opt 
           Failed bundle -> do
             _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle bundle <> "\n"))
             1
-          Parsed program [] -> case target-view-program profile program of
+          Parsed program [] -> case target-and-meta-view-io source profile src program of
             Err msg -> do
               _ <- ioWrite (string-to-bytes ("cinch mutate: " <> msg <> "\n"))
               1

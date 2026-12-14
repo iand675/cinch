@@ -51,7 +51,7 @@ import cinch/infer/context (ByteObservation, ImportedSyntax, NativeTransitionsOb
 import cinch/infer/type-conv (context-data-param-kinds, prelim-align-up, prelim-max-nat, result-type)
 import cinch/infer/promoted (convert, convert-index, convert-promoted, imported-scheme, make-scheme, parameters)
 import cinch/infer/imports (context-add-alias, context-add-data-param-kinds, context-add-kind, context-add-promoted-ctor, context-add-promoted-fn, context-add-promoted-rejection, context-data-families, context-promoted-fns, context-set-data-families, context-set-type-families, contract-text, indexed)
-import cinch/infer/proof (array-or-ad-canonical, bind-family-pat-vars, closed-imported-kind, collect-pat-var-names-list, find-data-param-kinds, foreign-defining-owner, has-any-pdk, imported-kinds, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, kernel-canonical-type, kind-arrow, kind-domains, param-data-kinds-of, register-nominal-kind, rewrite-wildcards-list, source-effect-kind, upsert-data-family, upsert-type-family)
+import cinch/infer/proof (array-or-ad-canonical, bind-family-pat-vars, closed-imported-kind, collect-pat-var-names-list, find-data-param-kinds, foreign-defining-owner, has-any-pdk, imported-kinds, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, infer-pat-var-kinds, kernel-canonical-type, kind-arrow, kind-domains, param-data-kinds-of, register-nominal-kind, rewrite-wildcards-list, source-effect-kind, upsert-data-family, upsert-type-family)
 
 export NominalStep, add-binding, applied-family, byte-length-body, check-defining-foreign-scheme, check-imported-constructor, check-imported-contract, check-imported-foreign-scheme, check-imported-refinements, check-imported-value, checked-imported-classes, class-kinds, clause-index, collect-body-contracts, collect-family-metadata, collect-nominal-kinds, collect-nominal-rows, context-add-total, context-native-transitions, context-with-import-indexes, context-with-native-transitions, core-value-scheme, decl-has-hint, decl-trust-contract, erase-intrinsic-param-guards, foreign-opaque-names, imported-foreign-row, imported-foreign-value, imported-runtime-class-kinds, indexed-clauses, insert-binding-trie, json-length, json-rows, method-slot-valid, native-transition-instance, prepare-import-syntax, prepare-instance-syntax, prepare-interface-nominal-plan, qualify-foreign-type, reg-trie-insert, register-foreign, register-imported-core-value, register-total-value, reverse-prepend, source-instance-nominals, source-native-transition-contracts, split-body-context, stage-generated-context, typed-class
 
@@ -110,7 +110,8 @@ compile-family-rule kinds owner sp param-ks param-pdks ret-k ret-pdk raw-args rh
       (pat-args, _) ->
         let var-names = reverse (collect-pat-var-names-list kinds pat-args []) in
         let nat-vars = infer-nat-vars-in-arg kinds (Some ret-k) ret-pdk rhs (infer-nat-vars-in-pats kinds param-ks param-pdks pat-args []) in
-        case bind-family-pat-vars var-names nat-vars 1000 of
+        let var-kinds = infer-pat-var-kinds param-ks pat-args [] in
+        case bind-family-pat-vars var-names nat-vars var-kinds 1000 of
           (pvars, pat-locals, _) ->
             case convert-family-lhs-args kinds pat-locals param-ks param-pdks pat-args st of
               (lhs-tys, s1) ->
@@ -208,7 +209,8 @@ collect-data-family-instances ds kinds st = case ds of
             (rewritten, _) ->
               let var-names = reverse (collect-pat-var-names-list kinds rewritten []) in
               let nat-vars = infer-nat-vars-in-pats kinds param-ks param-pdks rewritten [] in
-              case bind-family-pat-vars var-names nat-vars 1000 of
+              let var-kinds = infer-pat-var-kinds param-ks rewritten [] in
+              case bind-family-pat-vars var-names nat-vars var-kinds 1000 of
                 (pvars, pat-locals, _) ->
                   case convert-family-lhs-args kinds pat-locals param-ks param-pdks rewritten st of
                     (lhs-tys, s1) ->

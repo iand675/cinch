@@ -309,7 +309,7 @@ fn cross_object_census_and_unfolding() {
     // artifact's bodies describe: the writer runs after its own optimize.
     let profile = cinch::core::TargetProfile::native();
     let no_simplify = SimplifyOptions { max_iterations: 0, ..SimplifyOptions::default() };
-    let (mut program, _) =
+    let (program, _) =
         cinch::specialize::optimize_with(&program, &profile, &no_simplify).expect("specialize");
     let before: Vec<usize> = named.iter().map(|u| count_unit(&program, u)).collect();
 

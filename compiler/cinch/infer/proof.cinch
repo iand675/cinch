@@ -49,7 +49,7 @@ import cinch/infer/imports (bind-arrow-pattern, context-add-alias, context-add-b
 import cinch/infer/record (is-byte-length-symbol)
 import cinch/infer/expr (check-required, infer)
 
-export array-import-binding, array-or-ad-canonical, array-quantifiers-match, bind-family-pat-vars, bind-requirements, check-mvar-kernel-scheme, class-signature-types, closed-imported-kind, collect-kinds-with, collect-pat-var-names-list, constructor-result-arguments, context-add-byte-observation, context-add-identity, context-mvar-observation, elaboration-all-bindings, elaboration-proof-goals, find-data-param-kinds, foreign-defining-owner, has-any-pdk, identity-scheme, imported-carrier-kinds, imported-kinds, imported-observation-scheme, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, kernel-canonical-type, kind-arrow, kind-domains, law-class-arguments, law-local-quantifiers, law-operands, law-type-locals, needs-inference, normalize-patterns, param-data-kinds-of, pattern-vars-to-quants, phantom-signature-groups, refine-phantom-data-kinds, register-imported-array, register-imported-mvar, register-nominal-kind, retain-mutation-laws, rewrite-wildcards-list, source-effect-kind, structural-type-names, type-names, unsupported-decl, unsupported-import, upsert-data-family, upsert-type-family, validate-refinements
+export array-import-binding, array-or-ad-canonical, array-quantifiers-match, bind-family-pat-vars, bind-requirements, check-mvar-kernel-scheme, class-signature-types, closed-imported-kind, collect-kinds-with, collect-pat-var-names-list, constructor-result-arguments, context-add-byte-observation, context-add-identity, context-mvar-observation, elaboration-all-bindings, elaboration-proof-goals, find-data-param-kinds, foreign-defining-owner, has-any-pdk, identity-scheme, imported-carrier-kinds, imported-kinds, imported-observation-scheme, imported-refinement, infer-nat-vars-in-arg, infer-nat-vars-in-pats, infer-pat-var-kinds, kernel-canonical-type, kind-arrow, kind-domains, law-class-arguments, law-local-quantifiers, law-operands, law-type-locals, needs-inference, normalize-patterns, param-data-kinds-of, pattern-vars-to-quants, phantom-signature-groups, refine-phantom-data-kinds, register-imported-array, register-imported-mvar, register-nominal-kind, retain-mutation-laws, rewrite-wildcards-list, source-effect-kind, structural-type-names, type-names, unsupported-decl, unsupported-import, upsert-data-family, upsert-type-family, validate-refinements
 
 retain-mutation-laws: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> ImportedClasses -> List Decl -> List CoreClass -> List CoreInstance -> Store -> (List CheckedMutationLaw, Store)
 retain-mutation-laws classes kinds families env rows declarations descriptions instances st =
@@ -1167,12 +1167,31 @@ infer-nat-vars-in-pats kinds ks pdks pats acc = case pats of
     let (mk, rk) = case ks of [] -> (None, []); k : tail -> (Some k, tail) in
     let (mp, rp) = case pdks of [] -> (None, []); p : tail -> (p, tail) in
     infer-nat-vars-in-pats kinds rk rp rest (infer-nat-vars-in-arg kinds mk mp first acc)
-bind-family-pat-vars: List String -> List String -> Nat -> (List Nat, List (String, UType), Nat)
-bind-family-pat-vars names nat-vars next = case names of
+has-pat-var-kind: String -> List (String, Kind) -> Bool
+has-pat-var-kind target entries = case entries of
+  [] -> False
+  (v, _) : rest -> v == target || has-pat-var-kind target rest
+
+lookup-pat-var-kind: String -> List (String, Kind) -> Kind
+lookup-pat-var-kind target entries = case entries of
+  [] -> KType
+  (v, k) : rest -> if v == target then k else lookup-pat-var-kind target rest
+
+infer-pat-var-kinds: List Kind -> List TypeExpr -> List (String, Kind) -> List (String, Kind)
+infer-pat-var-kinds ks pats acc = case (ks, pats) of
+  (k : more-ks, pat : more-pats) ->
+    let next = case pat of
+          TName _ v | not (has-pat-var-kind v acc) -> (v, k) : acc
+          _ -> acc in
+    infer-pat-var-kinds more-ks more-pats next
+  _ -> acc
+
+bind-family-pat-vars: List String -> List String -> List (String, Kind) -> Nat -> (List Nat, List (String, UType), Nat)
+bind-family-pat-vars names nat-vars var-kinds next = case names of
   [] -> ([], [], next)
   v : rest ->
-    let ty = if has v nat-vars then UIndex (UCon "Nat" KType) (IBound next v) else UBound next v KType in
-    case bind-family-pat-vars rest nat-vars (next + 1) of
+    let ty = if has v nat-vars then UIndex (UCon "Nat" KType) (IBound next v) else UBound next v (lookup-pat-var-kind v var-kinds) in
+    case bind-family-pat-vars rest nat-vars var-kinds (next + 1) of
       (ids, locals, done) -> (next : ids, (v, ty) : locals, done)
 pattern-vars-to-quants: TypeContext -> String -> List TypeExpr -> List Quant
 pattern-vars-to-quants kinds owner pat-args =
@@ -1180,15 +1199,16 @@ pattern-vars-to-quants kinds owner pat-args =
   let pdks = find-data-param-kinds owner (canonical-identity owner) (context-data-param-kinds kinds) in
   let names = reverse (collect-pat-var-names-list kinds pat-args []) in
   let nat-vars = infer-nat-vars-in-pats kinds ks pdks pat-args [] in
-  make-pat-quants names nat-vars 0
-make-pat-quants: List String -> List String -> Nat -> List Quant
-make-pat-quants names nat-vars id = case names of
+  let var-kinds = infer-pat-var-kinds ks pat-args [] in
+  make-pat-quants names nat-vars var-kinds 0
+make-pat-quants: List String -> List String -> List (String, Kind) -> Nat -> List Quant
+make-pat-quants names nat-vars var-kinds id = case names of
   [] -> []
   v : rest ->
-    if v == "_" then make-pat-quants rest nat-vars id
+    if v == "_" then make-pat-quants rest nat-vars var-kinds id
     else
-      let k = if has v nat-vars then KValue (UCon "Nat" KType) else KType in
-      (Quant id v k False) : (make-pat-quants rest nat-vars (id + 1))
+      let k = if has v nat-vars then KValue (UCon "Nat" KType) else lookup-pat-var-kind v var-kinds in
+      (Quant id v k False) : (make-pat-quants rest nat-vars var-kinds (id + 1))
 register-nominal-kind: Span -> String -> Kind -> TypeContext -> Store -> (TypeContext, Store)
 register-nominal-kind sp name k kinds st = case context-kind name kinds of
   None -> (context-add-kind name k kinds, st)

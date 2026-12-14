@@ -261,7 +261,7 @@ impl App {
         for line in output.lines() {
             let line = line.trim_start();
             if let Some(rest) = line.strip_prefix("defined ") {
-                let (name, scheme) = match rest.split_once(" :: ") {
+                let (name, scheme) = match rest.split_once(": ").or_else(|| rest.split_once(" :: ")) {
                     Some((name, scheme)) => (name.trim(), scheme.trim()),
                     None => (rest.trim(), ""),
                 };
@@ -899,7 +899,7 @@ mod tests {
     #[test]
     fn submit_updates_transcript_and_bindings() {
         let mut app = App::new(std::env::temp_dir());
-        app.input.set("x :: Int".into());
+        app.input.set("x: Int".into());
         app.submit();
         app.input.set("x = 5".into());
         app.submit();
@@ -911,8 +911,8 @@ mod tests {
             .map(|entry| entry.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("defined x :: Int"), "{text}");
-        assert!(text.contains("5 :: Int"), "{text}");
+        assert!(text.contains("defined x: Int"), "{text}");
+        assert!(text.contains("5: Int"), "{text}");
         assert!(app.bindings.iter().any(|(name, scheme)| name == "x" && scheme == "Int"));
     }
 }

@@ -4309,8 +4309,8 @@ impl Checker {
                                 let pair_gid = this.tuple_ctor(2, span)?;
                                 let new_pair = app_spine(ECore::Ctor(pair_gid, vec![combined_ix_ty.clone(), c2_ty.clone()]), vec![combined_ix, ECore::Var(m_c)]);
                                 let m_rec = app_spine(
-                                    ECore::MkClos { fn_id: inner_map_gid.clone(), env: vec![ECore::Var(m_ix1)] },
-                                    vec![ECore::Var(m_t)],
+                                    ECore::MkClos { fn_id: inner_map_gid.clone(), env: Vec::new() },
+                                    vec![ECore::Var(m_ix1), ECore::Var(m_t)],
                                 );
                                 let m_body = ECore::Case {
                                     scrut: Box::new(ECore::Var(m_seq)),
@@ -4330,7 +4330,7 @@ impl Checker {
                                 };
                                 this.pending_rec.push((
                                     inner_map_gid.clone(),
-                                    ECore::Lam { params: vec![m_seq], body: Box::new(m_body) },
+                                    ECore::Lam { params: vec![m_ix1, m_seq], body: Box::new(m_body) },
                                 ));
 
                                 let flat_gid = this.optic_unit_id("cflat");
@@ -4347,8 +4347,8 @@ impl Checker {
                                 this.note_local_ty(fl_ix1, &ix1_el_ty);
                                 this.note_local_ty(fl_a, &a1_ty);
                                 let sub_seq = app_spine(
-                                    ECore::MkClos { fn_id: inner_map_gid, env: vec![ECore::Var(fl_ix1)] },
-                                    vec![app_spine(ECore::Var(f2_col), vec![ECore::Var(fl_a)])],
+                                    ECore::MkClos { fn_id: inner_map_gid, env: Vec::new() },
+                                    vec![ECore::Var(fl_ix1), app_spine(ECore::Var(f2_col), vec![ECore::Var(fl_a)])],
                                 );
                                 let rest_seq = app_spine(
                                     ECore::MkClos { fn_id: flat_gid.clone(), env: vec![ECore::Var(f2_col)] },

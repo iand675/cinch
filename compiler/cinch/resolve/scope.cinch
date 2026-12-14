@@ -23,7 +23,7 @@ export defining-symbol, duplicate-group-sites, export-items, exports-identity, f
 export group-binding-sites, group-memo-names, group-signature-sites, group-site-name, has-export-declaration
 export has-name, hide-mutation-selectors, instance-head-names, interface-bindings, lookup-binding
 export macro-binding, method-scopes, module-order, module-visibility, name-qualifier, opaque-name-reserved
-export orphan-group-signatures, own-bindings, pattern-names, patterns-names, rename-pat, rename-pats
+export orphan-group-signatures, own-bindings, pattern-names, patterns-names, qualify, rename-pat, rename-pats
 export rename-predicate, rename-proof-bounds, rename-type, resolve-tactic-plan, resolve-use, scope-index
 export select-phase, short-name, source-effect-name, stage-type-name, type-name, validate-modules
 export vector-alternative, view-index, visible-lookup
@@ -249,6 +249,7 @@ declares-macros: List Decl -> Bool
 declares-macros declarations = case declarations of
   [] -> False
   (DMacroBinding s name) : rest -> True
+  (DMeta _ _) : rest -> True
   other : rest -> declares-macros rest
 
 -- A resolved method already names its binding; re-deriving the symbol from
@@ -348,7 +349,7 @@ index-module-imports: Array Module -> HashMap String Bool -> HashMap String Bool
 index-module-imports modules available source-names remaining ordinal waiting edges queue = case remaining of
   [] -> order-ready-modules modules waiting edges queue []
   m : rest ->
-    let (count0, edges0) = index-import-edges available ordinal (module-decls m) 0 edges in
+    let (count0, edges0) = index-import-edges available source-names ordinal (module-decls m) 0 edges in
     let (count, dependents) = case nested-parent-of m of
           Some parent ->
             if referenced parent source-names
@@ -363,13 +364,26 @@ index-module-imports modules available source-names remaining ordinal waiting ed
       0 -> index-module-imports modules available source-names rest (ordinal + 1) waiting dependents (push-ready ordinal m queue)
       _ -> index-module-imports modules available source-names rest (ordinal + 1)
         (hash-map-insert ordinal count waiting) dependents queue
-index-import-edges: HashMap String Bool -> Nat -> List Decl -> Nat -> HashMap String (List Nat) -> (Nat, HashMap String (List Nat))
-index-import-edges available ordinal declarations count edges = case declarations of
+index-member-edge: HashMap String Bool -> HashMap String Bool -> Nat -> String -> List (String, Option String) -> Nat -> HashMap String (List Nat) -> (Nat, HashMap String (List Nat))
+index-member-edge available source-names ordinal home members count edges = case members of
   [] -> (count, edges)
-  (DImport site home mods alias members hidden args) : rest | not (referenced home available) ->
-    let dependents = (case hash-map-lookup home edges of Some rows -> rows; None -> []) in
-    index-import-edges available ordinal rest (count + 1) (hash-map-insert home (ordinal : dependents) edges)
-  other : rest -> index-import-edges available ordinal rest count edges
+  (mname, _) : rest ->
+    let child = cat [home, "/", mname] in
+    if referenced child source-names && not (referenced child available) then
+      let dependents = (case hash-map-lookup child edges of Some rows -> rows; None -> []) in
+      index-member-edge available source-names ordinal home rest (count + 1) (hash-map-insert child (ordinal : dependents) edges)
+    else index-member-edge available source-names ordinal home rest count edges
+index-import-edges: HashMap String Bool -> HashMap String Bool -> Nat -> List Decl -> Nat -> HashMap String (List Nat) -> (Nat, HashMap String (List Nat))
+index-import-edges available source-names ordinal declarations count edges = case declarations of
+  [] -> (count, edges)
+  (DImport site home mods alias members hidden args) : rest ->
+    case (if not (referenced home available) then
+            let dependents = (case hash-map-lookup home edges of Some rows -> rows; None -> []) in
+            (count + 1, hash-map-insert home (ordinal : dependents) edges)
+          else (count, edges)) of
+      (c1, e1) -> case index-member-edge available source-names ordinal home members c1 e1 of
+        (c2, e2) -> index-import-edges available source-names ordinal rest c2 e2
+  other : rest -> index-import-edges available source-names ordinal rest count edges
 #[diverges]
 order-ready-modules: Array Module -> HashMap Nat Nat -> HashMap String (List Nat) -> ReadyModules -> List Module -> (List Module, List Module)
 order-ready-modules modules waiting edges queue ordered = case queue of
@@ -398,12 +412,19 @@ waiting-modules modules waiting ordinal = case array-get modules ordinal of
     Some count | count > 0 -> m : (waiting-modules modules waiting (ordinal + 1))
     other -> waiting-modules modules waiting (ordinal + 1)
 
-select-members: Span -> String -> List (String, Option String) -> HashMap String Binding -> (List Binding, List Diagnostic)
-select-members sp path members surface = case members of
+select-members: Span -> String -> List (String, Option String) -> HashMap String Binding -> HashMap String Scoped -> (List Binding, List Diagnostic)
+select-members sp path members surface done = case members of
   [] -> ([], [])
-  (name, alias) : rest -> case select-members sp path rest surface of
+  (name, alias) : rest -> case select-members sp path rest surface done of
     (others, errors) -> case hash-map-lookup name surface of
-      None -> (others, fail sp (cat ["`", path, "` has no member `", name, "` to import (as `", (case alias of None -> name; Some renamed -> renamed), "`)"]) <> errors)
+      None ->
+        let sub-path = cat [path, "/", name] in
+        (case hash-map-lookup sub-path done of
+          Some (Scoped _ child-surface _ _) ->
+            let qual-name = case alias of None -> name; Some renamed -> renamed in
+            (qualify qual-name child-surface <> others, errors)
+          None ->
+            (others, fail sp (cat ["`", path, "` has no member `", name, "` to import (as `", (case alias of None -> name; Some renamed -> renamed), "`)"]) <> errors))
       Some (Binding visible owner symbol) ->
         ((Binding (case alias of None -> name; Some renamed -> renamed) owner symbol) : others, errors)
 
@@ -427,10 +448,10 @@ without-hidden hidden surface = case surface of
 -- qualifier alike: `import A hiding (shared)` leaves `A.shared` unknown
 -- in exactly the way a name A never exported is unknown, and the refusal
 -- names the spelling the program used.
-import-surface: Span -> String -> List (String, Option String) -> List String -> List Binding -> (List Binding, List Diagnostic)
-import-surface sp path members hidden surface = case (members, hidden) of
+import-surface: Span -> String -> List (String, Option String) -> List String -> List Binding -> HashMap String Scoped -> (List Binding, List Diagnostic)
+import-surface sp path members hidden surface done = case (members, hidden) of
   ([], []) -> (surface, [])
-  (first : more, []) -> select-members sp path members (binding-index surface)
+  (first : more, []) -> select-members sp path members (binding-index surface) done
   ([], first : more) -> (without-hidden (reference-index hidden) surface, hidden-errors sp path hidden (binding-index surface))
   -- The pairing is refused. The view still carries the hidden surface, the
   -- same best-effort a failed selection returns, so the refusal is one
@@ -447,7 +468,7 @@ import-views ds done = case ds of
     (views, errors) -> case d of
       DImport s path mods alias members hidden args -> case hash-map-lookup path done of
         None -> (views, fail s (cat ["module was not resolved before its importer: ", path]) <> errors)
-        Some (Scoped home surface body bindings) -> case import-surface s path members hidden surface of
+        Some (Scoped home surface body bindings) -> case import-surface s path members hidden surface done of
           (selected, failures) ->
             ((View s path (case alias of None -> short-name path; Some qualifier -> qualifier)
               (case alias of None -> False; Some qualifier -> case members of [] -> True; item : more -> False) (case mods of [mode] | (mode == "stage") -> select-phase True selected; other -> selected)) : views, failures <> errors)

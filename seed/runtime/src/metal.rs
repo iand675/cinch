@@ -210,13 +210,6 @@ mod objc {
     }
 
     #[inline]
-    pub unsafe fn msg2_usize_void(obj: *mut c_void, s: *mut c_void, a1: usize, a2: usize) {
-        let f: unsafe extern "C" fn(*mut c_void, *mut c_void, usize, usize) =
-            unsafe { std::mem::transmute(api().unwrap().msg_send) };
-        unsafe { f(obj, s, a1, a2) }
-    }
-
-    #[inline]
     pub unsafe fn msg2_ptr_err(
         obj: *mut c_void,
         s: *mut c_void,
@@ -318,12 +311,6 @@ mod objc {
         }
         let desc = unsafe { msg0(err, sel(b"localizedDescription\0")) };
         unsafe { nsstring_to_rust(desc) }
-    }
-
-    pub unsafe fn retain(obj: *mut c_void) {
-        if !obj.is_null() {
-            unsafe { msg0(obj, sel(b"retain\0")) };
-        }
     }
 
     pub unsafe fn release(obj: *mut c_void) {

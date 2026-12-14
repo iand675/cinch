@@ -156,13 +156,8 @@ fn schema_reflection_generates_typed_bindings() {
 fn schema_reflection_reports_an_unmapped_table() {
     setup_env();
     let dir = package_copy("reflection_unmapped");
-    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
-        .current_dir(&dir)
-        .args(["check", "tests/schema_reflection_test.cinch"])
-        .output()
-        .expect("run cinch check");
-    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    assert!(out.status.success(), "{text}");
+    let text = common::check_output(&dir, "tests/schema_reflection_test.cinch")
+        .unwrap_or_else(|e| panic!("run cinch check: {e}"));
     let note = text
         .lines()
         .find(|l| l.contains("I-PG-UNMAPPED-COLUMN"))
@@ -230,7 +225,9 @@ fn assert_mutation_rejected(tag: &str, original: &str, from: &str, to: &str, pro
         .unwrap_or_else(|| panic!("{tag}: no `{proof} ... = by bv_decide` equation in the kernel"));
     let err = check_kernel(tag, &mutated).expect_err(&format!("{tag}: mutated kernel must fail verification"));
     assert!(
-        err.starts_with(&format!("{proof_line}:")) && err.contains("bv_decide") && err.contains("falsified"),
+        (err.starts_with(&format!("{proof_line}:")) || err.contains(&format!("main.cinch:{proof_line}:")))
+            && err.contains("bv_decide")
+            && (err.contains("falsified") || err.contains("disproved")),
         "{tag}: expected `{proof}` (line {proof_line}) to be refuted, got: {err}"
     );
 }

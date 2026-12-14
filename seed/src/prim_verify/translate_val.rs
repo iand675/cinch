@@ -7092,15 +7092,15 @@ mod source_context_tests {
                 &crate::core::TargetProfile::native()).unwrap().0
         };
         let checked = check(concat!(
-            "module Main where\n",
-            "  one :: Bool -> U32\n  one flag = 1\n",
-            "  forward :: Bool -> U32\n  forward flag = one flag\n",
-            "  wrong :: Bool -> U32\n  wrong flag = 0\n",
-            "  wrongResult :: Bool -> U64\n  wrongResult flag = 1\n",
-            "  bytesClaim :: Bytes -> U32\n  bytesClaim buffer = 1\n",
-            "  data Impostor where\n    IZero :: Impostor\n    ISucc :: Impostor -> Impostor\n",
-            "  impostorClaim :: Impostor -> U32\n  impostorClaim buffer = 1\n",
-            "  mixed :: I64 -> I64 %0 -> U32 -> U32\n  mixed first _ last = last\n",
+            "module Main\n",
+            "  one: Bool -> U32\n  one flag = 1\n",
+            "  forward: Bool -> U32\n  forward flag = one flag\n",
+            "  wrong: Bool -> U32\n  wrong flag = 0\n",
+            "  wrongResult: Bool -> U64\n  wrongResult flag = 1\n",
+            "  bytesClaim: Bytes -> U32\n  bytesClaim buffer = 1\n",
+            "  data Impostor\n    | IZero: Impostor\n    | ISucc: Impostor -> Impostor\n",
+            "  impostorClaim: Impostor -> U32\n  impostorClaim buffer = 1\n",
+            "  mixed: I64 -> I64 %0 -> U32 -> U32\n  mixed first _ last = last\n",
         ));
         let context = checked.context();
         let mut engine = VerifierEngine::default_engine(Policy::jpl_strict());
@@ -7116,7 +7116,7 @@ mod source_context_tests {
         for name in ["Main.wrongResult", "Main.bytesClaim", "Main.impostorClaim", "Main.mixed"] {
             assert!(build_core_assertion_obligation_with_context(&context, name).is_err(), "{name}");
         }
-        let different_carrier = check("module Main where\n  one :: U8 -> U32\n  one flag = 1\n");
+        let different_carrier = check("module Main\n  one: U8 -> U32\n  one flag = 1\n");
         let changed = build_core_assertion_obligation_with_context(&different_carrier.context(), "Main.one").unwrap();
         assert_ne!(original.semantics_id, changed.semantics_id,
             "unused source parameters still bind the actual carrier authority");

@@ -24,7 +24,7 @@ import cinch/resolve/scope (defining-symbol, duplicate-group-sites, export-items
 import cinch/resolve/scope (group-binding-sites, group-memo-names, group-signature-sites, group-site-name, has-export-declaration)
 import cinch/resolve/scope (has-name, hide-mutation-selectors, instance-head-names, interface-bindings, lookup-binding)
 import cinch/resolve/scope (macro-binding, method-scopes, module-order, module-visibility, name-qualifier, opaque-name-reserved)
-import cinch/resolve/scope (orphan-group-signatures, own-bindings, pattern-names, patterns-names, rename-pat, rename-pats)
+import cinch/resolve/scope (orphan-group-signatures, own-bindings, pattern-names, patterns-names, qualify, rename-pat, rename-pats)
 import cinch/resolve/scope (rename-predicate, rename-proof-bounds, rename-type, resolve-tactic-plan, resolve-use, scope-index)
 import cinch/resolve/scope (select-phase, short-name, source-effect-name, stage-type-name, type-name, validate-modules)
 import cinch/resolve/scope (vector-alternative, view-index, visible-lookup)
@@ -291,8 +291,10 @@ rename-do: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-do visible locals statements = case statements of
   EArgsEnd sp -> (statements, [])
   EArg sp (EBind at name rhs) rest -> (case rename-expr visible locals rhs of
-    (value, errors) -> case rename-do visible (if name == "_" then locals else name : locals) rest of
-      (more, others) -> (EArg sp (EBind at name value) more, errors <> others))
+    (value, errors) ->
+      let real-name = if string-starts-with "#try:" name then string-drop 5 name else name in
+      case rename-do visible (if real-name == "_" then locals else real-name : locals) rest of
+        (more, others) -> (EArg sp (EBind at name value) more, errors <> others))
   EArg sp (EDoLet at simple bindings) rest ->
     let sites = group-binding-sites bindings in
     let declared = map group-site-name sites in
@@ -677,7 +679,9 @@ rename-decl home visible declarations methods d = case d of
       Visible insertion homes caller -> case find-home owner homes of
         None -> ([], fail s (cat ["macro definition module is unavailable: ", owner]))
         Some (LexicalScope origin captured order index aliases) ->
-          let group = decls-of template in let declared = own-bindings home group [] in
+          let group = decls-of template in
+          let raw-declared = own-bindings home group [] in
+          let declared = raw-declared <> qualify home raw-declared in
           let scoped = LexicalScope origin captured (declared <> order) (extend-generated declared index) aliases in
           rename-decls home (Visible scoped homes (CallerScope insertion [] caller)) group)
   DMacroBinding s name -> ([], [])

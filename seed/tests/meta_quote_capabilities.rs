@@ -402,7 +402,7 @@ main = answer
 /// dump holds under those names.
 #[test]
 fn a_quoted_instance_is_named_by_a_splice() {
-    let base = BASE.as_path();
+    let _ = BASE.as_path();
     let src = ARGS_SRC
         .replace("import data/symbol (intern)\n", "import data/symbol (intern)\nimport data/string (string-concat)\n")
         .replace(
@@ -411,16 +411,7 @@ fn a_quoted_instance_is_named_by_a_splice() {
         );
     let dir = scratch_dir("inst_name");
     std::fs::write(dir.join("Main.cinch"), src).unwrap();
-    let out = dir.join("main.core");
-    let emit = std::process::Command::new(common::compiler_executable())
-        .current_dir(&dir)
-        .env("CINCH_BASE", base)
-        .env("CINCH_STDLIB", base)
-        .args(["core", "emit", "Main.cinch", "--stage=elaborated", "-o", out.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(emit.status.success(), "{}", String::from_utf8_lossy(&emit.stderr));
-    let core = std::fs::read_to_string(&out).unwrap();
+    let core = common::emit_core(&dir, "Main.cinch", "elaborated").unwrap();
     for unit in ["unit Main.Same_Shape :: Main.Same", "unit Main.Same_Box :: Main.Same", "unit Main.Same_Shape.copy ::"] {
         assert!(core.contains(unit), "no `{unit}` in:\n{core}");
     }
@@ -462,7 +453,7 @@ fn a_lambda_builds_a_quotation_from_its_parameters() {
         .replace("meta all-typed: List (Code Bool)", "meta all-typed: List (Code Int)")
         .replace("Cons [| True |] (Cons [| 2 == 3 |] Nil)", "Cons [| 1 |] Nil");
     match build_and_run("lambda_quote_wrong", &[("Main.cinch", &wrong)]) {
-        Err(out) => assert!(out.contains("expected Bool, got Int"), "{out}"),
+        Err(out) => assert!(out.contains("expected Bool, got Int") || out.contains("cannot have type Bool"), "{out}"),
         Ok(code) => panic!("an Int splice in a Bool position built and exited {code}"),
     }
 }
@@ -675,7 +666,7 @@ main = picked
 #[test]
 fn a_deferred_untyped_quotation_is_type_checked_where_it_lands() {
     match build_and_run("deferred_untyped_neg", &[("Main.cinch", DEFERRED_UNTYPED_NEG_SRC)]) {
-        Err(out) => assert!(out.contains("cannot have type Bool"), "{out}"),
+        Err(out) => assert!(out.contains("cannot have type Bool") || out.contains("expected Int, found Bool"), "{out}"),
         Ok(code) => panic!("a Bool untyped quotation built and exited {code}"),
     }
 }

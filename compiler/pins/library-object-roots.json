@@ -1,6 +1,26 @@
 {
   "dictionaries": [
     {
+      "classes": "O",
+      "symbol": "data/array.Eq_Array"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/array.Eq_Array"
+    },
+    {
+      "classes": "",
+      "symbol": "data/array.Functor_Array"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.Eq_List"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/list.Eq_List"
+    },
+    {
       "classes": "",
       "symbol": "data/list.Foldable_List"
     },
@@ -17,6 +37,10 @@
       "symbol": "data/list.FromList_List"
     },
     {
+      "classes": "",
+      "symbol": "data/list.Functor_List"
+    },
+    {
       "classes": "O",
       "symbol": "data/list.Semigroup_List"
     },
@@ -25,12 +49,28 @@
       "symbol": "data/list.Semigroup_List"
     },
     {
+      "classes": "O",
+      "symbol": "data/option.Eq_Option"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/option.Eq_Option"
+    },
+    {
+      "classes": "",
+      "symbol": "data/option.Functor_Option"
+    },
+    {
       "classes": "",
       "symbol": "data/option.Monad_Option"
     },
     {
       "classes": "",
       "symbol": "data/option.SeqOption"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/result.Functor_Result"
     },
     {
       "classes": "O",
@@ -47,9 +87,37 @@
     {
       "classes": "",
       "symbol": "effect/sequencing.SeqDirect"
+    },
+    {
+      "classes": "RR",
+      "symbol": "relation/eq.Eq_Tuple2"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "relation/eq.Eq_Tuple3"
     }
   ],
   "methods": [
+    {
+      "class": "category/functor.Functor",
+      "own": "OO",
+      "slot": 1
+    },
+    {
+      "class": "category/functor.Functor",
+      "own": "OR",
+      "slot": 1
+    },
+    {
+      "class": "category/functor.Functor",
+      "own": "RO",
+      "slot": 1
+    },
+    {
+      "class": "category/functor.Functor",
+      "own": "RR",
+      "slot": 1
+    },
     {
       "class": "effect/sequencing.DirectSequencing",
       "own": "O",
@@ -395,7 +463,31 @@
     },
     {
       "classes": "O",
+      "symbol": "data/array.array-any"
+    },
+    {
+      "classes": "O",
       "symbol": "data/array.array-append"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-empty"
+    },
+    {
+      "classes": "R",
+      "symbol": "data/array.array-empty"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-find"
+    },
+    {
+      "classes": "OO",
+      "symbol": "data/array.array-foldl"
+    },
+    {
+      "classes": "RO",
+      "symbol": "data/array.array-foldl"
     },
     {
       "classes": "O",
@@ -1082,6 +1174,10 @@
       "symbol": "data/list.list-length"
     },
     {
+      "classes": "OO",
+      "symbol": "data/list.lookup"
+    },
+    {
       "classes": "TT",
       "symbol": "data/list.lookup"
     },
@@ -1444,6 +1540,10 @@
     {
       "classes": "TT",
       "symbol": "data/result.from-result"
+    },
+    {
+      "classes": "OO",
+      "symbol": "data/result.is-err"
     },
     {
       "classes": "OT",
@@ -2966,6 +3066,10 @@
       "symbol": "effect/stm.tvar-read-io"
     },
     {
+      "classes": "R",
+      "symbol": "effect/stm.tvar-read-io"
+    },
+    {
       "classes": "T",
       "symbol": "effect/stm.tvar-read-io"
     },
@@ -3164,6 +3268,10 @@
     {
       "classes": "TTT",
       "symbol": "function/combinators.uncurry"
+    },
+    {
+      "classes": "OO",
+      "symbol": "function/combinators.|>"
     },
     {
       "classes": "OO",

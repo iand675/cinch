@@ -1604,6 +1604,7 @@ static bool with_starts_effect_path(Scanner *s, TSLexer *lexer) {
 
 static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
                            uint32_t tok_line, TSLexer *lexer) {
+  (void)lexer;
   bool check = true;
   bool is_lparen_like = tc->kind == KIND_LPAREN || tc->kind == KIND_SPLICE;
   bool same_line = s->prev_tok_valid && tok_line == s->prev_tok_line;

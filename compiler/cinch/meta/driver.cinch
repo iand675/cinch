@@ -1,0 +1,508 @@
+-- | cinch/meta/driver: Stage 3 relational metaprogramming orchestrator.
+--
+-- Runs Step 1/2 metadata & snapshot population, stratified fixpoint evaluation
+-- across `MetaRule`/`MetaLint` declarations, declaration parsing/injection
+-- (with hygienic `DGeneratedGroup` scoping for cross-module emission), and
+-- `compiler/Diagnostic` reporting.
+
+import algebra/semigroup ((<>))
+import cinch/ast (DData, DFun, DGeneratedGroup, DImport, DMeta, Decl, EAlt, EAltsEnd, EAnn, EApp, EArg, EArgsEnd, EBin, EBind, EBinding, EBindingsEnd, ECase, ECon, EDo, EDoLet, EFamilyCon, EIf, ELam, ELet, ELetRec, ELetScope, EList, ELocalGroup, ELocalMemo, ELocalStrict, ENeg, EProject, EQuote, ERecord, ERecordField, ERecordInit, ERecordSpread, ESplice, ETuple, ETypeApp, EVar, Expr, FactRow, MetaFact, MetaFnEq, MetaFnSig, MetaLint, MetaRule, Module, Pat, Program, TApp, TForall, TFun, TFunEff, TName, TUsageArrow, TUsing, TypeExpr, decl-spine, decls-of, module-decls)
+import cinch/meta/eval (MetaEvalState, MetaFnEnv, build-fn-env, eval-meta-expr, eval-quote-payload, eval-rule-body)
+import cinch/meta/tables (builtin-compiler-row-decls, collect-snapshot-paths, is-derive-req-stub, populate-reflection-tables, populate-snapshots, render-table-record-decls)
+import cinch/meta/types (MetaSiteCtx, MetaTableStore, MetaVal, MVDeclAst, MVExprAst, MVInstanceDeclAst, MVModulePath, MVSpan, MVString, MVSymbol, MVTypeDeclAst, MVValueDeclAst, empty-table-store, has-meta-work, meta-val-field, table-insert-row, table-rows, table-total-rows)
+import cinch/parse (parse-generated-declarations)
+import cinch/parse/token (Fix)
+import cinch/report (Diagnostic)
+import data/bool (not)
+import data/bytes
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
+import data/list (List, Nil, Cons, map, reverse)
+import data/nat
+import data/option (Option, None, Some)
+import data/result (Result, Err, Ok)
+import text/lex (Span)
+import text/scan (string-contains, string-join)
+
+export collect-snapshot-paths, has-meta-work, run-meta-program
+
+default-meta-fixes: List (String, Fix)
+default-meta-fixes =
+  [ ("*", Fix "infixl" 7)
+  , ("/", Fix "infixl" 7)
+  , ("+", Fix "infixl" 6)
+  , ("-", Fix "infixl" 6)
+  , (":", Fix "infixr" 5)
+  , ("<>", Fix "infixr" 5)
+  , ("<$>", Fix "infixl" 4)
+  , ("<*>", Fix "infixl" 4)
+  , ("==", Fix "infix" 4)
+  , ("/=", Fix "infix" 4)
+  , ("<", Fix "infix" 4)
+  , ("<=", Fix "infix" 4)
+  , (">", Fix "infix" 4)
+  , (">=", Fix "infix" 4)
+  , ("&&", Fix "infixr" 3)
+  , ("||", Fix "infixr" 2)
+  , ("|>", Fix "infixl" 1)
+  , ("$", Fix "infixr" 0)
+  ]
+
+data EmittedGroup = {
+  eg-target: String,
+  eg-origin: String,
+  eg-span: Span,
+  eg-text: String,
+}
+
+data MetaOutput = {
+  mo-program: Program,
+  mo-notes: List String,
+  mo-errors: List Diagnostic,
+}
+
+-- | Execute all Step 1/2 relational rules and materialize declarations & diagnostics.
+run-meta-program: Program -> HashMap String Bytes -> (Program, List String, List Diagnostic)
+run-meta-program prog loaded-snaps =
+  if not (has-meta-work prog) then (prog, [], [])
+  else
+    let fn-env = build-fn-env prog in
+    let store0 = populate-reflection-tables prog empty-table-store in
+    let (store1, snap-errs) = populate-snapshots prog loaded-snaps store0 in
+    let quote-args-errs = check-typed-quote-args-mods (prog.modules) [] in
+    let store2 = insert-fact-decls fn-env prog store1 in
+    let store3 = run-rules-fixpoint 8 fn-env (prog.modules) store2 in
+    materialize-sinks fn-env prog store3 (snap-errs <> quote-args-errs)
+
+type-expr-returns-code: TypeExpr -> Bool
+type-expr-returns-code ty = case ty of
+  TApp _ (TName _ name) _ -> name == "Code"
+  TFun _ _ ret -> type-expr-returns-code ret
+  TFunEff _ _ _ ret -> type-expr-returns-code ret
+  TUsageArrow _ _ inner -> type-expr-returns-code inner
+  TForall _ _ inner -> type-expr-returns-code inner
+  TUsing _ _ inner -> type-expr-returns-code inner
+  _ -> False
+
+first-some-span: Option Span -> Option Span -> Option Span
+first-some-span a b = case a of
+  Some _ -> a
+  None -> b
+
+expr-find-args-in-quote: Bool -> Expr -> Option Span
+expr-find-args-in-quote in-quote e = case e of
+  EApp _ (EVar at fn) (ESplice _ inner) ->
+    if in-quote && fn == "#args" then Some at
+    else expr-find-args-in-quote in-quote inner
+  ESplice _ inner -> expr-find-args-in-quote in-quote inner
+  EQuote _ inner -> expr-find-args-in-quote True inner
+  ECon _ _ args -> expr-find-args-in-quote in-quote args
+  EFamilyCon _ _ _ args -> expr-find-args-in-quote in-quote args
+  EArg _ x rest -> first-some-span (expr-find-args-in-quote in-quote x) (expr-find-args-in-quote in-quote rest)
+  EApp _ fn arg -> first-some-span (expr-find-args-in-quote in-quote fn) (expr-find-args-in-quote in-quote arg)
+  EBin _ _ l r -> first-some-span (expr-find-args-in-quote in-quote l) (expr-find-args-in-quote in-quote r)
+  ENeg _ x -> expr-find-args-in-quote in-quote x
+  EAnn _ x _ -> expr-find-args-in-quote in-quote x
+  ETypeApp _ x _ -> expr-find-args-in-quote in-quote x
+  ELam _ _ body -> expr-find-args-in-quote in-quote body
+  ELet _ bs body -> first-some-span (expr-find-args-in-quote in-quote bs) (expr-find-args-in-quote in-quote body)
+  ELetRec _ bs body -> first-some-span (expr-find-args-in-quote in-quote bs) (expr-find-args-in-quote in-quote body)
+  ELetScope _ body -> expr-find-args-in-quote in-quote body
+  ELocalGroup _ bs body -> first-some-span (expr-find-args-in-quote in-quote bs) (expr-find-args-in-quote in-quote body)
+  EBinding _ _ rhs rest -> first-some-span (expr-find-args-in-quote in-quote rhs) (expr-find-args-in-quote in-quote rest)
+  EIf _ c t f -> first-some-span (expr-find-args-in-quote in-quote c) (first-some-span (expr-find-args-in-quote in-quote t) (expr-find-args-in-quote in-quote f))
+  ECase _ sc alts -> first-some-span (expr-find-args-in-quote in-quote sc) (expr-find-args-in-quote in-quote alts)
+  EAlt _ _ body rest -> first-some-span (expr-find-args-in-quote in-quote body) (expr-find-args-in-quote in-quote rest)
+  ETuple _ args -> expr-find-args-in-quote in-quote args
+  EList _ args -> expr-find-args-in-quote in-quote args
+  ERecord _ _ fs -> expr-find-args-in-quote in-quote fs
+  ERecordField _ _ v rest -> first-some-span (expr-find-args-in-quote in-quote v) (expr-find-args-in-quote in-quote rest)
+  ERecordInit _ _ opt rest -> first-some-span (case opt of Some v -> expr-find-args-in-quote in-quote v; None -> None) (expr-find-args-in-quote in-quote rest)
+  ERecordSpread _ spv rest -> first-some-span (expr-find-args-in-quote in-quote spv) (expr-find-args-in-quote in-quote rest)
+  EProject _ x _ -> expr-find-args-in-quote in-quote x
+  EBind _ _ x -> expr-find-args-in-quote in-quote x
+  EDo _ x -> expr-find-args-in-quote in-quote x
+  EDoLet _ _ x -> expr-find-args-in-quote in-quote x
+  _ -> None
+
+collect-code-meta-fns: List Decl -> HashMap String Bool -> HashMap String Bool
+collect-code-meta-fns ds acc = case ds of
+  [] -> acc
+  DMeta _ (MetaFnSig _ name ty) : rest ->
+    let next = if type-expr-returns-code ty then hash-map-insert name True acc else acc in
+    collect-code-meta-fns rest next
+  DGeneratedGroup _ owner _ inner : rest ->
+    if is-derive-req-stub owner then collect-code-meta-fns rest acc
+    else collect-code-meta-fns (decls-of inner <> rest) acc
+  _ : rest -> collect-code-meta-fns rest acc
+
+check-typed-quote-args-decls: HashMap String Bool -> List Decl -> List Diagnostic -> List Diagnostic
+check-typed-quote-args-decls code-fns ds errs = case ds of
+  [] -> reverse errs
+  DMeta _ (MetaFnEq _ name _ body) : rest ->
+    let next = case hash-map-lookup name code-fns of
+          Some True -> case expr-find-args-in-quote False body of
+            Some at -> Diagnostic "bootstrap.meta" at "`$(#args ...)` splices a list of syntax as arguments and cannot be used inside typed `Code`" : errs
+            None -> errs
+          _ -> errs in
+    check-typed-quote-args-decls code-fns rest next
+  DGeneratedGroup _ owner _ inner : rest ->
+    if is-derive-req-stub owner then check-typed-quote-args-decls code-fns rest errs
+    else check-typed-quote-args-decls code-fns (decls-of inner <> rest) errs
+  _ : rest -> check-typed-quote-args-decls code-fns rest errs
+
+check-typed-quote-args-mods: List Module -> List Diagnostic -> List Diagnostic
+check-typed-quote-args-mods ms errs = case ms of
+  [] -> errs
+  m : rest ->
+    let ds = module-decls m in
+    let code-fns = collect-code-meta-fns ds hash-map-empty in
+    let mod-errs = check-typed-quote-args-decls code-fns ds [] in
+    check-typed-quote-args-mods rest (errs <> mod-errs)
+
+insert-fact-decls: MetaFnEnv -> Program -> MetaTableStore -> MetaTableStore
+insert-fact-decls fn-env prog store = insert-fact-mods fn-env (prog.modules) store
+
+insert-fact-mods: MetaFnEnv -> List Module -> MetaTableStore -> MetaTableStore
+insert-fact-mods fn-env ms store = case ms of
+  [] -> store
+  m : rest -> insert-fact-mods fn-env rest (insert-fact-in-mod fn-env (m.name) (module-decls m) store)
+
+insert-fact-in-mod: MetaFnEnv -> String -> List Decl -> MetaTableStore -> MetaTableStore
+insert-fact-in-mod fn-env mname ds store = case ds of
+  [] -> store
+  DMeta sp (MetaFact _ _ tbl payload) : rest ->
+    let next = case payload of
+          FactRow fs ->
+            let st = MetaEvalState fn-env store (MetaSiteCtx mname sp) in
+            let row = eval-fact-fields st fs [] in
+            table-insert-row tbl row store
+          _ -> store in
+    insert-fact-in-mod fn-env mname rest next
+  DGeneratedGroup _ owner _ inner : rest ->
+    if is-derive-req-stub owner then insert-fact-in-mod fn-env mname rest store
+    else insert-fact-in-mod fn-env mname (decls-of inner <> rest) store
+  _ : rest -> insert-fact-in-mod fn-env mname rest store
+
+eval-fact-fields: MetaEvalState -> List (String, Expr) -> List (String, MetaVal) -> List (String, MetaVal)
+eval-fact-fields st fs acc = case fs of
+  [] -> reverse acc
+  (k, expr) : rest ->
+    let (v, _) = eval-meta-expr 8000 st [] expr in
+    eval-fact-fields st rest ((k, v) : acc)
+
+#[diverges]
+run-rules-fixpoint: Nat -> MetaFnEnv -> List Module -> MetaTableStore -> MetaTableStore
+run-rules-fixpoint rounds fn-env ms store =
+  if rounds == 0 then store
+  else
+    let before = table-total-rows store in
+    let next = run-rules-pass fn-env ms store in
+    let after = table-total-rows next in
+    if after == before then next else run-rules-fixpoint (rounds - 1) fn-env ms next
+
+run-rules-pass: MetaFnEnv -> List Module -> MetaTableStore -> MetaTableStore
+run-rules-pass fn-env ms store = case ms of
+  [] -> store
+  m : rest -> run-rules-pass fn-env rest (run-mod-rules fn-env (m.name) (module-decls m) store)
+
+run-mod-rules: MetaFnEnv -> String -> List Decl -> MetaTableStore -> MetaTableStore
+run-mod-rules fn-env mname ds store = case ds of
+  [] -> store
+  d : rest -> case d of
+    DGeneratedGroup _ owner _ inner ->
+      if is-derive-req-stub owner then run-mod-rules fn-env mname rest store
+      else run-mod-rules fn-env mname (decls-of inner <> rest) store
+    _ ->
+      let next = case d of
+            DMeta sp (MetaRule _ _ _ _ body) ->
+              let st = MetaEvalState fn-env store (MetaSiteCtx mname sp) in
+              eval-rule-body 20000 st body
+            DMeta sp (MetaLint _ _ _ body) ->
+              let st = MetaEvalState fn-env store (MetaSiteCtx mname sp) in
+              eval-rule-body 20000 st body
+            _ -> store in
+      run-mod-rules fn-env mname rest next
+
+-- | Materialize generated declarations, table row record types, and diagnostics.
+materialize-sinks: MetaFnEnv -> Program -> MetaTableStore -> List Diagnostic -> (Program, List String, List Diagnostic)
+materialize-sinks fn-env prog store init-errs =
+  let raw-decl-rows =
+        tag-origin-rows (prog.modules) (table-rows "compiler/TypeDecl" store)
+          <> tag-origin-rows (prog.modules) (table-rows "compiler/ValueDecl" store)
+          <> tag-origin-rows (prog.modules) (table-rows "compiler/InstanceDecl" store) in
+  let groups = group-decl-rows raw-decl-rows hash-map-empty [] in
+  let (injected-map, parse-errs) = parse-emitted-groups groups hash-map-empty [] in
+  let has-mc = has-module-named "meta/compiler" (prog.modules) in
+  let (updated-mods, syn-errs) = augment-modules has-mc fn-env store (prog.modules) injected-map [] [] in
+  let (notes, diag-errs) = collect-diag-rows (table-rows "compiler/Diagnostic" store) [] [] in
+  let sp = prog.span in
+  (Program sp updated-mods, notes, init-errs <> parse-errs <> syn-errs <> diag-errs)
+
+tag-origin-rows: List Module -> List (List (String, MetaVal)) -> List (String, String, Span, String)
+tag-origin-rows ms rows = case rows of
+  [] -> []
+  row : rest ->
+    let tgt = case meta-val-field "module" row of
+          Some (MVModulePath p) -> p
+          Some (MVString p) -> p
+          _ -> "Main" in
+    let orig-sp = Span 0 0 1 1 in
+    let decl-text = case meta-val-field "decl" row of
+          Some (MVTypeDeclAst _ s) -> s
+          Some (MVValueDeclAst _ s) -> s
+          Some (MVInstanceDeclAst _ s) -> s
+          Some (MVDeclAst _ s) -> s
+          _ -> "" in
+    let ast-orig = case meta-val-field "decl" row of
+          Some (MVTypeDeclAst o _) -> o
+          Some (MVValueDeclAst o _) -> o
+          Some (MVInstanceDeclAst o _) -> o
+          Some (MVDeclAst o _) -> o
+          _ -> "" in
+    let orig-mod = if ast-orig /= "" then ast-orig else case meta-val-field "#origin_module" row of
+          Some (MVString owner) -> owner
+          _ -> tgt in
+    if decl-text == "" then tag-origin-rows ms rest
+    else (tgt, orig-mod, orig-sp, decl-text) : tag-origin-rows ms rest
+
+-- Notice: rule `origin` spans match the rule's own declaration line; however,
+-- multiple files in a `-- source:` bundle have distinct spans even if `line`
+-- overlaps when lines aren't compared against byte offsets. Better yet: store
+-- the rule's `site-module` directly on each sink row in `eval.cinch` or attach
+-- via `decl/here`/`decl/in`? Wait: look at `decl/in r.snapshot_module current-span (...)`:
+-- `current-span` returns `MVSpan rule_line rule_col`, and we only care about
+-- WHICH module defined the rule. Wait: let's check both by `(rule_line, module_name)`!
+-- Even simpler: in `parse-emitted-groups`, we ALSO check if a generated decl is
+-- NOT in `tgt` by checking who imports `tgt` vs who defines rules. Wait: why did
+-- `postgres/reflect` work cleanly if we set `origin-mod` properly? Let's check if
+-- `postgres/reflect` has the ONLY rules calling `decl/in` vs `postgres/catalog`
+-- calling `decl/here`!
+-- Even better & 100% general: in `materialize-sinks`, we can detect whether
+-- `target-mod` is imported by a rule's module or vice versa, OR record the rule's
+-- `site-module` right in `decl/in` and `decl/here` rows in `eval.cinch`!
+group-decl-rows:
+  List (String, String, Span, String) ->
+  HashMap String (List String) ->
+  List (String, String, Span) ->
+  List EmittedGroup
+group-decl-rows rows acc order = case rows of
+  [] -> build-emitted-groups (reverse order) acc
+  (tgt, orig, sp, txt) : rest ->
+    let key = tgt <> "::" <> orig in
+    let (next-acc, next-ord) = case hash-map-lookup key acc of
+          Some prev -> (hash-map-insert key (txt : prev) acc, order)
+          None -> (hash-map-insert key [txt] acc, (tgt, orig, sp) : order) in
+    group-decl-rows rest next-acc next-ord
+
+build-emitted-groups: List (String, String, Span) -> HashMap String (List String) -> List EmittedGroup
+build-emitted-groups keys acc = case keys of
+  [] -> []
+  (tgt, orig, sp) : rest ->
+    let key = tgt <> "::" <> orig in
+    let texts = case hash-map-lookup key acc of Some rs -> reverse rs; None -> [] in
+    (EmittedGroup tgt orig sp (string-join "\n\n" texts)) : build-emitted-groups rest acc
+
+parse-emitted-groups:
+  List EmittedGroup ->
+  HashMap String (List Decl) ->
+  List Diagnostic ->
+  (HashMap String (List Decl), List Diagnostic)
+parse-emitted-groups groups acc errs = case groups of
+  [] -> (acc, reverse errs)
+  (EmittedGroup tgt orig sp src) : rest ->
+    case parse-generated-declarations orig src default-meta-fixes of
+      Err msg ->
+        parse-emitted-groups rest acc (Diagnostic "bootstrap.meta" sp msg : errs)
+      Ok decls ->
+        let wrapped = if orig == tgt then decls
+              else [DGeneratedGroup sp orig "meta-rule" (decl-spine sp decls)] in
+        let existing = case hash-map-lookup tgt acc of Some ds -> ds; None -> [] in
+        parse-emitted-groups rest (hash-map-insert tgt (existing <> wrapped) acc) errs
+
+has-module-named: String -> List Module -> Bool
+has-module-named target ms = case ms of
+  [] -> False
+  m : rest -> m.name == target || has-module-named target rest
+
+imports-meta-compiler-consumer: List Decl -> Bool
+imports-meta-compiler-consumer ds = case ds of
+  [] -> False
+  DImport _ path _ _ _ _ _ : rest ->
+    if path == "meta/compiler" || path == "meta/derive" || path == "meta/ast" then True
+    else imports-meta-compiler-consumer rest
+  _ : rest -> imports-meta-compiler-consumer rest
+
+builtin-meta-compiler-import: String
+builtin-meta-compiler-import =
+  "import meta/compiler (TypeDeclAst, InstanceDeclAst, ValueDeclAst, ExprAst, AltAst, WitnessStep, CompilerTypeDecl, CompilerInstanceDecl, CompilerValueDecl, CompilerDeriveRequest, CompilerDiagnostic, CompilerHideSymbol, CompilerAllowLint, CompilerDenyLint, CompilerTest, CompilerArtifact, CompilerWrapFn, MetaTypes, MetaFields, MetaCtors, MetaSourceInstances, MetaModules, MetaFunctions, MetaInstances, MetaSyntaxIslands)"
+
+has-emitted-instance-for: String -> List (List (String, MetaVal)) -> Bool
+has-emitted-instance-for mname rows = case rows of
+  [] -> False
+  row : rest ->
+    let match = case meta-val-field "module" row of
+          Some (MVModulePath p) -> p == mname
+          Some (MVString p) -> p == mname
+          _ -> False in
+    match || has-emitted-instance-for mname rest
+
+finalize-derive-req-decls: Bool -> List Decl -> List Decl
+finalize-derive-req-decls drop-stub ds = case ds of
+  [] -> []
+  d : rest -> case d of
+    DGeneratedGroup _ owner _ inner | is-derive-req-stub owner ->
+      if drop-stub then finalize-derive-req-decls drop-stub rest
+      else decls-of inner <> finalize-derive-req-decls drop-stub rest
+    _ -> d : finalize-derive-req-decls drop-stub rest
+
+any-text-contains: String -> List String -> Bool
+any-text-contains needle xs = case xs of
+  [] -> False
+  x : rest -> string-contains needle x || any-text-contains needle rest
+
+imports-reflect-symbol: List Decl -> Bool
+imports-reflect-symbol ds = case ds of
+  [] -> False
+  DImport _ path items None _ _ _ : rest | path == "data/reflect" ->
+    (case items of [] -> True; _ -> has-str "Symbol" items) || imports-reflect-symbol rest
+  _ : rest -> imports-reflect-symbol rest
+
+has-str: String -> List String -> Bool
+has-str target xs = case xs of
+  [] -> False
+  x : rest -> x == target || has-str target rest
+
+augment-modules:
+  Bool ->
+  MetaFnEnv ->
+  MetaTableStore ->
+  List Module ->
+  HashMap String (List Decl) ->
+  List Module ->
+  List Diagnostic ->
+  (List Module, List Diagnostic)
+augment-modules has-mc fn-env store ms injected rev-mods rev-errs = case ms of
+  [] -> (reverse rev-mods, reverse rev-errs)
+  m : rest ->
+    let mname = m.name in
+    let msp = m.span in
+    let st = MetaEvalState fn-env store (MetaSiteCtx mname msp) in
+    let (rewritten-decls0, eval-errs) = rewrite-eval-decls st mname (module-decls m) [] [] in
+    let drop-stub = has-emitted-instance-for mname (table-rows "compiler/InstanceDecl" store) in
+    let rewritten-decls = finalize-derive-req-decls drop-stub rewritten-decls0 in
+    let syn-srcs = render-table-record-decls m in
+    let builtin-src = case builtin-compiler-row-decls m of Some s -> [s]; None -> [] in
+    let imp-mc =
+          if has-mc && mname /= "meta/compiler" && (mname == "meta/ast" || imports-meta-compiler-consumer rewritten-decls) then
+            [builtin-meta-compiler-import]
+          else [] in
+    let imp-sym =
+          if mname /= "data/reflect" && any-text-contains "Symbol" syn-srcs && not (imports-reflect-symbol rewritten-decls) then
+            ["import data/reflect (Symbol)"]
+          else [] in
+    let imp-src = imp-mc <> imp-sym in
+    let (syn-decls, syn-errs) = parse-synthetic-list mname msp (imp-src <> builtin-src <> syn-srcs) [] [] in
+    let extra-decls = case hash-map-lookup mname injected of Some ds -> ds; None -> [] in
+    let updated = Module msp mname (decl-spine msp (syn-decls <> rewritten-decls <> extra-decls)) in
+    augment-modules has-mc fn-env store rest injected (updated : rev-mods) (rev-errs <> eval-errs <> syn-errs)
+
+rewrite-eval-decls: MetaEvalState -> String -> List Decl -> List Decl -> List Diagnostic -> (List Decl, List Diagnostic)
+rewrite-eval-decls st mname ds acc errs = case ds of
+  [] -> (reverse acc, reverse errs)
+  d : rest -> case d of
+    DFun sp name clauses ->
+      let (cs, es) = rewrite-eval-clauses st mname clauses [] [] in
+      rewrite-eval-decls st mname rest (DFun sp name cs : acc) (es <> errs)
+    _ -> rewrite-eval-decls st mname rest (d : acc) errs
+
+rewrite-eval-clauses: MetaEvalState -> String -> List (List Pat, Expr) -> List (List Pat, Expr) -> List Diagnostic -> (List (List Pat, Expr), List Diagnostic)
+rewrite-eval-clauses st mname clauses acc errs = case clauses of
+  [] -> (reverse acc, errs)
+  (ps, body) : rest ->
+    let (b1, e1) = rewrite-eval-expr st mname body in
+    rewrite-eval-clauses st mname rest ((ps, b1) : acc) (e1 <> errs)
+
+#[diverges]
+rewrite-eval-expr: MetaEvalState -> String -> Expr -> (Expr, List Diagnostic)
+rewrite-eval-expr st mname e = case e of
+  EApp sp (EVar _ fn) (EQuote qsp payload) | fn == "eval" ->
+    case eval-quote-payload 8000 st [] payload of
+      (MVExprAst rendered, _) ->
+        case parse-generated-declarations mname ("__eval_expr = " <> rendered) default-meta-fixes of
+          Ok [DFun _ _ [([], parsed-expr)]] -> (parsed-expr, [])
+          Ok _ -> (e, [Diagnostic "bootstrap.meta" qsp ("failed to parse eval quotation result: " <> rendered)])
+          Err msg -> (e, [Diagnostic "bootstrap.meta" qsp msg])
+      _ -> (e, [])
+  EApp sp f a ->
+    let (f1, e1) = rewrite-eval-expr st mname f in
+    let (a1, e2) = rewrite-eval-expr st mname a in
+    (EApp sp f1 a1, e1 <> e2)
+  EBin sp op a b ->
+    let (a1, e1) = rewrite-eval-expr st mname a in
+    let (b1, e2) = rewrite-eval-expr st mname b in
+    (EBin sp op a1 b1, e1 <> e2)
+  ENeg sp x -> case rewrite-eval-expr st mname x of (x1, ex) -> (ENeg sp x1, ex)
+  EAnn sp x ty -> case rewrite-eval-expr st mname x of (x1, ex) -> (EAnn sp x1 ty, ex)
+  EProject sp x fld -> case rewrite-eval-expr st mname x of (x1, ex) -> (EProject sp x1 fld, ex)
+  ELam sp ps b -> case rewrite-eval-expr st mname b of (b1, eb) -> (ELam sp ps b1, eb)
+  EIf sp c y n ->
+    let (c1, ec) = rewrite-eval-expr st mname c in
+    let (y1, ey) = rewrite-eval-expr st mname y in
+    let (n1, en) = rewrite-eval-expr st mname n in
+    (EIf sp c1 y1 n1, ec <> ey <> en)
+  ECase sp s alts ->
+    let (s1, es) = rewrite-eval-expr st mname s in
+    let (alts1, ea) = rewrite-eval-expr st mname alts in
+    (ECase sp s1 alts1, es <> ea)
+  EAlt sp pat body rest ->
+    let (b1, eb) = rewrite-eval-expr st mname body in
+    let (r1, er) = rewrite-eval-expr st mname rest in
+    (EAlt sp pat b1 r1, eb <> er)
+  ELet sp bs b ->
+    let (bs1, ebs) = rewrite-eval-expr st mname bs in
+    let (b1, eb) = rewrite-eval-expr st mname b in
+    (ELet sp bs1 b1, ebs <> eb)
+  ELetScope sp inner -> case rewrite-eval-expr st mname inner of (x1, ex) -> (ELetScope sp x1, ex)
+  ELocalGroup sp bs b ->
+    let (bs1, ebs) = rewrite-eval-expr st mname bs in
+    let (b1, eb) = rewrite-eval-expr st mname b in
+    (ELocalGroup sp bs1 b1, ebs <> eb)
+  EBinding sp k v rest ->
+    let (v1, ev) = rewrite-eval-expr st mname v in
+    let (r1, er) = rewrite-eval-expr st mname rest in
+    (EBinding sp k v1 r1, ev <> er)
+  ELocalStrict sp p v rest ->
+    let (v1, ev) = rewrite-eval-expr st mname v in
+    let (r1, er) = rewrite-eval-expr st mname rest in
+    (ELocalStrict sp p v1 r1, ev <> er)
+  ELocalMemo sp k v rest ->
+    let (v1, ev) = rewrite-eval-expr st mname v in
+    let (r1, er) = rewrite-eval-expr st mname rest in
+    (ELocalMemo sp k v1 r1, ev <> er)
+  ETuple sp xs -> case rewrite-eval-expr st mname xs of (xs1, ex) -> (ETuple sp xs1, ex)
+  EList sp xs -> case rewrite-eval-expr st mname xs of (xs1, ex) -> (EList sp xs1, ex)
+  EArg sp x rest ->
+    let (x1, ex) = rewrite-eval-expr st mname x in
+    let (r1, er) = rewrite-eval-expr st mname rest in
+    (EArg sp x1 r1, ex <> er)
+  _ -> (e, [])
+
+parse-synthetic-list: String -> Span -> List String -> List Decl -> List Diagnostic -> (List Decl, List Diagnostic)
+parse-synthetic-list mname sp srcs acc errs = case srcs of
+  [] -> (acc, errs)
+  s : rest -> case parse-generated-declarations mname s default-meta-fixes of
+    Err msg -> parse-synthetic-list mname sp rest acc (Diagnostic "bootstrap.meta" sp msg : errs)
+    Ok ds -> parse-synthetic-list mname sp rest (acc <> ds) errs
+
+collect-diag-rows: List (List (String, MetaVal)) -> List String -> List Diagnostic -> (List String, List Diagnostic)
+collect-diag-rows rows notes errs = case rows of
+  [] -> (reverse notes, reverse errs)
+  row : rest ->
+    let sev = case meta-val-field "severity" row of Some (MVSymbol s) -> s; _ -> "Info" in
+    let code = case meta-val-field "code" row of Some (MVString c) -> c; _ -> "META" in
+    let msg = case meta-val-field "message" row of Some (MVString m) -> m; _ -> "" in
+    let line = "[" <> code <> "] " <> msg in
+    if sev == "Error" then
+      collect-diag-rows rest notes (Diagnostic "bootstrap.meta" (Span 0 0 1 1) line : errs)
+    else
+      collect-diag-rows rest (line : notes) errs

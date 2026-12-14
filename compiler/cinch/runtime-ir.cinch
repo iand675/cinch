@@ -44,6 +44,7 @@ import cinch/runtime-ir/array (call-fastcc, class-llvm, class-method-slots, defa
 import cinch/runtime-ir/expr (closure, demand-worker, request-demand, worker)
 import cinch/runtime-ir/workers (workers)
 import cinch/runtime-ir/post-pass (apply-entry-with-linkage, collect-program-bench-attrs, collect-program-test-attrs, collect-specialize-hints, data-word-class, declarations-counting-vp-arch, empty-writer, entry-mode, entry-parameters, foreign-export-bridges, foreign-export-roots, index-bindings, inline-plan, instance-definitions, par-preamble, program-data, program-uses-view-proxies, resolve-global-alloc-init, runtime-entry, settled-workers-with-plan-cached, settled-workers-with-plan-tuned)
+import cinch/runtime-ir/family-spec (specialize-family-layout)
 
 export LssStats, discover-benchmarks, discover-tests, emit-runtime-bench-harness-for-profile-tuned, emit-runtime-library-artifact-for-profile, emit-runtime-library-artifact-for-profile-tuned, emit-runtime-library-artifact-for-profile-tuned-with-source, emit-runtime-library-artifact-for-target, emit-runtime-library-artifact-with-object, emit-runtime-library-artifact-with-object-mode, emit-runtime-library-object-with-object, emit-runtime-library-object-with-object-mode, emit-runtime-program, emit-runtime-program-counting, emit-runtime-program-counting-mode, emit-runtime-program-for-profile, emit-runtime-program-for-profile-cached, emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-tuned-with-source, emit-runtime-program-for-profile-tuned-with-stats, emit-runtime-program-for-target, emit-runtime-program-mode, emit-runtime-program-with-object, emit-runtime-program-with-object-mode, emit-runtime-test-harness-for-profile-tuned, lss-stats-summary, runtime-library-default-roots, runtime-library-unit-roots
 
@@ -591,18 +592,19 @@ emit-runtime-program-for-caps-cached-with-stats-and-source: Option SourceEmissio
 emit-runtime-program-for-caps-cached-with-stats-and-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
   let wasm = is-wasm-arch (caps.caps-arch) in
   let typed = checked.elaboration in
-  let inst-defs = instance-definitions (elaboration-instances typed) in
-  let raw-definitions = elaboration-core typed <> inst-defs in
   let datas = elaboration-data typed in
+  let (spec-instances, raw-core) = specialize-family-layout datas (elaboration-type-families typed) (elaboration-promoted-fns typed) (elaboration-instances typed) (elaboration-core typed) in
+  let inst-defs = instance-definitions spec-instances in
+  let raw-definitions = raw-core <> inst-defs in
   let binding-names = map checked-name (elaboration-bindings typed) in
   let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
   let exports = checked-c-exports (elaboration-bindings typed) in
   let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
   let scope = tuning-lowering-scope tuning in
   let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
-  let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
+  let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider ad-source datas spec-instances opaque-roots ad-definitions in
   let all-datas = datas <> extra-datas in
-  let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
+  let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) spec-instances (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
   let roots = foreign-export-roots exports in
   let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
   let concurrent = program-uses-concurrency definitions in
@@ -1004,17 +1006,18 @@ emit-runtime-test-harness-for-profile-tuned tuning profile inlining debug reclai
       let caps = target-caps-of-profile profile in
       let wasm = is-wasm-arch (caps.caps-arch) in
       let typed = checked.elaboration in
-      let inst-defs = instance-definitions (elaboration-instances typed) in
-      let raw-definitions = elaboration-core typed <> inst-defs in
       let datas = elaboration-data typed in
+      let (spec-instances, raw-core) = specialize-family-layout datas (elaboration-type-families typed) (elaboration-promoted-fns typed) (elaboration-instances typed) (elaboration-core typed) in
+      let inst-defs = instance-definitions spec-instances in
+      let raw-definitions = raw-core <> inst-defs in
       let binding-names = map checked-name (elaboration-bindings typed) in
       let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
       let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
       let scope = tuning-lowering-scope tuning in
       let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
-      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas spec-instances opaque-roots ad-definitions in
       let all-datas = datas <> extra-datas in
-      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) spec-instances (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
       let roots = test-worker-roots tests in
       let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
       let concurrent = program-uses-concurrency definitions in
@@ -1557,17 +1560,18 @@ emit-runtime-bench-harness-for-profile-tuned tuning profile inlining debug recla
       let caps = target-caps-of-profile profile in
       let wasm = is-wasm-arch (caps.caps-arch) in
       let typed = checked.elaboration in
-      let inst-defs = instance-definitions (elaboration-instances typed) in
-      let raw-definitions = elaboration-core typed <> inst-defs in
       let datas = elaboration-data typed in
+      let (spec-instances, raw-core) = specialize-family-layout datas (elaboration-type-families typed) (elaboration-promoted-fns typed) (elaboration-instances typed) (elaboration-core typed) in
+      let inst-defs = instance-definitions spec-instances in
+      let raw-definitions = raw-core <> inst-defs in
       let binding-names = map checked-name (elaboration-bindings typed) in
       let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
       let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
       let scope = tuning-lowering-scope tuning in
       let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
-      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+      let (extra-datas, definitions, _, _) = partial-eval-program-with-scope-object-hints-stats-and-source scope spec-depths provider None datas spec-instances opaque-roots ad-definitions in
       let all-datas = datas <> extra-datas in
-      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
+      let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) spec-instances (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
       let roots = bench-worker-roots benches definitions in
       let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
       let concurrent = program-uses-concurrency definitions in

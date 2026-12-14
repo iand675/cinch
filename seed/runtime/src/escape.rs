@@ -361,7 +361,7 @@ mod tests {
         }
         // Allocate a stack array to ensure callee-saved registers & frame
         // pointers are non-trivial across recursion.
-        let mut buf = [depth; 16];
+        let buf = [depth; 16];
         let r = unsafe { deep_abort(frame, depth - 1) };
         buf[0].wrapping_add(r)
     }

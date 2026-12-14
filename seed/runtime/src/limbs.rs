@@ -355,6 +355,7 @@ pub(crate) fn div_rem_by_word_in_place(v: &mut Vec<u32>, d: u32) -> u32 {
 }
 
 /// `v * m + add` in place; `m` and `add` are single limbs.
+#[cfg(test)]
 pub(crate) fn mul_add_small(v: &mut Vec<u32>, m: u32, add: u32) {
     let mut carry = add as u64;
     for limb in v.iter_mut() {

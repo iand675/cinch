@@ -116,7 +116,8 @@ pub fn prepare(
         for label in &effect.labels {
             if !main_effect.labels.contains(label) { main_effect.labels.push(label.clone()); }
         }
-        module.decls.push(signature(&adapter, exit_scheme(effect, false), test_span));
+        let has_io = effect.labels.iter().any(|l| matches!(l.head.as_str(), "IO" | "Io"));
+        module.decls.push(signature(&adapter, exit_scheme(effect, has_io), test_span));
         let converted = match kind {
             ReturnKind::Int => value,
             ReturnKind::Bool => boolean_exit(value, test_span),
@@ -393,7 +394,7 @@ mod tests {
 
     #[test]
     fn real_tests_replace_main_as_cases_without_changing_source_bodies() {
-        let source = parsed("module Main where\n  main :: Unit -> Int\n  main () = 1\n  #[test]\n  passing :: Unit -> Bool\n  passing () = True\n");
+        let source = parsed("module Main\n  main: Unit -> Int\n  main () = 1\n  #[test]\n  passing: Unit -> Bool\n  passing () = True\n");
         let harness = prepare(&source, |_, test| {
             assert_eq!(test, "passing");
             Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))
@@ -408,7 +409,7 @@ mod tests {
 
     #[test]
     fn main_is_only_a_fallback_and_test_only_declarations_are_helpers() {
-        let source = parsed("module Main where\n  #[test_only]\n  helper :: Bool\n  helper = True\n  #[cfg(test)]\n  other :: Bool\n  other = True\n  main :: Int\n  main = 0\n");
+        let source = parsed("module Main\n  #[test_only]\n  helper: Bool\n  helper = True\n  #[cfg(test)]\n  other: Bool\n  other = True\n  main: Int\n  main = 0\n");
         let harness = prepare(&source, |_, test| {
             assert_eq!(test, "main");
             Ok(Scheme::mono(Ty::Int))
@@ -418,7 +419,7 @@ mod tests {
 
     #[test]
     fn preserves_expected_failure_ignore_and_timeout_metadata() {
-        let source = parsed("module Main where\n  #[test(ignore, timeout = 23)]\n  #[should_fail(\"needle, with comma\")]\n  expected :: Unit -> Bool\n  expected () = False\n");
+        let source = parsed("module Main\n  #[test(ignore, timeout = 23)]\n  #[should_fail(\"needle, with comma\")]\n  expected: Unit -> Bool\n  expected () = False\n");
         let harness = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))).unwrap();
         let case = &harness.cases[0];
         assert!(case.ignored);
@@ -428,29 +429,34 @@ mod tests {
         assert!(!case.serial);
 
         for attribute in ["#[serial]", "#[test(serial)]"] {
-            let source = parsed(&format!("module Main where\n  #[test]\n  {attribute}\n  serial-case :: Unit -> Bool\n  serial-case () = True\n"));
+            let source = parsed(&format!("module Main\n  #[test]\n  {attribute}\n  serial-case: Unit -> Bool\n  serial-case () = True\n"));
             let harness = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Bool)))).unwrap();
             assert!(harness.cases[0].serial);
         }
     }
 
+    fn prelude_with_effect_test() -> (crate::driver::PreludeSources, Vec<Module>) {
+        let prelude = crate::driver::parse_prelude(&[]).unwrap();
+        let toks = crate::layout::layout(crate::lexer::lex(include_str!("../prelude/effect/test.cinch")).unwrap()).unwrap();
+        let extra = crate::parser::parse_modules_with_root(&toks, "effect/test", &prelude.base, &prelude.exported_fixities).unwrap();
+        let mut prelude_mods = prelude.modules.clone();
+        prelude_mods.extend(extra.modules);
+        (prelude, prelude_mods)
+    }
+
     #[test]
     fn generated_adapters_are_checked_with_the_original_test_effects() {
-        let prelude = crate::driver::parse_prelude(&[]).unwrap();
-        let mut source = crate::driver::parse_source(
-            include_str!("../prelude/effect/test.cinch"),
-            "<effect-test-library>", &prelude.base, &HashMap::new(),
-        ).unwrap().modules;
-        source.extend(crate::driver::parse_source(
-            "module main\n  import effect/test\n  import data/string\n  import data/result\n  main : Int\n  main = 9\n  #[test]\n  boolean : Unit -> Bool\n  boolean () = True\n  #[test]\n  integer : Int\n  integer = 0\n  #[test]\n  unit : Unit -> Unit\n  unit () = ()\n  #[test]\n  result : Unit -> Result String Int\n  result () = Err \"needle\"\n  #[test]\n  check : Unit -> Check\n  check () = Fail \"label\" \"needle\"\n  #[test]\n  checks : Unit -> List Check\n  checks () = [Pass \"first\", Fail \"second\" \"needle\"]\n  #[test]\n  output : Unit -> [IO r] Bool\n  output () = case ioWrite (string-to-bytes \"hello\") of _ -> True\n",
+        let (prelude, prelude_mods) = prelude_with_effect_test();
+        let source = crate::driver::parse_source(
+            "module main\n  import effect/test\n  import data/string\n  import data/result\n  main: Int\n  main = 9\n  #[test]\n  boolean: Unit -> Bool\n  boolean () = True\n  #[test]\n  integer: Int\n  integer = 0\n  #[test]\n  unit: Unit -> Unit\n  unit () = ()\n  #[test]\n  result: Unit -> Result String Int\n  result () = Err \"needle\"\n  #[test]\n  check: Unit -> Check\n  check () = Fail \"label\" \"needle\"\n  #[test]\n  checks: Unit -> List Check\n  checks () = [Pass \"first\", Fail \"second\" \"needle\"]\n  #[test]\n  output: Unit -> [IO r] Bool\n  output () = case ioWrite (string-to-bytes \"hello\") of _ -> True\n",
             "<mutation-harness-test>", &prelude.base, &HashMap::new(),
-        ).unwrap().modules);
+        ).unwrap().modules;
         let harness = prepare(&source, |_, test| {
             let check = Ty::Adt("effect/test.Check".into(), Vec::new());
             let result = match test {
                 "boolean" => Ty::Bool,
                 "output" => {
-                    let mut scheme = exit_scheme(EffRow::closed(vec![EffLabel::with_arg("IO", "mutation-r")]), true);
+                    let mut scheme = exit_scheme(EffRow::closed(vec![EffLabel::with_arg("IO", "mutation-r")]), false);
                     scheme.ty = Ty::fun_mult(Ty::Unit, Mult::Many, EffRow::closed(vec![EffLabel::with_arg("IO", "mutation-r")]), Ty::Bool);
                     return Ok(scheme);
                 }
@@ -465,58 +471,54 @@ mod tests {
         }).unwrap();
         let mut scx = crate::check::StagingCx::default();
         scx.entry_modules = vec![harness.entry_module];
-        crate::check::check_program_multi_diag(&prelude.modules, &harness.modules, &HashMap::new(), &scx).unwrap();
+        crate::check::check_program_multi_diag(&prelude_mods, &harness.modules, &HashMap::new(), &scx).unwrap();
     }
 
     #[test]
     fn generated_native_tests_run_in_isolated_processes_with_real_failure_semantics() {
         use crate::mutation_runtime::{run_mutation_tests, MutationTestCase as ExecutionCase, MutationTestRun};
         use std::time::Duration;
-        let prelude = crate::driver::parse_prelude(&[]).unwrap();
-        let mut modules = crate::driver::parse_source(
-            include_str!("../prelude/effect/test.cinch"),
-            "<test-library>", &prelude.base, &HashMap::new(),
-        ).unwrap().modules;
-        modules.extend(crate::driver::parse_source(r#"
+        let (prelude, prelude_mods) = prelude_with_effect_test();
+        let modules = crate::driver::parse_source(r#"
 module main
   import data/bytes
   import effect/test
-  main : Int
+  main: Int
   main = 9
   #[test]
-  positive : Unit -> Bool
+  positive: Unit -> Bool
   positive _ = True
   #[test]
   #[should_fail("needle")]
-  expected-negative : Unit -> Check
+  expected-negative: Unit -> Check
   expected-negative _ = Fail "label" "needle"
   #[test]
   #[should_fail("absent")]
-  wrong-negative : Unit -> Check
+  wrong-negative: Unit -> Check
   wrong-negative _ = Fail "label" "needle"
   #[test]
-  actual-failure : Unit -> Bool
+  actual-failure: Unit -> Bool
   actual-failure _ = False
   #[test(timeout = 25)]
   #[diverges]
-  hangs : Unit -> Int
+  hangs: Unit -> Int
   hangs _ = hangs ()
   #[test(ignore)]
   #[should_fail("needle")]
-  oversized-negative : Unit -> [IO r] Check
+  oversized-negative: Unit -> [IO r] Check
   oversized-negative _ = case ioWrite (bytes-new 4194305) of
     _ -> Fail "label" "needle"
-"#, "<native-harness-tests>", &prelude.base, &HashMap::new()).unwrap().modules);
+"#, "<native-harness-tests>", &prelude.base, &HashMap::new()).unwrap().modules;
         let profile = crate::core::TargetProfile::native();
         let mut staging = crate::check::StagingCx::default();
         staging.entry_modules = vec!["main".into()];
         let (checked, _, _, _, _) = crate::check::check_program_multi_full_prepared(
-            &prelude.modules, &modules, &HashMap::new(), &staging, &[], &profile, None, &mut Vec::new(),
+            &prelude_mods, &modules, &HashMap::new(), &staging, &[], &profile, None, &mut Vec::new(),
         ).unwrap();
         let harness = prepare(&modules, |module, function| checked.mutation_test_scheme(module, function)).unwrap();
         staging.entry_modules = vec![harness.entry_module.clone()];
         let (program, _, _, _) = crate::check::check_program_multi_full(
-            &prelude.modules, &harness.modules, &HashMap::new(), &staging, &[], &profile,
+            &prelude_mods, &harness.modules, &HashMap::new(), &staging, &[], &profile,
         ).unwrap();
         let (mut program, _) = crate::specialize::optimize(&program, &profile).unwrap();
         crate::ad::lower_program(&mut program).unwrap();
@@ -552,7 +554,7 @@ module main
 
     #[test]
     fn unsupported_results_are_errors_even_for_ignored_tests() {
-        let source = parsed("module Main where\n  #[test]\n  #[ignore]\n  unsupported :: Unit -> Nat\n  unsupported () = 0\n");
+        let source = parsed("module Main\n  #[test]\n  #[ignore]\n  unsupported: Unit -> Nat\n  unsupported () = 0\n");
         let error = prepare(&source, |_, _| Ok(Scheme::mono(Ty::fun(Ty::Unit, Ty::Nat)))).err().unwrap();
         assert!(error.message.contains("must return"));
     }

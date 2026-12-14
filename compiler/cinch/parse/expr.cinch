@@ -24,7 +24,7 @@ import cinch/parse/pattern (expect-punct-t, expect-word-t, finish-app, fold-by-t
 import cinch/parse/pattern (group-opens, handler-returns, infix-expression, is-any-tree-close, is-builtin-tactic-name)
 import cinch/parse/pattern (is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine, lower-by-steps)
 import cinch/parse/pattern (mark-step-alt, name-atom, parse-macro-call, parse-pat, parse-pats, parse-tactic-arg-groups)
-import cinch/parse/pattern (parse-tactic-head-path, parse-tactic-lemma-list, parse-token-tree, parse-value-name, prim-spec-tokens)
+import cinch/parse/pattern (parse-tactic-head-path, parse-tactic-lemma-list, parse-tick-symbol-tail, parse-token-tree, parse-value-name, prim-spec-tokens)
 import cinch/parse/pattern (record-expr-spine, record-field-label, simple-do-group, split-before-by, split-calc-rel, stage-word-t)
 import cinch/parse/pattern (starts-atom, starts-by-tactic, starts-layout-tactic-tok, strict-locals, tactic-groups-to-str)
 import cinch/parse/island (try-parse-syntax-island)
@@ -911,7 +911,9 @@ parse-atom-base fuel toks src fix =
       TInt s -> POk (ELitInt (sp-of t) s) rest
       TFloat s -> POk (ELitFloat (sp-of t) s) rest
       TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
-      TTickName name -> POk (ELitSym (sp-of t) name) rest
+      TTickName name ->
+        let (full, sym-sp, tail) = parse-tick-symbol-tail (sp-of t) name rest in
+        POk (ELitSym sym-sp full) tail
       TStr b -> POk (ELitStr (sp-of t) (bytes-to-string b)) rest
       TChar n -> case u32-to-char n of
         Some c -> POk (ELitChar (sp-of t) (char-string c)) rest
@@ -1084,12 +1086,15 @@ parse-do-statement-f fuel toks src fix =
       else (case parse-pat toks src of
         POk pattern remaining -> (case remaining of
           arrow : rest2 ->
-            if is-punct-t (lt-token arrow) "<-" || (case lt-token arrow of TLArrowOpt -> True; other -> False) then
+            let is-opt-arrow = case lt-token arrow of TLArrowOpt -> True; other -> False in
+            if is-punct-t (lt-token arrow) "<-" || is-opt-arrow then
               (case parse-expr-f (fuel - 1) rest2 src fix of
-                POk value tail -> (case pattern of
-                  PVar sp name -> POk (EBind sp name value) tail
-                  PWild sp -> POk (EBind sp "_" value) tail
-                  other -> POk (EUnmodeled (pat-span pattern) "refutable do binding needs a typed provider failure operation") tail)
+                POk value tail ->
+                  let prefix = if is-opt-arrow then "#try:" else "" in
+                  (case pattern of
+                    PVar sp name -> POk (EBind sp (string-concat prefix name) value) tail
+                    PWild sp -> POk (EBind sp (string-concat prefix "_") value) tail
+                    other -> POk (EUnmodeled (pat-span pattern) "refutable do binding needs a typed provider failure operation") tail)
                 PBad -> PBad)
             else parse-expr-f (fuel - 1) toks src fix
           [] -> parse-expr-f (fuel - 1) toks src fix)

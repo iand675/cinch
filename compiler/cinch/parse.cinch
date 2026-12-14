@@ -36,7 +36,7 @@ import cinch/parse/decl (derive-json-types-alias, derive-string-alias, parse-blo
 import cinch/parse/decl (parse-json-attr-casing, submodule-marker-owner, unquote-json-attr-str)
 
 export derive-format-type-text, parse-program, parse-program-with, parse-program-with-index
-export parse-program-with-index-tuned, parse-stage-declarations, parse-tree-record-fields, parse-tree-term
+export parse-generated-declarations, parse-program-with-index-tuned, parse-stage-declarations, parse-tree-record-fields, parse-tree-term
 export parse-tree-value-fields
 export IslandChunk, IslandHole, IslandText, SyntaxIslandRow
 export extract-module-syntax-islands, extract-program-syntax-islands
@@ -225,18 +225,34 @@ strip-suffix-if suf s =
     string-take (parse-nat-to-u64 (sn - tn)) s
   else s
 
-source-section-module-name: String -> String
-source-section-module-name raw =
+last-path-segment: List String -> String -> String
+last-path-segment parts fallback = case parts of
+  [] -> fallback
+  [x] -> x
+  _ : rest -> last-path-segment rest fallback
+
+path-basename: String -> String
+path-basename p = last-path-segment (string-split-on "/" p) p
+
+source-section-module-name: String -> String -> String
+source-section-module-name entry-base raw =
   let trimmed = strip-prefix-if "./" (string-strip raw) in
-  let no-root =
-        if string-starts-with "seed/prelude/" trimmed then strip-prefix-if "seed/prelude/" trimmed
-        else if string-starts-with "prelude/" trimmed then strip-prefix-if "prelude/" trimmed
-        else if string-starts-with "src/" trimmed then strip-prefix-if "src/" trimmed
-        else if string-starts-with "compiler/" trimmed then strip-prefix-if "compiler/" trimmed
-        else trimmed in
-  let base = strip-suffix-if ".cinch" no-root in
-  if base == "" || base == "main" || string-starts-with "<" base || string-starts-with "/" base then "Main"
-  else base
+  let has-lib-prefix =
+        string-starts-with "seed/prelude/" trimmed
+          || string-starts-with "prelude/" trimmed
+          || string-starts-with "src/" trimmed
+          || string-starts-with "compiler/" trimmed in
+  if not has-lib-prefix && entry-base /= "" && path-basename trimmed == entry-base then "Main"
+  else
+    let no-root =
+          if string-starts-with "seed/prelude/" trimmed then strip-prefix-if "seed/prelude/" trimmed
+          else if string-starts-with "prelude/" trimmed then strip-prefix-if "prelude/" trimmed
+          else if string-starts-with "src/" trimmed then strip-prefix-if "src/" trimmed
+          else if string-starts-with "compiler/" trimmed then strip-prefix-if "compiler/" trimmed
+          else trimmed in
+    let base = strip-suffix-if ".cinch" no-root in
+    if base == "" || base == "main" || string-starts-with "<" base || string-starts-with "/" base then "Main"
+    else base
 
 has-source-header-at: Bytes -> Nat -> Bool
 has-source-header-at bs pos =
@@ -261,8 +277,8 @@ find-line-end bs i =
   else find-line-end bs (i + 1)
 
 #[decreases(bytes-len bs - pos)]
-scan-source-sections: Bytes -> Nat -> Nat -> Option (String, Nat, Nat) -> List (String, Nat, Nat, Nat) -> List (String, Nat, Nat, Nat)
-scan-source-sections bs pos line cur acc =
+scan-source-sections: String -> Bytes -> Nat -> Nat -> Option (String, Nat, Nat) -> List (String, Nat, Nat, Nat) -> List (String, Nat, Nat, Nat)
+scan-source-sections entry-base bs pos line cur acc =
   let n = bytes-len bs in
   if pos >= n then
     let done = case cur of
@@ -278,13 +294,13 @@ scan-source-sections bs pos line cur acc =
             None -> acc
             Some (mname, start-b, start-l) -> (mname, start-b, pos, start-l) : acc in
       let raw = slice-src bs (Span (parse-nat-to-u64 (pos + 11)) (parse-nat-to-u64 eol) 1 1) in
-      let mname = source-section-module-name raw in
-      scan-source-sections bs next-pos next-line (Some (mname, next-pos, next-line)) acc1
+      let mname = source-section-module-name entry-base raw in
+      scan-source-sections entry-base bs next-pos next-line (Some (mname, next-pos, next-line)) acc1
     else
-      scan-source-sections bs next-pos next-line cur acc
+      scan-source-sections entry-base bs next-pos next-line cur acc
 
-split-source-sections: Bytes -> List (String, Nat, Nat, Nat)
-split-source-sections src = scan-source-sections src 0 1 None []
+split-source-sections: String -> Bytes -> List (String, Nat, Nat, Nat)
+split-source-sections entry-name src = scan-source-sections (path-basename entry-name) src 0 1 None []
 
 lex-and-header-sections:
   String ->
@@ -324,9 +340,9 @@ parse-program-with-index-tuned tuning name raw-src interfaces =
   let default-name = default-module-name name in
   let src = normalize-unicode-source raw-src in
   let lex-src = mask-island-source src in
-  case split-source-sections src of
+  case split-source-sections name src of
     _ : _ ->
-      let sections = split-source-sections src in
+      let sections = split-source-sections name src in
       (case lex-and-header-sections name src lex-src sections [] [] of
         Err bundle -> Failed bundle
         Ok (section-toks, headers) ->
@@ -1695,7 +1711,10 @@ expand-shape-classes mod-name shape jopts classes st acc-ds = case classes of
       let st1 = DeriveExpandState st.need-generic st.need-json True True st.first-span in
       expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-show shape])
     else
-      expand-shape-classes mod-name shape jopts rest st (acc-ds <> [derive-expand-anyclass shape cls])
+      let req = case shape of
+            MkDeriveShape tname _ _ _ _ sp ->
+              DGeneratedGroup sp "__cinch_derive_req__" (tname <> ":" <> cls) (decl-spine sp [derive-expand-anyclass shape cls]) in
+      expand-shape-classes mod-name shape jopts rest st (acc-ds <> [req])
 
 -- Parse generated declaration source text for `Syntax.parseDeclarations`.
 indent-stage-lines: List String -> String
@@ -1714,3 +1733,17 @@ parse-stage-declarations mod-name source fix =
     LexedTokens toks -> case parse-module (list-length toks * 4 + 64) mod-name toks bytes hash-map-empty fix of
       POk m _ -> Ok (module-decls m)
       PBad -> Err "Syntax.parseDeclarations parse error"
+
+parse-generated-declarations: String -> String -> List (String, Fix) -> Result String (List Decl)
+parse-generated-declarations mod-name source fix =
+  let bytes = string-to-bytes source in
+  case lex-source bytes of
+    LexedFail sp kind -> Err ("generated declaration lex error: " <> lex-error-message kind)
+    LexedTokens toks -> case parse-modules (list-length toks * 4 + 64) mod-name toks bytes hash-map-empty fix [] of
+      POk ms _ -> Ok (collapse-module-decls (flatten-modules-submodules ms))
+      PBad -> Err ("generated declaration parse error in module " <> mod-name <> ":\n" <> source)
+
+collapse-module-decls: List Module -> List Decl
+collapse-module-decls ms = case ms of
+  [] -> []
+  m : rest -> module-decls m <> collapse-module-decls rest

@@ -172,18 +172,10 @@ impl ActivationStrategy {
 }
 
 /// A registered code version (artifact identity, section 1). `requires`
-/// are the target features its code assumes; `state_repr` is the state
-/// representation it was admitted to run against.
+/// are the target features its code assumes.
 #[derive(Clone, Debug)]
 struct CodeVersion {
-    #[allow(dead_code)]
-    id: i64,
-    /// Target features this code's instruction requirements need
-    /// (section 13).
     requires: BTreeSet<String>,
-    /// The state representation version this code may operate on
-    /// (section 10).
-    state_repr: i64,
     /// Live frames, closures, callbacks and destructors that can still
     /// enter this version (section 6). The version stays resident while
     /// this is non-zero.
@@ -195,10 +187,6 @@ struct CodeVersion {
     /// compiled hotpatch shared library; 0 for virtual/in-process versions.
     /// Closed only by `version_try_drop` once `live == 0` (section 6).
     dl_handle: usize,
-    /// Source path of the loaded shared library bundle, if any.
-    bundle_path: Option<String>,
-    /// Content SHA-256 of the loaded bundle, if any.
-    bundle_sha256: Option<String>,
 }
 
 /// A module instance's state blob: a representation version plus the
@@ -399,7 +387,7 @@ pub fn module_new(name: &str) -> i64 {
 /// Register a code version on a module (artifact identity, section 1).
 /// Returns the version id. The version starts retained-by-zero and not
 /// retired; it becomes the dispatch target only through activation.
-pub fn version_new(module: i64, state_repr: i64, requires: &[&str]) -> Result<i64> {
+pub fn version_new(module: i64, _state_repr: i64, requires: &[&str]) -> Result<i64> {
     with_arena(|a| {
         if !a.modules.contains_key(&module) {
             return Err(EvoError::NoHandle);
@@ -413,14 +401,10 @@ pub fn version_new(module: i64, state_repr: i64, requires: &[&str]) -> Result<i6
         m.versions.insert(
             id,
             CodeVersion {
-                id,
                 requires: req,
-                state_repr,
                 live: 0,
                 retired: false,
                 dl_handle: 0,
-                bundle_path: None,
-                bundle_sha256: None,
             },
         );
         Ok(id)
@@ -434,9 +418,9 @@ pub fn version_new(module: i64, state_repr: i64, requires: &[&str]) -> Result<i6
 pub fn bundle_load(
     module: i64,
     path: &str,
-    state_repr: i64,
+    _state_repr: i64,
     requires: &[&str],
-    sha256: Option<String>,
+    _sha256: Option<String>,
 ) -> Result<i64> {
     let handle = crate::sys::dlopen_local(path.as_bytes());
     if handle.is_null() {
@@ -460,14 +444,10 @@ pub fn bundle_load(
         m.versions.insert(
             id,
             CodeVersion {
-                id,
                 requires: req,
-                state_repr,
                 live: 0,
                 retired: false,
                 dl_handle: handle as usize,
-                bundle_path: Some(path.to_string()),
-                bundle_sha256: sha256,
             },
         );
         Ok(id)
@@ -2294,8 +2274,8 @@ mod tests {
             u_blocked,
             1,
             2,
-            test_migrate_double as usize,
-            test_rollback_halve as usize,
+            test_migrate_double as *const () as usize,
+            test_rollback_halve as *const () as usize,
         )
         .unwrap();
         update_mark_complete(u_blocked, 1, 0).unwrap();
@@ -2312,8 +2292,8 @@ mod tests {
             u_ok,
             1,
             2,
-            test_migrate_double as usize,
-            test_rollback_halve as usize,
+            test_migrate_double as *const () as usize,
+            test_rollback_halve as *const () as usize,
         )
         .unwrap();
         update_mark_complete(u_ok, 1, 0).unwrap();
@@ -2342,7 +2322,7 @@ mod tests {
         let v2 = version_new(m, 2, &[]).unwrap();
         let u = update_begin(m, v2).unwrap();
         update_add_replacement(u, 1, v2).unwrap();
-        update_set_migration_fn(u, 1, 2, test_migrate_double as usize, 0).unwrap();
+        update_set_migration_fn(u, 1, 2, test_migrate_double as *const () as usize, 0).unwrap();
         update_mark_complete(u, 1, 0).unwrap();
         activate(u).unwrap();
         assert_eq!(state_payload(m), 11);

@@ -180,16 +180,6 @@ fn refused(stack: &serde_json::Value, why: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// The census's binding-reason count for one class.
-fn class(stack: &serde_json::Value, why: &str) -> u64 {
-    stack
-        .get("classes")
-        .and_then(|r| r.get(why))
-        .and_then(|c| c.get("count"))
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0)
-}
-
 /// The census's binding-reason payload bytes for one class: the column
 /// that says what the refused allocations would have cost.
 fn class_bytes(stack: &serde_json::Value, why: &str) -> u64 {

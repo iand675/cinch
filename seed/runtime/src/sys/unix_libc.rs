@@ -35,21 +35,6 @@ pub(crate) const EINPROGRESS: i64 = 55;
 #[cfg(not(any(target_os = "illumos", target_os = "solaris", target_os = "aix")))]
 pub(crate) const EINPROGRESS: i64 = 36;
 
-const O_RDONLY: i32 = 0;
-
-#[cfg(any(target_os = "illumos", target_os = "solaris"))]
-const O_CLOEXEC: i32 = 0x800000;
-#[cfg(target_os = "aix")]
-const O_CLOEXEC: i32 = 0x00800000;
-#[cfg(target_os = "freebsd")]
-const O_CLOEXEC: i32 = 0x00100000;
-#[cfg(target_os = "dragonfly")]
-const O_CLOEXEC: i32 = 0x00020000;
-#[cfg(target_os = "openbsd")]
-const O_CLOEXEC: i32 = 0x10000;
-#[cfg(target_os = "netbsd")]
-const O_CLOEXEC: i32 = 0x00400000;
-
 #[cfg(any(target_os = "illumos", target_os = "solaris"))]
 const O_NONBLOCK: i32 = 0x0080;
 #[cfg(not(any(target_os = "illumos", target_os = "solaris")))]
@@ -185,10 +170,6 @@ pub(crate) fn close(fd: i64) -> (i64, i64) {
 
 pub(crate) fn open(name: &[u8], flags: i32) -> (i64, i64) {
     check_i32(unsafe { open(name.as_ptr(), flags, 0i32) })
-}
-
-pub(crate) fn open_read(name: &[u8]) -> (i64, i64) {
-    check_i32(unsafe { open(name.as_ptr(), O_RDONLY | O_CLOEXEC, 0i32) })
 }
 
 pub(crate) fn getenv(name: &[u8]) -> *const u8 {

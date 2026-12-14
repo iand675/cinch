@@ -34,69 +34,6 @@ fn golden_stage(name: &str) -> Stage {
     }
 }
 
-/// Check one source and print it the way the compiler does: the same
-/// composition [`cinch::coretext::dump`] gives the build, with the golden's
-/// entry module and specialization's rewrite applications.
-fn dump_source(src: &str, file: &str, stage: Stage, profile: &TargetProfile) -> String {
-    let (program, ifaces) = check_sources_profile_ifaces(src, file, profile)
-        .unwrap_or_else(|e| panic!("{file}: check failed: {e}"));
-    let modules: BTreeSet<String> = ["Main".to_string()].into_iter().collect();
-    match stage {
-        Stage::Checked => {
-            coretext::dump(&program, stage, profile, &ifaces, &modules, &BTreeMap::new(), 0)
-        }
-        Stage::Owned => {
-            let owned = cinch::rc::insert(program, profile).expect("reference counting");
-            coretext::dump(&owned, stage, profile, &ifaces, &modules, &BTreeMap::new(), 0)
-        }
-        Stage::Lowered => {
-            // `joins.cinch` pins the case-of-case rule, which is off by
-            // default (`SimplifyOptions::case_of_case`); every other golden
-            // runs the shipped defaults.
-            let mut opts = cinch::simplify::SimplifyOptions::default();
-            if file.starts_with("joins") {
-                opts.case_of_case = true;
-            }
-            let (specialized, report) =
-                cinch::specialize::optimize_with(&program, profile, &opts).expect("specialization");
-            let mut specialized = specialized;
-            // Dead-unit elimination runs after inlining and before counting
-            // (design/stack-allocation.md section 7.4), and `cinch core
-            // emit` runs it, so the corpus does too: the dump is the code
-            // generation input, not the unit set before the sweep.
-            let pruned = cinch::simplify::prune(&mut specialized, &[]);
-            let mut lowered = cinch::rc::insert_closed(specialized, profile).expect("reference counting");
-            let _ = pruned;
-            // The lowered stage is the code generation input: frame
-            // allocation runs after counting (design/stack-allocation.md),
-            // and `cinch core emit` runs it, so the corpus does too.
-            cinch::stack::allocate(
-                &mut lowered,
-                profile,
-                &cinch::stack::Options::default(),
-            );
-            let mut rewrites: BTreeMap<String, Vec<String>> = BTreeMap::new();
-            for site in &report.sites {
-                if let Some(rule) = site.kind.strip_prefix("rewrite:") {
-                    rewrites.entry(site.fn_id.clone()).or_default().push(rule.to_string());
-                }
-            }
-            // The simplifier's tick count is part of the lowered header, so
-            // the golden pins it as well as the bodies it rewrote.
-            coretext::dump_with_ticks(
-                &lowered,
-                stage,
-                profile,
-                &ifaces,
-                &modules,
-                &rewrites,
-                0,
-                Some(report.simplify.ticks),
-            )
-        }
-    }
-}
-
 /// Print one corpus file the way the installed command does.
 ///
 /// `core emit` is the pipeline the build runs, including specialization,

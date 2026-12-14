@@ -1,14 +1,14 @@
 
 import cinch/ast
 import cinch/report
-import text/lex (Span, span-line, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPunct, TQualSlash, TAttr, TEOF, LToken, mk-ltoken, lt-virtual, lt-token)
+import text/lex (Span, span-start, span-end, span-line, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPunct, TQualSlash, TAttr, TEOF, LToken, mk-ltoken, lt-virtual, lt-token)
 import text/scan (string-index-of, string-take, string-drop, string-strip, string-starts-with, string-ends-with)
 import data/array
 import data/bool
 import data/bytes
 import data/char
 import data/list
-import data/machine (max-bound-u64, gt-u64, checked-u64-to-i64, wrapping-i64-to-u64)
+import data/machine (eq-u64, max-bound-u64, gt-u64, checked-u64-to-i64, wrapping-i64-to-u64)
 import data/nat
 import data/option (Option, None, Some)
 import data/string
@@ -28,7 +28,7 @@ export group-opens, handler-returns, infix-expression, inline-attribute, inline-
 export is-builtin-tactic-name, is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine
 export lower-by-steps, macro-argument-groups, mark-step-alt, mutate-attribute, name-atom, parse-macro-call
 export parse-pat, parse-pats, parse-tactic-arg-groups, parse-tactic-head-path, parse-tactic-lemma-list
-export parse-token-tree, parse-value-name, prim-spec-tokens, record-expr-spine, record-field-label
+export parse-tick-symbol-tail, parse-token-tree, parse-value-name, prim-spec-tokens, record-expr-spine, record-field-label
 export simple-do-group, split-before-by, split-calc-rel, stage-word-t, starts-atom, starts-by-tactic
 export starts-layout-tactic-tok, strict-locals, tactic-groups-to-str
 
@@ -469,7 +469,7 @@ parse-pat-f fuel toks src =
 parse-pat-cons-f: Nat -> List LToken -> Bytes -> Ps Pat
 parse-pat-cons-f fuel toks src =
   if fuel == 0 then PBad
-  else case parse-pat-atomic-f (fuel - 1) toks src of
+  else case parse-pat-app-f (fuel - 1) toks src of
     POk head rest -> case rest of
       op : more -> case lt-token op of
         TOp s -> if s == ":" then
@@ -480,6 +480,46 @@ parse-pat-cons-f fuel toks src =
         _ -> POk head rest
       [] -> POk head rest
     PBad -> PBad
+
+append-pat-args: Pat -> Pat -> Pat
+append-pat-args a b = case a of
+  PArg sp p rest -> PArg sp p (append-pat-args rest b)
+  _ -> b
+
+#[decreases(fuel)]
+parse-pat-app-f: Nat -> List LToken -> Bytes -> Ps Pat
+parse-pat-app-f fuel toks src =
+  if fuel == 0 then PBad
+  else case parse-pat-atomic-f (fuel - 1) toks src of
+    POk (PCon sp name args) rest ->
+      case parse-ctr-pats-f (fuel - 1) rest src [] of
+        POk [] _ -> POk (PCon sp name args) rest
+        POk extra tail -> POk (PCon sp name (append-pat-args args (pat-spine sp extra))) tail
+        PBad -> PBad
+    other -> other
+
+tok-slash-or-qual: Span -> LToken -> LToken -> Bool
+tok-slash-or-qual prev-sp sl seg =
+  let k = lt-token sl in
+  is-qual-slash-t k
+    || (case op-name-of k of
+      Some "/" ->
+        eq-u64 (span-end prev-sp) (span-start (sp-of sl))
+          && eq-u64 (span-end (sp-of sl)) (span-start (sp-of seg))
+      _ -> False)
+
+parse-tick-symbol-tail: Span -> String -> List LToken -> (String, Span, List LToken)
+parse-tick-symbol-tail start-sp acc toks =
+  parse-tick-symbol-loop start-sp start-sp acc toks
+
+parse-tick-symbol-loop: Span -> Span -> String -> List LToken -> (String, Span, List LToken)
+parse-tick-symbol-loop start-sp prev-sp acc toks = case toks of
+  sl : seg : rest | tok-slash-or-qual prev-sp sl seg -> case lt-token seg of
+    TCon s -> parse-tick-symbol-loop start-sp (sp-of seg) (string-concat-all [acc, "/", s]) rest
+    TVar s -> parse-tick-symbol-loop start-sp (sp-of seg) (string-concat-all [acc, "/", s]) rest
+    TWord s -> parse-tick-symbol-loop start-sp (sp-of seg) (string-concat-all [acc, "/", s]) rest
+    _ -> (acc, span-join start-sp prev-sp, toks)
+  _ -> (acc, span-join start-sp prev-sp, toks)
 
 pat-tail: Pat -> List LToken -> Bytes -> Ps Pat
 pat-tail p toks src = case toks of
@@ -517,7 +557,9 @@ parse-pat-atomic-f fuel toks src =
       TCon s -> parse-named-pat-f (fuel - 1) (sp-of t) s rest src True
       TInt s -> POk (PLitInt (sp-of t) s) rest
       TTickType name -> POk (PUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
-      TTickName name -> POk (PLitSym (sp-of t) name) rest
+      TTickName name ->
+        let (full, sym-sp, tail) = parse-tick-symbol-tail (sp-of t) name rest in
+        POk (PLitSym sym-sp full) tail
       TStr b -> POk (PLitStr (sp-of t) (bytes-to-string b)) rest
       TChar n -> case u32-to-char n of
         Some c -> POk (PLitChar (sp-of t) (char-string c)) rest

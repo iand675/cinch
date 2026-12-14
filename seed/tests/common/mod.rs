@@ -32,7 +32,9 @@ pub fn compiler_executable() -> PathBuf {
     if let Some(frontend) = external_frontend::configured().expect("test compiler selection") {
         return frontend.compiler.canonicalize().expect("selected compiler executable");
     }
-    PathBuf::from(env!("CARGO_BIN_EXE_cinch"))
+    option_env!("CARGO_BIN_EXE_cinch")
+        .map(PathBuf::from)
+        .expect("CARGO_BIN_EXE_cinch not set; set CINCH_TEST_COMPILER or run via Cargo test")
 }
 
 /// Read the ABI recorded by the selected test frontend.
@@ -377,6 +379,52 @@ pub fn run_executable(dir: &Path, entry: &str) -> Result<i32, String> {
 /// Type-check `entry` only.
 pub fn check(dir: &Path, entry: &str) -> Result<(), String> {
     drive(Mode::Check, dir, entry, None).map(|_| ())
+}
+
+/// Type-check `entry` and return combined stdout/stderr diagnostics.
+pub fn check_output(dir: &Path, entry: &str) -> Result<String, String> {
+    if let Some(frontend) = external_frontend::configured()? {
+        return external_frontend::check_output(&frontend, dir, entry);
+    }
+    let out = std::process::Command::new(compiler_executable())
+        .current_dir(dir)
+        .args(["check", entry])
+        .output()
+        .map_err(|e| format!("run cinch check: {e}"))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    if !out.status.success() {
+        return Err(text);
+    }
+    Ok(text)
+}
+
+/// Elaborate `entry` at `stage` and return its emitted core summary.
+pub fn emit_core(dir: &Path, entry: &str, stage: &str) -> Result<String, String> {
+    if let Some(frontend) = external_frontend::configured()? {
+        return external_frontend::emit_core(&frontend, dir, entry);
+    }
+    let out_path = dir.join("emitted.core");
+    let out_str = out_path.to_str().ok_or("non-utf8 core output path")?;
+    let out = std::process::Command::new(compiler_executable())
+        .current_dir(dir)
+        .args(["core", "emit", entry, &format!("--stage={stage}"), "-o", out_str])
+        .output()
+        .map_err(|e| format!("run cinch core emit: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        ));
+    }
+    let core = std::fs::read_to_string(&out_path)
+        .map_err(|e| format!("read emitted core {}: {e}", out_path.display()))?;
+    let _ = std::fs::remove_file(&out_path);
+    Ok(core)
 }
 
 /// Check a project whose caller consumes only success or diagnostics.

@@ -17,11 +17,11 @@ use std::time::Duration;
 
 use crate::watch_core::{
     OsWatchDriver, PollDriver, QueryResult, RawOsEvent, WakeTrigger, WatchConfig, WatchExpr,
-    WatchStats, Watcher, COOKIE_PREFIX,
+    WatchStats, Watcher,
 };
 
 #[cfg(target_os = "linux")]
-use crate::watch_core::PendingMoves;
+use crate::watch_core::{PendingMoves, COOKIE_PREFIX};
 
 // ---------------------------------------------------------------------------
 // Platform Native Drivers (using crate::sys — zero external crate deps)

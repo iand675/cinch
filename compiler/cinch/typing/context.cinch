@@ -431,7 +431,7 @@ closure-refusal kinds declarations effects datas definitions = let declared = ke
   else if not (task-data-closed all datas) then "task data is not closed"
   else case globals-refusal declarations of
     Some reason -> string-concat "the global reference closure refused: " reason
-    None -> "the source body closure refused: a body binding does not match its definition"
+    None -> global-bodies-refusal None declarations definitions datas
 -- Which declaration `global-types` rejects, named. A proposition-valued body
 -- is a legal scheme (`scheme-well-formed-in` admits `declared-type`), so naming
 -- it distinguishes that from an impure constructor, which is not legal.
@@ -989,12 +989,28 @@ data UseInterruptions
   | MayInterrupt: UseInterruptions
   | CountingPlace: List Nat -> UseInterruptions -> UseInterruptions
   | ResumingContext: TypingContext -> UType -> UseInterruptions
+resuming-kernel-effect: UType -> Bool
+resuming-kernel-effect label = case label of
+  UCon name KEffect -> has name ["#kernel.MVar", "#kernel.Channel", "#kernel.STM", "#kernel.ForeignIO", "MVar", "Channel", "STM", "Diverge", "Blocking", "Global", "Reentrant", "ThreadAffine"]
+  UApp (UCon name _) _ -> has name ["IO", "Foreign", "Async", "Eval"]
+  other -> False
+labels-non-interrupting: UType -> UType -> Bool
+labels-non-interrupting labels allowed = case labels of
+  UEnd -> True
+  UArg label rest -> (resuming-kernel-effect label || effects-fit (URow (UArg label UEnd)) allowed) && labels-non-interrupting rest allowed
+  other -> effects-fit (URow other) allowed
+row-non-interrupting: UType -> UType -> Bool
+row-non-interrupting performed allowed = case performed of
+  URow labels -> labels-non-interrupting labels allowed
+  URowJoin a b -> row-non-interrupting a allowed && row-non-interrupting b allowed
+  UEnd -> True
+  other -> effects-fit performed allowed
 interrupts-usage: UseInterruptions -> UType -> Bool
 interrupts-usage policy performed = case policy of
   CountingPlace path inner -> interrupts-usage inner performed
   Uninterrupted -> False
   MayInterrupt -> not (effects-fit performed empty-row)
-  ResumingContext context allowed -> not (effects-fit performed allowed)
+  ResumingContext context allowed -> not (row-non-interrupting performed allowed)
 -- Only a checked inline handler that resumes on every path can make
 -- its label non-interrupting. Its clause effects still escape.
 resuming-context: Span -> UseInterruptions -> UType -> CoreTerm -> UseInterruptions
@@ -1343,7 +1359,7 @@ recursive-type-scope: TypingContext -> TypeScope -> CoreTerm -> Option TypeScope
 recursive-type-scope context scope members = case members of
   CRecursiveBindingsEnd -> Some scope
   CRecursiveBinding id name value rest -> let scheme = mono (core-type value) in
-    if scheme-well-formed-in (context.kinds) scope scheme && body-scheme-authorized (context-bodies context) scheme
+    if scheme-well-formed-in (context.kinds) scope scheme && checked-body-scheme-authorized (context-body-context context) scheme
     then (case add-local-scheme id scheme scope of Some bound -> recursive-type-scope context bound rest; None -> None)
     else None
   other -> None

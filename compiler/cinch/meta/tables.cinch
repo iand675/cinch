@@ -1,0 +1,655 @@
+-- | cinch/meta/tables: snapshot JSON decoding, reflection table population,
+-- and table/builtin row record synthesis.
+
+import algebra/semigroup ((<>))
+import cinch/ast (DClass, DData, DFun, DGeneratedGroup, DInstance, DMeta, DOpaque, DOpenData, DRecord, DSig, Decl, Expr, ELitStr, FactRow, MetaDecl, MetaFact, MetaSnapshot, MetaTable, Module, Program, TypeExpr, TypeParam, TApp, TForall, TFun, TFunEff, TName, TUsageArrow, TUsing, decls-of, module-decls, type-args-of)
+import cinch/document (Json, JArr, JArrEnd, JBool, JFloat, JNum, JNull, JObj, JObjEnd, JStr, parse-json)
+import cinch/meta/types (MetaTableStore, MetaVal, MVBool, MVInt, MVList, MVModulePath, MVNat, MVOption, MVSpan, MVString, MVSymbol, MVTypeExpr, MVUnit, normalize-table-name, render-type-expr, table-insert-row)
+import cinch/parse/island (SyntaxIslandRow, extract-program-syntax-islands)
+import cinch/report (Diagnostic)
+import data/bool (not)
+import data/bytes
+import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+import data/int
+import data/list (List, Nil, Cons, map, reverse)
+import data/machine (checked-u64-to-i64)
+import data/nat (nat-from-i64, nat-from-int)
+import data/option (Option, None, Some)
+import text/lex (Span, span-col, span-line)
+import text/parse (Parsed)
+import text/scan (string-contains, string-index-of, string-join, string-split-on)
+
+export SnapshotSpec, is-derive-req-stub
+export collect-snapshot-specs, collect-snapshot-paths
+export populate-snapshots, populate-reflection-tables
+export render-table-record-decls, builtin-compiler-row-decls
+
+-- | Parsed `snapshot` directive metadata needed for I/O loading and table insert.
+data SnapshotSpec = {
+  snap-module: String,
+  snap-span: Span,
+  snap-name: String,
+  snap-table: Option String,
+  snap-path: String,
+}
+
+collect-snapshot-specs: Program -> List SnapshotSpec
+collect-snapshot-specs prog = collect-mod-snaps (prog.modules)
+
+collect-mod-snaps: List Module -> List SnapshotSpec
+collect-mod-snaps ms = case ms of
+  [] -> []
+  m : rest -> collect-decl-snaps (m.name) (module-decls m) <> collect-mod-snaps rest
+
+is-derive-req-stub: String -> Bool
+is-derive-req-stub owner = owner == "__cinch_derive_req__"
+
+collect-decl-snaps: String -> List Decl -> List SnapshotSpec
+collect-decl-snaps mname ds = case ds of
+  [] -> []
+  DMeta _ (MetaSnapshot sp sname _ table-opt (Some (ELitStr _ path))) : rest ->
+    (SnapshotSpec mname sp sname table-opt path) : collect-decl-snaps mname rest
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    collect-decl-snaps mname (decls-of inner <> rest)
+  _ : rest -> collect-decl-snaps mname rest
+
+collect-snapshot-paths: Program -> List String
+collect-snapshot-paths prog = map (\s -> s.snap-path) (collect-snapshot-specs prog)
+
+-- | Index declared `meta table` schemas by both short name and qualified name.
+collect-table-schemas: Program -> HashMap String (List (String, TypeExpr))
+collect-table-schemas prog = collect-schema-mods (prog.modules) hash-map-empty
+
+collect-schema-mods: List Module -> HashMap String (List (String, TypeExpr)) -> HashMap String (List (String, TypeExpr))
+collect-schema-mods ms acc = case ms of
+  [] -> acc
+  m : rest -> collect-schema-mods rest (collect-schema-decls (m.name) (module-decls m) acc)
+
+collect-schema-decls: String -> List Decl -> HashMap String (List (String, TypeExpr)) -> HashMap String (List (String, TypeExpr))
+collect-schema-decls mname ds acc = case ds of
+  [] -> acc
+  DMeta _ (MetaTable _ name fields) : rest ->
+    let acc1 = hash-map-insert name fields acc in
+    let acc2 = hash-map-insert (mname <> "/" <> name) fields acc1 in
+    collect-schema-decls mname rest acc2
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    collect-schema-decls mname (decls-of inner <> rest) acc
+  _ : rest -> collect-schema-decls mname rest acc
+
+-- | Populate all `snapshot` declarations from preloaded file bytes.
+populate-snapshots: Program -> HashMap String Bytes -> MetaTableStore -> (MetaTableStore, List Diagnostic)
+populate-snapshots prog loaded store =
+  let schemas = collect-table-schemas prog in
+  let specs = collect-snapshot-specs prog in
+  insert-all-snapshots schemas loaded specs store []
+
+insert-all-snapshots:
+  HashMap String (List (String, TypeExpr)) ->
+  HashMap String Bytes ->
+  List SnapshotSpec ->
+  MetaTableStore ->
+  List Diagnostic ->
+  (MetaTableStore, List Diagnostic)
+insert-all-snapshots schemas loaded specs store errs = case specs of
+  [] -> (store, reverse errs)
+  snap : rest -> case insert-one-snapshot schemas loaded snap store errs of
+    (next-store, next-errs) -> insert-all-snapshots schemas loaded rest next-store next-errs
+
+insert-one-snapshot:
+  HashMap String (List (String, TypeExpr)) ->
+  HashMap String Bytes ->
+  SnapshotSpec ->
+  MetaTableStore ->
+  List Diagnostic ->
+  (MetaTableStore, List Diagnostic)
+insert-one-snapshot schemas loaded snap store errs =
+  let p = snap.snap-path in
+  if p == "" then (store, errs)
+  else case hash-map-lookup p loaded of
+    None ->
+      let err = Diagnostic "bootstrap.meta" (snap.snap-span) ("missing snapshot file: " <> p) in
+      (store, err : errs)
+    Some raw -> (case parse-json p raw of
+      Parsed doc [] -> (insert-snapshot-doc schemas snap doc store, errs)
+      _ ->
+        let err = Diagnostic "bootstrap.meta" (snap.snap-span) ("invalid JSON in snapshot file: " <> p) in
+        (store, err : errs))
+
+insert-snapshot-doc:
+  HashMap String (List (String, TypeExpr)) ->
+  SnapshotSpec ->
+  Json ->
+  MetaTableStore ->
+  MetaTableStore
+insert-snapshot-doc schemas snap doc store = case snap.snap-table of
+  Some tbl ->
+    let arr = snapshot-table-array tbl doc in
+    insert-json-array schemas tbl (snap.snap-module) arr store
+  None -> (case doc of
+    JObj k v rest -> insert-multi-table-obj schemas (snap.snap-module) doc store
+    _ -> store)
+
+snapshot-table-array: String -> Json -> Json
+snapshot-table-array tbl doc = case doc of
+  JArr _ _ -> doc
+  JObj _ _ _ -> extract-table-array tbl doc
+  _ -> JArrEnd
+
+extract-table-array: String -> Json -> Json
+extract-table-array tbl doc =
+  let short = last-slash-seg tbl in
+  case lookup-json-field short doc of
+    Some (JArr a b) -> JArr a b
+    _ -> (case lookup-json-field "rows" doc of
+      Some (JArr a b) -> JArr a b
+      _ -> JArrEnd)
+
+last-slash-seg: String -> String
+last-slash-seg s = last-seg-loop (string-split-on "/" s) s
+
+last-seg-loop: List String -> String -> String
+last-seg-loop xs fb = case xs of
+  [] -> fb
+  [x] -> x
+  _ : rest -> last-seg-loop rest fb
+
+insert-multi-table-obj:
+  HashMap String (List (String, TypeExpr)) ->
+  String ->
+  Json ->
+  MetaTableStore ->
+  MetaTableStore
+insert-multi-table-obj schemas mname obj store = case obj of
+  JObj k (JArr item more) rest ->
+    let s1 = insert-json-array schemas k mname (JArr item more) store in
+    insert-multi-table-obj schemas mname rest s1
+  JObj _ _ rest -> insert-multi-table-obj schemas mname rest store
+  _ -> store
+
+insert-json-array:
+  HashMap String (List (String, TypeExpr)) ->
+  String ->
+  String ->
+  Json ->
+  MetaTableStore ->
+  MetaTableStore
+insert-json-array schemas tbl mname arr store = case arr of
+  JArr item rest ->
+    let row = json-obj-to-row schemas tbl mname item in
+    let next = case row of [] -> store; _ -> table-insert-row tbl row store in
+    insert-json-array schemas tbl mname rest next
+  _ -> store
+
+lookup-json-field: String -> Json -> Option Json
+lookup-json-field name obj = case obj of
+  JObj k v rest -> if k == name then Some v else lookup-json-field name rest
+  _ -> None
+
+lookup-json-field-flex: String -> Json -> Option Json
+lookup-json-field-flex name obj = case lookup-json-field name obj of
+  Some v -> Some v
+  None ->
+    let snake = string-join "_" (string-split-on "-" name) in
+    case lookup-json-field snake obj of
+      Some v -> Some v
+      None ->
+        let kebab = string-join "-" (string-split-on "_" name) in
+        lookup-json-field kebab obj
+
+json-obj-to-row:
+  HashMap String (List (String, TypeExpr)) ->
+  String ->
+  String ->
+  Json ->
+  List (String, MetaVal)
+json-obj-to-row schemas tbl mname item =
+  let key = normalize-table-name tbl in
+  let schema-opt = case hash-map-lookup key schemas of
+        Some s -> Some s
+        None -> hash-map-lookup (last-slash-seg key) schemas in
+  case schema-opt of
+    Some cols -> build-schema-row cols mname item []
+    None -> ("snapshot_module", MVModulePath mname) : generic-json-fields item []
+
+build-schema-row: List (String, TypeExpr) -> String -> Json -> List (String, MetaVal) -> List (String, MetaVal)
+build-schema-row cols mname item acc = case cols of
+  [] -> reverse acc
+  (cname, cty) : rest ->
+    let val =
+          if cname == "snapshot_module" then MVModulePath mname
+          else case lookup-json-field-flex cname item of
+            Some j -> coerce-json-val cty j
+            None -> default-col-val cty in
+    build-schema-row rest mname item ((cname, val) : acc)
+
+generic-json-fields: Json -> List (String, MetaVal) -> List (String, MetaVal)
+generic-json-fields item acc = case item of
+  JObj k v rest -> generic-json-fields rest ((k, generic-json-val v) : acc)
+  _ -> reverse acc
+
+#[diverges]
+generic-json-val: Json -> MetaVal
+generic-json-val j = case j of
+  JNull -> MVOption None
+  JBool b -> MVBool b
+  JNum n -> MVInt n
+  JStr s -> MVString s
+  JArr _ _ -> MVList (generic-json-list j)
+  JArrEnd -> MVList []
+  _ -> MVUnit
+
+#[diverges]
+generic-json-list: Json -> List MetaVal
+generic-json-list j = case j of
+  JArr x rest -> generic-json-val x : generic-json-list rest
+  _ -> []
+
+#[diverges]
+coerce-json-val: TypeExpr -> Json -> MetaVal
+coerce-json-val ty j = case ty of
+  TName _ n ->
+    if n == "ModulePath" then case j of JStr s -> MVModulePath s; _ -> MVModulePath ""
+    else if n == "Symbol" then case j of JStr s -> MVSymbol s; _ -> MVSymbol ""
+    else if n == "Bool" then case j of JBool b -> MVBool b; _ -> MVBool False
+    else if n == "Int" then case j of JNum i -> MVInt i; _ -> MVInt 0
+    else if n == "Nat" then case j of JNum i -> MVNat (if i >= 0 then nat-from-int i else 0); _ -> MVNat 0
+    else if n == "String" then case j of JStr s -> MVString s; _ -> MVString ""
+    else generic-json-val j
+  TApp _ head args -> coerce-tapp-val head args j
+  _ -> generic-json-val j
+
+#[diverges]
+coerce-tapp-val: TypeExpr -> TypeExpr -> Json -> MetaVal
+coerce-tapp-val head args j = case head of
+  TName _ hname ->
+    if hname == "Option" then (case j of
+      JNull -> MVOption None
+      _ -> (case type-args-of args of
+        inner : _ -> MVOption (Some (coerce-json-val inner j))
+        [] -> MVOption (Some (generic-json-val j))))
+    else if hname == "List" then (case type-args-of args of
+      inner : _ -> MVList (coerce-json-list inner j)
+      [] -> generic-json-val j)
+    else generic-json-val j
+  _ -> generic-json-val j
+
+#[diverges]
+coerce-json-list: TypeExpr -> Json -> List MetaVal
+coerce-json-list ty j = case j of
+  JArr x rest -> coerce-json-val ty x : coerce-json-list ty rest
+  _ -> []
+
+default-col-val: TypeExpr -> MetaVal
+default-col-val ty = case ty of
+  TName _ n ->
+    if n == "Bool" then MVBool False
+    else if n == "Int" then MVInt 0
+    else if n == "Nat" then MVNat 0
+    else if n == "String" then MVString ""
+    else if n == "Symbol" then MVSymbol ""
+    else if n == "ModulePath" then MVModulePath ""
+    else MVUnit
+  TApp _ head _ -> (case head of
+    TName _ n ->
+      if n == "Option" then MVOption None
+      else if n == "List" then MVList []
+      else MVUnit
+    _ -> MVUnit)
+  _ -> MVUnit
+
+-- | Populate built-in `meta/*` reflection tables from the parsed `Program`.
+populate-reflection-tables: Program -> MetaTableStore -> MetaTableStore
+populate-reflection-tables prog store =
+  let class-map = collect-class-mods (prog.modules) hash-map-empty in
+  let data-map = collect-data-mods (prog.modules) hash-map-empty in
+  let s1 = populate-mods class-map data-map (prog.modules) store in
+  let islands = extract-program-syntax-islands prog in
+  populate-islands islands s1
+
+collect-class-mods: List Module -> HashMap String String -> HashMap String String
+collect-class-mods ms acc = case ms of
+  [] -> acc
+  m : rest -> collect-class-mods rest (collect-class-decls (m.name) (module-decls m) acc)
+
+collect-class-decls: String -> List Decl -> HashMap String String -> HashMap String String
+collect-class-decls mname ds acc = case ds of
+  [] -> acc
+  DClass _ cname _ _ : rest -> collect-class-decls mname rest (hash-map-insert cname (mname <> "/" <> cname) acc)
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    collect-class-decls mname (decls-of inner <> rest) acc
+  _ : rest -> collect-class-decls mname rest acc
+
+collect-data-mods: List Module -> HashMap String (List String, List TypeExpr) -> HashMap String (List String, List TypeExpr)
+collect-data-mods ms acc = case ms of
+  [] -> acc
+  m : rest -> collect-data-mods rest (collect-data-decls (m.name) (module-decls m) acc)
+
+collect-data-decls: String -> List Decl -> HashMap String (List String, List TypeExpr) -> HashMap String (List String, List TypeExpr)
+collect-data-decls mname ds acc = case ds of
+  [] -> acc
+  DData _ tname ps ctors : rest ->
+    let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+    let ftys = collect-ctors-field-types ctors in
+    collect-data-decls mname rest (hash-map-insert (mname <> "/" <> tname) (pnames, ftys) acc)
+  DRecord _ tname ps fields : rest ->
+    let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+    let ftys = map (\(_, ty) -> ty) fields in
+    collect-data-decls mname rest (hash-map-insert (mname <> "/" <> tname) (pnames, ftys) acc)
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    collect-data-decls mname (decls-of inner <> rest) acc
+  _ : rest -> collect-data-decls mname rest acc
+
+collect-ctors-field-types: List (String, TypeExpr) -> List TypeExpr
+collect-ctors-field-types ctors = case ctors of
+  [] -> []
+  (_, ty) : rest -> ctor-arg-types-from-ty ty <> collect-ctors-field-types rest
+
+ctor-arg-types-from-ty: TypeExpr -> List TypeExpr
+ctor-arg-types-from-ty ty = case ty of
+  TFun _ a b -> a : ctor-arg-types-from-ty b
+  TFunEff _ a _ b -> a : ctor-arg-types-from-ty b
+  TUsageArrow _ _ arr -> ctor-arg-types-from-ty arr
+  TForall _ _ b -> ctor-arg-types-from-ty b
+  TUsing _ _ b -> ctor-arg-types-from-ty b
+  _ -> []
+
+render-applied-type: String -> List String -> String
+render-applied-type tname pnames = case pnames of
+  [] -> tname
+  _ -> tname <> " " <> string-join " " pnames
+
+type-mentions-param: String -> TypeExpr -> Bool
+type-mentions-param pname ty =
+  let txt = render-type-expr ty in
+  string-contains pname txt
+
+any-type-mentions-param: String -> List TypeExpr -> Bool
+any-type-mentions-param pname tys = case tys of
+  [] -> False
+  t : rest -> type-mentions-param pname t || any-type-mentions-param pname rest
+
+insert-param-needs: String -> String -> List String -> List TypeExpr -> Nat -> MetaTableStore -> MetaTableStore
+insert-param-needs sig-sym tgt-sym pnames ftys idx store = case pnames of
+  [] -> store
+  pname : rest ->
+    let s1 =
+          if any-type-mentions-param pname ftys then
+            let row =
+                  [ ("signature", MVSymbol sig-sym)
+                  , ("type_name", MVSymbol tgt-sym)
+                  , ("param_index", MVNat idx)
+                  , ("needed", MVBool True)
+                  ] in
+            table-insert-row "meta/ParamNeeds" row store
+          else store in
+    insert-param-needs sig-sym tgt-sym rest ftys (idx + 1) s1
+
+resolve-derive-sig: String -> String -> HashMap String String -> String
+resolve-derive-sig mname cls class-map =
+  case string-index-of "/" cls of
+    Some _ -> cls
+    None -> case string-index-of "." cls of
+      Some _ -> string-join "/" (string-split-on "." cls)
+      None -> case hash-map-lookup cls class-map of
+        Some sym -> sym
+        None -> mname <> "/" <> cls
+
+u64-nat: U64 -> Nat
+u64-nat u = case checked-u64-to-i64 u of
+  Some i -> if i >= 0 then nat-from-i64 i else 0
+  None -> 0
+
+span-to-mv: Span -> MetaVal
+span-to-mv sp = MVSpan (u64-nat (span-line sp)) (u64-nat (span-col sp))
+
+populate-mods: HashMap String String -> HashMap String (List String, List TypeExpr) -> List Module -> MetaTableStore -> MetaTableStore
+populate-mods class-map data-map ms store = case ms of
+  [] -> store
+  m : rest ->
+    let mname = m.name in
+    let mod-row =
+          [ ("path", MVModulePath mname)
+          , ("name", MVString mname)
+          , ("span", span-to-mv (m.span))
+          ] in
+    let s1 = table-insert-row "meta/modules" mod-row store in
+    let s2 = populate-mod-decls class-map data-map mname (module-decls m) s1 in
+    populate-mods class-map data-map rest s2
+
+head-ctor-symbol: String -> TypeExpr -> String
+head-ctor-symbol mname head-ty = case head-ty of
+  TName _ n -> mname <> "/" <> n
+  TApp _ f args ->
+    case reverse (type-args-of args) of
+      last-arg : _ -> head-ctor-symbol mname last-arg
+      [] -> head-ctor-symbol mname f
+  TUsing _ _ body -> head-ctor-symbol mname body
+  TForall _ _ body -> head-ctor-symbol mname body
+  _ -> ""
+
+sig-symbol-of-head: String -> HashMap String String -> TypeExpr -> String
+sig-symbol-of-head mname class-map head-ty = case head-ty of
+  TApp _ (TName _ cname) _ -> resolve-derive-sig mname cname class-map
+  TName _ cname -> resolve-derive-sig mname cname class-map
+  TUsing _ _ body -> sig-symbol-of-head mname class-map body
+  TForall _ _ body -> sig-symbol-of-head mname class-map body
+  _ -> ""
+
+populate-mod-decls: HashMap String String -> HashMap String (List String, List TypeExpr) -> String -> List Decl -> MetaTableStore -> MetaTableStore
+populate-mod-decls class-map data-map mname ds store = case ds of
+  [] -> store
+  d : rest -> case d of
+    DGeneratedGroup sp owner payload inner ->
+      if owner == "__cinch_derive_req__" then
+        let (tname, cls) = case string-split-on ":" payload of
+              t : c : _ -> (t, c)
+              [t] -> (t, "")
+              [] -> ("", "") in
+        let tgt-sym = mname <> "/" <> tname in
+        let sig-sym = resolve-derive-sig mname cls class-map in
+        let row =
+              [ ("target", MVSymbol tgt-sym)
+              , ("signature", MVSymbol sig-sym)
+              , ("options", MVOption None)
+              , ("target_module", MVModulePath mname)
+              , ("span", span-to-mv sp)
+              ] in
+        let s1 = table-insert-row "compiler/DeriveRequest" row store in
+        let s2 = case hash-map-lookup tgt-sym data-map of
+              Some (pnames, ftys) -> insert-param-needs sig-sym tgt-sym pnames ftys 0 s1
+              None -> s1 in
+        populate-mod-decls class-map data-map mname rest s2
+      else
+        populate-mod-decls class-map data-map mname (decls-of inner <> rest) store
+    _ ->
+      let next = case d of
+            DData sp tname ps ctors ->
+              let sym = mname <> "/" <> tname in
+              let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+              let applied = render-applied-type tname pnames in
+              let trow =
+                    [ ("module", MVModulePath mname)
+                    , ("name", MVString tname)
+                    , ("symbol", MVSymbol sym)
+                    , ("params", MVList (map MVString pnames))
+                    , ("applied_type", MVTypeExpr applied)
+                    , ("shape", MVSymbol "sum")
+                    , ("span", span-to-mv sp)
+                    ] in
+              let s1 = table-insert-row "meta/types" trow store in
+              insert-ctors mname sym sp applied ctors 0 s1
+            DRecord sp tname ps fields ->
+              let sym = mname <> "/" <> tname in
+              let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+              let applied = render-applied-type tname pnames in
+              let trow =
+                    [ ("module", MVModulePath mname)
+                    , ("name", MVString tname)
+                    , ("symbol", MVSymbol sym)
+                    , ("params", MVList (map MVString pnames))
+                    , ("applied_type", MVTypeExpr applied)
+                    , ("shape", MVSymbol "record")
+                    , ("span", span-to-mv sp)
+                    ] in
+              let s1 = table-insert-row "meta/types" trow store in
+              let crow =
+                    [ ("module", MVModulePath mname)
+                    , ("owner", MVSymbol sym)
+                    , ("name", MVString tname)
+                    , ("symbol", MVSymbol sym)
+                    , ("arg_types", MVList (map (\(_, ft) -> MVTypeExpr (render-type-expr ft)) fields))
+                    , ("return_type", MVTypeExpr applied)
+                    , ("index", MVNat 0)
+                    , ("is_record_ctor", MVBool True)
+                    , ("span", span-to-mv sp)
+                    ] in
+              let s2 = table-insert-row "meta/ctors" crow s1 in
+              insert-fields sym sp fields 0 s2
+            DOpenData sp tname _ ps ctors ->
+              let sym = mname <> "/" <> tname in
+              let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+              let applied = render-applied-type tname pnames in
+              let trow =
+                    [ ("module", MVModulePath mname)
+                    , ("name", MVString tname)
+                    , ("symbol", MVSymbol sym)
+                    , ("params", MVList (map MVString pnames))
+                    , ("applied_type", MVTypeExpr applied)
+                    , ("shape", MVSymbol "sum")
+                    , ("span", span-to-mv sp)
+                    ] in
+              let s1 = table-insert-row "meta/types" trow store in
+              insert-ctors mname sym sp applied ctors 0 s1
+            DOpaque sp tname ps _ ->
+              let pnames = map (\(TypeParam _ pname _ _) -> pname) ps in
+              let trow =
+                    [ ("module", MVModulePath mname)
+                    , ("name", MVString tname)
+                    , ("symbol", MVSymbol (mname <> "/" <> tname))
+                    , ("params", MVList (map MVString pnames))
+                    , ("applied_type", MVTypeExpr (render-applied-type tname pnames))
+                    , ("span", span-to-mv sp)
+                    ] in
+              table-insert-row "meta/types" trow store
+            DInstance sp is-imp iname _ head-ty _ ->
+              let sig-sym = sig-symbol-of-head mname class-map head-ty in
+              let hctor = head-ctor-symbol mname head-ty in
+              let irow =
+                    [ ("symbol", MVSymbol (mname <> "/" <> iname))
+                    , ("module", MVModulePath mname)
+                    , ("signature", MVSymbol sig-sym)
+                    , ("head_type", MVTypeExpr (render-type-expr head-ty))
+                    , ("head_ctor", MVSymbol hctor)
+                    , ("is_implicit", MVBool is-imp)
+                    , ("span", span-to-mv sp)
+                    ] in
+              table-insert-row "meta/source-instances" irow store
+            DSig sp fname _ ->
+              table-insert-row "meta/functions" [("module", MVModulePath mname), ("name", MVString fname), ("symbol", MVSymbol (mname <> "/" <> fname)), ("span", span-to-mv sp)] store
+            DFun sp fname _ ->
+              table-insert-row "meta/functions" [("module", MVModulePath mname), ("name", MVString fname), ("symbol", MVSymbol (mname <> "/" <> fname)), ("span", span-to-mv sp)] store
+            _ -> store in
+      populate-mod-decls class-map data-map mname rest next
+
+insert-ctors: String -> String -> Span -> String -> List (String, TypeExpr) -> Nat -> MetaTableStore -> MetaTableStore
+insert-ctors mname owner-sym sp ret-ty ctors idx store = case ctors of
+  [] -> store
+  (cname, cty) : rest ->
+    let arg-tys = ctor-arg-types-from-ty cty in
+    let row =
+          [ ("module", MVModulePath mname)
+          , ("owner", MVSymbol owner-sym)
+          , ("name", MVString cname)
+          , ("symbol", MVSymbol (mname <> "/" <> cname))
+          , ("arg_types", MVList (map (\t -> MVTypeExpr (render-type-expr t)) arg-tys))
+          , ("return_type", MVTypeExpr ret-ty)
+          , ("index", MVNat idx)
+          , ("is_record_ctor", MVBool False)
+          , ("span", span-to-mv sp)
+          ] in
+    insert-ctors mname owner-sym sp ret-ty rest (idx + 1) (table-insert-row "meta/ctors" row store)
+
+insert-fields: String -> Span -> List (String, TypeExpr) -> Nat -> MetaTableStore -> MetaTableStore
+insert-fields owner-sym sp fields ord store = case fields of
+  [] -> store
+  (fname, fty) : rest ->
+    let row =
+          [ ("owner", MVSymbol owner-sym)
+          , ("name", MVString fname)
+          , ("field_type", MVTypeExpr (render-type-expr fty))
+          , ("ordinal", MVNat ord)
+          , ("span", span-to-mv sp)
+          ] in
+    insert-fields owner-sym sp rest (ord + 1) (table-insert-row "meta/fields" row store)
+
+populate-islands: List SyntaxIslandRow -> MetaTableStore -> MetaTableStore
+populate-islands rows store = case rows of
+  [] -> store
+  r : rest ->
+    let row =
+          [ ("fn_name", MVString (r.fn-name))
+          , ("tag", MVString (r.tag))
+          , ("tag_name", MVString (r.tag-name))
+          , ("module", MVModulePath (r.module-name))
+          , ("span", span-to-mv (r.span))
+          ] in
+    populate-islands rest (table-insert-row "meta/syntax-islands" row store)
+
+-- | Render record definitions for user `meta table` declarations so typed Cinch
+-- functions referencing table row types (e.g., `PgTypeFact`, `PgColumnFact`)
+-- typecheck in Stage 3.
+render-table-record-decls: Module -> List String
+render-table-record-decls m = collect-table-record-texts (module-decls m)
+
+collect-table-record-texts: List Decl -> List String
+collect-table-record-texts ds = case ds of
+  [] -> []
+  DMeta _ (MetaTable _ name fields) : rest ->
+    let body = string-join ",\n" (map (\(k, ty) -> "  " <> k <> ": " <> render-type-expr ty) fields) in
+    ("data " <> name <> " = {\n" <> body <> "\n}\n") : collect-table-record-texts rest
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    collect-table-record-texts (decls-of inner <> rest)
+  _ : rest -> collect-table-record-texts rest
+
+has-decl-named: String -> List Decl -> Bool
+has-decl-named target ds = case ds of
+  [] -> False
+  DData _ n _ _ : rest -> n == target || has-decl-named target rest
+  DRecord _ n _ _ : rest -> n == target || has-decl-named target rest
+  DGeneratedGroup _ owner _ inner : rest | owner /= "__cinch_derive_req__" ->
+    has-decl-named target (decls-of inner <> rest)
+  _ : rest -> has-decl-named target rest
+
+-- | Builtin AST handle & `compiler/*` sink record types needed when checking
+-- `meta/compiler.cinch` itself from source.
+builtin-compiler-row-decls: Module -> Option String
+builtin-compiler-row-decls m =
+  if m.name /= "meta/compiler" || has-decl-named "CompilerDiagnostic" (module-decls m) then None
+  else Some (string-join "\n"
+    [ "export TypeDeclAst, InstanceDeclAst, ValueDeclAst, ExprAst, AltAst, WitnessStep, CompilerTypeDecl, CompilerInstanceDecl, CompilerValueDecl, CompilerDeriveRequest, CompilerDiagnostic, CompilerHideSymbol, CompilerAllowLint, CompilerDenyLint, CompilerTest, CompilerArtifact, CompilerWrapFn, MetaTypes, MetaFields, MetaCtors, MetaSourceInstances, MetaModules, MetaFunctions, MetaInstances, MetaSyntaxIslands"
+    , "data TypeDeclAst | TypeDeclAst: String -> TypeDeclAst"
+    , "data InstanceDeclAst | InstanceDeclAst: String -> InstanceDeclAst"
+    , "data ValueDeclAst | ValueDeclAst: String -> ValueDeclAst"
+    , "data ExprAst | ExprAst: String -> ExprAst"
+    , "data AltAst | AltAst: String -> AltAst"
+    , "data WitnessStep = { span: Span, message: String }"
+    , "data CompilerTypeDecl = { module: ModulePath, decl: TypeDeclAst, origin: Span }"
+    , "data CompilerInstanceDecl = { module: ModulePath, decl: InstanceDeclAst, origin: Span }"
+    , "data CompilerValueDecl = { module: ModulePath, decl: ValueDeclAst, origin: Span }"
+    , "data CompilerDeriveRequest = { target: Symbol, signature: Symbol, options: Option MetaDyn, target_module: ModulePath, span: Span }"
+    , "data CompilerDiagnostic = { severity: Symbol, code: String, span: Span, message: String, notes: List (Span, String), code_flow: List (Span, String), suggest_edit: Option (Span, String, String), target: Option Symbol }"
+    , "data CompilerHideSymbol = { in_module: ModulePath, symbol: Symbol, reason: String, span: Span }"
+    , "data CompilerAllowLint = { target: MetaDyn, code: String, reason: Option String, span: Span }"
+    , "data CompilerDenyLint = { target: MetaDyn, code: String, span: Span }"
+    , "data CompilerTest = { name: String, fn_symbol: Symbol, kind: Symbol, tags: List String, timeout_ms: Option Nat, span: Span }"
+    , "data CompilerArtifact = { rel_path: String, content: Bytes, format: String, span: Span }"
+    , "data CompilerWrapFn = { target: Symbol, wrapper: Symbol, mode: Symbol, priority: Int, exclusive: Bool, scope: Symbol, static_meta: MetaDyn, span: Span }"
+    , "data MetaTypes = { symbol: Symbol, module: ModulePath, name: String, params: List String, kind: String, shape: Symbol, is_open: Bool, is_exported: Bool, attrs: List Attr, span: Span, applied_type: TypeExpr }"
+    , "data MetaFields = { owner: Symbol, ctor: Option Symbol, name: String, field_type: TypeExpr, index: Nat, multiplicity: Symbol, erased: Bool, dependent_refs: List String, attrs: List Attr, span: Span }"
+    , "data MetaCtors = { owner: Symbol, name: String, arg_types: List TypeExpr, return_type: TypeExpr, index: Nat, is_record_ctor: Bool, attrs: List Attr, span: Span }"
+    , "data MetaSourceInstances = { symbol: Symbol, module: ModulePath, signature: Symbol, head_type: TypeExpr, head_ctor: Symbol, constraints: List String, is_implicit: Bool, span: Span }"
+    , "data MetaModules = { path: ModulePath, package: String, is_parameterized: Bool, exports: List Symbol, attrs: List Attr, span: Span }"
+    , "data MetaFunctions = { symbol: Symbol, module: ModulePath, name: String, scheme: Scheme, effects: List Symbol, constraints: List String, diverges: Bool, is_exported: Bool, attrs: List Attr, span: Span, is_prim: Bool, is_foreign: Bool }"
+    , "data MetaInstances = { symbol: Symbol, module: ModulePath, signature: Symbol, head_type: TypeExpr, head_ctor: Symbol, constraints: List String, is_implicit: Bool, span: Span, origin: Symbol }"
+    , "data MetaSyntaxIslands = { site_id: Nat, fn_name: String, module: ModulePath, tag: String, tag_name: String, parts: List String, part_spans: List Span, hole_count: Nat, hole_spans: List Span, span: Span }"
+    ])

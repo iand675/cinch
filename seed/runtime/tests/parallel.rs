@@ -329,6 +329,7 @@ fn note_started() {
 }
 
 #[inline(never)]
+#[allow(unconditional_recursion)]
 fn deep(n: u64) -> u64 {
     let frame = [n; 32];
     black_box(&frame);

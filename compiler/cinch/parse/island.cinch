@@ -731,10 +731,14 @@ parse-one-hole parse-expr-fn src lex-src fix hole =
   let hole-lex-src = mask-hole-subslice src lex-src hole.start-byte hole.end-byte in
   case lex-source-slice hole-lex-src hs he hl of
     LexedFail _ _ -> None
-    LexedTokens htoks -> case parse-expr-fn htoks src fix of
-      POk expr rem ->
-        if hole-tail-clean rem then Some expr else None
-      PBad -> None
+    LexedTokens htoks ->
+      let stripped = case htoks of
+            t : more | lt-virtual t && is-punct-t (lt-token t) "{" -> more
+            _ -> htoks in
+      case parse-expr-fn stripped src fix of
+        POk expr rem ->
+          if hole-tail-clean rem then Some expr else None
+        PBad -> None
 
 #[diverges]
 parse-all-holes:
