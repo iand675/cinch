@@ -893,6 +893,7 @@ latent-regions ty = case ty of
   TFun s a b -> latent-regions a <> latent-regions b
   TFunEff s a row b -> latent-regions a <> region-names row <> latent-regions b
   TUsageArrow s usage arrow -> latent-regions arrow
+  TRow s labels tail -> region-names labels
   TUsing s bounds body -> latent-regions body
   TApp s f xs -> latent-regions f <> latent-regions xs
   TArg s x rest -> latent-regions x <> latent-regions rest
