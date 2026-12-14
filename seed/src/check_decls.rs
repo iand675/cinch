@@ -28456,8 +28456,16 @@ fn parse_attr_term(raw: &str, fix: &crate::parser::FixityTable, span: ast::Span,
 fn attr_machine_target(raw: &str, span: ast::Span, attr: &str) -> Result<String> {
     let t = raw.trim();
     let ok = !t.is_empty()
-        && t.chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'' || c == '.' || c == '/');
+        && !t.starts_with('-')
+        && !t.ends_with('-')
+        && t.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || c == '_'
+                || c == '-'
+                || c == '\''
+                || c == '.'
+                || c == '/'
+        });
     if !ok {
         return Err(Error::at(
             span,

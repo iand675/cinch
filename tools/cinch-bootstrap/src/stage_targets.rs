@@ -47,7 +47,11 @@ pub fn publish_interfaces(manifest: &Path, source: &Path, prefix: &Path) -> Resu
     if pack_interfaces::is_packed_magic(&data) {
         let mut packed = PackedInterfaces::parse(&data)?;
         for (name, _, doc) in packed.documents()? {
-            fs::write(build.join(format!("{name}.cinchif")), pack_interfaces::canonical(&doc))
+            let dest = build.join(format!("{name}.cinchif"));
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            }
+            fs::write(&dest, pack_interfaces::canonical(&doc))
                 .map_err(|e| format!("write {name}.cinchif: {e}"))?;
         }
     } else {
@@ -58,7 +62,12 @@ pub fn publish_interfaces(manifest: &Path, source: &Path, prefix: &Path) -> Resu
                 if let Some(items) = row.as_array() {
                     if items.len() == 3 {
                         if let (Some(name), Some(path)) = (items[0].as_str(), items[2].as_str()) {
-                            fs::copy(path, build.join(format!("{name}.cinchif")))
+                            let dest = build.join(format!("{name}.cinchif"));
+                            if let Some(parent) = dest.parent() {
+                                fs::create_dir_all(parent)
+                                    .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+                            }
+                            fs::copy(path, &dest)
                                 .map_err(|e| format!("copy {path}: {e}"))?;
                         }
                     }
@@ -73,7 +82,11 @@ pub fn publish_interfaces(manifest: &Path, source: &Path, prefix: &Path) -> Resu
     let pkg_data = fs::read(&package).map_err(|e| format!("read {}: {e}", package.display()))?;
     let mut packed = PackedInterfaces::parse(&pkg_data)?;
     for (name, _, doc) in packed.documents()? {
-        fs::write(build.join(format!("{name}.cinchif")), pack_interfaces::canonical(&doc))
+        let dest = build.join(format!("{name}.cinchif"));
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+        }
+        fs::write(&dest, pack_interfaces::canonical(&doc))
             .map_err(|e| format!("write {name}.cinchif: {e}"))?;
     }
     Ok(())

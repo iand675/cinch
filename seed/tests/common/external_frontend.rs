@@ -327,8 +327,13 @@ fn packed_interface_names(bytes: &[u8]) -> Option<Vec<&str>> {
 }
 
 fn validate_base_module_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), String> {
-    static BASE_MODULES: std::sync::LazyLock<BTreeSet<&str>> = std::sync::LazyLock::new(|| {
-        base_package().modules.iter().map(|module| module.name.as_str()).collect()
+    static BASE_MODULES: std::sync::LazyLock<BTreeSet<String>> = std::sync::LazyLock::new(|| {
+        let mut set: BTreeSet<String> =
+            base_package().modules.iter().map(|module| module.name.clone()).collect();
+        if let Ok(full) = cinch::driver::Package::parse(cinch::driver::base_package_manifest()) {
+            set.extend(full.modules.into_iter().map(|module| module.name));
+        }
+        set
     });
     let mut seen = BTreeSet::new();
     for name in names {

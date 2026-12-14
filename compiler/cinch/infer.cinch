@@ -1179,8 +1179,75 @@ check-temporal-contracts home classes kinds families env declarations core datas
   case store-errors def-st of
     Cons error rest -> (def-rows, def-st)
     Nil ->
-      let (mach-rows, mach-st) = check-machine-declarations home classes kinds families env declarations mach-contracts core datas instances def-st in
-      (def-rows <> mach-rows, mach-st)
+      let (attr-rows, attr-st) = recurrence-attr-loop home classes kinds families env declarations (module-recurrence-attrs declarations machine-names) core Nil def-st in
+      case store-errors attr-st of
+        Cons error rest -> (def-rows <> attr-rows, attr-st)
+        Nil ->
+          let (mach-rows, mach-st) = check-machine-declarations home classes kinds families env declarations mach-contracts core datas instances attr-st in
+          (def-rows <> attr-rows <> mach-rows, mach-st)
+
+module-recurrence-attrs: List Decl -> List String -> List (Span, String, String)
+module-recurrence-attrs ds machines = case ds of
+  [] -> []
+  (DInlineHint sp pred-sym (Ok h)) : rest ->
+    if string-starts-with "recurrence:" h then
+      let target-sym = string-drop 11 h in
+      if has target-sym machines then module-recurrence-attrs rest machines
+      else (sp, pred-sym, target-sym) : module-recurrence-attrs rest machines
+    else module-recurrence-attrs rest machines
+  other : rest -> module-recurrence-attrs rest machines
+
+collect-pred-clauses: String -> List Decl -> List (List Pat, Expr)
+collect-pred-clauses wanted ds = case ds of
+  [] -> []
+  (DFun _ name clauses) : rest ->
+    if name == wanted then clauses <> collect-pred-clauses wanted rest
+    else collect-pred-clauses wanted rest
+  other : rest -> collect-pred-clauses wanted rest
+
+plain-var-param-names: List Pat -> Option (List String)
+plain-var-param-names pats = case pats of
+  [] -> Some []
+  (PVar _ pname) : rest -> case plain-var-param-names rest of
+    Some more -> Some (pname : more)
+    None -> None
+  other : _ -> None
+
+recurrence-attr-loop: String -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List Decl -> List (Span, String, String) -> List CoreDefinition -> List TemporalRow -> Store -> (List TemporalRow, Store)
+recurrence-attr-loop home classes kinds families env declarations pending core rows st = case store-errors st of
+  error : rest -> (reverse rows, st)
+  [] -> case pending of
+    [] -> (reverse rows, st)
+    (sp, pred-sym, target-sym) : rest ->
+      case check-one-recurrence-attr home classes kinds families env declarations sp pred-sym target-sym core st of
+        (Some row, checked) -> recurrence-attr-loop home classes kinds families env declarations rest core (row : rows) checked
+        (None, checked) -> recurrence-attr-loop home classes kinds families env declarations rest core rows checked
+
+check-one-recurrence-attr: String -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List Decl -> Span -> String -> String -> List CoreDefinition -> Store -> (Option TemporalRow, Store)
+check-one-recurrence-attr home classes kinds families env declarations sp pred-sym target-sym core st =
+  let pred-name = source-subject pred-sym in
+  let target-name = source-subject target-sym in
+  if pred-sym == target-sym then
+    (None, add-error sp (string-concat-all ["`#[recurrence(", target-name, ")]` on `", home, ".", target-name, "` contracts the definition with itself"]) st)
+  else case find-core-definition target-sym core of
+    None ->
+      (None, add-error sp (string-concat-all ["E-RECURRENCE-NOT-FOUND: `#[recurrence(", target-name, ")]` on `", home, ".", pred-name, "` names neither a machine nor a recursive definition checked in this build"]) st)
+    Some definition ->
+      case collect-pred-clauses pred-sym declarations of
+        [] ->
+          (None, add-error sp (string-concat-all ["`#[recurrence(", target-name, ")]` names `", pred-name, "` as its predicate, which is not a definition in this build"]) st)
+        [(pats, body)] ->
+          case plain-var-param-names pats of
+            None ->
+              (None, add-error sp (string-concat-all ["`#[recurrence(", target-name, ")]`'s predicate `", pred-name, "` must name its parameters with plain variables"]) st)
+            Some pred-names ->
+              let parameters = temporal-definition-parameters (definition.clauses) in
+              if list-length pred-names /= list-length parameters then
+                (None, add-error sp (string-concat-all ["`#[recurrence(", target-name, ")]`'s predicate `", pred-name, "` takes ", int-to-string (nat-to-int (list-length pred-names)), " parameter(s), but `", home, ".", target-name, "` takes ", int-to-string (nat-to-int (list-length parameters))]) st)
+              else
+                verify-temporal-with-scope home classes kinds families env definition sp pred-name Recurrence body [] (formula-scope-with pred-names parameters) st
+        _ ->
+          (None, add-error sp (string-concat-all ["`#[recurrence(", target-name, ")]`'s predicate `", pred-name, "` has several equations: a recurrence predicate is one equation over the definition's parameters"]) st)
 
 module-machine-names: List Decl -> List String
 module-machine-names ds = case ds of
@@ -1500,12 +1567,15 @@ check-one-temporal-contract home classes kinds families env s keyword name subje
 
 verify-temporal: String -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> CoreDefinition -> Span -> String -> ContractKind -> Expr -> List ContractClause -> Store -> (Option TemporalRow, Store)
 verify-temporal home classes kinds families env definition s name kind body clauses st =
-  let display = string-concat home (string-concat "." (source-subject (definition.name))) in
   let parameters = temporal-definition-parameters (definition.clauses) in
+  verify-temporal-with-scope home classes kinds families env definition s name kind body clauses (formula-scope parameters) st
+
+verify-temporal-with-scope: String -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> CoreDefinition -> Span -> String -> ContractKind -> Expr -> List ContractClause -> List CheckedBinding -> Store -> (Option TemporalRow, Store)
+verify-temporal-with-scope home classes kinds families env definition s name kind body clauses scope st =
+  let display = string-concat home (string-concat "." (source-subject (definition.name))) in
   let steps = temporal-definition-steps (definition.name) (definition.clauses) in
   let assumptions = contract-assumption-rows clauses in
   let formula = contract-formula-row kind body in
-  let scope = formula-scope parameters in
   -- A liveness claim is not a state proposition: `joined` and `cleanup`
   -- name the finite structured-concurrency obligations, and anything else
   -- is refused as an unbounded eventual claim (core specification section
@@ -1552,6 +1622,11 @@ formula-scope: List Parameter -> List CheckedBinding
 formula-scope parameters = case parameters of
   [] -> []
   first : rest -> (MkLocalBinding (first.name) (mono (first.ty)) (first.id) 0) : (formula-scope rest)
+
+formula-scope-with: List String -> List Parameter -> List CheckedBinding
+formula-scope-with names parameters = case (names, parameters) of
+  (n : ns, first : rest) -> (MkLocalBinding n (mono (first.ty)) (first.id) 0) : (formula-scope-with ns rest)
+  other -> []
 
 -- The formula checked as an ordinary boolean term over the parameters, read
 -- as the comparison proposition it states.

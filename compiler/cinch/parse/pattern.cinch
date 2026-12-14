@@ -100,9 +100,36 @@ inline-attribute text =
     Some (family,
       if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then Ok ("decreases:" <> arg)
       else Err "`#[decreases(...)]` takes a non-empty termination measure")
+  else if family == "recurrence" then
+    Some (family,
+      if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then
+        let head = case string-index-of "," arg of
+              Some comma -> string-strip (string-take comma arg)
+              None -> arg in
+        if is-valid-temporal-target head then Ok ("recurrence:" <> head)
+        else Err ("`#[recurrence(...)]` names the machine or definition it contracts first, then its clauses; `" <> head <> "` is not a valid target name")
+      else Err "`#[recurrence]` requires the machine or definition it contracts")
   else if family == "unroll" then Some (family, parsed-unroll arg)
   else if string-strip text == "unroll disable" then Some ("unroll", Ok "0")
   else None
+
+is-temporal-target-char: Char -> Bool
+is-temporal-target-char ch =
+  let c = char-code ch in
+  (48 <= c && c <= 57) || (65 <= c && c <= 90) || (97 <= c && c <= 122)
+    || c == 95 || c == 45 || c == 39 || c == 46 || c == 47
+
+all-temporal-target-chars: List Char -> Bool
+all-temporal-target-chars cs = case cs of
+  [] -> True
+  ch : rest -> is-temporal-target-char ch && all-temporal-target-chars rest
+
+is-valid-temporal-target: String -> Bool
+is-valid-temporal-target s =
+  string-length s > 0
+    && not (string-starts-with "-" s)
+    && not (string-ends-with "-" s)
+    && all-temporal-target-chars (unpack s)
 
 unroll-count: List Char -> Nat -> Result String String
 unroll-count digits n = case digits of
@@ -188,6 +215,7 @@ prior-function-hint name family ds = case ds of
       Ok value | (value == "cold" || value == "multiversion" || value == "simp" || value == "rewrite" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract" || value == "diverges") -> value
       Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
       Ok value | string-starts-with "decreases:" value -> "decreases"
+      Ok value | string-starts-with "recurrence:" value -> "recurrence"
       Ok value | string-starts-with "alloc=" value -> "alloc"
       Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
       Ok value | string-starts-with "specialize=" value -> "specialize"
@@ -250,7 +278,7 @@ attach-hints-for-decl decl name hints prior = case hints of
          else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
          else if category == "specialize" then Err "two `specialize` attributes on one construct"
          else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
-         else if category == "diverges" || category == "decreases" then Err ("two `" <> category <> "` attributes on one construct")
+         else if category == "diverges" || category == "decreases" || category == "recurrence" then Err ("two `" <> category <> "` attributes on one construct")
          else Err "one function carries one inline hint")
         else value) in
     (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)

@@ -11,7 +11,7 @@ import cinch/contracts (prepare-externals, select-externals)
 import cinch/parse/token (indexed-exported-fixities)
 import cinch/parse/island (try-resolve-syntax-island)
 import text/lex (Span, span-start, span-end)
-import text/scan (string-drop)
+import text/scan (string-drop, string-starts-with)
 import cinch/document
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import data/machine (checked-u64-to-i64)
@@ -744,7 +744,13 @@ rename-decl home visible declarations methods d = case d of
   DUnpackFields s name fields -> ([DUnpackFields s (global-name home name) fields], [])
   DInlineHint s name hint -> (case hint of
     Err message -> ([], fail s message)
-    Ok value -> ([DInlineHint s (global-name home name) hint], []))
+    Ok value ->
+      if string-starts-with "recurrence:" value then
+        let target = string-drop 11 value in
+        if not (defines-value target declarations || defines-machine target declarations) then
+          ([], fail s (cat ["E-RECURRENCE-NOT-FOUND: `#[recurrence(", target, ")]` on `", home, ".", name, "` names neither a machine nor a recursive definition checked in this build"]))
+        else ([DInlineHint s (global-name home name) (Ok ("recurrence:" <> global-name home target))], [])
+      else ([DInlineHint s (global-name home name) hint], []))
   DUnrollHint s name hint -> (case hint of
     Err message -> ([], fail s message)
     Ok value -> ([DUnrollHint s (global-name home name) hint], []))
