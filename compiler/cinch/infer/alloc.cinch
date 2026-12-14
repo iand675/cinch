@@ -586,6 +586,7 @@ register-declaration vcfg all rows classes kinds d env st =
   DRefines s concrete syntax -> (env, st)
   DUpgrade s syntax -> (env, st)
   DHotpatch s hspec -> (env, case hspec of Ok value -> st; Err message -> add-error s message st)
+  DMeta s decl -> (env, st)
   other -> (env, add-error (decl-span d) (unsupported-decl d) st)
 elaborate-prim-uses: List (String, Kind) -> TypeContext -> List (String, TypeExpr) -> Store -> (List (String, Scheme), Store)
 elaborate-prim-uses classes kinds entries st = case entries of

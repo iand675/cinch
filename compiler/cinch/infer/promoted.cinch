@@ -285,7 +285,8 @@ convert external kinds locals ty st = case ty of
       else if name == "Type" then bad s "Type : Type is forbidden: a universe cannot fill a Type parameter" st
       else if external then bad s (string-concat "imported nominal scheme needs defining-module type identities: " name) st
       else case context-kind name kinds of
-        Some k -> unfold-refinement s kinds (UCon name k) st
+        Some k -> case unfold-refinement s kinds (UCon name k) st of
+          (out, su) -> if is-type-family-in name (context-type-families kinds) then (normalize su out, su) else (out, su)
         None -> case lookup-promoted-ctor kinds name of
           Some info -> if pdk-arity (info.ctor-fields) == 0 then (UCon (info.ctor-symbol) KType, st)
             else bad s (string-concat "promoted constructor requires arguments: " (diagnostic-member-name name)) st
@@ -338,7 +339,10 @@ convert external kinds locals ty st = case ty of
     (function, actuals) -> case convert-type-head external kinds locals function st of
       (h, sh) -> if later-arguments-valid h actuals then
           let head-ty = later-head-for-args h actuals in
-          convert-args-pdk external kinds locals s head-ty (lookup-data-param-kinds head-ty kinds) actuals sh
+          case convert-args-pdk external kinds locals s head-ty (lookup-data-param-kinds head-ty kinds) actuals sh of
+            (out, sa) -> case head-ty of
+              UCon hname _ | is-type-family-in hname (context-type-families kinds) -> (normalize sa out, sa)
+              other -> (out, sa)
         else bad s "Later must be applied to exactly one type (or a clock region and a type) and takes no effect row" sh
   TTuple s args -> case convert-spine external kinds locals args st of (xs, sx) -> (UTuple xs, sx)
   TSigma s name dom body -> convert-sigma external kinds locals s name dom body st

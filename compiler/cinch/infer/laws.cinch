@@ -1236,10 +1236,10 @@ source-proof-context kinds = case kinds of
     TypeContext handling declarations aliases active (RawProofHeaderObservation : observers) effects source-classes payloads fams
 source-proof-pattern: List (String, Kind) -> TypeContext -> TypeExpr -> Store -> Scheme
 source-proof-pattern classes kinds syntax checked =
-  let (pattern, _) = make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted [] [] checked) in pattern
+  let (pattern, _) = make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted (checked.type-families) [] checked) in pattern
 make-source-proof-scheme: List (String, Kind) -> TypeContext -> TypeExpr -> Store -> (Scheme, Store)
 make-source-proof-scheme classes kinds syntax st =
-  case make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted [] [] st) of
+  case make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted (st.type-families) [] st) of
     (scheme, checked) -> (scheme, with-families-and-promoted (st.type-families) (st.promoted) checked)
 
 merge-source-proof-store: Store -> Store -> Store

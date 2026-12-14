@@ -766,6 +766,7 @@ rename-decl home visible declarations methods d = case d of
       (root, root-errors) -> case rename-mutation-targets sp visible (context-field "symbols" metadata) of
         (targets, errors) -> ([DSource sp "#mutation-targets" (JObj "symbols" targets (JObj "helper" (JStr root) JObjEnd))], root-errors <> errors)
     other -> ([], fail sp "malformed compiler-private mutation demand metadata")
+  DMeta s decl -> ([DMeta s decl], [])
   DUnmodeled s text -> ([d], fail s (string-concat "the parser cannot model this declaration: " text))
   other -> ([d], fail (decl-span d) "this declaration requires further namespace elaboration")
 

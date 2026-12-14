@@ -1129,6 +1129,36 @@ instance-named fuel sp is-impl toks src fix =
       PBad -> PBad
     PBad -> PBad
 
+-- Synthesize a deterministic constructor-safe name for an unnamed `instance`
+-- header such as `Eq PgWirePhase` or `(Eq a) => Eq (List a)`.
+synth-instance-name: TypeExpr -> String
+synth-instance-name ty = case ty of
+  TForall _ _ body -> synth-instance-name body
+  TUsing _ _ body -> synth-instance-name body
+  _ -> let slug = type-expr-slug ty in if slug == "" then "Inst" else slug
+
+type-expr-slug: TypeExpr -> String
+type-expr-slug ty = case ty of
+  TName _ s -> s
+  TApp _ head args -> join-slugs (type-expr-slug head : type-spine-slugs args)
+  TTuple _ args -> join-slugs ("Tuple" : type-spine-slugs args)
+  TList _ args -> join-slugs ("List" : type-spine-slugs args)
+  _ -> ""
+
+#[diverges]
+type-spine-slugs: TypeExpr -> List String
+type-spine-slugs spine = case spine of
+  TArg _ first rest -> type-expr-slug first : type-spine-slugs rest
+  TArgsEnd _ -> []
+  other -> [type-expr-slug other]
+
+join-slugs: List String -> String
+join-slugs xs = case xs of
+  [] -> ""
+  x : rest ->
+    if x == "" then join-slugs rest
+    else let tail = join-slugs rest in if tail == "" then x else x <> "_" <> tail
+
 -- The class type and the body of an instance.
 #[decreases(fuel)]
 instance-class: Nat -> Span -> String -> List TypeParam -> List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
@@ -1136,9 +1166,10 @@ instance-class fuel sp name params toks src fix is-impl =
   if fuel == 0 then PBad
   else case parse-type toks src of
     POk cls rest4 ->
+      let inst-name = if name == "" then synth-instance-name cls else name in
       let parsed = if is-represent-type-head cls then parse-repr-block (fuel - 1) rest4 src fix else parse-block-f (fuel - 1) rest4 src fix in
       case parsed of
-        POk members rest6 -> POk (DInstance sp is-impl name params cls (decl-spine sp members)) rest6
+        POk members rest6 -> POk (DInstance sp is-impl inst-name params cls (decl-spine sp members)) rest6
         PBad -> PBad
     PBad -> PBad
 

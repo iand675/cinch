@@ -3,7 +3,7 @@ import cinch/ast
 import cinch/kinds (symbolic-effect-spelling, KindDeclarations, kind-declarations, kind-at)
 import cinch/type/syntax (BufferLength, IndexMeasure, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, Store, TypeFamilyRuleSet, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UFun, UFunEff, UIndex, UIndexCall, UIndexConstructor, UIndexForget, UIndexPromote, UMeta, UPi, UPropAnd, UPropForall, UPropNot, UPropOr, URefine, URefineFormer, URigid, URow, UTuple, UType, UUsageArrow, UVia, WordToNat, add-error, extract-promoted-list, parse-arrow-usage, promoted-cons-name, promoted-ctor-name, promoted-nil-name, promoted-str-name, store-error-count, type-free-bound, type-text, value-carrier, value-kind)
 import cinch/type/subst (index-runtime-admissible, kind-equal, later-unrestricted, normalize, refinement-view, type-kind, typed-index-admissible, unify, valid-type)
-import cinch/type (Requirement, Scheme, qualified, scheme-body, scheme-params, scheme-requirements, with-families-and-promoted)
+import cinch/type (Requirement, Scheme, qualified, reduce-type-families, scheme-body, scheme-params, scheme-requirements, with-families-and-promoted)
 import cinch/promote
 import cinch/index
 import cinch/total
@@ -1230,11 +1230,11 @@ bv-type-expr-carrier kinds ty = case ty of
     if has nm ["Bool", "I8", "I16", "I32", "I64", "I128", "Isize", "U8", "U16", "U32", "U64", "U128", "Usize", "Nat", "Int", "Unit"] then
       Some (primitive-type nm)
     else case context-kind nm kinds of
-      Some KType -> Some (UCon nm KType)
+      Some KType -> Some (reduce-type-families (context-type-families kinds) (UCon nm KType))
       other ->
         let ig = interface-global nm in
         case context-kind ig kinds of
-          Some KType -> Some (UCon ig KType)
+          Some KType -> Some (reduce-type-families (context-type-families kinds) (UCon ig KType))
           other2 -> None
   other -> None
 

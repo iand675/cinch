@@ -740,11 +740,39 @@ default-predicate-op: String -> Bool
 default-predicate-op op =
   op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">="
     || op == "&&" || op == "||" || op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "^"
+append-type-arg: Span -> TypeExpr -> TypeExpr -> TypeExpr
+append-type-arg sp spine extra = case spine of
+  TArg at head rest -> TArg at head (append-type-arg sp rest extra)
+  other -> TArg sp extra (TArgsEnd sp)
+
+default-type-ap: Span -> TypeExpr -> TypeExpr -> TypeExpr
+default-type-ap sp head arg = case head of
+  TApp at base args -> default-type-app sp base (append-type-arg sp args arg)
+  other -> default-type-app sp head (TArg sp arg (TArgsEnd sp))
+
 default-type-app: Span -> TypeExpr -> TypeExpr -> TypeExpr
 default-type-app sp head args = case (head, args) of
   (TName _ op, TArg _ a (TArg _ b (TArgsEnd _))) | default-predicate-op op -> TInfix sp op a b
   (TName _ "-", TArg _ a (TArgsEnd _)) -> TNegate sp a
   other -> TApp sp head args
+
+default-type-list: Span -> (String -> Option String) -> Json -> Option (List TypeExpr)
+default-type-list sp globals syntax = case syntax of
+  JArrEnd -> Some []
+  JArr first rest -> case (default-type sp globals first, default-type-list sp globals rest) of
+    (Some head, Some tail) -> Some (head : tail)
+    other -> None
+  other -> None
+
+default-type-infix-fold: Span -> (String -> Option String) -> TypeExpr -> List TypeExpr -> Json -> Option TypeExpr
+default-type-infix-fold sp globals acc items ops = case (items, ops) of
+  ([], JArrEnd) -> Some acc
+  (next : rest, JArr (JStr op) more) ->
+    let op-ref = if default-predicate-op op then Some op else globals op in
+    case op-ref of
+      Some identity -> default-type-infix-fold sp globals (TInfix sp identity acc next) rest more
+      None -> None
+  other -> None
 
 default-type: Span -> (String -> Option String) -> Json -> Option TypeExpr
 default-type sp globals syntax = case syntax of
@@ -752,10 +780,12 @@ default-type sp globals syntax = case syntax of
     if tag == "TArgsEnd" then Some (TArgsEnd sp)
     else if tag == "TBoundsEnd" then Some (TBoundsEnd sp)
     else if tag == "TQuantifiersEnd" then Some (TQuantifiersEnd sp)
-    else if tag == "TNoKind" then Some (TNoKind sp) else None
+    else if tag == "TNoKind" then Some (TNoKind sp)
+    else if tag == "TUnit" then Some (TName sp "Unit") else None
   JArr (JStr tag) (JArr (JStr name) JArrEnd) ->
-    if tag == "TIndex" then Some (TIndex sp name)
-    else if tag == "TStrLit" then Some (TStrLit sp name)
+    if tag == "TIndex" || tag == "TNum" then Some (TIndex sp name)
+    else if tag == "TStrLit" || tag == "TStr" then Some (TStrLit sp name)
+    else if tag == "TVar" then (if default-local name then Some (TName sp name) else None)
     else if tag == "TName" then
       (case globals name of Some identity -> Some (TName sp identity); None -> if default-local name then Some (TName sp name) else None)
     else None
@@ -764,7 +794,18 @@ default-type sp globals syntax = case syntax of
       else if tag == "TList" then Some (TList sp body)
       else if tag == "TNegate" then Some (TNegate sp body) else None
     None -> None
-  JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd)) | tag == "TUsageArrow" || tag == "TEvidenceField" || tag == "TIndexLambda" ->
+  JArr (JStr "TCon") (JArr (JStr _) (JArr (JStr name) JArrEnd)) ->
+    case globals name of Some identity -> Some (TName sp identity); None -> if default-local name then Some (TName sp name) else None
+  JArr (JStr "TAp") (JArr f (JArr a JArrEnd)) -> case (default-type sp globals f, default-type sp globals a) of
+    (Some fn-ty, Some arg-ty) -> Some (default-type-ap sp fn-ty arg-ty)
+    other -> None
+  JArr (JStr "TVia") (JArr inner (JArr (JStr ref) JArrEnd)) -> case (default-type sp globals inner, globals ref) of
+    (Some ty, Some identity) -> Some (TVia sp ty identity)
+    other -> None
+  JArr (JStr "TInfixChain") (JArr items (JArr ops JArrEnd)) -> case default-type-list sp globals items of
+    Some (first : rest) -> default-type-infix-fold sp globals first rest ops
+    other -> None
+  JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd)) | tag == "TUsageArrow" || tag == "TEvidenceField" || tag == "TIndexLambda" || tag == "TLam" ->
     (case default-type sp globals value of
       Some body -> if tag == "TUsageArrow" then Some (TUsageArrow sp name body)
         else if tag == "TEvidenceField" then Some (TEvidenceField sp name body)
@@ -790,6 +831,15 @@ default-type sp globals syntax = case syntax of
       else if tag == "TUsing" then Some (TUsing sp first second)
       else if tag == "TRefined" then Some (TRefined sp first second) else None
     other -> None
+  JArr (JStr "TArrow") (JArr usage (JArr a (JArr r JArrEnd))) -> case (default-type sp globals a, default-type sp globals r, usage) of
+    (Some dom, Some res, JNull) -> Some (TFun sp dom res)
+    (Some dom, Some res, JStr u) -> Some (TUsageArrow sp u (TFun sp dom res))
+    other -> None
+  JArr (JStr "TRefine") (JArr (JStr binder) (JArr base (JArr pred JArrEnd))) ->
+    if default-local binder then case (default-type sp globals base, default-type sp globals pred) of
+      (Some carrier, Some predicate) -> Some (TRefined sp predicate carrier)
+      other -> None
+    else None
   JArr (JStr tag) (JArr (JStr name) (JArr domain (JArr body JArrEnd))) ->
     (case (default-type sp globals domain, default-type sp globals body) of
       (Some first, Some second) -> if tag == "TBound" then Some (TBound sp name first second)
@@ -802,6 +852,13 @@ default-type sp globals syntax = case syntax of
     (case (default-type sp globals domain, default-type sp globals row, default-type sp globals result) of
       (Some a, Some effects, Some b) -> Some (TFunEff sp a effects b)
       other -> None)
+  JArr (JStr "TDepArrow") (JArr (JStr name) (JArr usage (JArr a (JArr r JArrEnd)))) ->
+    if default-local name then case (default-type sp globals a, default-type sp globals r) of
+      (Some dom, Some res) ->
+        let arrow = TFun sp (TBound sp name dom (TBoundsEnd sp)) res in
+        case usage of JNull -> Some arrow; JStr u -> Some (TUsageArrow sp u arrow); other -> None
+      other -> None
+    else None
   JArr (JStr tag) (JArr (JStr name) (JArr (JBool flag) (JArr kind (JArr rest JArrEnd)))) | tag == "TQuantifier" && default-local name ->
     (case (default-type sp globals kind, default-type sp globals rest) of
       (Some annotation, Some more) -> Some (TQuantifier sp name flag annotation more)

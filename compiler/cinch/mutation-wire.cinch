@@ -272,8 +272,16 @@ decode-declarations sp globals syntax = case syntax of
     (Some declaration, Some more) -> Some (declaration : more)
     other -> None)
   other -> None
+decode-schema2-declarations: Span -> (String -> Option String) -> Json -> List Decl
+decode-schema2-declarations sp globals syntax = case syntax of
+  JArrEnd -> []
+  JArr first rest -> case decode-declaration sp globals first of
+    Some declaration -> declaration : decode-schema2-declarations sp globals rest
+    None -> decode-schema2-declarations sp globals rest
+  other -> []
 decode-declaration: Span -> (String -> Option String) -> Json -> Option Decl
 decode-declaration sp globals syntax = case syntax of
+  JArr (JStr "DAttributed") (JArr _ (JArr inner JArrEnd)) -> decode-declaration sp globals inner
   JArr (JStr "DPrim") (JArr (JStr name) (JArr ty (JArr specification (JArr bodies JArrEnd)))) ->
     (case (globals name, default-type sp (portable-type-reference globals) ty, primitive-optional-expression sp globals specification, decode-primitive-bodies sp globals bodies) of
       (Some identity, Some declaration-type, Some predicate, Some variants) -> Some (DPrim sp identity declaration-type predicate variants)
@@ -319,9 +327,12 @@ native-source-closure: Span -> Json -> Result String (List Decl)
 native-source-closure sp doc = case field "native_module" (field "exports" doc) of
   JNull -> Ok []
   table -> if not (native-module-valid doc) then Err "invalid portable native module table" else
-    case decode-declarations sp reference (field "declarations" table) of
-      Some declarations -> Ok declarations
-      None -> Err "unsupported portable native declaration"
+    if same (field "schema" table) (JNum 2) && present "unsupported_headers" table then
+      Ok (decode-schema2-declarations sp reference (field "declarations" table))
+    else
+      case decode-declarations sp reference (field "declarations" table) of
+        Some declarations -> Ok declarations
+        None -> Err "unsupported portable native declaration"
 
 #[decreases(bytes-len prefix - i)]
 bytes-prefix-eq: Bytes -> Bytes -> Nat -> Bool

@@ -20,8 +20,8 @@ import data/nat
 import data/option (Option, None, Some)
 import data/string
 import algebra/semigroup
-import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
-  , parse-params, parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
+import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-deriving-arg-start, is-punct-t
+  , is-qual-slash-t, parse-params, parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
 import cinch/parse/pattern (expect-word-t, parse-value-name)
 import cinch/parse/expr (at-boundary)
@@ -104,7 +104,8 @@ parse-type-atom-list-f fuel toks src acc =
   if fuel == 0 then PBad
   else case toks of
     t : rest ->
-      if starts-type-atom (lt-token t) then
+      let stop-deriving = case lt-token t of TVar s -> s == "deriving" && is-deriving-arg-start rest; _ -> False in
+      if not stop-deriving && starts-type-atom (lt-token t) then
         case parse-type-atom toks src of
           POk arg tail -> parse-type-atom-list-f (fuel - 1) tail src (arg : acc)
           PBad -> POk (reverse acc) toks
@@ -129,7 +130,7 @@ parse-pipe-ctors-f fuel toks src head params acc =
       if is-punct-t (lt-token t) "|" then
         (case parse-attr-texts rest [] of
           POk attrs after-attrs -> case parse-ctor-name after-attrs of
-            POk name after-name -> case pipe-ctor-type name params (sp-of t) after-name src of
+            POk name after-name -> case pipe-ctor-type head params (sp-of t) after-name src of
               POk ty tail -> parse-pipe-ctors-f (fuel - 1) tail src head params ((name, ty) : acc)
               PBad -> PBad
             PBad -> PBad
@@ -268,7 +269,7 @@ data-body sp name params derives toks src = case toks of
     if is-punct-t (lt-token t) "=" then
       (case parse-record-body sp name params derives rest src of
         POk d tail -> POk d tail
-        PBad -> PBad)
+        PBad -> parse-inline-sum sp name params derives rest src)
     else if is-punct-t (lt-token t) "|" then
       (case parse-pipe-ctors toks src name params [] of
         POk ctors rest2 -> case parse-trailing-deriving rest2 of
@@ -308,14 +309,32 @@ parse-record-body sp name params derives toks src = case toks of
 -- `type` aliases and refinements.
 -- ------------------------------------------------------------------
 
--- `type Name params [: Kind] = Type`: a real type alias.
+parse-inline-sum: Span -> String -> List TypeParam -> List String -> List LToken -> Bytes -> Ps Decl
+parse-inline-sum sp name params derives toks src = case parse-attr-texts toks [] of
+  POk _ after-attrs -> case parse-ctor-name after-attrs of
+    POk cname after-name -> case pipe-ctor-type name params sp after-name src of
+      POk ty tail -> case parse-pipe-ctors tail src name params [(cname, ty)] of
+        POk ctors rest2 -> case parse-trailing-deriving rest2 of
+          POk post after -> POk (wrap-derives sp (derives <> post) (DData sp name params ctors)) after
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+  PBad -> PBad
+
+-- `type Name params [: Kind] = Type`: lowered to a closed single-equation type family.
+alias-params-lhs: Span -> List TypeParam -> TypeExpr
+alias-params-lhs sp params = case params of
+  [] -> TArgsEnd sp
+  (TypeParam psp pname _ _) : rest -> TArg psp (TName psp pname) (alias-params-lhs sp rest)
+
 parse-type-alias: Span -> List LToken -> Bytes -> Ps Decl
 parse-type-alias sp toks src = case parse-ctor-name toks of
   POk name rest1 -> case parse-params rest1 src [] of
     POk params rest2 -> case parse-kind-annotation rest2 src of
-      POk _kind rest3 -> case rest3 of
+      POk rk rest3 -> case rest3 of
         eq : rest4 | is-punct-t (lt-token eq) "=" -> case parse-type rest4 src of
-          POk rhs tail -> POk (DOpaque sp name params rhs) tail
+          POk rhs tail -> POk (DTypeFamily sp name params rk True [TypeFamilyEq sp name (alias-params-lhs sp params) rhs]) tail
           PBad -> PBad
         other -> PBad
       PBad -> PBad

@@ -38,11 +38,16 @@ referenced-bindings used rows = case rows of
     JStr identity -> let name = interface-global identity in if used name then [name] else []
     other -> []) <> referenced-bindings used rest
   other -> []
+referenced-primitive-name: Json -> Option String
+referenced-primitive-name row = case row of
+  JArr (JStr "DAttributed") (JArr _ (JArr inner JArrEnd)) -> referenced-primitive-name inner
+  JArr (JStr "DPrim") (JArr (JStr name) (JArr ty (JArr JNull (JArr bodies JArrEnd)))) -> Some name
+  other -> None
 referenced-primitives: (String -> Bool) -> Json -> List String
 referenced-primitives used rows = case rows of
-  JArr (JArr (JStr "DPrim") (JArr (JStr name) (JArr ty (JArr JNull (JArr bodies JArrEnd))))) rest ->
-    (if used name then [name] else []) <> referenced-primitives used rest
-  JArr other rest -> referenced-primitives used rest
+  JArr row rest -> (case referenced-primitive-name row of
+    Some name | used name -> [name]
+    other -> []) <> referenced-primitives used rest
   other -> []
 
 field: String -> Json -> Json
