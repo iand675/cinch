@@ -78,7 +78,6 @@ refuse-word sp w rest =
   else if w == "refine" then Some (MkRetired sp "`refine` is retired: write `type Name params = { x: T | P }`")
   else if w == "quoteDecls" then Some (MkRetired sp "`quoteDecls` is retired: write `quote-decls`")
   else if w == "data" then refuse-family sp "data" rest
-  else if w == "type" then refuse-family sp "type" rest
   else if w == "import" then refuse-import-data sp rest
   else None
 

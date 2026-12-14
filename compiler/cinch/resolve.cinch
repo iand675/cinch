@@ -34,14 +34,14 @@ export prepare-admitted-resolution, render-cycle, resolve-admitted-signature-ove
 export resolve-checked-mutation-selector, resolve-overlay-with, resolve-program, resolve-program-with
 export resolve-signature-overlays, source-import-closure, stage-operation-available, unshadowed-interfaces
 
-build-scope: Module -> HashMap String Scoped -> List Binding -> List (String, LexicalScope) -> List LoadedInterface -> (Scoped, List (String, LexicalScope), List Diagnostic)
-build-scope m done base earlier checked =
+build-scope: HashMap String Bool -> Module -> HashMap String Scoped -> List Binding -> List (String, LexicalScope) -> List LoadedInterface -> (Scoped, List (String, LexicalScope), List Diagnostic)
+build-scope all-sources m done base earlier checked =
   let home = m.name in
   let (declared, visible, views, visibility-errors) = module-visibility m done base checked in
   let indexed = binding-index visible in
   let (surface, export-errors) = case export-items (module-decls m) of
         [] -> (if has-export-declaration (module-decls m) then [] else declared, [])
-        first : rest -> build-exports (first : rest) indexed (view-index views) (BindingRows [] hash-map-empty) in
+        first : rest -> build-exports home all-sources (first : rest) indexed (view-index views) (BindingRows [] hash-map-empty) in
   let lexical = LexicalScope home False visible indexed [] in
   let has-macro = declares-macros (module-decls m) in
   let homes = (home, lexical) : earlier in
@@ -54,7 +54,9 @@ macro-namespaces: List Module -> List Module -> MacroNamespaces
 macro-namespaces modules headers =
   let imported = external-macro-headers (reference-index (map (\r -> (r: Module).name) modules)) headers in
   case module-order (map macro-header modules) (reference-index (map (\r -> (r: Scoped).name) imported)) of
-    (ordered, blocked) -> MacroNamespaces (macro-scope-order ordered (scope-index (reverse imported) hash-map-empty) hash-map-empty)
+    (ordered, blocked) ->
+      let all-sources = reference-index (map (\r -> (r: Module).name) ordered) in
+      MacroNamespaces (macro-scope-order all-sources ordered (scope-index (reverse imported) hash-map-empty) hash-map-empty)
 external-macro-headers: HashMap String Bool -> List Module -> List Scoped
 external-macro-headers sources headers = case headers of
   [] -> []
@@ -76,15 +78,15 @@ macro-declaration declaration = case declaration of
   DMacro s (DFun at name clauses) -> DMacroBinding s name
   DMacro s (DSig at name ty) -> DMacroBinding s name
   other -> declaration
-macro-scope-order: List Module -> HashMap String Scoped -> HashMap String (List Binding) -> HashMap String (List Binding)
-macro-scope-order ordered done scopes = case ordered of
+macro-scope-order: HashMap String Bool -> List Module -> HashMap String Scoped -> HashMap String (List Binding) -> HashMap String (List Binding)
+macro-scope-order all-sources ordered done scopes = case ordered of
   [] -> scopes
   m : rest -> let (declared, visible, views, diagnostics) = module-visibility m done [] [] in
+    let home = m.name in
     let (surface, errors) = (case export-items (module-decls m) of
       [] -> (if has-export-declaration (module-decls m) then [] else declared, [])
-      first : more -> build-exports (first : more) (binding-index visible) (view-index views) (BindingRows [] hash-map-empty)) in
-    let home = m.name in
-    macro-scope-order rest (hash-map-insert home (Scoped home surface [] visible) done) (hash-map-insert home visible scopes)
+      first : more -> build-exports home all-sources (first : more) (binding-index visible) (view-index views) (BindingRows [] hash-map-empty)) in
+    macro-scope-order all-sources rest (hash-map-insert home (Scoped home surface [] visible) done) (hash-map-insert home visible scopes)
 lookup-macro: MacroNamespaces -> String -> String -> Option (String, String)
 lookup-macro names owner spelling = case macro-site-binding names owner spelling of
   Some binding | macro-binding binding -> Some (binding.owner, string-drop 7 (binding.symbol))
@@ -98,11 +100,11 @@ macro-site-binding (MacroNamespaces scopes) owner spelling = case hash-map-looku
   Some bindings -> lookup-binding spelling bindings
   None -> None
 
-resolve-ordered: List Module -> List Module -> List Scoped -> HashMap String Scoped -> List Binding -> List (String, LexicalScope) -> List LoadedInterface -> (List Scoped, HashMap String Scoped, List Diagnostic)
-resolve-ordered modules blocked done indexed base homes checked = case modules of
+resolve-ordered: HashMap String Bool -> List Module -> List Module -> List Scoped -> HashMap String Scoped -> List Binding -> List (String, LexicalScope) -> List LoadedInterface -> (List Scoped, HashMap String Scoped, List Diagnostic)
+resolve-ordered all-sources modules blocked done indexed base homes checked = case modules of
   [] -> (reverse done, indexed, case blocked of [] -> []; first : rest -> import-cycle first blocked)
-  m : pending -> case build-scope m indexed base homes checked of
-    (ready, more-homes, errors) -> case resolve-ordered pending blocked (ready : done) (hash-map-insert (ready.name) ready indexed) base more-homes checked of
+  m : pending -> case build-scope all-sources m indexed base homes checked of
+    (ready, more-homes, errors) -> case resolve-ordered all-sources pending blocked (ready : done) (hash-map-insert (ready.name) ready indexed) base more-homes checked of
       (ordered, scopes, more) -> (ordered, scopes, errors <> more)
 
 -- Every remaining module has an unresolved edge into the remaining
@@ -483,8 +485,17 @@ rename-expr visible locals e = case e of
       rename-expr (Visible (LexicalScope origin True order index aliases) homes remaining) names body
     other -> (e, fail s "macro argument outside its expansion"))
   ESplice s expression -> (e, fail s "a splice is only meaningful inside a quotation")
+  EOptic s seg rest -> case optic-field-proj (EVar s "__optic_arg") (EOptic s seg rest) of
+    Some body -> (ELam s [PVar s "__optic_arg"] body, [])
+    None -> (e, fail s "this optic literal requires further elaboration")
   EUnmodeled s text -> (e, fail s (cat ["unmodeled expression: ", text]))
   other -> (e, fail (expr-span e) "this expression requires further namespace elaboration")
+
+optic-field-proj: Expr -> Expr -> Option Expr
+optic-field-proj acc optic = case optic of
+  EOpticEnd _ -> Some acc
+  EOptic s (OpticField field) rest -> optic-field-proj (EProject s acc field) rest
+  _ -> None
 
 rename-clauses: Visible -> List (List Pat, Expr) -> (List (List Pat, Expr), List Diagnostic)
 rename-clauses visible clauses = rename-member-clauses visible [] clauses
@@ -659,13 +670,16 @@ rename-decl home visible declarations methods d = case d of
     ([checked], errors) -> ([DCorec s checked], errors)
     (other, errors) -> ([], errors <> fail s "a corec declaration requires one signature or equation")
   DNamedDeclaration s hole body -> ([], fail s "a name splice is only meaningful inside a `quoteDecls` template")
-  DGeneratedGroup s owner macro-name template -> (case visible of
-    Visible insertion homes caller -> case find-home owner homes of
-      None -> ([], fail s (cat ["macro definition module is unavailable: ", owner]))
-      Some (LexicalScope origin captured order index aliases) ->
-        let group = decls-of template in let declared = own-bindings home group [] in
-        let scoped = LexicalScope origin captured (declared <> order) (extend-generated declared index) aliases in
-        rename-decls home (Visible scoped homes (CallerScope insertion [] caller)) group)
+  DGeneratedGroup s owner macro-name template ->
+    if owner == "__cinch_meta_attr__" then
+      rename-decls home visible (decls-of template)
+    else (case visible of
+      Visible insertion homes caller -> case find-home owner homes of
+        None -> ([], fail s (cat ["macro definition module is unavailable: ", owner]))
+        Some (LexicalScope origin captured order index aliases) ->
+          let group = decls-of template in let declared = own-bindings home group [] in
+          let scoped = LexicalScope origin captured (declared <> order) (extend-generated declared index) aliases in
+          rename-decls home (Visible scoped homes (CallerScope insertion [] caller)) group)
   DMacroBinding s name -> ([], [])
   DMacro s body -> ([], fail s "a macro declaration requires compile-time expansion")
   DStage s body -> ([], fail s "a stage declaration requires compile-time checking")
@@ -767,6 +781,7 @@ rename-decl home visible declarations methods d = case d of
     Err message -> ([], fail s message)
     Ok value -> (case rename-mutator-selectors s visible (mutate-attr-mutators value) of
       (selectors, errors) -> ([DMutateAttr s (global-name home name) (Ok (MkMutateAttrSpec (mutate-attr-kind value) selectors))], errors)))
+  DSource sp "#nested-parent" _ -> ([], [])
   DSource sp "#mutation-targets" metadata -> case context-field "helper" metadata of
     JStr helper -> case resolve-use sp False visible [] helper of
       (root, root-errors) -> case rename-mutation-targets sp visible (context-field "symbols" metadata) of
@@ -1120,12 +1135,12 @@ resolve-context-with prepared p available base checked = case p of
           -- or Prelude. The ordered resolution result needs source rows
           -- alone, since the package declarations already have a separate index.
           finish-resolution p sp modules sources prepared
-            (resolve-ordered ordered blocked [] scopes base [] checked) [] base
+            (resolve-ordered sources ordered blocked [] scopes base [] checked) [] base
         ((ordered, blocked), None) ->
           let targets = import-target-index modules (reference-index ["prelude", "prelude"]) in
           case interface-contexts targets available of
             (interfaces, headers) -> finish-resolution p sp modules sources prepared
-              (resolve-ordered ordered blocked (reverse interfaces) (scope-index interfaces hash-map-empty) base [] checked)
+              (resolve-ordered sources ordered blocked (reverse interfaces) (scope-index interfaces hash-map-empty) base [] checked)
               headers base
       errors -> (p, errors, False)
 

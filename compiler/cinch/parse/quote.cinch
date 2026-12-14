@@ -1,0 +1,160 @@
+-- Draft 0.3 `quote-value`, `quote-type`, `quote-instance`, and `quote-decls`
+-- block quotations with `$(...)` and `$(#slot ...)` splices.
+--
+-- Keeps raw template fragments plus parsed splice expressions inside an
+-- `EQuote` (`$quote-block` spine) with exact file-relative byte spans and
+-- baseline layout column, so `cinch/meta` can instantiate and re-parse the
+-- spliced AST at compile time without mutating `cinch/ast` across bootstrap
+-- stages.
+
+import algebra/semigroup ((<>))
+import cinch/ast (Expr, EApp, ECon, ELitInt, ELitStr, EQuote, ESplice, EVar, expr-spine, span-join)
+import cinch/parse/pattern (expect-punct-t)
+import cinch/parse/token (Fix, slice-src)
+import cinch/parse/type (PBad, POk, Ps, is-punct-t, sp-of)
+import data/bool
+import data/bytes
+import data/list
+import data/machine (checked-u64-to-i64, eq-u64, lt-u64)
+import data/nat (nat-from-i64)
+import data/option (Option, None, Some)
+import data/string
+import relation/eq ((==))
+import text/lex (LToken, Span, Token, TEOF, TOp, TVar, TWord, lt-token, lt-virtual, span-col, span-end, span-start)
+import text/scan (string-strip)
+import text/show (nat-to-string)
+
+export is-quote-block-name, parse-quote-block
+
+is-quote-block-name: String -> Bool
+is-quote-block-name s =
+  s == "quote-value" || s == "quote-type" || s == "quote-instance" || s == "quote-decls"
+
+is-slot-name: String -> Bool
+is-slot-name s =
+  s == "args" || s == "alts" || s == "fields"
+    || s == "constraints" || s == "ctors" || s == "stmts"
+
+quote-u64-to-nat: U64 -> Nat
+quote-u64-to-nat u = case checked-u64-to-i64 u of
+  Some i -> if 0 <= i then nat-from-i64 i else 0
+  None -> 0
+
+is-tight-splice: LToken -> LToken -> Bool
+is-tight-splice t1 t2 =
+  is-punct-t (lt-token t1) "$"
+    && is-punct-t (lt-token t2) "("
+    && eq-u64 (span-start (sp-of t1)) (span-start (sp-of t2))
+    && eq-u64 (span-end (sp-of t1)) (span-end (sp-of t2))
+
+splice-slot-head: List LToken -> Option (String, List LToken)
+splice-slot-head toks = case toks of
+  h : sl : after -> case (lt-token h, lt-token sl) of
+    (TOp op, TVar slot) | op == "#" && is-slot-name slot -> Some (slot, after)
+    (TOp op, TWord slot) | op == "#" && is-slot-name slot -> Some (slot, after)
+    _ -> None
+  _ -> None
+
+flush-quote-text: Span -> Bytes -> Bool -> U64 -> U64 -> List Expr -> List Expr
+flush-quote-text kw-sp src cursor-set start end acc =
+  if cursor-set && lt-u64 start end then
+    let text = slice-src src (Span start end 1 1) in
+    if text == "" then acc else (ELitStr kw-sp text) : acc
+  else acc
+
+quote-items-nonempty: List Expr -> Bool
+quote-items-nonempty items = case items of
+  [] -> False
+  [ELitStr _ txt] -> string-strip txt /= ""
+  _ -> True
+
+finish-quote-block: Span -> Span -> String -> Nat -> List Expr -> List LToken -> Ps Expr
+finish-quote-block kw-sp close-sp kind cur-col items rest =
+  if quote-items-nonempty items then
+    let payload = ECon kw-sp "$quote-block"
+          (expr-spine kw-sp (ELitStr kw-sp kind : ELitInt kw-sp (nat-to-string cur-col) : items)) in
+    POk (EQuote (span-join kw-sp close-sp) payload) rest
+  else PBad
+
+parse-quote-block:
+  (List LToken -> Bytes -> List (String, Fix) -> Ps Expr) ->
+  String ->
+  Span ->
+  LToken ->
+  List LToken ->
+  Bytes ->
+  List (String, Fix) ->
+  Ps Expr
+parse-quote-block parse-sub kind kw-sp open-tok rest src fix =
+  let fuel = list-length rest + 16 in
+  if lt-virtual open-tok then
+    quote-block-loop fuel parse-sub kind kw-sp False 0 0 0 False 1 rest src fix []
+  else
+    let start-off = span-end (sp-of open-tok) in
+    quote-block-loop fuel parse-sub kind kw-sp True start-off 0 start-off True 1 rest src fix []
+
+#[decreases(fuel)]
+quote-block-loop:
+  Nat ->
+  (List LToken -> Bytes -> List (String, Fix) -> Ps Expr) ->
+  String ->
+  Span ->
+  Bool ->
+  U64 ->
+  Nat ->
+  U64 ->
+  Bool ->
+  Nat ->
+  List LToken ->
+  Bytes ->
+  List (String, Fix) ->
+  List Expr ->
+  Ps Expr
+quote-block-loop fuel parse-sub kind kw-sp cursor-set cursor base-col last-end last-set depth toks src fix acc =
+  if fuel == 0 then PBad
+  else case toks of
+    [] -> PBad
+    t : rest ->
+      let tok = lt-token t in
+      let sp = sp-of t in
+      let is-real = not (lt-virtual t) in
+      let cur-set = cursor-set || is-real in
+      let cur-off = if cursor-set then cursor else if is-real then span-start sp else 0 in
+      let cur-col = if cursor-set then base-col else if is-real then quote-u64-to-nat (span-col sp) else 0 in
+      let upd-last-end = if is-real then span-end sp else last-end in
+      let upd-last-set = last-set || is-real in
+      case tok of
+        TEOF -> PBad
+        _ ->
+          if is-punct-t tok "{" then
+            quote-block-loop (fuel - 1) parse-sub kind kw-sp cur-set cur-off cur-col upd-last-end upd-last-set (depth + 1) rest src fix acc
+          else if is-punct-t tok "}" then
+            if depth == 1 then
+              let end-off = if is-real then span-start sp else if last-set then last-end else cur-off in
+              let final-rev = flush-quote-text kw-sp src cur-set cur-off end-off acc in
+              finish-quote-block kw-sp sp kind cur-col (reverse final-rev) rest
+            else if depth > 1 then
+              quote-block-loop (fuel - 1) parse-sub kind kw-sp cur-set cur-off cur-col upd-last-end upd-last-set (depth - 1) rest src fix acc
+            else PBad
+          else case rest of
+            t2 : after ->
+              if is-tight-splice t t2 then
+                let acc1 = flush-quote-text kw-sp src cur-set cur-off (span-start sp) acc in
+                let slot-split = case splice-slot-head after of
+                      Some (slot, tail) -> (Some slot, tail)
+                      None -> (None, after) in
+                let (slot-opt, body-toks) = slot-split in
+                (case parse-sub body-toks src fix of
+                  POk body after-body -> case expect-punct-t after-body ")" of
+                    POk close-sp tail ->
+                      let splice-sp = span-join sp close-sp in
+                      let splice-node = case slot-opt of
+                            Some slot -> EApp splice-sp (EVar splice-sp ("#" <> slot)) (ESplice splice-sp body)
+                            None -> ESplice splice-sp body in
+                      let next-end = span-end close-sp in
+                      quote-block-loop (fuel - 1) parse-sub kind kw-sp True next-end cur-col next-end True depth tail src fix (splice-node : acc1)
+                    PBad -> PBad
+                  PBad -> PBad)
+              else quote-block-loop (fuel - 1) parse-sub kind kw-sp cur-set cur-off cur-col upd-last-end upd-last-set depth rest src fix acc
+            [] ->
+              quote-block-loop (fuel - 1) parse-sub kind kw-sp cur-set cur-off cur-col upd-last-end upd-last-set depth rest src fix acc

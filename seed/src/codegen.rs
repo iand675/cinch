@@ -19214,8 +19214,8 @@ mod tests {
         std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
             use crate::interface::parse_json;
             let profile = crate::core::TargetProfile { rc_debug: true, ..crate::core::TargetProfile::native() };
-            let source = "module Library where\n  data Payload where\n    Payload :: Int -> Payload\n  data Packet where\n    Packet :: Bool -> Payload -> Int -> Packet\n  capture :: Packet -> Unit -> Packet\n  capture x u = x\n  raw :: I64 -> I64\n  raw x = x\n  tagged :: Int -> Int\n  tagged x = x\n  signature Identity a where\n    pick :: a -> a\n  instance IdentityPacket :: Identity Packet where\n    pick x = x\n";
-            let source = format!("{source}  make-vec :: Int -> Vec 1 Int\n  make-vec x = Cons x Nil\n  data Indexed (n :: Nat) a where\n    Indexed :: a -> Indexed n a\n  make-indexed :: Int -> Indexed 1 Int\n  make-indexed x = Indexed x\n");
+            let source = "module Library\n  data Payload\n    | Payload: Int -> Payload\n  data Packet\n    | Packet: Bool -> Payload -> Int -> Packet\n  capture: Packet -> Unit -> Packet\n  capture x u = x\n  raw: I64 -> I64\n  raw x = x\n  tagged: Int -> Int\n  tagged x = x\n  signature Identity a\n    pick: a -> a\n  named instance IdentityPacket: Identity Packet\n    pick x = x\n";
+            let source = format!("{source}  make-vec: Int -> Vec 1 Int\n  make-vec x = Cons x Nil\n  data Indexed (n: Nat) a\n    | Indexed: a -> Indexed n a\n  make-indexed: Int -> Indexed 1 Int\n  make-indexed x = Indexed x\n");
             let checked = crate::driver::check_sources(&source, "<object-library>").unwrap();
             let (mut p, _) = crate::specialize::optimize(&checked, &profile).unwrap();
             // This fixture has no library dependencies: retain the actual
@@ -19344,7 +19344,7 @@ int main(void) {{
             let dir = std::env::temp_dir().join(format!("cinch_object_driver_{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let input = dir.join("Library.cinch");
-            std::fs::write(&input, "module Library where\n  export library-string\n  library-string :: Unit -> String\n  library-string u = \"boundaries\"\n").unwrap();
+            std::fs::write(&input, "module Library\n  export library-string\n  library-string: Unit -> String\n  library-string u = \"boundaries\"\n").unwrap();
             let out = dir.join("base.o");
             crate::driver::driver(crate::driver::Mode::EmitObject, &input, Some(&out)).unwrap();
             let (contracts, manifest) = crate::package_interfaces::read_verified_contracts(&out.with_extension("cpk")).unwrap();
@@ -19411,7 +19411,7 @@ int main(void) {
             let dir = std::env::temp_dir().join(format!("cinch_object_roots_{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let input = dir.join("Library.cinch");
-            std::fs::write(&input, "module Library where\n  export choose, Poly, keep, PolyInt, PolyBool\n  choose :: forall a. a -> Unit -> a\n  choose x u = x\n  signature Poly a where\n    keep :: forall b. a -> b -> Unit -> b\n  instance PolyInt :: Poly Int where\n    keep anchor value unit = value\n  instance PolyBool :: Poly Bool where\n    keep anchor value unit = value\n").unwrap();
+            std::fs::write(&input, "module Library\n  export choose, Poly, keep, PolyInt, PolyBool\n  choose: forall a. a -> Unit -> a\n  choose x u = x\n  signature Poly a\n    keep: forall b. a -> b -> Unit -> b\n  named instance PolyInt: Poly Int\n    keep anchor value unit = value\n  named instance PolyBool: Poly Bool\n    keep anchor value unit = value\n").unwrap();
             let roots = parse_object_roots(r#"{"schema":1,"units":[{"symbol":"Library.choose","classes":"T"},{"symbol":"Library.choose","classes":"R"}],"dictionaries":[{"symbol":"Library.PolyInt","classes":""},{"symbol":"Library.PolyBool","classes":""}],"methods":[{"class":"Library.Poly","slot":0,"own":"T"},{"class":"Library.Poly","slot":0,"own":"R"}]}"#).unwrap();
             let profile = crate::core::TargetProfile { rc_debug: true, ..crate::core::TargetProfile::native() };
             let opts = crate::driver::DriverOptions { object_roots: roots.clone(), ..Default::default() };

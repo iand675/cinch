@@ -28,6 +28,7 @@ import cinch/parse/pattern (parse-tactic-head-path, parse-tactic-lemma-list, par
 import cinch/parse/pattern (record-expr-spine, record-field-label, simple-do-group, split-before-by, split-calc-rel, stage-word-t)
 import cinch/parse/pattern (starts-atom, starts-by-tactic, starts-layout-tactic-tok, strict-locals, tactic-groups-to-str)
 import cinch/parse/island (try-parse-syntax-island)
+import cinch/parse/quote (is-quote-block-name, parse-quote-block)
 
 export MachineDraft, MkMachineDraft, at-boundary, dedup-strs, empty-machine-draft, encode-fair-lists
 export finish-machine, parse-atom, parse-bindings, parse-ctor-name, parse-do-statement, parse-expr
@@ -917,6 +918,10 @@ parse-atom-base fuel toks src fix =
         None -> POk (ELitChar (sp-of t) empty-string) rest
       TVar s ->
         if s == "handler" then parse-handler (fuel - 1) (sp-of t) rest src fix
+        else if is-quote-block-name s then (case rest of
+          open : inner | is-punct-t (lt-token open) "{" ->
+            parse-quote-block (\sub s2 f2 -> parse-expr-f (fuel - 1) sub s2 f2) s (sp-of t) open inner src fix
+          _ -> name-atom (sp-of t) rest ([s]))
         else if s == "forget" then (case parse-forget (fuel - 1) (sp-of t) rest src fix [] of
           POk tree more -> POk tree more
           PBad -> POk (EVar (sp-of t) s) rest)

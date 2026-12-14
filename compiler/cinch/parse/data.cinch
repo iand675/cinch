@@ -23,7 +23,7 @@ import algebra/semigroup
 import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-deriving-arg-start, is-punct-t
   , is-qual-slash-t, parse-params, parse-path, parse-type, parse-type-atom, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
-import cinch/parse/pattern (expect-word-t, parse-value-name)
+import cinch/parse/pattern (expect-word-t, parse-value-name, record-field-label)
 import cinch/parse/expr (at-boundary)
 import text/scan (string-strip)
 
@@ -75,19 +75,15 @@ pipe-ctor-type name params pspan toks src = case toks of
 
 -- `Head p1 ... pn`: the result type of an ADT shorthand constructor.
 data-result-type: String -> List TypeParam -> Span -> TypeExpr
-data-result-type name params sp =
-  fold-arg-apps sp (TName sp name) (map-param-names params sp)
+data-result-type name params sp = case map-param-names params sp of
+  [] -> TName sp name
+  args -> TApp sp (TName sp name) (type-arg-spine sp args)
 
 map-param-names: List TypeParam -> Span -> List TypeExpr
 map-param-names params sp = case params of
   [] -> []
   (TypeParam psp pname kind is-implicit) : rest ->
     TName psp pname : (map-param-names rest sp)
-
-fold-arg-apps: Span -> TypeExpr -> List TypeExpr -> TypeExpr
-fold-arg-apps sp head args = case args of
-  [] -> head
-  a : rest -> fold-arg-apps sp (TApp sp head a) rest
 
 -- `T1 -> ... -> Tn -> res`, right-associated.
 fold-arg-arrows: Span -> List TypeExpr -> TypeExpr -> TypeExpr
@@ -169,13 +165,17 @@ parse-record-field toks src = case toks of
 
 -- A field's name and type, after any modifiers and attributes.
 field-name-and-type: List LToken -> Bytes -> Ps (String, TypeExpr)
-field-name-and-type toks src = case parse-value-name toks of
-  POk name rest -> case rest of
-    colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
-      POk ty tail -> POk (name, ty) tail
-      PBad -> PBad
-    other -> PBad
-  PBad -> PBad
+field-name-and-type toks src =
+  let parsed-name = case parse-value-name toks of
+        POk name rest -> POk name rest
+        PBad -> record-field-label toks in
+  case parsed-name of
+    POk name rest -> case rest of
+      colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+        POk ty tail -> POk (name, ty) tail
+        PBad -> PBad
+      other -> PBad
+    PBad -> PBad
 
 -- The attribute text without its surrounding whitespace, for the
 -- modifiers the field grammar reads (`#[unpack]`, `#[nounpack]`).

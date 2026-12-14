@@ -433,9 +433,23 @@ mc-legacy-method ctx method mname arguments values fuel = case ctx of
       None -> mc-eval-builtin-method mname values fuel
     other -> mc-eval-builtin-method mname values fuel
 
+normalize-mc-method-op: String -> String
+normalize-mc-method-op s =
+  if same s "$3d$3d" then "=="
+  else if same s "$2f$3d" then "/="
+  else if same s "$3c" then "<"
+  else if same s "$3c$3d" then "<="
+  else if same s "$3e" then ">"
+  else if same s "$3e$3d" then ">="
+  else if same s "$2b" then "+"
+  else if same s "$2d" then "-"
+  else if same s "$2a" then "*"
+  else if same s "$3c$3e" then "<>"
+  else s
+
 mc-eval-builtin-method: String -> List McValue -> Nat -> Result String (McValue, Nat)
 mc-eval-builtin-method mname vals fuel =
-  let short = short-ident mname in
+  let short = normalize-mc-method-op (short-ident mname) in
   case vals of
     [McInt a, McInt b] -> mc-eval-num-op short a b fuel
     [McBool a, McBool b] ->

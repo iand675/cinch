@@ -325,15 +325,44 @@ merge-ready a b = case (a, b) of
 push-ready: Nat -> Module -> ReadyModules -> ReadyModules
 push-ready ordinal m queue = merge-ready (ReadyNode 1 ordinal m ReadyEnd ReadyEnd) queue
 
+nested-parent-of: Module -> Option String
+nested-parent-of m = nested-parent-in-decls (module-decls m)
+
+nested-parent-in-decls: List Decl -> Option String
+nested-parent-in-decls ds = case ds of
+  [] -> None
+  (DSource _ "#nested-parent" (JStr p)) : _ -> Some p
+  _ : rest -> nested-parent-in-decls rest
+
+imports-module-path: String -> List Decl -> Bool
+imports-module-path wanted ds = case ds of
+  [] -> False
+  (DImport _ path _ _ _ _ _) : rest -> path == wanted || imports-module-path wanted rest
+  _ : rest -> imports-module-path wanted rest
+
 module-order: List Module -> HashMap String Bool -> (List Module, List Module)
-module-order modules available = index-module-imports (array-from-list modules) available modules 0 hash-map-empty hash-map-empty ReadyEnd
-index-module-imports: Array Module -> HashMap String Bool -> List Module -> Nat -> HashMap Nat Nat -> HashMap String (List Nat) -> ReadyModules -> (List Module, List Module)
-index-module-imports modules available remaining ordinal waiting edges queue = case remaining of
+module-order modules available =
+  let source-names = reference-index (map (\r -> (r: Module).name) modules) in
+  index-module-imports (array-from-list modules) available source-names modules 0 hash-map-empty hash-map-empty ReadyEnd
+index-module-imports: Array Module -> HashMap String Bool -> HashMap String Bool -> List Module -> Nat -> HashMap Nat Nat -> HashMap String (List Nat) -> ReadyModules -> (List Module, List Module)
+index-module-imports modules available source-names remaining ordinal waiting edges queue = case remaining of
   [] -> order-ready-modules modules waiting edges queue []
-  m : rest -> case index-import-edges available ordinal (module-decls m) 0 edges of
-    (0, dependents) -> index-module-imports modules available rest (ordinal + 1) waiting dependents (push-ready ordinal m queue)
-    (count, dependents) -> index-module-imports modules available rest (ordinal + 1)
-      (hash-map-insert ordinal count waiting) dependents queue
+  m : rest ->
+    let (count0, edges0) = index-import-edges available ordinal (module-decls m) 0 edges in
+    let (count, dependents) = case nested-parent-of m of
+          Some parent ->
+            if referenced parent source-names
+              && not (referenced parent available)
+              && not (imports-module-path parent (module-decls m))
+            then
+              let existing = case hash-map-lookup parent edges0 of Some rows -> rows; None -> [] in
+              (count0 + 1, hash-map-insert parent (ordinal : existing) edges0)
+            else (count0, edges0)
+          None -> (count0, edges0) in
+    case count of
+      0 -> index-module-imports modules available source-names rest (ordinal + 1) waiting dependents (push-ready ordinal m queue)
+      _ -> index-module-imports modules available source-names rest (ordinal + 1)
+        (hash-map-insert ordinal count waiting) dependents queue
 index-import-edges: HashMap String Bool -> Nat -> List Decl -> Nat -> HashMap String (List Nat) -> (Nat, HashMap String (List Nat))
 index-import-edges available ordinal declarations count edges = case declarations of
   [] -> (count, edges)
@@ -501,21 +530,24 @@ add-exports sp incoming acc = case incoming of
       Some old -> case add-exports sp rest acc of
         (entries, errors) -> (entries, (if same-declaration old b then [] else fail sp (cat ["duplicate export: ", b.name])) <> errors)
 
-build-exports: List ExportItem -> HashMap String Binding -> HashMap String View -> BindingRows -> (List Binding, List Diagnostic)
-build-exports items visible views acc = case items of
+build-exports: String -> HashMap String Bool -> List ExportItem -> HashMap String Binding -> HashMap String View -> BindingRows -> (List Binding, List Diagnostic)
+build-exports home all-sources items visible views acc = case items of
   [] -> case acc of BindingRows rows index -> (reverse rows, [])
   item : rest -> case item of
     ExportName s parts -> let name = join-parts parts in case hash-map-lookup name visible of
-      None -> case build-exports rest visible views acc of
+      None -> case build-exports home all-sources rest visible views acc of
         (entries, errors) -> (entries, fail s (cat ["`", name, "` is not a name in scope to export"]) <> errors)
-      Some (Binding name home symbol) -> case add-exports s ([Binding (last-part parts) home symbol]) acc of
-        (entries, errors) -> case build-exports rest visible views entries of
+      Some (Binding name home-owner symbol) -> case add-exports s ([Binding (last-part parts) home-owner symbol]) acc of
+        (entries, errors) -> case build-exports home all-sources rest visible views entries of
           (surface, more) -> (surface, errors <> more)
     ExportModule s name -> case hash-map-lookup name views of
-      None -> case build-exports rest visible views acc of
-        (entries, errors) -> (entries, fail s (cat ["module is not imported to export: ", name]) <> errors)
+      None ->
+        if referenced (cat [home, "/", name]) all-sources then
+          build-exports home all-sources rest visible views acc
+        else case build-exports home all-sources rest visible views acc of
+          (entries, errors) -> (entries, fail s (cat ["module is not imported to export: ", name]) <> errors)
       Some (View sp path qualifier only selected) -> case add-exports s selected acc of
-        (entries, errors) -> case build-exports rest visible views entries of
+        (entries, errors) -> case build-exports home all-sources rest visible views entries of
           (surface, more) -> (surface, errors <> more)
 
 -- A base source home may share a signature with its object consumers only
@@ -554,11 +586,16 @@ module-visibility m done base checked =
   let (views, errors) = import-views (module-decls m) done in
   let (bare, clashes) = bare-imports views [] hash-map-empty in
   let qualified = qualified-imports views in
+  let parent-bindings = case nested-parent-of m of
+        Some parent -> case hash-map-lookup parent done of
+          Some pscope -> pscope.bindings
+          None -> []
+        None -> [] in
   let prelude-bindings = case hash-map-lookup "prelude" done of
         Some (Scoped n surface body bindings) -> surface
         None -> base in
   let implicit-mutation = if mutation-requested (module-decls m) then mutation-api-bindings done checked else [] in
-  let visible = declared <> qualify home declared <> bare <> qualified <> prelude-bindings <> implicit-mutation <> kernel-bindings builtin-bindings in
+  let visible = declared <> qualify home declared <> bare <> qualified <> parent-bindings <> prelude-bindings <> implicit-mutation <> kernel-bindings builtin-bindings in
   (declared, visible, views, errors <> clashes <> qualified-duplicates (m.span) qualified hash-map-empty)
 
 hide-mutation-selectors: List Decl -> List Binding -> List Binding

@@ -39,8 +39,8 @@ import cinch/parse/pragma (parse-repr-justify, parse-rewrite, parse-sig-or-eq, p
 import cinch/parse/pragma (parse-when-atoms, split-specialize-clause, when-attribute, wrap-derive-decl)
 
 export DeriveExpandState, JsonDeriveOptions, decls-loop, derive-generic-alias, derive-json-generic-alias
-export derive-json-types-alias, derive-string-alias, parse-block, parse-decl-recover, parse-json-attr-bool
-export parse-json-attr-casing, unquote-json-attr-str
+export derive-json-types-alias, derive-string-alias, meta-attr-marker-owner, parse-block, parse-decl-recover
+export parse-json-attr-bool, parse-json-attr-casing, submodule-marker-owner, unquote-json-attr-str
 
 decl-fuel: List LToken -> Nat
 decl-fuel toks = (list-length toks) * 16 + 128
@@ -100,7 +100,7 @@ decls-loop-f fuel toks src fix acc =
                           Some ma -> function-hint-decl (fuel - 1) [] [] [] [(sp-of t, ma)] rest src fix acc
                           None -> case when-attribute (sp-of t) text of
                             Some wres -> when-attr-decl (fuel - 1) (sp-of t) wres rest src fix acc
-                            None -> decl-step (fuel - 1) toks src fix acc))))))
+                            None -> meta-attr-decl (fuel - 1) (sp-of t) [text] rest src fix acc))))))
       TEOF -> POk (reverse acc) toks
       _ -> decl-step (fuel - 1) toks src fix acc
     [] -> POk (reverse acc) []
@@ -165,6 +165,31 @@ has-repr-item: String -> List String -> Bool
 has-repr-item item args = case args of
   [] -> False
   arg : rest -> string-strip arg == item || has-repr-item item rest
+
+meta-attr-marker-owner: String
+meta-attr-marker-owner = "__cinch_meta_attr__"
+
+submodule-marker-owner: String
+submodule-marker-owner = "__cinch_submodule__"
+
+wrap-meta-attrs: Span -> List String -> Decl -> Decl
+wrap-meta-attrs site attrs d = case attrs of
+  [] -> d
+  a : rest -> DGeneratedGroup site meta-attr-marker-owner a (decl-spine site [wrap-meta-attrs site rest d])
+
+#[decreases(fuel)]
+meta-attr-decl: Nat -> Span -> List String -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+meta-attr-decl fuel site attrs toks src fix acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then
+      meta-attr-decl (fuel - 1) site attrs rest src fix acc
+      else case lt-token t of
+        TAttr text -> meta-attr-decl (fuel - 1) site (text : attrs) rest src fix acc
+        other -> case parse-decl-recover-f (fuel - 1) toks src fix of
+          POk d tail -> decls-loop-f (fuel - 1) tail src fix ((wrap-meta-attrs site (reverse attrs) d) : acc)
+          PBad -> PBad
+    [] -> PBad
 
 #[decreases(fuel)]
 when-attr-decl: Nat -> Span -> Result String (List Expr) -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
@@ -686,6 +711,23 @@ parse-decl fuel toks src fix =
       _ -> PBad
     [] -> PBad
 
+#[decreases(fuel)]
+parse-submodule: Nat -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+parse-submodule fuel toks src fix =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest ->
+      if is-word-t (lt-token t) "module" then
+        case parse-path rest of
+          POk child-name rest1 ->
+            let body-toks = case expect-word-t rest1 "where" of POk _ after -> after; PBad -> rest1 in
+            case parse-block-f (fuel - 1) body-toks src fix of
+              POk members tail -> POk (DGeneratedGroup (sp-of t) submodule-marker-owner child-name (decl-spine (sp-of t) members)) tail
+              PBad -> PBad
+          PBad -> PBad
+      else PBad
+    [] -> PBad
+
 -- `codata` arrives with its keyword as the first token (the dispatch
 -- matched the word), so the span is the keyword's.
 parse-codata-decl: List LToken -> Bytes -> Ps Decl
@@ -708,6 +750,7 @@ parse-conditional-decl fuel toks src fix =
 decl-by-word: Nat -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 decl-by-word fuel w toks src fix =
   if fuel == 0 then PBad
+  else if w == "module" then parse-submodule (fuel - 1) toks src fix
   else if w == "import" then parse-import toks src fix
   else if w == "export" then parse-export toks src
   else if w == "signature" then parse-signature (fuel - 1) toks src fix
@@ -1113,6 +1156,9 @@ instance-head fuel sp toks src fix is-impl =
       TCon w ->
         if has-explicit-instance-colon 0 toks then instance-named (fuel - 1) sp is-impl toks src fix
         else instance-class (fuel - 1) sp "" [] toks src fix is-impl
+      TPunct p ->
+        if p == "(" then instance-class (fuel - 1) sp "" [] toks src fix is-impl
+        else PBad
       _ -> PBad
     [] -> PBad
 
@@ -1159,6 +1205,77 @@ join-slugs xs = case xs of
     if x == "" then join-slugs rest
     else let tail = join-slugs rest in if tail == "" then x else x <> "_" <> tail
 
+inst-param-names: List TypeParam -> List String
+inst-param-names ps = case ps of
+  [] -> []
+  (TypeParam _ pname _ _) : rest -> pname : inst-param-names rest
+
+inst-str-elem: String -> List String -> Bool
+inst-str-elem needle xs = case xs of
+  [] -> False
+  x : rest -> needle == x || inst-str-elem needle rest
+
+is-lower-inst-tyvar: String -> Bool
+is-lower-inst-tyvar s =
+  if s == "" || s == "_" then False
+  else case string-index-of "/" s of
+    Some _ -> False
+    None -> case string-char-at s 0 of
+      Some c -> let code = char-code c in 97 <= code && code <= 122
+      None -> False
+
+add-free-inst-var: String -> List String -> List String -> List String
+add-free-inst-var s bound acc =
+  if is-lower-inst-tyvar s && not (inst-str-elem s bound) && not (inst-str-elem s acc) then
+    s : acc
+  else acc
+
+quant-inst-binders: TypeExpr -> List String
+quant-inst-binders qs = case qs of
+  TQuantifier _ qname _ _ rest -> qname : quant-inst-binders rest
+  _ -> []
+
+#[diverges]
+collect-free-inst-vars: TypeExpr -> List String -> List String -> List String
+collect-free-inst-vars ty bound acc = case ty of
+  TName _ s -> add-free-inst-var s bound acc
+  TIndex _ _ -> acc
+  TNegate _ x -> collect-free-inst-vars x bound acc
+  TIndexLambda _ name body -> collect-free-inst-vars body (name : bound) acc
+  TProj _ base _ -> collect-free-inst-vars base bound acc
+  TInfix _ _ a b -> collect-free-inst-vars b bound (collect-free-inst-vars a bound acc)
+  TRefined _ pred carrier -> collect-free-inst-vars carrier bound (collect-free-inst-vars pred bound acc)
+  TApp _ head args -> collect-free-inst-vars args bound (collect-free-inst-vars head bound acc)
+  TFun _ a b -> collect-free-inst-vars b bound (collect-free-inst-vars a bound acc)
+  TFunEff _ a row b -> collect-free-inst-vars b bound (collect-free-inst-vars row bound (collect-free-inst-vars a bound acc))
+  TUsageArrow _ _ arrow -> collect-free-inst-vars arrow bound acc
+  TRow _ labels tail ->
+    let acc1 = collect-free-inst-vars labels bound acc in
+    case tail of
+      Some t -> add-free-inst-var t bound acc1
+      None -> acc1
+  TTuple _ xs -> collect-free-inst-vars xs bound acc
+  TList _ x -> collect-free-inst-vars x bound acc
+  TStrLit _ _ -> acc
+  TSigma _ name dom body -> collect-free-inst-vars body (name : bound) (collect-free-inst-vars dom bound acc)
+  TExists _ name dom body -> collect-free-inst-vars body (name : bound) (collect-free-inst-vars dom bound acc)
+  TForall _ vs body ->
+    let bound1 = quant-inst-binders vs <> bound in
+    collect-free-inst-vars body bound1 (collect-free-inst-vars vs bound acc)
+  TQuantifier _ _ _ kind rest -> collect-free-inst-vars rest bound (collect-free-inst-vars kind bound acc)
+  TQuantifiersEnd _ -> acc
+  TNoKind _ -> acc
+  TUsing _ bounds body -> collect-free-inst-vars body bound (collect-free-inst-vars bounds bound acc)
+  TArg _ x rest -> collect-free-inst-vars rest bound (collect-free-inst-vars x bound acc)
+  TArgsEnd _ -> acc
+  TBound _ _ t rest -> collect-free-inst-vars rest bound (collect-free-inst-vars t bound acc)
+  TBoundsEnd _ -> acc
+  TEvidenceField _ _ t -> collect-free-inst-vars t bound acc
+  TUnpackField _ _ t -> collect-free-inst-vars t bound acc
+  TVia _ base _ -> collect-free-inst-vars base bound acc
+  TMultishotOp _ t -> collect-free-inst-vars t bound acc
+  TUnmodeled _ _ -> acc
+
 -- The class type and the body of an instance.
 #[decreases(fuel)]
 instance-class: Nat -> Span -> String -> List TypeParam -> List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
@@ -1167,10 +1284,15 @@ instance-class fuel sp name params toks src fix is-impl =
   else case parse-type toks src of
     POk cls rest4 ->
       let inst-name = if name == "" then synth-instance-name cls else name in
+      let explicit-names = inst-param-names params in
+      let implicit-names = reverse (collect-free-inst-vars cls explicit-names []) in
+      let extra-params = map (\v -> TypeParam sp v None False) implicit-names in
+      let all-params = params <> extra-params in
       let parsed = if is-represent-type-head cls then parse-repr-block (fuel - 1) rest4 src fix else parse-block-f (fuel - 1) rest4 src fix in
       case parsed of
-        POk members rest6 -> POk (DInstance sp is-impl inst-name params cls (decl-spine sp members)) rest6
+        POk members rest6 -> POk (DInstance sp is-impl inst-name all-params cls (decl-spine sp members)) rest6
         PBad -> PBad
+    PBad -> PBad
     PBad -> PBad
 
 #[decreases(fuel)]

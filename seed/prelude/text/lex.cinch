@@ -501,9 +501,15 @@ lex-word after-qual s = case scan-ident s of
     let followed-by-qual = (case peek-char s2 of
           Some d | eq-char d '/' -> is-qual-slash-rhs s2
           _ -> False) in
-    if string-compare str ("letrec") == 0 && not after-qual && not followed-by-qual then
+    let escaped = (case scan-prev s of
+          Some prev | eq-char prev '(' ->
+            (case peek-char s2 of
+              Some next -> eq-char next ')'
+              None -> False)
+          _ -> False) in
+    if string-compare str ("letrec") == 0 && not after-qual && not followed-by-qual && not escaped then
       Tok2 s2 (TWord str) (TWord ("let"))
-    else if after-qual || followed-by-qual then ident-token s2 str cs
+    else if after-qual || followed-by-qual || escaped then ident-token s2 str cs
     else case keyword-token str of
       Some t -> Tok1 s2 t
       None -> ident-token s2 str cs

@@ -29,7 +29,7 @@ import algebra/semigroup
 import cinch/parse/type (PBad, POk, Ps, bytes-to-string, is-colon-t, is-punct-t, is-qual-slash-t
   , parse-path, parse-type, parse-type-app, parse-type-atom, sp-of, starts-type-atom)
 import cinch/parse/token (Fix, drop-toks, is-word-t, list-start-span, run-span, slice-src)
-import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, parse-pat, parse-value-name)
+import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, parse-pat, parse-value-name, record-field-label)
 import cinch/parse/expr (parse-ctor-name, parse-expr)
 
 export parse-fact-decl, parse-meta-decl, parse-meta-dispatch, parse-snapshot-decl, parse-use-meta
@@ -83,13 +83,17 @@ meta-fields-loop fuel toks src acc =
 meta-field-step: Nat -> List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
 meta-field-step fuel toks src acc =
   if fuel == 0 then PBad
-  else case parse-value-name toks of
-    POk name rest -> case rest of
-      colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
-        POk ty tail -> meta-fields-loop (fuel - 1) tail src ((name, ty) : acc)
-        PBad -> PBad
-      other -> PBad
-    PBad -> PBad
+  else
+    let parsed-name = case parse-value-name toks of
+          POk n r -> POk n r
+          PBad -> record-field-label toks in
+    case parsed-name of
+      POk name rest -> case rest of
+        colon : rest2 | is-colon-t (lt-token colon) -> case parse-type rest2 src of
+          POk ty tail -> meta-fields-loop (fuel - 1) tail src ((name, ty) : acc)
+          PBad -> PBad
+        other -> PBad
+      PBad -> PBad
 
 -- `(p: T, q: T)`: a meta declaration's parameters.
 parse-meta-params: List LToken -> Bytes -> List TypeParam -> Ps (List TypeParam)
@@ -295,13 +299,17 @@ parse-fact-row fuel toks src fix acc =
     t : rest ->
       if is-punct-t (lt-token t) "}" then POk (reverse acc) rest
       else if is-punct-t (lt-token t) "," then parse-fact-row (fuel - 1) rest src fix acc
-      else case parse-value-name toks of
-        POk name rest1 -> case rest1 of
-          eq : rest2 | is-punct-t (lt-token eq) "=" -> case parse-expr rest2 src fix of
-            POk value tail -> parse-fact-row (fuel - 1) tail src fix ((name, value) : acc)
-            PBad -> PBad
-          other -> PBad
-        PBad -> PBad
+      else
+        let parsed-name = case parse-value-name toks of
+              POk n r -> POk n r
+              PBad -> record-field-label toks in
+        case parsed-name of
+          POk name rest1 -> case rest1 of
+            eq : rest2 | is-punct-t (lt-token eq) "=" -> case parse-expr rest2 src fix of
+              POk value tail -> parse-fact-row (fuel - 1) tail src fix ((name, value) : acc)
+              PBad -> PBad
+            other -> PBad
+          PBad -> PBad
     [] -> PBad
 
 -- A lattice cell: key atoms up to `=`, then the value expression.

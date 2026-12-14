@@ -17,7 +17,7 @@ import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open
 import cinch/parse/type (is-colon-t, is-qual-slash-t, PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots)
 import cinch/parse/type (parse-bounds, parse-enclosed-param, parse-params, parse-path, parse-type)
 import cinch/parse/type (parse-type-atom, parse-type-infix, sp-of, starts-type-atom)
-import cinch/parse/token (Fix, LocalSyntax, drop-toks, field-attribute-tail, is-eof-t, is-word-t, list-start-span, name-seen, run-span)
+import cinch/parse/token (Fix, LocalSyntax, drop-toks, field-attribute-tail, is-close-tok, is-eof-t, is-open-tok, is-word-t, list-start-span, name-seen, run-span)
 import cinch/parse/token (slice-src, str-nat, take-bal)
 import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, join-strings-with, let-patterns, local-spine, parse-pats)
 import cinch/parse/pattern (parse-value-name, strict-locals)
@@ -454,6 +454,9 @@ parse-data-or-family toks src fix = case toks of
 -- declaration's shape refuses them.
 parse-type-or-family: List LToken -> Bytes -> Ps Decl
 parse-type-or-family toks src = case toks of
+  t : next : rest -> case lt-token next of
+    TVar w | w == "family" -> parse-type-family (sp-of t) rest src
+    _ -> parse-type-or-alias (sp-of t) (next : rest) src
   t : rest -> parse-type-or-alias (sp-of t) rest src
   [] -> PBad
 
@@ -497,11 +500,25 @@ parse-type-family sp toks src = case parse-ctor-name toks of
     PBad -> PBad
   PBad -> PBad
 
+type-family-kind-tokens: List LToken -> Nat -> List LToken -> (List LToken, List LToken)
+type-family-kind-tokens toks depth rev = case toks of
+  [] -> (reverse rev, [])
+  first : rest -> let tok = lt-token first in
+    if depth == 0 && (is-word-t tok "where" || is-punct-t tok "{" || is-punct-t tok "=" || is-close-tok tok || is-punct-t tok ";" || is-eof-t tok) then
+      (reverse rev, toks)
+    else if is-open-tok tok then type-family-kind-tokens rest (depth + 1) (first : rev)
+    else if is-close-tok tok && 1 <= depth then type-family-kind-tokens rest (depth - 1) (first : rev)
+    else type-family-kind-tokens rest depth (first : rev)
+
 parse-optional-return-kind: List LToken -> Bytes -> Ps (Option TypeExpr)
 parse-optional-return-kind toks src = case toks of
-  colon : rest | is-colon-t (lt-token colon) -> case parse-type rest src of
-    POk kind tail -> POk (Some kind) tail
-    PBad -> PBad
+  colon : rest | is-colon-t (lt-token colon) ->
+    let (kind-toks, tail) = type-family-kind-tokens rest 0 [] in
+    (case kind-toks of
+      [] -> PBad
+      _ -> case parse-type kind-toks src of
+        POk kind [] -> POk (Some kind) tail
+        _ -> PBad)
   other -> POk None toks
 
 parse-type-family-body: Span -> String -> List TypeParam -> Option TypeExpr -> List LToken -> Bytes -> Ps Decl
@@ -511,6 +528,9 @@ parse-type-family-body sp name params rk toks src = case toks of
       POk eqs after -> POk (DTypeFamily sp name params rk True eqs) after
       PBad -> PBad
     other -> PBad
+  open : tail | is-punct-t (lt-token open) "{" -> case parse-type-family-eqs (list-length tail + 1) tail src [] of
+    POk eqs after -> POk (DTypeFamily sp name params rk True eqs) after
+    PBad -> PBad
   t : rest | is-punct-t (lt-token t) "=" -> case parse-type rest src of
     POk rhs tail -> POk (DTypeFamily sp name params rk True [TypeFamilyEq sp name (params-as-lhs sp params) rhs]) tail
     PBad -> PBad

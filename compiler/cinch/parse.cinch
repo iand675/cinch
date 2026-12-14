@@ -1,9 +1,10 @@
 
 import cinch/ast
+import cinch/document (JStr)
 import cinch/report
 import text/lex (Span, span-start, span-line, span-col, TVar, TWord, TPunct, TAttr, TInnerAttr, TEOF, LToken, lt-token, LexedTokens, LexedFail, lex-error-message, lex-source, lex-source-slice)
-import text/parse (ParseOutcome, Parsed, Failed, Bundle, EFail)
-import text/scan (string-index-of, string-take, string-drop, string-strip, string-split-on, string-starts-with)
+import text/parse (ParseErrorBundle, ParseOutcome, Parsed, Failed, Bundle, EFail)
+import text/scan (string-index-of, string-take, string-drop, string-strip, string-split-on, string-starts-with, string-ends-with)
 import data/array
 import data/bool
 import data/bytes
@@ -32,7 +33,7 @@ import cinch/parse/island (
 import cinch/parse/pragma (derive-marker-owner, json-marker-owner, parse-csv-nonempty, parse-fields-with-evidence)
 import cinch/parse/decl (DeriveExpandState, JsonDeriveOptions, decls-loop, derive-generic-alias, derive-json-generic-alias)
 import cinch/parse/decl (derive-json-types-alias, derive-string-alias, parse-block, parse-decl-recover, parse-json-attr-bool)
-import cinch/parse/decl (parse-json-attr-casing, unquote-json-attr-str)
+import cinch/parse/decl (parse-json-attr-casing, submodule-marker-owner, unquote-json-attr-str)
 
 export derive-format-type-text, parse-program, parse-program-with, parse-program-with-index
 export parse-program-with-index-tuned, parse-stage-declarations, parse-tree-record-fields, parse-tree-term
@@ -176,23 +177,178 @@ default-module-name name =
         string-take (parse-nat-to-u64 (n - 6)) name
       else name
 
+partition-submodules: List Decl -> List Decl -> List (Span, String, List Decl) -> (List Decl, List (Span, String, List Decl))
+partition-submodules ds kept nested = case ds of
+  [] -> (reverse kept, reverse nested)
+  d : rest -> case d of
+    DGeneratedGroup sp owner child-name body | owner == submodule-marker-owner ->
+      partition-submodules rest kept ((sp, child-name, decls-of body) : nested)
+    _ ->
+      partition-submodules rest (d : kept) nested
+
+#[diverges]
+flatten-submodule-list: String -> List (Span, String, List Decl) -> List Module
+flatten-submodule-list parent nested = case nested of
+  [] -> []
+  (sp, child-name, ds) : rest ->
+    let full-name = if parent == "" || parent == "Main" then child-name else parent <> "/" <> child-name in
+    let expanded = expand-module-deriving full-name ds in
+    let with-parent = if parent == "" || parent == "Main" then expanded else (DSource sp "#nested-parent" (JStr parent)) : expanded in
+    let flattened = flatten-module-submodules (Module sp full-name (decl-spine sp with-parent)) in
+    flattened <> flatten-submodule-list parent rest
+
+#[diverges]
+flatten-module-submodules: Module -> List Module
+flatten-module-submodules m = case m of
+  Module sp name body ->
+    let (kept, nested) = partition-submodules (decls-of body) [] [] in
+    let expanded-children = flatten-submodule-list name nested in
+    (Module sp name (decl-spine sp kept)) : expanded-children
+
+#[diverges]
+flatten-modules-submodules: List Module -> List Module
+flatten-modules-submodules ms = case ms of
+  [] -> []
+  m : rest -> flatten-module-submodules m <> flatten-modules-submodules rest
+
+strip-prefix-if: String -> String -> String
+strip-prefix-if pref s =
+  if string-starts-with pref s then
+    string-drop (parse-nat-to-u64 (string-length pref)) s
+  else s
+
+strip-suffix-if: String -> String -> String
+strip-suffix-if suf s =
+  let sn = string-length s in
+  let tn = string-length suf in
+  if sn >= tn && string-ends-with suf s then
+    string-take (parse-nat-to-u64 (sn - tn)) s
+  else s
+
+source-section-module-name: String -> String
+source-section-module-name raw =
+  let trimmed = strip-prefix-if "./" (string-strip raw) in
+  let no-root =
+        if string-starts-with "seed/prelude/" trimmed then strip-prefix-if "seed/prelude/" trimmed
+        else if string-starts-with "prelude/" trimmed then strip-prefix-if "prelude/" trimmed
+        else if string-starts-with "src/" trimmed then strip-prefix-if "src/" trimmed
+        else if string-starts-with "compiler/" trimmed then strip-prefix-if "compiler/" trimmed
+        else trimmed in
+  let base = strip-suffix-if ".cinch" no-root in
+  if base == "" || base == "main" || string-starts-with "<" base || string-starts-with "/" base then "Main"
+  else base
+
+has-source-header-at: Bytes -> Nat -> Bool
+has-source-header-at bs pos =
+  pos + 11 <= bytes-len bs
+    && bytes-get bs pos == 45
+    && bytes-get bs (pos + 1) == 45
+    && bytes-get bs (pos + 2) == 32
+    && bytes-get bs (pos + 3) == 115
+    && bytes-get bs (pos + 4) == 111
+    && bytes-get bs (pos + 5) == 117
+    && bytes-get bs (pos + 6) == 114
+    && bytes-get bs (pos + 7) == 99
+    && bytes-get bs (pos + 8) == 101
+    && bytes-get bs (pos + 9) == 58
+    && bytes-get bs (pos + 10) == 32
+
+#[decreases(bytes-len bs - i)]
+find-line-end: Bytes -> Nat -> Nat
+find-line-end bs i =
+  if i >= bytes-len bs then bytes-len bs
+  else if bytes-get bs i == 10 then i
+  else find-line-end bs (i + 1)
+
+#[decreases(bytes-len bs - pos)]
+scan-source-sections: Bytes -> Nat -> Nat -> Option (String, Nat, Nat) -> List (String, Nat, Nat, Nat) -> List (String, Nat, Nat, Nat)
+scan-source-sections bs pos line cur acc =
+  let n = bytes-len bs in
+  if pos >= n then
+    let done = case cur of
+          None -> acc
+          Some (mname, start-b, start-l) -> (mname, start-b, n, start-l) : acc in
+    reverse done
+  else
+    let eol = find-line-end bs pos in
+    let next-pos = if eol < n then eol + 1 else n in
+    let next-line = line + 1 in
+    if has-source-header-at bs pos then
+      let acc1 = case cur of
+            None -> acc
+            Some (mname, start-b, start-l) -> (mname, start-b, pos, start-l) : acc in
+      let raw = slice-src bs (Span (parse-nat-to-u64 (pos + 11)) (parse-nat-to-u64 eol) 1 1) in
+      let mname = source-section-module-name raw in
+      scan-source-sections bs next-pos next-line (Some (mname, next-pos, next-line)) acc1
+    else
+      scan-source-sections bs next-pos next-line cur acc
+
+split-source-sections: Bytes -> List (String, Nat, Nat, Nat)
+split-source-sections src = scan-source-sections src 0 1 None []
+
+lex-and-header-sections:
+  String ->
+  Bytes ->
+  Bytes ->
+  List (String, Nat, Nat, Nat) ->
+  List (String, List LToken) ->
+  List Module ->
+  Result ParseErrorBundle (List (String, List LToken), List Module)
+lex-and-header-sections prog-name src lex-src sections tok-acc hdr-acc = case sections of
+  [] -> Ok (reverse tok-acc, flatten-modules-submodules hdr-acc)
+  (mname, start-b, end-b, start-l) : rest ->
+    case lex-source-slice lex-src (parse-nat-to-u64 start-b) (parse-nat-to-u64 end-b) (parse-nat-to-u64 start-l) of
+      LexedFail s k -> Err (Bundle prog-name src ([EFail s (lex-error-message k)]))
+      LexedTokens toks ->
+        let hs = case parse-modules (list-length toks * 4 + 64) mname toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
+              POk headers _ -> headers
+              PBad -> [] in
+        lex-and-header-sections prog-name src lex-src rest ((mname, toks) : tok-acc) (hdr-acc <> hs)
+
+parse-body-sections:
+  Bytes ->
+  HashMap String Module ->
+  List (String, List LToken) ->
+  List Module ->
+  List Module
+parse-body-sections src indexed section-toks acc = case section-toks of
+  [] -> flatten-modules-submodules acc
+  (mname, toks) : rest ->
+    let ms = case parse-modules (list-length toks * 4 + 64) mname toks src indexed [] [] of
+          POk parsed _ -> parsed
+          PBad -> [] in
+    parse-body-sections src indexed rest (acc <> ms)
+
 parse-program-with-index-tuned: CompileTuning -> String -> Bytes -> HashMap String Module -> ParseOutcome Program
 parse-program-with-index-tuned tuning name raw-src interfaces =
   let default-name = default-module-name name in
   let src = normalize-unicode-source raw-src in
   let lex-src = mask-island-source src in
-  case lex-source lex-src of
-  LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
-  LexedTokens toks ->
-    case parse-modules (list-length toks * 4 + 64) default-name toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
-      POk headers rest ->
-        let indexed = index-module-names (reverse headers) interfaces in
-        case parse-modules-parallel tuning src lex-src toks indexed of
-          Some ms -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
-          None -> case parse-modules (list-length toks * 4 + 64) default-name toks src indexed [] [] of
-            POk ms tail -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
-            PBad -> Parsed (Program (Span 0 0 1 1) []) []
-      PBad -> Parsed (Program (Span 0 0 1 1) []) []
+  case split-source-sections src of
+    _ : _ ->
+      let sections = split-source-sections src in
+      (case lex-and-header-sections name src lex-src sections [] [] of
+        Err bundle -> Failed bundle
+        Ok (section-toks, headers) ->
+          let indexed = index-module-names headers interfaces in
+          let ms = parse-body-sections src indexed section-toks [] in
+          Parsed (Program (program-span-of ms) ms) (module-fix-errors ms))
+    [] -> case lex-source lex-src of
+      LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
+      LexedTokens toks ->
+        case parse-modules (list-length toks * 4 + 64) default-name toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
+          POk headers rest ->
+            let indexed = index-module-names (flatten-modules-submodules (reverse headers)) interfaces in
+            case parse-modules-parallel tuning src lex-src toks indexed of
+              Some ms ->
+                let flat = flatten-modules-submodules ms in
+                Parsed (Program (program-span-of flat) flat) (module-fix-errors flat)
+              None -> case parse-modules (list-length toks * 4 + 64) default-name toks src indexed [] [] of
+                POk ms tail ->
+                  let flat = flatten-modules-submodules ms in
+                  Parsed (Program (program-span-of flat) flat) (module-fix-errors flat)
+                PBad -> Parsed (Program (Span 0 0 1 1) []) []
+          PBad -> Parsed (Program (Span 0 0 1 1) []) []
 
 program-span-of: List Module -> Span
 program-span-of ms = case ms of

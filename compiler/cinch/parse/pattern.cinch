@@ -394,12 +394,14 @@ parse-value-name toks = case toks of
     TPunct p ->
       if p == "(" then
         case rest of
-          t2 : rest2 -> case op-name-of (lt-token t2) of
-            Some o -> case rest2 of
-              t3 : rest3 ->
-                if is-punct-t (lt-token t3) ")" then POk o rest3 else PBad
-              [] -> PBad
-            None -> PBad
+          t2 : rest2 -> case rest2 of
+            t3 : rest3 | is-punct-t (lt-token t3) ")" -> case op-name-of (lt-token t2) of
+              Some o -> POk o rest3
+              None -> case lt-token t2 of
+                TVar s -> if s == "_" then PBad else POk s rest3
+                TWord s -> POk s rest3
+                _ -> PBad
+            _ -> PBad
           [] -> PBad
       else PBad
     _ -> PBad
@@ -500,6 +502,7 @@ parse-pat-atomic-f fuel toks src =
       TVar s ->
         if s == "_" then POk (PWild (sp-of t)) rest
         else case rest of
+          sl : _ | is-qual-slash-t (lt-token sl) -> parse-named-pat-f (fuel - 1) (sp-of t) s rest src True
           at : more -> if is-punct-t (lt-token at) "@" then
             (case parse-as-atomic-f (fuel - 1) more src of
               POk inner remaining -> POk (PAs (span-join (sp-of t) (pat-span inner)) s inner) remaining
@@ -536,6 +539,9 @@ parse-as-atomic-f fuel toks src =
   else case toks of
     t : rest -> case lt-token t of
       TCon name -> parse-named-pat-f (fuel - 1) (sp-of t) name rest src False
+      TVar name | name /= "_" -> case rest of
+        sl : _ | is-qual-slash-t (lt-token sl) -> parse-named-pat-f (fuel - 1) (sp-of t) name rest src False
+        _ -> parse-pat-atomic-f (fuel - 1) toks src
       other -> parse-pat-atomic-f (fuel - 1) toks src
     [] -> PBad
 
@@ -550,6 +556,12 @@ parse-named-pat-f fuel sp name toks src applied =
       (case rest of
         segment : more -> case lt-token segment of
           TCon part -> parse-named-pat-f (fuel - 1) sp (string-concat-all [name, "/", part]) more src applied
+          TVar part -> case more of
+            sl : _ | is-qual-slash-t (lt-token sl) -> parse-named-pat-f (fuel - 1) sp (string-concat-all [name, "/", part]) more src applied
+            _ -> PBad
+          TWord part -> case more of
+            sl : _ | is-qual-slash-t (lt-token sl) -> parse-named-pat-f (fuel - 1) sp (string-concat-all [name, "/", part]) more src applied
+            _ -> PBad
           other -> PBad
         [] -> PBad)
       else if is-punct-t (lt-token t) "{" then parse-record-pat-fields-f (fuel - 1) sp name rest src []
@@ -572,6 +584,7 @@ record-field-label: List LToken -> Ps String
 record-field-label toks = case toks of
   t : rest -> case lt-token t of
     TVar name -> if name == "_" then PBad else POk name rest
+    TWord name -> POk name rest
     other -> PBad
   [] -> PBad
 #[decreases(fuel)]
