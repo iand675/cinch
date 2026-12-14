@@ -14,7 +14,7 @@ import cinch/proof-goals (GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole
 import data/nat (nat-to-int)
 import text/show (int-to-string, nat-to-string)
 import text/scan (string-words, string-starts-with, string-contains, string-split-on, string-join, string-strip, string-drop)
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CENeeded, CError, CForget, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefineProof, CString, CSymbol, CTuple, CUnit, CUse, CoreEvidence, CoreGiven, CoreTerm, core-effects, core-type, term-children)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CENeeded, CError, CForget, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefineProof, CString, CSymbol, CTuple, CUnit, CUse, CoreEvidence, CoreGiven, CoreTerm, core-effects, core-type, term-children)
 import cinch/core/ops (ProofScope, copy-out-type, normalize-term-types)
 import cinch/core/grind/poly (exact-refined-length, reflexive-equality)
 import cinch/core/grind/simplex (machine-proof-goal)
