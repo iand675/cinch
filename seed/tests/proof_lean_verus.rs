@@ -684,3 +684,42 @@ fn state_of_the_art_simplify() {
   proof bad-only-empty x h = by simplify only []
 "#, "could not");
 }
+
+#[test]
+fn ematch_congruence_multibinder_conditional_and_nat_soundness() {
+    checks(r#"
+  -- 1. Congruence-aware single- and multi-binder E-matching via local function parameters
+  proof ematch-congr :: (f :: Nat -> Nat) -> (g :: Nat -> Nat) -> (a :: Nat) -> (b :: Nat) -> (Eq a (g b)) -> (forall (x :: Nat). Eq (f (g x)) x) -> Eq (f a) b
+  proof ematch-congr f g a b heq h = by grind
+
+  proof ematch-multi :: (m :: Nat -> Nat -> Nat) -> (g :: Nat -> Nat) -> (h :: Nat -> Nat) -> (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (d :: Nat) -> (Eq (g a) c) -> (Eq (h b) d) -> (forall (x :: Nat) (y :: Nat). Eq (m (g x) (h y)) (x + y)) -> Eq (m c d) (a + b)
+  proof ematch-multi m g h a b c d hg hh hrule = by grind
+
+  -- 2. Conditional E-matching + modulo-congruence Implies modus ponens
+  proof ematch-cond :: (f :: Nat -> Int) -> (g :: Nat -> Int) -> (a :: Nat) -> (c :: Int) -> (Eq (g a) c) -> (Eq c 0) -> (forall (x :: Nat). (Eq (g x) 0) ==> Eq (f x) 1) -> Eq (f a) 1
+  proof ematch-cond f g a c hga hc hrule = by grind
+
+  -- 3. Multi-pattern trigger where two terms together cover both bound variables
+  proof ematch-multi-pat :: (p :: Int -> Int) -> (q :: Int -> Int) -> (a :: Int) -> (b :: Int) -> (forall (x :: Int) (y :: Int). ((Eq (p x) 10) && (Eq (q y) 20)) ==> Eq (p x + q y) 30) -> (Eq (p a) 10) -> (Eq (q b) 20) -> Eq (p a + q b) 30
+  proof ematch-multi-pat p q a b hrule ha hb = by grind
+
+  -- 4. Admissible Nat instantiation from Nat carrier and explicit Int k >= 0 proof (cubic, beyond linear arithmetic)
+  proof ematch-nat-carrier :: (f :: Nat -> Int) -> (n :: Nat) -> (forall (x :: Nat). Eq (f x) 42) -> Eq (f n) 42
+  proof ematch-nat-carrier f n h = by grind
+
+  proof ematch-nat-nonneg-hyp :: (k :: Int) -> (k >= 0) -> (forall (x :: Nat). x * x * x >= 0) -> (k * k * k >= 0)
+  proof ematch-nat-nonneg-hyp k hk h = by grind
+"#);
+
+    // Negative soundness test 1: `forall (x :: Nat). x >= 0` MUST NOT instantiate with negative Int k.
+    refuses(r#"
+  proof bad-nat-inst :: (k :: Int) -> (k < 0) -> (forall (x :: Nat). x >= 0) -> (k >= 0)
+  proof bad-nat-inst k lt0 h = by grind
+"#, "could not");
+
+    // Negative soundness test 2: unchecked Int k = -1 MUST NOT instantiate `forall (x :: Nat). x * x * x >= 0`.
+    refuses(r#"
+  proof bad-nat-cube :: (k :: Int) -> (Eq k (-1)) -> (forall (x :: Nat). x * x * x >= 0) -> (k * k * k >= 0)
+  proof bad-nat-cube k hk h = by grind
+"#, "could not");
+}
