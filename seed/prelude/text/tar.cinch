@@ -457,7 +457,7 @@ append-pair records item = case records of Nil -> Cons item Nil; Cons x rest -> 
 
 -- | Whether bytes equal an ASCII string.
 same: Bytes -> String -> Bool
-same bytes text = eq-i64 (bytes-compare bytes (string-to-bytes text)) 0
+same bytes text = bytes-content-eq bytes (string-to-bytes text)
 
 -- | A decimal natural number, ignoring any characters after the digits.
 decimal: Bytes -> Nat

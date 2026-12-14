@@ -594,8 +594,8 @@ string-compare: String -> String -> I64
 string-compare a b = bytes-compare (string-bytes-raw a) (string-bytes-raw b)
 
 instance Eq_String: Eq String
-  (==) x y = eq-i64 (string-compare x y) 0
-  (/=) x y = ne-i64 (string-compare x y) 0
+  (==) x y = bytes-content-eq (string-bytes-raw x) (string-bytes-raw y)
+  (/=) x y = if bytes-content-eq (string-bytes-raw x) (string-bytes-raw y) then False else True
 
 instance Ord_String: Ord String
   (<) x y = lt-i64 (string-compare x y) 0

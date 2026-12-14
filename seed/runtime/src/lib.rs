@@ -421,6 +421,8 @@
 //!   conversion out copies.
 //! * `cinch_bytes_compare(a, b: i64) -> i64`: the lexicographic order of
 //!   the two contents as -1/0/1, read in place (`string-compare`).
+//! * `cinch_bytes_eq(a, b: i64) -> i64`: length-first, pointer-aliasing,
+//!   branchless XOR/SIMD byte-buffer equality returning 0 or 1 (`bytes-eq`).
 //! * `cinch_bytes_data(word: i64) -> i64`, `cinch_bytes_from_data(ptr: *const
 //!   u8, len: i64) -> i64`: the pointer-length crossing for buffer
 //!   contents (the UTF-8 and symbol intrinsics and the canonical ABI

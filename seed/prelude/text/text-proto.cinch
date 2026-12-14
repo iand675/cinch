@@ -107,7 +107,7 @@ header-entries header = case header of Header fields -> fields
 
 -- | Byte-wise equality.
 same: Bytes -> Bytes -> Bool
-same a b = eq-i64 (bytes-compare a b) 0
+same a b = bytes-content-eq a b
 
 -- | Copy an interval.
 slice: Bytes -> Nat -> Nat -> Bytes
