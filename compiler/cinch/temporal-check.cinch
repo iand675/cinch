@@ -412,12 +412,12 @@ method-comparison term = case term of
 
 method-comparison-name: String -> Option Comparison
 method-comparison-name name =
-  if string-starts-with "i.Relation$2eOrd$2eOrd$2e$3c$3d" name then Some AtMost
-  else if string-starts-with "i.Relation$2eOrd$2eOrd$2e$3c" name then Some Less
-  else if string-starts-with "i.Relation$2eOrd$2eOrd$2e$3e$3d" name then Some AtLeast
-  else if string-starts-with "i.Relation$2eOrd$2eOrd$2e$3e" name then Some Greater
-  else if string-starts-with "i.Relation$2eEq$2eEq$2e$3d$3d" name then Some Equal
-  else if string-starts-with "i.Relation$2eEq$2eEq$2e$2f$3d" name then Some Unequal
+  if string-starts-with "i.relation$2ford$2eOrd$2e$3c$3d" name then Some AtMost
+  else if string-starts-with "i.relation$2ford$2eOrd$2e$3c" name then Some Less
+  else if string-starts-with "i.relation$2ford$2eOrd$2e$3e$3d" name then Some AtLeast
+  else if string-starts-with "i.relation$2ford$2eOrd$2e$3e" name then Some Greater
+  else if string-starts-with "i.relation$2feq$2eEq$2e$3d$3d" name then Some Equal
+  else if string-starts-with "i.relation$2feq$2eEq$2e$2f$3d" name then Some Unequal
   else None
 
 arithmetic-of: CoreTerm -> Option Arithmetic
@@ -447,9 +447,9 @@ method-operation term = case term of
 -- encoded spelling.
 method-operation-name: String -> String
 method-operation-name name =
-  if string-starts-with "i.Algebra$2eArithmetic$2eAdd$2e$2b" name then "+"
-  else if string-starts-with "i.Algebra$2eArithmetic$2eSub$2e$2d" name then "-"
-  else if string-starts-with "i.Algebra$2eArithmetic$2eMul$2e$2a" name then "*"
+  if string-starts-with "i.algebra$2farithmetic$2eAdd$2e$2b" name then "+"
+  else if string-starts-with "i.algebra$2farithmetic$2eSub$2e$2d" name then "-"
+  else if string-starts-with "i.algebra$2farithmetic$2eMul$2e$2a" name then "*"
   else ""
 
 borrow-read-of: CoreTerm -> Option Arithmetic

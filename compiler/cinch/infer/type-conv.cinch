@@ -304,11 +304,11 @@ infer-sing-carrier kinds locals val st =
 #[diverges]
 infer-promoted-fn-ret-carrier: TypeContext -> List (String, UType) -> String -> List UType -> Store -> (UType, Store)
 infer-promoted-fn-ret-carrier kinds locals fn-id args st =
-  if fn-id == "Data.String.string-concat" || fn-id == "string-concat" then (literal-type kinds "String", st)
-  else if fn-id == "Data.Bool.not" || fn-id == "Data.Core.not" || fn-id == "not" then (primitive-type "Bool", st)
-  else if has fn-id ["Data.Sing.dims-append", "Data.Sing.dims-reverse", "Data.Sing.dims-transpose2", "Data.Sing.dims-tail", "Data.Sing.dims-init", "Data.Sing.dims-scale", "Data.Sing.dims-strides"] then
+  if fn-id == "data/string.string-concat" || fn-id == "string-concat" then (literal-type kinds "String", st)
+  else if fn-id == "data/bool.not" || fn-id == "data/bool.not" || fn-id == "not" then (primitive-type "Bool", st)
+  else if has fn-id ["data/sing.dims-append", "data/sing.dims-reverse", "data/sing.dims-transpose2", "data/sing.dims-tail", "data/sing.dims-init", "data/sing.dims-scale", "data/sing.dims-strides"] then
     (UApp (UCon global-data-core-list (KFun KType KType)) (primitive-type "Nat"), st)
-  else if has fn-id ["Data.Sing.list-append", "Data.List.reverse", "Data.List.append", "Data.List.tail", "Data.List.take", "Data.List.drop", "reverse", "append", "tail"] then
+  else if has fn-id ["data/sing.list-append", "data/list.reverse", "data/list.append", "data/list.tail", "data/list.take", "data/list.drop", "reverse", "append", "tail"] then
     (case args of
       a : _ -> infer-sing-carrier kinds locals a st
       [] -> fresh-meta KType st)
@@ -442,8 +442,8 @@ convert-not-null sp locals syntax st = case syntax of
     Some value -> (case value-carrier (type-kind value) of
       Some (UApp (UCon owner (KFun KType KType)) element) -> if owner == global-data-core-list then
         (UPropNotNull value, st)
-        else bad sp "NotNull needs the checked Data.Core.List carrier" st
-      other -> bad sp "NotNull needs the checked Data.Core.List carrier" st)
+        else bad sp "NotNull needs the checked data/core.List carrier" st
+      other -> bad sp "NotNull needs the checked data/core.List carrier" st)
     None -> bad sp "NotNull needs a checked local list value" st)
   other -> bad sp "NotNull needs a checked local list value" st
 -- A structural predicate over a checked local: the value's carrier is

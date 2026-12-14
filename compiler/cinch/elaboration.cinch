@@ -476,7 +476,7 @@ portable-default-export-lookup table name = case hash-map-lookup name table of
   Some result -> result
   None -> portable-default-global name
 core-value-identity: String -> Bool
-core-value-identity name = defining-identity name == "Effect.Test.Mutate.core-value"
+core-value-identity name = defining-identity name == "effect/test/mutate.core-value"
 scalar-intrinsic-scheme: ScalarOperation -> Scheme
 scalar-intrinsic-scheme operation = mono (scalar-intrinsic-arrows (operation.operation-arguments)
   (primitive-type (operation.operation-result.shape-name)))

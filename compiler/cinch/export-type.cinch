@@ -263,8 +263,8 @@ row-in scope row = case row-parts scope row of
   Err error -> Err error
   Ok (labels, tails) -> let body = strings ", " (unique labels []) in
     case unique tails [] of
-      [] -> Ok (if string-length body == 0 then "" else string-concat-all ["{", body, "}"])
-      [tail] -> Ok (if string-length body == 0 then string-concat-all ["{|", tail, "}"] else string-concat-all ["{", body, " | ", tail, "}"])
+      [] -> Ok (if string-length body == 0 then "" else string-concat-all [" [", body, "]"])
+      [tail] -> Ok (if string-length body == 0 then string-concat-all [" [..", tail, "]"] else string-concat-all [" [", body, ", ..", tail, "]"])
       other -> Err "exported effect row has independent unresolved tails"
 -- Resolved contracts keep Native canonical binary applications. Public
 -- source schemes flatten application spines without changing binder scope.
@@ -288,7 +288,7 @@ usage-arrow-prefix display positions scope position usage arrow =
     UPi id name domain row result ->
       let binder = if positions then fresh-scoped-name (fresh-name "arg" position) scope else argument-name name scope in
       let bound = (id, binder) : scope in
-      Some ([Ok "((", Ok binder, Ok " :: ", type-in-style display scope domain, Ok ")", Ok operator, row-in bound row, Ok " "], bound, result)
+      Some ([Ok "((", Ok binder, Ok ": ", type-in-style display scope domain, Ok ")", Ok operator, row-in bound row, Ok " "], bound, result)
     other -> None
 type-in: List (Nat, String) -> UType -> Result String String
 type-in scope ty = type-in-style False scope ty
@@ -309,7 +309,7 @@ type-in-style display scope ty = case ty of
   UIndexPromote value -> type-in-style display scope value
   UIndexByteLength value -> join [Ok "(b.bytesLen ", type-in-style display scope value, Ok ")"]
   UIndexMeasure measure value -> join [Ok (string-concat-all ["(", if display then "" else "b.", index-measure-name measure, " "]), type-in-style display scope value, Ok ")"]
-  UIndexStringLength value -> if display then join [Ok "(Data.String.string-length ", type-in-style display scope value, Ok ")"] else Err nonportable-string-length
+  UIndexStringLength value -> if display then join [Ok "(data/string.string-length ", type-in-style display scope value, Ok ")"] else Err nonportable-string-length
   UIndexBorrowRead value -> Err "local borrow observation cannot appear in a published contract"
   UIndexConstructor name scheme UEnd -> export-global name
   UIndexConstructor name arrow input -> case input of
@@ -341,7 +341,7 @@ type-in-style display scope ty = case ty of
   URequire predicates body -> Err "nested function preconditions have no portable interface syntax"
   URefine id name carrier predicate -> let binder = fresh-scoped-name "cinch-result" scope in join [Ok "(refined (", type-in-style display ((id, binder) : scope) predicate, Ok ") ", type-in-style display scope carrier, Ok ")"]
   UPi id name domain row result -> let binder = argument-name name scope in let bound = (id, binder) : scope in
-    join [Ok "((", Ok binder, Ok " :: ", type-in-style display scope domain, Ok ") ->", row-in bound row, Ok " ", type-in-style display bound result, Ok ")"]
+    join [Ok "((", Ok binder, Ok ": ", type-in-style display scope domain, Ok ") ->", row-in bound row, Ok " ", type-in-style display bound result, Ok ")"]
   UApp f x -> case sing-type-parts ty of
     Some (carrier, val) -> join [Ok "(Sing ", type-in-style display scope val, Ok ")"]
     None -> (case extract-promoted-list ty of
@@ -349,11 +349,11 @@ type-in-style display scope ty = case ty of
       None -> (case thunk-parts ty of
         Some (row, result) -> case row-in scope row of
           Err error -> Err error
-          Ok effects -> join [Ok "(Thunk ", Ok (if effects == "" then "{}" else effects), Ok " ", type-in-style display scope result, Ok ")"]
+          Ok effects -> join [Ok "(Thunk", Ok (if effects == "" then " []" else effects), Ok " ", type-in-style display scope result, Ok ")"]
         None -> (case lazy-parts ty of
           Some (row, region, result) -> (case row-in scope row of
             Err error -> Err error
-            Ok effects -> join [Ok "(Lazy ", Ok (if effects == "" then "{}" else effects), Ok " ",
+            Ok effects -> join [Ok "(Lazy", Ok (if effects == "" then " []" else effects), Ok " ",
               type-in-style display scope region, Ok " ", type-in-style display scope result, Ok ")"])
           None -> if display then join [Ok "(", application-style True scope ty, Ok ")"] else
             join [Ok "(", type-in-style False scope f, Ok " ", type-in-style False scope x, Ok ")"])))
@@ -367,19 +367,19 @@ type-in-style display scope ty = case ty of
     else Err "malformed erased proof arrow in interface"
   UTuple fields -> join [Ok "(", separated-style display scope ", " fields, Ok ")"]
   USigma id name domain body -> let binder = argument-name name scope in let bound = (id, binder) : scope in
-    join [Ok "(Sigma (", Ok binder, Ok " :: ", type-in-style display scope domain, Ok "). ", type-in-style display bound body, Ok ")"]
+    join [Ok "(Sigma (", Ok binder, Ok ": ", type-in-style display scope domain, Ok "). ", type-in-style display bound body, Ok ")"]
   -- design/rank-n-polymorphism.md section 5: the source spelling, which
   -- the reader parses back through the nested-forall conversion.
   UForall qs body -> case forall-binder-names (quants-list qs) scope of
     (names, bound) -> join [Ok "(forall", Ok names, Ok ". ", type-in-style display bound body, Ok ")"]
-  UQual qs body -> join [Ok "(using (", uquals-in display scope qs, Ok ") => ", type-in-style display scope body, Ok ")"]
+  UQual qs body -> join [Ok "((", uquals-in display scope qs, Ok ") => ", type-in-style display scope body, Ok ")"]
   UVia inner inst -> join [Ok "(", type-in-style display scope inner, Ok " via ", Ok (case export-global inst of Ok s -> s; Err _ -> inst), Ok ")"]
   other -> Err "checked type has no portable interface representation"
 uquals-in: Bool -> List (Nat, String) -> UQuals -> Result String String
 uquals-in display scope qs = case qs of
   UQEnd -> Ok ""
-  UQCons name ty UQEnd -> join [Ok name, Ok " :: ", type-in-style display scope ty]
-  UQCons name ty rest -> join [Ok name, Ok " :: ", type-in-style display scope ty, Ok ", ", uquals-in display scope rest]
+  UQCons name ty UQEnd -> join [Ok name, Ok ": ", type-in-style display scope ty]
+  UQCons name ty rest -> join [Ok name, Ok ": ", type-in-style display scope ty, Ok ", ", uquals-in display scope rest]
 export-type: UType -> Result String String
 export-type ty = type-in [] ty
 promoted-list-in: Bool -> List (Nat, String) -> List UType -> Result String String
@@ -392,13 +392,13 @@ quantifiers scope quants = case quants of
   [] -> Ok ("", scope)
   q : rest -> let name = fresh-name "q" (list-length scope) in
     (case (kind-in scope (q.kind), quantifiers ((q.id, name) : scope) rest) of
-      (Ok kind, Ok (more, bound)) -> Ok (string-concat-all [if q.only then "{" else "(", name, " :: ", kind, if q.only then "} " else ") ", more], bound)
+      (Ok kind, Ok (more, bound)) -> Ok (string-concat-all [if q.only then "{" else "(", name, ": ", kind, if q.only then "} " else ") ", more], bound)
       (Err error, other) -> Err error
       (other, Err error) -> Err error)
 requirements: List (Nat, String) -> Nat -> List Requirement -> Result String String
 requirements scope position needs = case needs of
   [] -> Ok ""
-  first : rest -> join [Ok (fresh-name "d" position), Ok " :: ", application-in scope (first.ty),
+  first : rest -> join [Ok (fresh-name "d" position), Ok ": ", application-in scope (first.ty),
     case rest of [] -> Ok ""; more -> join [Ok ", ", requirements scope (position + 1) more]]
 with-result: List (Result String String) -> Result String (String, List String) -> Result String (String, List String)
 with-result prefix result = case result of
@@ -416,7 +416,7 @@ scheme-result scope ty = result-in False False scope 0 ty
 result-in: Bool -> Bool -> List (Nat, String) -> Nat -> UType -> Result String (String, List String)
 result-in display positions scope position ty = case ty of
   UPi id name domain row result -> let binder = if positions then fresh-scoped-name (fresh-name "arg" position) scope else argument-name name scope in let bound = (id, binder) : scope in
-    with-result [Ok "((", Ok binder, Ok " :: ", type-in-style display scope domain, Ok ") ->", row-in bound row, Ok " "] (result-in display positions bound (position + 1) result)
+    with-result [Ok "((", Ok binder, Ok ": ", type-in-style display scope domain, Ok ") ->", row-in bound row, Ok " "] (result-in display positions bound (position + 1) result)
   UFun domain result -> with-result [Ok "(", type-in-style display scope domain, Ok " -> "] (result-in display positions scope (position + 1) result)
   UFunEff domain row result -> with-result [Ok "(", type-in-style display scope domain, Ok " ->", row-in scope row, Ok " "] (result-in display positions scope (position + 1) result)
   UUsageArrow usage arrow -> case usage-arrow-prefix display positions scope position usage arrow of
@@ -444,7 +444,7 @@ export-scheme scheme = case quantifiers [] (scheme-params scheme) of
     (other, Err error) -> Err error
     (Ok dictionaries, Ok (body, predicates)) ->
       let contexts = (if string-length dictionaries == 0 then [] else [dictionaries]) <> predicates in
-      let constrained = case contexts of [] -> Ok body; more -> join [Ok "using (", Ok (strings ", " more), Ok ") => ", Ok body] in
+      let constrained = case contexts of [] -> Ok body; more -> join [Ok "(", Ok (strings ", " more), Ok ") => ", Ok body] in
       if string-length prefix == 0 then constrained else join [Ok "forall ", Ok prefix, Ok ". ", constrained]
 
 -- Source contracts, declaration parameters and constructor fields retain
@@ -468,7 +468,7 @@ value-quantifiers-after scope position quants pieces = case quants of
   q : rest -> let name = source-binder (fresh-name "q" position) (q.name) scope in
     (case kind-display-in scope (q.kind) of
       Err error -> Err error
-      Ok kind -> let piece = string-concat-all [if q.only then "{" else "(", name, " :: ", kind, if q.only then "}" else ")"] in
+      Ok kind -> let piece = string-concat-all [if q.only then "{" else "(", name, ": ", kind, if q.only then "}" else ")"] in
         let separated = case pieces of [] -> piece; more -> string-concat-all [" ", piece] in
         value-quantifiers-after ((q.id, name) : scope) (position + 1) rest (separated : pieces))
 -- Display and factory metadata share one binder allocation. A dictionary
@@ -478,7 +478,7 @@ value-requirement-rows scope used position needs = case needs of
   [] -> Ok []
   first : rest -> let name = source-binder (if first.name == "#self" then "dict" else fresh-name "d" position) (first.name) used in
     (case (application-in scope (first.ty), value-requirement-rows scope ((0, name) : used) (position + 1) rest) of
-      (Ok head, Ok more) -> Ok ((string-concat-all [name, " :: ", head]) : more)
+      (Ok head, Ok more) -> Ok ((string-concat-all [name, ": ", head]) : more)
       (Err error, other) -> Err error
       (other, Err error) -> Err error)
 value-requirements: List (Nat, String) -> List (Nat, String) -> Nat -> List Requirement -> Result String String
@@ -489,7 +489,7 @@ export-instance-scheme: Scheme -> Result String (String, List String, String)
 export-instance-scheme scheme = case value-quantifiers [] (scheme-params scheme) of
   Err error -> Err error
   Ok (prefix, scope) -> case (application-in scope (scheme-body scheme), value-requirement-rows scope scope 0 (scheme-requirements scheme)) of
-    (Ok head, Ok context) -> let constrained = case context of [] -> head; more -> string-concat-all ["using (", strings ", " more, ") => ", head] in
+    (Ok head, Ok context) -> let constrained = case context of [] -> head; more -> string-concat-all ["(", strings ", " more, ") => ", head] in
       Ok (head, context, if string-length prefix == 0 then constrained else string-concat-all ["forall ", prefix, ". ", constrained])
     (Err error, other) -> Err error
     (other, Err error) -> Err error
@@ -502,7 +502,7 @@ export-equation-display scheme equation = case value-quantifiers [] (scheme-para
   Ok (prefix, scope) -> case (value-requirements scope scope 0 (scheme-requirements scheme),
     equation-display-in scope [] (scheme-body scheme) equation) of
     (Ok dictionaries, Ok body) ->
-      let context = if string-length dictionaries == 0 then body else string-concat-all ["using (", dictionaries, ") => ", body] in
+      let context = if string-length dictionaries == 0 then body else string-concat-all ["(", dictionaries, ") => ", body] in
       Ok (if string-length prefix == 0 then context else string-concat-all ["forall ", prefix, ". ", context])
     (Err error, other) -> Err error
     (other, Err error) -> Err error
@@ -514,7 +514,7 @@ equation-display-in scope names ty syntax = case syntax of
   LawArrow argument body -> (case ty of
     UPi id name domain row result ->
       let binder = argument-name name scope in let bound = (id, binder) : scope in
-      join [Ok "((", Ok binder, Ok " :: ", type-in-style True scope domain, Ok ") ->", row-in bound row, Ok " ",
+      join [Ok "((", Ok binder, Ok ": ", type-in-style True scope domain, Ok ") ->", row-in bound row, Ok " ",
         equation-display-in bound ((name, binder) : names) result body, Ok ")"]
     UFun domain result -> join [Ok "(", type-in-style True scope domain, Ok " -> ", equation-display-in scope names result body, Ok ")"]
     UProofFun predicate row result ->
@@ -540,7 +540,7 @@ equation-operand scope names expression = case expression of
   ELam sp ([PVar at name]) body ->
     let binder = fresh-scoped-name name scope in
     join [Ok "(\\", Ok binder, Ok " -> ", equation-operand ((0, binder) : scope) ((name, binder) : names) body, Ok ")"]
-  EAnn sp body annotation -> join [Ok "(", equation-operand scope names body, Ok " :: ", equation-annotation annotation, Ok ")"]
+  EAnn sp body annotation -> join [Ok "(", equation-operand scope names body, Ok ": ", equation-annotation annotation, Ok ")"]
   other -> Err "checked equality operand has no display syntax"
 
 equation-annotation: TypeExpr -> Result String String
@@ -586,5 +586,5 @@ value-scheme-style display positions scheme = case value-quantifiers [] (scheme-
     (other, Err error) -> Err error
     (Ok dictionaries, Ok (body, predicates)) ->
       let contexts = (if string-length dictionaries == 0 then [] else [dictionaries]) <> predicates in
-      let constrained = case contexts of [] -> Ok body; more -> join [Ok "using (", Ok (strings ", " more), Ok ") => ", Ok body] in
+      let constrained = case contexts of [] -> Ok body; more -> join [Ok "(", Ok (strings ", " more), Ok ") => ", Ok body] in
       if string-length prefix == 0 then constrained else join [Ok "forall ", Ok prefix, Ok ". ", constrained]

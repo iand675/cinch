@@ -206,7 +206,7 @@ numeric-intrinsic-contract symbol =
   "cinch.runtime.bytesLen" -> Some ("Bytes -> Nat", "cinch_bytes_len")
   "cinch.runtime.bytesGet" -> Some ("Bytes -> Nat -> refined (0 <= out && out <= 255) Nat", "cinch_bytes_get")
   "cinch.runtime.bytesNew" -> Some ("Nat -> Bytes", "cinch_bytes_new")
-  "cinch.runtime.natFromI64" -> Some ("using (0 <= x) => (x :: I64) -> refined (n == x) Nat", "cinch_nat_from_i64")
+  "cinch.runtime.natFromI64" -> Some ("(0 <= x) => (x: I64) -> refined (n == x) Nat", "cinch_nat_from_i64")
   "cinch.runtime.utf8Validate" -> Some ("Bytes -> Bool", "cinch_utf8_validate")
   "cinch.runtime.utf8CountChars" -> Some ("Bytes -> Nat", "cinch_utf8_count_chars")
   "cinch.runtime.slotsFoldNat" -> Some ("Nat -> U64", "cinch_nat_low_word")
@@ -241,7 +241,7 @@ ad-plan symbol =
 -- Nat count for 3, as a fresh counted value for 4, or Unit for 5).
 platform-intrinsic: String -> Option (String, String, List Nat, Nat)
 platform-intrinsic symbol = case symbol of
-  "cinch.runtime.bytesCopy" -> Some ("using (di + n <= bytes-len dst, si + n <= bytes-len src) => (dst :: Bytes) -> (src :: Bytes) -> (di :: Nat) -> (si :: Nat) -> (n :: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
+  "cinch.runtime.bytesCopy" -> Some ("(di + n <= bytes-len dst, si + n <= bytes-len src) => (dst: Bytes) -> (src: Bytes) -> (di: Nat) -> (si: Nat) -> (n: Nat) -> Unit", "cinch_bytes_copy", [1, 1, 2, 2, 2], 0)
   "cinch.runtime.bytesCompare" -> Some ("Bytes -> Bytes -> I64", "cinch_bytes_compare", [1, 1], 0)
   "cinch.runtime.intNeg" -> Some ("Int -> Int", "cinch_int_neg", [4], 0)
   "cinch.runtime.textNatToDecimal" -> Some ("Nat -> Bytes", "cinch_text_nat_to_decimal", [4], 0)
@@ -397,7 +397,7 @@ decision-rule = DExternal (Span 0 0 1 1) "b.decide" "builtin-syntax" None
       (JObj "runtime_abi" (JNum runtime-abi-int)
         (JObj "first_class" (JBool False)
           (JObj "predicate_kind" (JStr "Prop")
-            (JObj "scheme" (JStr "forall (p :: Prop). Dec p") JObjEnd))))))
+            (JObj "scheme" (JStr "forall (p: Prop). Dec p") JObjEnd))))))
 
 -- Dec has one Prop parameter. Both constructors bind erased evidence;
 -- the runtime choice stores only its tag, never a fabricated witness.
@@ -473,9 +473,9 @@ parallelism-name = "b.Parallelism"
 -- `spin`/`nat-to-int 1` program.
 parallelism-methods: List (String, String)
 parallelism-methods =
-  [ ("both", "forall (a :: Type) (b :: Type) (e :: Row). (Unit ->{|e} a) -> (Unit ->{|e} b) ->{|e} (a, b)")
-  , ("tabulate", "forall (a :: Type) (e :: Row). Nat -> (Nat ->{|e} a) ->{|e} Array a")
-  , ("mapArray", "forall (a :: Type) (b :: Type) (e :: Row). (a ->{|e} b) -> Array a ->{|e} Array b")
+  [ ("both", "forall (a: Type) (b: Type) (e: Row). (Unit -> [..e] a) -> (Unit -> [..e] b) -> [..e] (a, b)")
+  , ("tabulate", "forall (a: Type) (e: Row). Nat -> (Nat -> [..e] a) -> [..e] Array a")
+  , ("mapArray", "forall (a: Type) (b: Type) (e: Row). (a -> [..e] b) -> Array a -> [..e] Array b")
   , ("workers", "Nat -> Unit")
   ]
 
@@ -552,17 +552,17 @@ represent-class-declaration =
 
 builtin-declarations: List Decl
 builtin-declarations =
-  [ entry "newIO" "NewIO" "forall (r :: Region). Unit -> Io r" True
-  , entry "ioWrite" "IoWrite" "forall (r :: Region). using (io :: Io r) => Bytes ->{IO r} Unit" False
-  , entry "ioRead" "IoRead" "forall (r :: Region). using (io :: Io r) => Nat ->{IO r, Diverge} Option Bytes" False
-  , entry "ioSleep" "IoSleep" "forall (r :: Region). using (io :: Io r) => Nat ->{IO r, Cancel r} Unit" False
-  , entry "pollCancel" "PollCancel" "forall (r :: Region). using (io :: Io r) => Unit ->{Cancel r} Bool" False
+  [ entry "newIO" "NewIO" "forall (r: Region). Unit -> Io r" True
+  , entry "ioWrite" "IoWrite" "forall (r: Region). (io: Io r) => Bytes -> [IO r] Unit" False
+  , entry "ioRead" "IoRead" "forall (r: Region). (io: Io r) => Nat -> [IO r, Diverge] Option Bytes" False
+  , entry "ioSleep" "IoSleep" "forall (r: Region). (io: Io r) => Nat -> [IO r, Cancel r] Unit" False
+  , entry "pollCancel" "PollCancel" "forall (r: Region). (io: Io r) => Unit -> [Cancel r] Bool" False
   , task-rule "withScope" "WithScope" 1 False
   , task-rule "spawn" "Spawn" 2 False
   , task-rule "joinAllOrCancel" "JoinAllOrCancel" 2 True
-  , par-rule "parBoth" "ParBoth" "forall (a :: Type) (b :: Type) (e1 :: Row) (e2 :: Row). (Unit ->{|e1} a) ->{|e2} (Unit ->{|e2} b) ->{|e1} (a, b)"
-  , par-rule "parTabulate" "ParTabulate" "forall (a :: Type) (e :: Row). Nat -> (Nat ->{|e} a) ->{|e} Array a"
-  , par-rule "parMap" "ParMap" "forall (a :: Type) (b :: Type) (e :: Row). (a ->{|e} b) -> Array a ->{|e} Array b"
+  , par-rule "parBoth" "ParBoth" "forall (a: Type) (b: Type) (e1: Row) (e2: Row). (Unit -> [..e1] a) -> [..e2] (Unit -> [..e2] b) -> [..e1] (a, b)"
+  , par-rule "parTabulate" "ParTabulate" "forall (a: Type) (e: Row). Nat -> (Nat -> [..e] a) -> [..e] Array a"
+  , par-rule "parMap" "ParMap" "forall (a: Type) (b: Type) (e: Row). (a -> [..e] b) -> Array a -> [..e] Array b"
   , par-rule-arity "parWorkers" "ParWorkers" 1 "Nat -> Unit"
   , task-rule "unrefine" "Unrefine" 1 False
   , task-rule "copyOut" "CopyOut" 1 False
@@ -592,59 +592,59 @@ builtin-declarations =
   , task-rule "Proof.simp" "ProofSimp" 1 True
   , task-rule "Proof.rewriteIn" "ProofRewriteIn" 2 True
   , task-rule "Proof.rev" "ProofRev" 1 False
-  , decision-constructor "Yes" 0 "forall (p :: Prop). (h :: p) -> Dec p"
-  , decision-constructor "No" 1 "forall (p :: Prop). (h :: Not p) -> Dec p"
+  , decision-constructor "Yes" 0 "forall (p: Prop). (h: p) -> Dec p"
+  , decision-constructor "No" 1 "forall (p: Prop). (h: Not p) -> Dec p"
   ]
 
 -- | Pair each checked MVar/RwLock/Atomic/Channel/Select opcode with its complete canonical effectful scheme.
 mvar-plan: String -> Option (Nat, String)
 mvar-plan symbol = if runtime-abi-int < 10 then None else
   case symbol of
-  "cinch.runtime.mvarNew" -> Some (0, "forall a. a ->{MVar} MVarCell a")
-  "cinch.runtime.mvarNewEmpty" -> Some (1, "forall a. Unit ->{MVar} MVarCell a")
-  "cinch.runtime.mvarTake" -> Some (2, "forall a. MVarCell a ->{MVar, Diverge} a")
-  "cinch.runtime.mvarPut" -> Some (3, "forall a. MVarCell a -> a ->{MVar, Diverge} Unit")
-  "cinch.runtime.mvarRead" -> Some (4, "forall a. MVarCell a ->{MVar, Diverge} a")
-  "cinch.runtime.mvarSwap" -> Some (5, "forall a. MVarCell a -> a ->{MVar, Diverge} a")
-  "cinch.runtime.mvarTryTake" -> Some (6, "forall a. MVarCell a ->{MVar} Option a")
-  "cinch.runtime.mvarTryPut" -> Some (7, "forall a. MVarCell a -> a ->{MVar} Bool")
-  "cinch.runtime.mvarTryRead" -> Some (8, "forall a. MVarCell a ->{MVar} Option a")
-  "cinch.runtime.mvarIsEmpty" -> Some (9, "forall a. MVarCell a ->{MVar} Bool")
-  "cinch.runtime.mvarTakeOrCancel" -> Some (10, "forall a. MVarCell a ->{MVar, Diverge} Option a")
-  "cinch.runtime.mvarPutOrCancel" -> Some (11, "forall a. MVarCell a -> a ->{MVar, Diverge} Bool")
-  "cinch.runtime.mvarReadOrCancel" -> Some (12, "forall a. MVarCell a ->{MVar, Diverge} Option a")
-  "cinch.runtime.mvarSwapOrCancel" -> Some (13, "forall a. MVarCell a -> a ->{MVar, Diverge} Option a")
-  "cinch.runtime.rwlockNew" -> Some (14, "forall a. a ->{MVar} RwLockCell a")
-  "cinch.runtime.rwlockRead" -> Some (15, "forall a. RwLockCell a ->{MVar, Diverge} a")
-  "cinch.runtime.rwlockWrite" -> Some (16, "forall a. RwLockCell a -> a ->{MVar, Diverge} Unit")
-  "cinch.runtime.rwlockSwap" -> Some (17, "forall a. RwLockCell a -> a ->{MVar, Diverge} a")
-  "cinch.runtime.rwlockTryRead" -> Some (18, "forall a. RwLockCell a ->{MVar} Option a")
-  "cinch.runtime.rwlockTryWrite" -> Some (19, "forall a. RwLockCell a -> a ->{MVar} Bool")
-  "cinch.runtime.atomicNew" -> Some (20, "I64 ->{MVar} AtomicCell")
-  "cinch.runtime.atomicLoad" -> Some (21, "AtomicCell -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicStore" -> Some (22, "AtomicCell -> I64 -> I64 ->{MVar} Unit")
-  "cinch.runtime.atomicSwap" -> Some (23, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicFetchAdd" -> Some (24, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicFetchSub" -> Some (25, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicFetchAnd" -> Some (26, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicFetchOr" -> Some (27, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicFetchXor" -> Some (28, "AtomicCell -> I64 -> I64 ->{MVar} I64")
-  "cinch.runtime.atomicCas" -> Some (29, "AtomicCell -> I64 -> I64 -> I64 -> I64 ->{MVar} Bool")
-  "cinch.runtime.atomicFence" -> Some (30, "I64 ->{MVar} Unit")
-  "cinch.runtime.channelNew" -> Some (31, "forall a. I64 ->{Channel} ChannelCell a")
-  "cinch.runtime.channelClose" -> Some (32, "forall a. ChannelCell a ->{Channel} Unit")
-  "cinch.runtime.channelLen" -> Some (33, "forall a. ChannelCell a ->{Channel} I64")
-  "cinch.runtime.channelIsClosed" -> Some (34, "forall a. ChannelCell a ->{Channel} Bool")
-  "cinch.runtime.channelSend" -> Some (35, "forall a. ChannelCell a -> a %1 ->{Channel, Diverge} Option a")
-  "cinch.runtime.channelRecv" -> Some (36, "forall a. ChannelCell a ->{Channel, Diverge} Option a")
-  "cinch.runtime.selectAddRecv" -> Some (37, "forall a. SelectCell -> ChannelCell a ->{Channel} I64")
-  "cinch.runtime.selectAddSend" -> Some (38, "forall a. SelectCell -> ChannelCell a -> a %1 ->{Channel} I64")
-  "cinch.runtime.selectTakeRecv" -> Some (39, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} Option a")
-  "cinch.runtime.selectTakeSend" -> Some (40, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} Option a")
-  "cinch.runtime.selectTakeSendMust" -> Some (41, "forall a. SelectCell -> I64 -> ChannelCell a ->{Channel} a")
-  "cinch.runtime.selectNew" -> Some (42, "Unit ->{Channel} SelectCell")
-  "cinch.runtime.selectWait" -> Some (43, "SelectCell -> I64 -> I64 ->{Channel, Diverge} I64")
-  "cinch.runtime.selectTryWait" -> Some (44, "SelectCell ->{Channel} I64")
+  "cinch.runtime.mvarNew" -> Some (0, "forall a. a -> [MVar] MVarCell a")
+  "cinch.runtime.mvarNewEmpty" -> Some (1, "forall a. Unit -> [MVar] MVarCell a")
+  "cinch.runtime.mvarTake" -> Some (2, "forall a. MVarCell a -> [MVar, Diverge] a")
+  "cinch.runtime.mvarPut" -> Some (3, "forall a. MVarCell a -> a -> [MVar, Diverge] Unit")
+  "cinch.runtime.mvarRead" -> Some (4, "forall a. MVarCell a -> [MVar, Diverge] a")
+  "cinch.runtime.mvarSwap" -> Some (5, "forall a. MVarCell a -> a -> [MVar, Diverge] a")
+  "cinch.runtime.mvarTryTake" -> Some (6, "forall a. MVarCell a -> [MVar] Option a")
+  "cinch.runtime.mvarTryPut" -> Some (7, "forall a. MVarCell a -> a -> [MVar] Bool")
+  "cinch.runtime.mvarTryRead" -> Some (8, "forall a. MVarCell a -> [MVar] Option a")
+  "cinch.runtime.mvarIsEmpty" -> Some (9, "forall a. MVarCell a -> [MVar] Bool")
+  "cinch.runtime.mvarTakeOrCancel" -> Some (10, "forall a. MVarCell a -> [MVar, Diverge] Option a")
+  "cinch.runtime.mvarPutOrCancel" -> Some (11, "forall a. MVarCell a -> a -> [MVar, Diverge] Bool")
+  "cinch.runtime.mvarReadOrCancel" -> Some (12, "forall a. MVarCell a -> [MVar, Diverge] Option a")
+  "cinch.runtime.mvarSwapOrCancel" -> Some (13, "forall a. MVarCell a -> a -> [MVar, Diverge] Option a")
+  "cinch.runtime.rwlockNew" -> Some (14, "forall a. a -> [MVar] RwLockCell a")
+  "cinch.runtime.rwlockRead" -> Some (15, "forall a. RwLockCell a -> [MVar, Diverge] a")
+  "cinch.runtime.rwlockWrite" -> Some (16, "forall a. RwLockCell a -> a -> [MVar, Diverge] Unit")
+  "cinch.runtime.rwlockSwap" -> Some (17, "forall a. RwLockCell a -> a -> [MVar, Diverge] a")
+  "cinch.runtime.rwlockTryRead" -> Some (18, "forall a. RwLockCell a -> [MVar] Option a")
+  "cinch.runtime.rwlockTryWrite" -> Some (19, "forall a. RwLockCell a -> a -> [MVar] Bool")
+  "cinch.runtime.atomicNew" -> Some (20, "I64 -> [MVar] AtomicCell")
+  "cinch.runtime.atomicLoad" -> Some (21, "AtomicCell -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicStore" -> Some (22, "AtomicCell -> I64 -> I64 -> [MVar] Unit")
+  "cinch.runtime.atomicSwap" -> Some (23, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicFetchAdd" -> Some (24, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicFetchSub" -> Some (25, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicFetchAnd" -> Some (26, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicFetchOr" -> Some (27, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicFetchXor" -> Some (28, "AtomicCell -> I64 -> I64 -> [MVar] I64")
+  "cinch.runtime.atomicCas" -> Some (29, "AtomicCell -> I64 -> I64 -> I64 -> I64 -> [MVar] Bool")
+  "cinch.runtime.atomicFence" -> Some (30, "I64 -> [MVar] Unit")
+  "cinch.runtime.channelNew" -> Some (31, "forall a. I64 -> [Channel] ChannelCell a")
+  "cinch.runtime.channelClose" -> Some (32, "forall a. ChannelCell a -> [Channel] Unit")
+  "cinch.runtime.channelLen" -> Some (33, "forall a. ChannelCell a -> [Channel] I64")
+  "cinch.runtime.channelIsClosed" -> Some (34, "forall a. ChannelCell a -> [Channel] Bool")
+  "cinch.runtime.channelSend" -> Some (35, "forall a. ChannelCell a -> a %1 -> [Channel, Diverge] Option a")
+  "cinch.runtime.channelRecv" -> Some (36, "forall a. ChannelCell a -> [Channel, Diverge] Option a")
+  "cinch.runtime.selectAddRecv" -> Some (37, "forall a. SelectCell -> ChannelCell a -> [Channel] I64")
+  "cinch.runtime.selectAddSend" -> Some (38, "forall a. SelectCell -> ChannelCell a -> a %1 -> [Channel] I64")
+  "cinch.runtime.selectTakeRecv" -> Some (39, "forall a. SelectCell -> I64 -> ChannelCell a -> [Channel] Option a")
+  "cinch.runtime.selectTakeSend" -> Some (40, "forall a. SelectCell -> I64 -> ChannelCell a -> [Channel] Option a")
+  "cinch.runtime.selectTakeSendMust" -> Some (41, "forall a. SelectCell -> I64 -> ChannelCell a -> [Channel] a")
+  "cinch.runtime.selectNew" -> Some (42, "Unit -> [Channel] SelectCell")
+  "cinch.runtime.selectWait" -> Some (43, "SelectCell -> I64 -> I64 -> [Channel, Diverge] I64")
+  "cinch.runtime.selectTryWait" -> Some (44, "SelectCell -> [Channel] I64")
   _ -> None
 
 -- | Count value arguments without changing the ownership of captured partial arguments.
@@ -798,7 +798,7 @@ array-plan symbol = if runtime-abi-int < 6 then None else
   "cinch.runtime.arrayEnsureUnique" -> Some (103, 0, "forall a. Array a -> Array a")
   "cinch.runtime.arrayTakeSlot" -> Some (104, 0, "forall a. Array a -> Nat -> Option a")
   "cinch.runtime.arrayPutSlot" -> Some (105, 0, "forall a. Array a -> Nat -> a -> Option (Array a)")
-  "cinch.runtime.runMut" -> Some (106, 0, "forall (r :: Region) a. (Unit ->{Mut r} a) -> a")
+  "cinch.runtime.runMut" -> Some (106, 0, "forall (r: Region) a. (Unit -> [Mut r] a) -> a")
   _ -> None
 array-extern: Nat -> String
 array-extern operation =

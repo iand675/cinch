@@ -1483,13 +1483,13 @@ expand-module-deriving mod-name ds =
     (out-ds, st) -> case st.first-span of
       None -> out-ds
       Some sp ->
-        let imp-gen = if st.need-generic then [DImport sp "Data.Generic" [] (Some derive-generic-alias) [] [] []] else [] in
+        let imp-gen = if st.need-generic then [DImport sp "data/generic" [] (Some derive-generic-alias) [] [] []] else [] in
         let imp-json = if st.need-json then
-              [ DImport sp "Text.Json.Types" [] (Some derive-json-types-alias) [] [] []
-              , DImport sp "Text.Json.Generic" [] (Some derive-json-generic-alias) [] [] []
+              [ DImport sp "text/json/types" [] (Some derive-json-types-alias) [] [] []
+              , DImport sp "text/json/generic" [] (Some derive-json-generic-alias) [] [] []
               ] else [] in
-        let imp-show = if st.need-show then [DImport sp "Text.Show" [] (Some derive-show-alias) [] [] []] else [] in
-        let imp-str = if st.need-string then [DImport sp "Data.String" [] (Some derive-string-alias) [] [] []] else [] in
+        let imp-show = if st.need-show then [DImport sp "text/show" [] (Some derive-show-alias) [] [] []] else [] in
+        let imp-str = if st.need-string then [DImport sp "data/string" [] (Some derive-string-alias) [] [] []] else [] in
         imp-gen <> imp-json <> imp-show <> imp-str <> out-ds
 
 expand-decls-deriving: String -> List String -> List Decl -> DeriveExpandState -> List Decl -> (List Decl, DeriveExpandState)
@@ -1525,7 +1525,7 @@ expand-shape-classes mod-name shape jopts classes st acc-ds = case classes of
   cls : rest ->
     let kind = derive-classify cls in
     if kind == "Generic" then
-      let st1 = DeriveExpandState (st.need-generic || mod-name /= "Data.Generic") st.need-json st.need-show st.need-string st.first-span in
+      let st1 = DeriveExpandState (st.need-generic || mod-name /= "data/generic") st.need-json st.need-show st.need-string st.first-span in
       expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-generic mod-name shape])
     else if kind == "ToJSON" then
       let st1 = DeriveExpandState st.need-generic True st.need-show st.need-string st.first-span in

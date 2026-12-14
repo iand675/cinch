@@ -584,7 +584,7 @@ convert-index-application-expected external kinds locals expected sp name args s
   else case lookup-promoted-rejection kinds name of
     Some reason -> bad sp reason st
     None -> (if is-promoted-length-call kinds locals name args then
-      convert-promoted-fn-app external kinds locals sp "Data.List.length" 1 True args st
+      convert-promoted-fn-app external kinds locals sp "data/list.length" 1 True args st
       else case lookup-promoted-fn-in kinds name of
         Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals sp canon arity ret-idx args st
         other -> (case builtin-index-measure name of
@@ -1460,12 +1460,12 @@ convert-predicate external kinds locals syntax st = case syntax of
     else if name == "Finite" then convert-structural sp locals input "Finite" UPropFinite st
     else if name == "Positive" then
       (case find-refinement name kinds of
-        Some (DRefine _ owner _ _ _) | owner /= "i.Data$2eFloat$2ePositive" && owner /= "s.Data$2eFloat$2ePositive" && owner /= "m.Data$2eFloat.Positive" ->
+        Some (DRefine _ owner _ _ _) | owner /= "i.data$2ffloat$2ePositive" && owner /= "s.data$2ffloat$2ePositive" && owner /= "m.data$2ffloat.Positive" ->
           named-predicate external kinds locals sp name [input] st
         other -> convert-structural sp locals input "Positive" UPropPositive st)
     else if name == "NonNegative" then
       (case find-refinement name kinds of
-        Some (DRefine _ owner _ _ _) | owner /= "i.Data$2eFloat$2eNonNegative" && owner /= "s.Data$2eFloat$2eNonNegative" && owner /= "m.Data$2eFloat.NonNegative" ->
+        Some (DRefine _ owner _ _ _) | owner /= "i.data$2ffloat$2eNonNegative" && owner /= "s.data$2ffloat$2eNonNegative" && owner /= "m.data$2ffloat.NonNegative" ->
           named-predicate external kinds locals sp name [input] st
         other -> convert-structural sp locals input "NonNegative" UPropNonNegative st)
     else if not (is-nonzero-name name) then named-predicate external kinds locals sp name [input] st

@@ -754,7 +754,7 @@ maybe-bundle-benchmark-lib source src =
   case string-from-bytes src of
     None -> src
     Some text ->
-      if string-contains "Effect.Benchmark" text && not (string-contains "module Effect.Benchmark where" text) then
+      if string-contains "effect/benchmark" text && not (string-contains "module Effect.Benchmark where" text) then
         let src-dir = path-from-string (path-dirname (path-from-string source)) in
         let candidates =
               [ path-join src-dir (path-from-string "Effect.Benchmark.cinch")

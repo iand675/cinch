@@ -640,17 +640,17 @@ arena-escape-safe datas ty = case ty of
   other -> False
 arena-escape-primitive: String -> Bool
 arena-escape-primitive name =
-  name == "Effect.Arena.with-arena" || name == interface-global "Effect.Arena.with-arena"
-    || name == "Effect.Arena.with-arena-budget" || name == interface-global "Effect.Arena.with-arena-budget"
+  name == "effect/arena.with-arena" || name == interface-global "effect/arena.with-arena"
+    || name == "effect/arena.with-arena-budget" || name == interface-global "effect/arena.with-arena-budget"
 arena-escape-error-for: TypingContext -> Span -> String -> List UType -> Option (Span, String)
 arena-escape-error-for context sp name actuals =
-  if name == "Effect.Arena.with-arena" || name == interface-global "Effect.Arena.with-arena" then (case actuals of
+  if name == "effect/arena.with-arena" || name == interface-global "effect/arena.with-arena" then (case actuals of
     [e, a] ->
       if not (arena-escape-safe (context.datas) e) then Some (sp, "arena escape error type must be scalar/Copy (arena-allocated values cannot escape `with-arena`)")
       else if not (arena-escape-safe (context.datas) a) then Some (sp, "arena escape return type must be scalar/Copy (arena-allocated values cannot escape `with-arena`)")
       else None
     other -> None)
-  else if name == "Effect.Arena.with-arena-budget" || name == interface-global "Effect.Arena.with-arena-budget" then (case actuals of
+  else if name == "effect/arena.with-arena-budget" || name == interface-global "effect/arena.with-arena-budget" then (case actuals of
     [a] ->
       if not (arena-escape-safe (context.datas) a) then Some (sp, "arena escape return type must be scalar/Copy (arena-allocated values cannot escape `with-arena`)")
       else None

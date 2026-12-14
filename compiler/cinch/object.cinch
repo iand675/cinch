@@ -264,7 +264,7 @@ object-family owner value = case (raw-interface-global owner, value) of
 object-string-layout: String -> RuntimeObject -> Option Nat
 object-string-layout name value = case value of
   RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units -> if name /= global-data-string-string then None else
-    (case (field "descriptor" (field "Data.String.StrBuf" constructors), field "escaped" (field "Data.String.StrBuf" constructors), field "arity" (field "Data.String.StrBuf" constructors), field "tag" (field "Data.String.StrBuf" constructors)) of
+    (case (field "descriptor" (field "data/string.StrBuf" constructors), field "escaped" (field "data/string.StrBuf" constructors), field "arity" (field "data/string.StrBuf" constructors), field "tag" (field "data/string.StrBuf" constructors)) of
       (JNum descriptor, JBool False, JNum 1, JNum 0) -> if descriptor == 256 then Some (nat-from-int descriptor) else None
       other -> None)
 object-constructor-layout: String -> List Nat -> RuntimeObject -> Option (Nat, Nat, Nat, Bool)

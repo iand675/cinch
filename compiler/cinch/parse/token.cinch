@@ -394,10 +394,13 @@ private-module-fixes fuel m modules seen cache =
 implicit-fixes: Nat -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
 implicit-fixes fuel modules seen cache =
   if fuel == 0 then FixWalk [] cache False
-  else case hash-map-lookup "Prelude" modules of
-    None -> FixWalk prelude-fixes cache False
-    Some m -> case module-fixes (fuel - 1) "Prelude" modules seen cache of
+  else case hash-map-lookup "prelude" modules of
+    Some m -> case module-fixes (fuel - 1) "prelude" modules seen cache of
       FixWalk fixes next cut -> FixWalk (("$bootstrap-checked-prelude", Fix "marker" 0) : fixes) next cut
+    None -> case hash-map-lookup "prelude" modules of
+      None -> FixWalk prelude-fixes cache False
+      Some m -> case module-fixes (fuel - 1) "prelude" modules seen cache of
+        FixWalk fixes next cut -> FixWalk (("$bootstrap-checked-prelude", Fix "marker" 0) : fixes) next cut
 
 -- The imports' fixities, the last import first.
 #[decreases(fuel)]

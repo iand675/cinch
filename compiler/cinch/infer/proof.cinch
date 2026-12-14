@@ -376,14 +376,14 @@ context-add-byte-observation: String -> Option String -> TypeContext -> TypeCont
 context-add-byte-observation name scheme context = case context of
   TypeContext handling kinds aliases active observers effects source-classes payloads fams -> TypeContext handling kinds aliases active ((ByteObservation name scheme) : observers) effects source-classes payloads fams
 import-string-observation: String -> Json -> TypeContext -> TypeContext
-import-string-observation owner metadata context = if owner == "Data.String" && string-length-row (field "values" (field "exports" metadata)) then
+import-string-observation owner metadata context = if owner == "data/string" && string-length-row (field "values" (field "exports" metadata)) then
   (case context of
     TypeContext handling kinds aliases active observers effects source-classes payloads fams -> TypeContext handling kinds aliases active (StringLengthObservation : observers) effects source-classes payloads fams)
   else context
 string-length-row: Json -> Bool
 string-length-row rows = case rows of
   JArr row rest -> (case (field "name" row, field "symbol" row, field "arity" row) of
-    (JStr name, JStr symbol, JNum 1) | (name == "string-length") && symbol == "Data.String.string-length" -> (case resolved-text row of
+    (JStr name, JStr symbol, JNum 1) | (name == "string-length") && symbol == "data/string.string-length" -> (case resolved-text row of
       Some text -> (case parse-scheme "resolved-interface" (string-to-bytes text) of
         Parsed syntax [] -> (case qualify-resolved row syntax of
           (TFun at (TName a domain) (TName b result), []) -> domain == global-data-string-string && result == "Nat"
@@ -1231,8 +1231,8 @@ foreign-opaque-kinds sp owner rows kinds st = case rows of
 -- support only after a source value actually names the corresponding row.
 kernel-canonical-type: TypeExpr -> TypeExpr
 kernel-canonical-type syntax = case syntax of
-  TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "Data.Core." name))
-    else if name == "bytes-len" then TName sp (interface-global "Data.Bytes.bytes-len")
+  TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "data/core." name))
+    else if name == "bytes-len" then TName sp (interface-global "data/bytes.bytes-len")
     else syntax
   TForall sp qs body -> TForall sp qs (kernel-canonical-type body)
   TUsing sp bounds body -> TUsing sp (kernel-canonical-type bounds) (kernel-canonical-type body)

@@ -274,7 +274,7 @@ dispatch-demand-with-source definitions demand claimed = case demand of
   SourceDemand actual source -> dispatch-demand definitions demand claimed
   Demand name classes -> case worker-definition name claimed of
     Some d ->
-      if display-global-name name == "Effect.Benchmark.black-box" && not (program-wasm (writer-program claimed)) && not (wide-code classes) then
+      if display-global-name name == "effect/benchmark.black-box" && not (program-wasm (writer-program claimed)) && not (wide-code classes) then
         let spec-name = specialized-name name classes in
         (line (line (line (line (line claimed (cat ["define ", worker-linkage claimed spec-name, "i64 ", symbol spec-name, "(i64 %arg0) noinline", worker-open claimed])) "entry:") "  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %arg0)") "  ret i64 %bb") "}")
       else worker definitions classes (runtime-source-enter d classes claimed) d

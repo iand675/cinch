@@ -724,11 +724,11 @@ typing-ptr-decays context carrier pointee =
   equal-type-in context carrier pointee
   || (case typing-fixed-array-elem carrier of Some elem -> equal-type-in context elem pointee; None -> False)
 shareable-stdlib-unary: String -> Bool
-shareable-stdlib-unary name = name == interface-global "Data.Set.Set"
+shareable-stdlib-unary name = name == interface-global "data/set.Set"
 shareable-stdlib-binary: String -> Bool
 shareable-stdlib-binary name =
-  name == interface-global "Data.HashMap.HashMap"
-  || name == interface-global "Data.Map.Map"
+  name == interface-global "data/hash-map.HashMap"
+  || name == interface-global "data/map.Map"
 task-shareable: TypingContext -> List UType -> Nat -> UType -> Bool
 task-shareable context seen fuel ty = case task-shareable-walk context seen fuel ty of
   Some _ -> True
@@ -736,7 +736,7 @@ task-shareable context seen fuel ty = case task-shareable-walk context seen fuel
 #[diverges]
 task-shareable-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
+  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "data/path.Path" then Some seen else task-data-walk context True seen fuel ty
   UTuple fields -> task-fields-walk context True seen fuel fields
   USigma id name domain body -> case task-property-walk context True seen fuel domain of
     None -> None
@@ -766,7 +766,7 @@ task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task
 #[diverges]
 task-region-free-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-region-free-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Symbol", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
+  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Symbol", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "data/path.Path" then Some seen else task-data-walk context False seen fuel ty
   UTuple fields -> task-fields-walk context False seen fuel fields
   USigma id name domain body -> case task-property-walk context False seen fuel domain of
     None -> None
@@ -896,7 +896,7 @@ share-summary-data-walk datas usage seen fuel ty =
 share-summary-walk: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
 share-summary-walk datas usage seen fuel ty = if fuel == 0 then None else case task-base ty of
   UCon name KType ->
-    if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen
+    if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "data/path.Path" then Some seen
     else share-summary-data-walk datas usage seen fuel ty
   UBound id name KType -> Some seen
   UTuple fields -> share-summary-fields datas usage seen fuel fields

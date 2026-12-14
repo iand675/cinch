@@ -817,7 +817,7 @@ recheck-indexed-overlays profile source homes program order interfaces written =
         Some (replacement, remaining) -> case overlay-dependencies (previous.imports) (overlay-interface-index interfaces hash-map-empty) hash-map-empty [] of
           Err message -> Err (string-concat "bootstrap.interfaces: " message)
           Ok dependencies -> let sp = program.span in
-            case rebuild-source-interface profile source (Program sp [replacement]) name dependencies (overlay-interface "Prelude" interfaces) of
+            case rebuild-source-interface profile source (Program sp [replacement]) name dependencies (overlay-interface "prelude" interfaces) of
               Err message -> Err message
               Ok (fresh, doc) -> recheck-indexed-overlays profile source homes (Program sp remaining) rest (replace-overlay-interface fresh interfaces) ((name, doc) : written))
       None -> recheck-indexed-overlays profile source homes program rest interfaces written)

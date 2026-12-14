@@ -222,9 +222,9 @@ core-bisim-math-op: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option Str
 core-bisim-math-op gamma method first second = case method of
   CMethod _ _ _ _ _ _ _ -> numeric-method-for-types gamma method (core-type first) (core-type second)
   CUse _ _ sym _ _ ->
-    if sym == "+" || sym == "b.+" || sym == "Data.Nat.nat-add" then Some "+"
-    else if sym == "-" || sym == "b.-" || sym == "Data.Nat.nat-sub" then Some "-"
-    else if sym == "*" || sym == "b.*" || sym == "Data.Nat.nat-mul" then Some "*"
+    if sym == "+" || sym == "b.+" || sym == "data/nat.nat-add" then Some "+"
+    else if sym == "-" || sym == "b.-" || sym == "data/nat.nat-sub" then Some "-"
+    else if sym == "*" || sym == "b.*" || sym == "data/nat.nat-mul" then Some "*"
     else None
   other -> None
 

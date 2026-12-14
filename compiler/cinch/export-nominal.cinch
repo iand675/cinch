@@ -362,7 +362,7 @@ template-text declarations locals syntax = case syntax of
     else if name == "Finite" then
       (case template-text declarations locals input of Ok value -> Ok (string-concat "Finite " value); Err error -> Err error)
     else if name == global-data-core-list then
-      (case template-text declarations locals input of Ok value -> Ok (string-concat "Data.Core.List " value); Err error -> Err error)
+      (case template-text declarations locals input of Ok value -> Ok (string-concat "data/core.List " value); Err error -> Err error)
     else if has-name name ["toNat", "#kernel.toNat", "NonZero", "length", "#kernel.length", "#kernel.bytes-length"] || primitive-observer name declarations then
       (case template-text declarations locals input of
         Ok value -> Ok (string-concat-all ["(", if name == "NonZero" then "NonZero" else if has-name name ["toNat", "#kernel.toNat"] then "b.toNat" else if has-name name ["length", "#kernel.length"] then "b.length" else "b.bytesLen", " ", value, ")"])

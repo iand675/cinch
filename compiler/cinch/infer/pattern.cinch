@@ -14,7 +14,7 @@ import cinch/proof-goals (GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole
 import data/nat (nat-to-int)
 import text/show (int-to-string, nat-to-string)
 import text/scan (string-words, string-starts-with, string-contains, string-split-on, string-join, string-strip, string-drop)
-import cinch/core/syntax (CApply, CApplyEff, CArgument, CArgumentsEnd, CCast, CChar, CENeeded, CError, CForget, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefineProof, CString, CSymbol, CTuple, CUnit, CUse, CoreEvidence, CoreGiven, CoreTerm, core-effects, core-type, term-children)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CENeeded, CError, CForget, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefineProof, CString, CSymbol, CTuple, CUnit, CUse, CoreEvidence, CoreGiven, CoreTerm, core-effects, core-type, term-children)
 import cinch/core/ops (ProofScope, copy-out-type, normalize-term-types)
 import cinch/core/grind/poly (exact-refined-length, reflexive-equality)
 import cinch/core/grind/simplex (machine-proof-goal)
@@ -48,11 +48,11 @@ import cinch/elaboration (zero)
 import cinch/infer/context (RecordShape, TypeContext, codata-name, context-kind, context-records, field, find-refinement, function-type, has-observations, is-codata-carrier, literal-type, proof-context, record-proposition-type, root-name)
 import cinch/infer/type-conv (domains, later-or-clocked-inner, lookup-typed-field, peel-pure-index-arrow, record-storage-name, record-typed-fields, result-type)
 import cinch/infer/promoted (kind-of, parameters, unfold-refinement)
-import cinch/infer/imports (LocalStep, MemoLocal, arrow-parts, checked-local-signature, comparison-refinement, env-givens, group-signature, pair-types, pattern-names, proof-facts, step-value, term-error)
+import cinch/infer/imports (LocalStep, MemoLocal, arrow-parts, bind-pattern, checked-local-signature, comparison-refinement, env-givens, group-signature, pair-types, pattern-names, proof-facts, step-value, term-error)
 import cinch/infer/singleton (MatrixComplete, MatrixIncomplete, MixedFieldBinders, applied-core, contains-meta, coverage-refusal, decision-syntax-head, disproved-predicate, matrix-coverage, memo-demand-term, mixed-field-error, obligation-text, stale-evidence-message, stale-proof-message)
 import cinch/infer/record (apply-checked-runtime, elaborate-plan-steps, env-proof-lemmas, is-extended-tactic-step, is-synthetic-local-name, lookup-value, matched-proof-citation, par-syntax-name, plan-automatic-simp, plan-cites-lemma, plan-has-reference, plan-simp-cites-lemma, project-comparison, projection-syntax-head, proof-utype-hyps, proof-with-citation, reduce-bisim-utype, render-prop, simp-proof-citation)
 
-export PELater, PEObsFun, PEProp, ProofElim, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, bisim-reflexive-eq, body-covers, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, edges-from, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, guarded-field-names, has-nat-id, has-projection-head, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, lambda-arity, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, ownership-syntax-names, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, reaches-recursive-member, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-callable, recursive-definition-value, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-syntax-name, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region
+export PELater, PEObsFun, PEProp, ProofElim, RecordUpdateHooks, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, bisim-reflexive-eq, body-covers, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, edges-from, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, guarded-field-names, has-nat-id, has-projection-head, infer-record-update-with, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, lambda-arity, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, ownership-syntax-names, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, reaches-recursive-member, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-callable, recursive-definition-value, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-syntax-name, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region
 
 core-value-binding: String -> List CheckedBinding -> Bool
 core-value-binding name env = core-value-identity name && (case lookup-binding name env of Some binding -> checked-role binding == "compiler-core-value"; None -> False)
@@ -180,8 +180,8 @@ measured-case-binding env site scrutinee arms = case scrutinee of
   other -> None
 range-expression: List CheckedBinding -> Span -> Expr -> Expr
 range-expression env sp fields =
-  let builder = \name -> let source = source-global "Data.Enum" name in
-        EVar sp (case lookup-binding source env of Some defined -> source; None -> interface-global ("Data.Enum." <> name)) in
+  let builder = \name -> let source = source-global "data/enum" name in
+        EVar sp (case lookup-binding source env of Some defined -> source; None -> interface-global ("data/enum." <> name)) in
   let from = EVar sp global-data-fromlist-fromlist-from-list in
   case fields of
     EArg a lo (EArg b hi (EArgsEnd end)) -> EApp sp from (EApp sp (EApp sp (builder "enum-from-to") lo) hi)
@@ -307,13 +307,13 @@ lookup-runtime-ctor-for-promoted env promoted-name =
   if promoted-name == promoted-nil-name then
     (case lookup-binding global-data-core-nil env of
       Some b -> Some (checked-name b, checked-scheme b)
-      None -> case lookup-binding "m.Data.Core.Nil" env of
+      None -> case lookup-binding "m.data/core.Nil" env of
         Some b -> Some (checked-name b, checked-scheme b)
         None -> None)
   else if promoted-name == promoted-cons-name then
     (case lookup-binding global-data-core-cons env of
       Some b -> Some (checked-name b, checked-scheme b)
-      None -> case lookup-binding "m.Data.Core.Cons" env of
+      None -> case lookup-binding "m.data/core.Cons" env of
         Some b -> Some (checked-name b, checked-scheme b)
         None -> None)
   else
@@ -1259,10 +1259,10 @@ par-map-array-call: List (String, Kind) -> List CheckedBinding -> Span -> UType 
 par-map-array-call classes env sp elem out callback xs st =
   let array-in = UApp (UCon "Array" (KFun KType KType)) elem in
   let array-out = UApp (UCon "Array" (KFun KType KType)) out in
-  case prelude-call classes env sp "Data.Array" "array-from-list" xs st of
+  case prelude-call classes env sp "data/array" "array-from-list" xs st of
     (Ok converted, one) ->
       let mapped = CPrimitive sp array-out "par-map" (CArgument sp callback (CArgument sp converted (CArgumentsEnd sp))) in
-      (case prelude-call classes env sp "Data.Array" "array-to-list" mapped one of
+      (case prelude-call classes env sp "data/array" "array-to-list" mapped one of
         (Ok listed, two) -> (listed, two)
         (Err message, two) -> (CError sp, add-error sp message two))
     (Err message, one) -> (CError sp, add-error sp message one)
@@ -1362,3 +1362,137 @@ delayed-observations fields = case fields of
   [] -> []
   (label, value) : rest -> let sp = expr-span value in
     (label, ELam sp [PWild sp] value) : (delayed-observations rest)
+
+data RecordUpdateHooks = {
+  ru-infer: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (CoreTerm, Store),
+  ru-check: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store),
+}
+
+data UpdateTree
+  | ULeaf: Span -> Expr -> UpdateTree
+  | UBranch: List (String, UpdateTree) -> UpdateTree
+
+split-record-update: Expr -> List Expr -> List (Span, List String, Expr) -> Result String (List Expr, List (Span, List String, Expr))
+split-record-update spine spreads inits = case spine of
+  EArgsEnd _ -> Ok (reverse spreads, reverse inits)
+  ERecordSpread _ spread rest -> split-record-update rest (spread : spreads) inits
+  ERecordInit sp path (Some val) rest -> case path of
+    [] -> Err "empty field path in record update"
+    _ -> split-record-update rest spreads ((sp, path, val) : inits)
+  ERecordInit sp [label] None rest -> split-record-update rest spreads ((sp, [label], EVar sp label) : inits)
+  ERecordInit _ _ None _ -> Err "field punning in record update only applies to single field names"
+  _ -> Err "record construction has no defining field contract"
+
+insert-update-path: UpdateTree -> List String -> Span -> Expr -> Result String UpdateTree
+insert-update-path tree path sp rhs = case (tree, path) of
+  (UBranch children, [label]) -> insert-update-child children label (ULeaf sp rhs) []
+  (UBranch children, label : more) -> insert-update-branch children label more sp rhs []
+  _ -> Err "conflicting record field update path"
+
+insert-update-child: List (String, UpdateTree) -> String -> UpdateTree -> List (String, UpdateTree) -> Result String UpdateTree
+insert-update-child children label leaf acc = case children of
+  [] -> Ok (UBranch (reverse ((label, leaf) : acc)))
+  (k, existing) : rest ->
+    if k == label then Err (string-concat "duplicate record field update: " label)
+    else insert-update-child rest label leaf ((k, existing) : acc)
+
+insert-update-branch: List (String, UpdateTree) -> String -> List String -> Span -> Expr -> List (String, UpdateTree) -> Result String UpdateTree
+insert-update-branch children label more sp rhs acc = case children of
+  [] -> case insert-update-path (UBranch []) more sp rhs of
+    Err msg -> Err msg
+    Ok sub -> Ok (UBranch (reverse ((label, sub) : acc)))
+  (k, existing) : rest ->
+    if k == label then case insert-update-path existing more sp rhs of
+      Err msg -> Err msg
+      Ok sub -> Ok (UBranch (reverse acc <> ((k, sub) : rest)))
+    else insert-update-branch rest label more sp rhs ((k, existing) : acc)
+
+build-update-tree: List (Span, List String, Expr) -> UpdateTree -> Result String UpdateTree
+build-update-tree items tree = case items of
+  [] -> Ok tree
+  (sp, path, rhs) : rest -> case insert-update-path tree path sp rhs of
+    Err msg -> Err msg
+    Ok next -> build-update-tree rest next
+
+lookup-update-child: String -> List (String, UpdateTree) -> Option UpdateTree
+lookup-update-child label children = case children of
+  [] -> None
+  (k, sub) : rest -> if k == label then Some sub else lookup-update-child label rest
+
+unknown-update-child: List (String, UpdateTree) -> List String -> Option String
+unknown-update-child children allowed = case children of
+  [] -> None
+  (k, _) : rest -> if has k allowed then unknown-update-child rest allowed else Some k
+
+all-record-local-pats: Span -> List String -> List Pat
+all-record-local-pats sp fields = case fields of
+  [] -> []
+  f : rest -> (PVar sp (record-local-name f)) : all-record-local-pats sp rest
+
+apply-record-field-terms: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> List CoreTerm -> Store -> (CoreTerm, Store)
+apply-record-field-terms classes sp env fun args st = case args of
+  [] -> (fun, st)
+  arg : rest -> case apply-checked-runtime classes sp env fun arg st of
+    (applied, next) -> apply-record-field-terms classes sp env applied rest next
+
+#[diverges]
+build-updated-fields: RecordUpdateHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List CheckedBinding -> List (String, UType) -> Span -> List (String, UType) -> List (String, UpdateTree) -> Store -> (List CoreTerm, Store)
+build-updated-fields hooks classes kinds families env bound-env locals sp typed-fields children st = case typed-fields of
+  [] -> ([], st)
+  (fname, fty) : rest ->
+    let (fval, s1) = case lookup-update-child fname children of
+          None -> lookup-expression-value sp kinds (record-local-name fname) bound-env st
+          Some (ULeaf lsp rhs) -> (hooks.ru-check) classes kinds families env locals rhs fty st
+          Some (UBranch sub-children) ->
+            case lookup-expression-value sp kinds (record-local-name fname) bound-env st of
+              (old-field, s0) -> apply-update-tree hooks classes kinds families env locals sp old-field (core-type old-field) (UBranch sub-children) s0 in
+    case build-updated-fields hooks classes kinds families env bound-env locals sp rest children s1 of
+      (more, s2) -> (fval : more, s2)
+
+#[diverges]
+apply-update-tree: RecordUpdateHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> CoreTerm -> UType -> UpdateTree -> Store -> (CoreTerm, Store)
+apply-update-tree hooks classes kinds families env locals sp scrut scrut-ty tree st = case tree of
+  ULeaf lspan rhs -> (hooks.ru-check) classes kinds families env locals rhs scrut-ty st
+  UBranch children -> case root-name (normalize st scrut-ty) of
+    None -> term-error sp "record update requires a known record type" st
+    Some owner -> case hash-map-lookup owner (context-records kinds) of
+      None -> term-error sp "record update has no defining field contract" st
+      Some (RecordShape _ cur-fields (Some _)) ->
+        term-error sp (string-concat-all ["codata `", owner, "` observations cannot be updated with record update syntax"]) st
+      Some (RecordShape _ cur-fields None) -> case unknown-update-child children cur-fields of
+        Some bad -> term-error sp (string-concat "unknown record field " bad) st
+        None ->
+          let pat = PCon sp (record-storage-name False owner) (pat-spine sp (all-record-local-pats sp cur-fields)) in
+          case bind-pattern classes kinds families env locals pat scrut-ty st of
+            (bound-env, cpat, s1) -> case lookup-expression-value sp kinds (record-storage-name False owner) bound-env s1 of
+              (ctor-term, s2) ->
+                let s3 = unify sp (result-type (core-type ctor-term)) scrut-ty s2 in
+                case record-typed-fields cur-fields (domains (normalize s3 (core-type ctor-term))) of
+                  None -> term-error sp "record constructor fields disagree with the checked declaration" s3
+                  Some typed-fields -> case build-updated-fields hooks classes kinds families env bound-env locals sp typed-fields children s3 of
+                    (arg-terms, s4) -> case apply-record-field-terms classes sp bound-env ctor-term arg-terms s4 of
+                      (built, s5) -> (CCase sp (core-type built) scrut (CAlternative sp cpat built (CAlternativesEnd sp)), s5)
+
+infer-record-update-with: RecordUpdateHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> String -> List String -> Option (List (String, TypeExpr)) -> Expr -> Option UType -> Store -> (CoreTerm, Store)
+infer-record-update-with hooks classes kinds families env locals sp owner declared observations fields wanted st =
+  if has-observations observations then
+    term-error sp (string-concat-all ["codata `", owner, "` observations cannot be updated with record update syntax"]) st
+  else case split-record-update fields [] [] of
+    Err msg -> term-error sp msg st
+    Ok ([], _) -> term-error sp "record update requires `{ ..base, ... }` spread" st
+    Ok (_ : _ : _, _) -> term-error sp "record update supports at most one `..base` spread" st
+    Ok ([spread], inits) -> case build-update-tree inits (UBranch []) of
+      Err msg -> term-error sp msg st
+      Ok tree -> case (hooks.ru-infer) classes kinds families env locals spread st of
+        (base-core, s1) -> case lookup-expression-value sp kinds (record-storage-name False owner) env s1 of
+          (ctor-term, s2) ->
+            let s3 = unify sp (core-type base-core) (result-type (core-type ctor-term)) s2 in
+            let s4 = case wanted of None -> s3; Some exp -> unify sp (core-type base-core) exp s3 in
+            case fresh-id s4 of
+              (base-id, s5) ->
+                let base-ty = normalize s5 (core-type base-core) in
+                let base-name = "#record-spread-base" in
+                let base-sc = mono base-ty in
+                let base-local = CLocal sp base-ty base-id base-name [] in
+                case apply-update-tree hooks classes kinds families env locals sp base-local base-ty tree s5 of
+                  (body, s6) -> (CLet sp (core-type body) base-id base-name base-sc base-core body, s6)

@@ -1090,7 +1090,7 @@ apply-quantifiers head qs = case qs of [] -> head; q : rest -> apply-quantifiers
 -- constructor binders, but do not quantify unused family placeholders.
 core-value-scheme: Scheme -> Bool
 core-value-scheme scheme = case (scheme-params scheme, scheme-requirements scheme, scheme-body scheme) of
-  ([q], [], UFun (UBound id name KType) (UCon result KType)) -> q.id == id && defining-identity result == "Effect.Test.Mutate.CoreExpr"
+  ([q], [], UFun (UBound id name KType) (UCon result KType)) -> q.id == id && defining-identity result == "effect/test/mutate.CoreExpr"
   other -> False
 #[diverges]
 erase-intrinsic-param-refinement: UType -> UType

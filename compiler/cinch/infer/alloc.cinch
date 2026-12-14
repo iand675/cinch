@@ -158,7 +158,7 @@ register-external word-bits sp name category ty metadata rows classes kinds env 
                 other -> (env, add-error sp "imported byte observation disagrees with its checked value scheme" checked))
             None -> (env, add-error sp "imported byte observation requires its monomorphic pure unary scheme" checked))
         else if category == "constructor" then add-binding sp name sc "constructor" env checked
-        else if category == "value" && (context-imported-operation name (context-aliases kinds) || name == interface-global "Effect.Throw.throw" || name == "Effect.Throw.throw") then add-binding sp name sc "operation" env checked
+        else if category == "value" && (context-imported-operation name (context-aliases kinds) || name == interface-global "effect/throw.throw" || name == "effect/throw.throw") then add-binding sp name sc "operation" env checked
         else register-total-value sp name sc kinds env checked
   else (env, add-error sp (unsupported-import category name) st)
 imported-effect-has-op: String -> String -> Json -> Bool
@@ -633,7 +633,7 @@ register-intrinsic: Nat -> Bool -> List Decl -> Span -> String -> String -> Stri
 register-intrinsic word-bits is-jpl decls sp direction abi symbol name syntax classes kinds env st =
   if not (direction == "import" && abi == "ccall") then (env, add-error sp "runtime intrinsic requires foreign import ccall" st)
   else if symbol == "cinch.compiler.core-value" then
-    if not (core-value-identity name) then (env, add-error sp "core-value intrinsic requires its defining Effect.Test.Mutate identity" st)
+    if not (core-value-identity name) then (env, add-error sp "core-value intrinsic requires its defining effect/test/mutate identity" st)
     else (case make-scheme False classes kinds [] syntax st of
       (actual, checked) -> if core-value-scheme actual then add-binding sp name actual "compiler-core-value" env checked
         else (env, add-error sp "core-value intrinsic requires forall a. a -> CoreExpr" checked))
@@ -667,7 +667,7 @@ register-other-monomorphic-intrinsic word-bits is-jpl decls sp symbol name synta
       (sc, checked) -> case (scheme-params sc, scheme-requirements sc) of
         ([], []) -> case parse-scheme symbol (string-to-bytes text) of
           Parsed expected [] ->
-            let canonical-kinds = context-add-byte-observation (interface-global "Data.Bytes.bytes-len") None kinds in
+            let canonical-kinds = context-add-byte-observation (interface-global "data/bytes.bytes-len") None kinds in
             case make-scheme False classes canonical-kinds [] (kernel-canonical-type expected) checked of
               (expected-sc, prepared) ->
                 let ty = scheme-body expected-sc in

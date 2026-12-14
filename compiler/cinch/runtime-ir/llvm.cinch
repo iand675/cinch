@@ -577,30 +577,30 @@ scoped-prefix-lets sp saved body = case saved of
 inline-external-arity: String -> Option Nat
 inline-external-arity name =
   let dname = display-global-name name in
-  if dname == "Effect.Throw.catch" || dname == "Effect.Throw.try-throw"
-    || dname == "Effect.Arena.with-arena"
-    || dname == "Data.Mutable.run-mut"
-    || dname == "Effect.Allocator.with-global-allocator"
-    || dname == "Effect.Allocator.with-bump-allocator"
-    || dname == "Effect.Allocator.alloc-used-bytes"
-    || dname == "Effect.Allocator.alloc-peak-bytes"
-    || dname == "Effect.Allocator.alloc-count"
-    || dname == "Effect.Allocator.alloc-reset"
-    || dname == "Effect.Allocator.evacuate-global"
-    || dname == "Effect.Reader.asks" || dname == "Effect.Reader.asks-tagged" then Some 1
-  else if dname == "Effect.Arena.arena-abort" || dname == "Effect.Arena.with-arena-budget"
-    || dname == "Effect.Allocator.with-fixed-buffer-allocator"
-    || dname == "Effect.Allocator.with-pool-allocator"
-    || dname == "Effect.Allocator.with-budget-allocator"
-    || dname == "Effect.Allocator.alloc-bytes"
-    || dname == "Effect.Allocator.in-allocator"
-    || dname == "Effect.Allocator.evacuate"
-    || dname == "Effect.Reader.run-reader" || dname == "Effect.Reader.run-tagged-reader"
-    || dname == "Effect.Reader.local" || dname == "Effect.Reader.local-tagged"
-    || dname == "Effect.Reader.with-reader" || dname == "Effect.Reader.with-tagged-reader" then Some 2
-  else if dname == "Effect.Allocator.with-custom-allocator"
-    || dname == "Effect.Allocator.alloc-raw" then Some 3
-  else if dname == "Effect.Allocator.free-raw" then Some 4
+  if dname == "effect/throw.catch" || dname == "effect/throw.try-throw"
+    || dname == "effect/arena.with-arena"
+    || dname == "data/mutable.run-mut"
+    || dname == "effect/allocator.with-global-allocator"
+    || dname == "effect/allocator.with-bump-allocator"
+    || dname == "effect/allocator.alloc-used-bytes"
+    || dname == "effect/allocator.alloc-peak-bytes"
+    || dname == "effect/allocator.alloc-count"
+    || dname == "effect/allocator.alloc-reset"
+    || dname == "effect/allocator.evacuate-global"
+    || dname == "effect/reader.asks" || dname == "effect/reader.asks-tagged" then Some 1
+  else if dname == "effect/arena.arena-abort" || dname == "effect/arena.with-arena-budget"
+    || dname == "effect/allocator.with-fixed-buffer-allocator"
+    || dname == "effect/allocator.with-pool-allocator"
+    || dname == "effect/allocator.with-budget-allocator"
+    || dname == "effect/allocator.alloc-bytes"
+    || dname == "effect/allocator.in-allocator"
+    || dname == "effect/allocator.evacuate"
+    || dname == "effect/reader.run-reader" || dname == "effect/reader.run-tagged-reader"
+    || dname == "effect/reader.local" || dname == "effect/reader.local-tagged"
+    || dname == "effect/reader.with-reader" || dname == "effect/reader.with-tagged-reader" then Some 2
+  else if dname == "effect/allocator.with-custom-allocator"
+    || dname == "effect/allocator.alloc-raw" then Some 3
+  else if dname == "effect/allocator.free-raw" then Some 4
   else None
 
 inline-external-term-arity: CoreTerm -> Option Nat
@@ -1560,18 +1560,18 @@ branch-cmp-pred op = case op of
   "cinch.prim.geI64" -> Some "sge"
   "cinch.prim.eqBool" -> Some "eq"
   "cinch.prim.neBool" -> Some "ne"
-  "i.Data$2eChar$2eeq$2dchar" -> Some "eq"
-  "i.Data$2eChar$2ene$2dchar" -> Some "ne"
-  "i.Data$2eChar$2elt$2dchar" -> Some "ult"
-  "i.Data$2eChar$2ele$2dchar" -> Some "ule"
-  "i.Data$2eChar$2egt$2dchar" -> Some "ugt"
-  "i.Data$2eChar$2ege$2dchar" -> Some "uge"
+  "i.data$2fchar$2eeq$2dchar" -> Some "eq"
+  "i.data$2fchar$2ene$2dchar" -> Some "ne"
+  "i.data$2fchar$2elt$2dchar" -> Some "ult"
+  "i.data$2fchar$2ele$2dchar" -> Some "ule"
+  "i.data$2fchar$2egt$2dchar" -> Some "ugt"
+  "i.data$2fchar$2ege$2dchar" -> Some "uge"
   other -> None
 branch-unwrap-not: CoreTerm -> Option CoreTerm
 branch-unwrap-not term = case term of
   CPrimitive _ _ "cinch.prim.notBool" (CArgument _ inner (CArgumentsEnd _)) -> Some inner
   CApply _ _ (CUse _ _ op _ []) inner ->
-    if op == "i.Data$2eBool$2enot" || op == "i.Data$2eBool$2eprim$2dnot$2dbool" || op == "Data.Bool.not" then Some inner else None
+    if op == "i.data$2fbool$2enot" || op == "i.data$2fbool$2eprim$2dnot$2dbool" || op == "data/bool.not" then Some inner else None
   other -> None
 branch-direct-cmp: CoreTerm -> Option (String, CoreTerm, CoreTerm)
 branch-direct-cmp term = case term of

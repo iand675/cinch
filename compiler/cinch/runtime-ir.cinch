@@ -645,7 +645,7 @@ split-module-member full = case split-last-dot-loop (unpack full) [] None of
 
 is-check-type: UType -> Bool
 is-check-type ty = case base ty of
-  UCon n _ -> display-global-name n == "Effect.Test.Check"
+  UCon n _ -> display-global-name n == "effect/test.Check"
   other -> False
 
 classify-test-return: UType -> Option TestReturnKind
@@ -657,11 +657,11 @@ classify-test-return ty =
   else if is-check-type b then Some TRCheck
   else case b of
     UApp (UApp (UCon head _) err-ty) ok-ty ->
-      if head == global-data-core-result || display-global-name head == "Data.Core.Result" || display-global-name head == "Data.Result.Result"
+      if head == global-data-core-result || display-global-name head == "data/core.Result" || display-global-name head == "data/result.Result"
         then Some (TRResult (is-string-type err-ty))
         else None
     UApp (UCon head _) elem-ty ->
-      if (head == global-data-core-list || display-global-name head == "Data.Core.List") && is-check-type elem-ty
+      if (head == global-data-core-list || display-global-name head == "data/core.List") && is-check-type elem-ty
         then Some TRCheckList
         else None
     other -> None
@@ -1039,23 +1039,23 @@ emit-runtime-test-harness-for-profile-tuned tuning profile inlining debug reclai
 
 is-bencher-type: UType -> Bool
 is-bencher-type ty = case base ty of
-  UCon n _ -> display-global-name n == "Effect.Benchmark.Bencher"
+  UCon n _ -> display-global-name n == "effect/benchmark.Bencher"
   other -> False
 
 is-criterion-type: UType -> Bool
 is-criterion-type ty = case base ty of
-  UCon n _ -> display-global-name n == "Effect.Benchmark.Criterion"
+  UCon n _ -> display-global-name n == "effect/benchmark.Criterion"
   other -> False
 
 is-bench-outcome-type: UType -> Bool
 is-bench-outcome-type ty = case base ty of
-  UCon n _ -> display-global-name n == "Effect.Benchmark.BenchOutcome"
+  UCon n _ -> display-global-name n == "effect/benchmark.BenchOutcome"
   other -> False
 
 is-bench-outcome-list-type: UType -> Bool
 is-bench-outcome-list-type ty = case base ty of
   UApp (UCon head _) elem-ty ->
-    (head == global-data-core-list || display-global-name head == "Data.Core.List") && is-bench-outcome-type elem-ty
+    (head == global-data-core-list || display-global-name head == "data/core.List") && is-bench-outcome-type elem-ty
   other -> False
 
 direct-bench-return: RuntimeContext -> UType -> Option BenchEntryKind
@@ -1170,10 +1170,10 @@ bench-worker-roots bs defs =
         else case find-core-name-by-display disp defs of
           Some nm -> (nm, []) : acc
           None -> acc in
-  let r1 = add-if need-bencher "Effect.Benchmark.bench-harness-make-bencher" base-roots in
-  let r2 = add-if (need-c1 || need-cl) "Effect.Benchmark.bench-harness-make-criterion" r1 in
-  let r3 = add-if (need-bencher || need-c1) "Effect.Benchmark.bench-harness-emit-one" r2 in
-  add-if need-cl "Effect.Benchmark.bench-harness-emit-list" r3
+  let r1 = add-if need-bencher "effect/benchmark.bench-harness-make-bencher" base-roots in
+  let r2 = add-if (need-c1 || need-cl) "effect/benchmark.bench-harness-make-criterion" r1 in
+  let r3 = add-if (need-bencher || need-c1) "effect/benchmark.bench-harness-emit-one" r2 in
+  add-if need-cl "effect/benchmark.bench-harness-emit-list" r3
 
 bench-harness-globals-ir: Bool -> Bool -> Bool -> String
 bench-harness-globals-ir wasm32 need-clock-decl reclaim =
@@ -1414,8 +1414,8 @@ bench-call-block b defs _reclaim =
       "  ret i64 %code_", idx, "\n"
     ]
     BKBencher ->
-      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-bencher" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-bencher\"" in
-      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-one\"" in
+      let mk-sym = case find-core-name-by-display "effect/benchmark.bench-harness-make-bencher" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-make-bencher\"" in
+      let emit-sym = case find-core-name-by-display "effect/benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-emit-one\"" in
       let (tpk, tpv) = bench-tp-args (bench-spec b) in
       let call-user = (
             if mode == 1 then
@@ -1437,8 +1437,8 @@ bench-call-block b defs _reclaim =
         "  ret i64 %exit_", idx, "\n"
       ]
     BKCriterionOne ->
-      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-criterion\"" in
-      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-one\"" in
+      let mk-sym = case find-core-name-by-display "effect/benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-make-criterion\"" in
+      let emit-sym = case find-core-name-by-display "effect/benchmark.bench-harness-emit-one" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-emit-one\"" in
       let call-user = (
             if mode == 1 then
               (if io then cat ["  %out_", idx, " = call i64 ", sym, "(i64 0, i64 %arg_", idx, ")\n"]
@@ -1459,8 +1459,8 @@ bench-call-block b defs _reclaim =
         "  ret i64 %exit_", idx, "\n"
       ]
     BKCriterionList ->
-      let mk-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-make-criterion\"" in
-      let emit-sym = case find-core-name-by-display "Effect.Benchmark.bench-harness-emit-list" defs of Some s -> symbol s; None -> "@\"Effect.Benchmark.bench-harness-emit-list\"" in
+      let mk-sym = case find-core-name-by-display "effect/benchmark.bench-harness-make-criterion" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-make-criterion\"" in
+      let emit-sym = case find-core-name-by-display "effect/benchmark.bench-harness-emit-list" defs of Some s -> symbol s; None -> "@\"effect/benchmark.bench-harness-emit-list\"" in
       let call-user = (
             if mode == 1 then
               (if io then cat ["  %out_", idx, " = call i64 ", sym, "(i64 0, i64 %arg_", idx, ")\n"]

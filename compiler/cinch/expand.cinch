@@ -35,6 +35,8 @@ expr-hygiene-depth e = case e of
   EFamilyCon s fallback candidate args -> 1 + expr-hygiene-depth args
   ERecord s name fields -> 1 + expr-hygiene-depth fields
   ERecordField s label value rest -> 1 + max-nat (expr-hygiene-depth value) (expr-hygiene-depth rest)
+  ERecordInit s path opt rest -> 1 + max-nat (case opt of Some v -> expr-hygiene-depth v; None -> 1) (expr-hygiene-depth rest)
+  ERecordSpread s spread rest -> 1 + max-nat (expr-hygiene-depth spread) (expr-hygiene-depth rest)
   EProject s value name -> 1 + expr-hygiene-depth value
   ETuple s xs -> 1 + expr-hygiene-depth xs
   EList s xs -> 1 + expr-hygiene-depth xs
@@ -101,6 +103,8 @@ term-has-macro-call e = case e of
   ECon s name args -> term-has-macro-call args
   ERecord s name fields -> term-has-macro-call fields
   ERecordField s name value rest -> term-has-macro-call value || term-has-macro-call rest
+  ERecordInit s path opt rest -> (case opt of Some v -> term-has-macro-call v; None -> False) || term-has-macro-call rest
+  ERecordSpread s spread rest -> term-has-macro-call spread || term-has-macro-call rest
   EProject s value name -> term-has-macro-call value
   ETuple s xs -> term-has-macro-call xs
   EList s xs -> term-has-macro-call xs
@@ -358,6 +362,10 @@ walk-children visit e state = case e of
   EApp s f a -> walk-two visit (\x y -> EApp s x y) f a state
   EBin s op l r -> walk-two visit (\x y -> EBin s op x y) l r state
   ERecordField s label value rest -> walk-two visit (\x y -> ERecordField s label x y) value rest state
+  ERecordInit s path opt rest -> case opt of
+    Some value -> walk-two visit (\x y -> ERecordInit s path (Some x) y) value rest state
+    None -> walk-one visit (ERecordInit s path None) rest state
+  ERecordSpread s spread rest -> walk-two visit (\x y -> ERecordSpread s x y) spread rest state
   ELocalStrict s p value rest -> walk-two visit (\x y -> ELocalStrict s p x y) value rest state
   ELocalMemo s name value rest -> walk-two visit (\x y -> ELocalMemo s name x y) value rest state
   EGuarded s guard body -> walk-two visit (\x y -> EGuarded s x y) guard body state
@@ -506,6 +514,8 @@ hygiene-spellings-walk term changes =
     EApp s f a -> hygiene-spellings-walk a (hygiene-spellings-walk f found)
     EBin s op l r -> hygiene-spellings-walk r (hygiene-spellings-walk l found)
     ERecordField s label value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
+    ERecordInit s path opt rest -> hygiene-spellings-walk rest (case opt of Some v -> hygiene-spellings-walk v found; None -> found)
+    ERecordSpread s spread rest -> hygiene-spellings-walk rest (hygiene-spellings-walk spread found)
     ELocalStrict s p value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
     ELocalMemo s name value rest -> hygiene-spellings-walk rest (hygiene-spellings-walk value found)
     EGuarded s guard body -> hygiene-spellings-walk body (hygiene-spellings-walk guard found)
@@ -772,6 +782,15 @@ hygiene-f fuel roles fix e renames serial =
     ERecordField s label value rest -> case hygiene-f (fuel - 1) roles fix value renames serial of
       (renamed-value, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
         (renamed-rest, after) -> (ERecordField s label renamed-value renamed-rest, after)
+    ERecordInit s path opt rest -> case opt of
+      Some value -> case hygiene-f (fuel - 1) roles fix value renames serial of
+        (renamed-value, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+          (renamed-rest, after) -> (ERecordInit s path (Some renamed-value) renamed-rest, after)
+      None -> case hygiene-f (fuel - 1) roles fix rest renames serial of
+        (renamed-rest, after) -> (ERecordInit s path None renamed-rest, after)
+    ERecordSpread s spread rest -> case hygiene-f (fuel - 1) roles fix spread renames serial of
+      (renamed-spread, more) -> case hygiene-f (fuel - 1) roles fix rest renames more of
+        (renamed-rest, after) -> (ERecordSpread s renamed-spread renamed-rest, after)
     EProject s value name -> case hygiene-f (fuel - 1) roles fix value renames serial of
       (renamed, after) -> (EProject s renamed name, after)
     ETuple s xs -> case hygiene-f (fuel - 1) roles fix xs renames serial of
@@ -1096,6 +1115,10 @@ fill-splices-with-mode fuel mode e groups fix =
     EApp s f a -> fill-two (fuel - 1) mode (\x y -> EApp s x y) f a groups fix
     EBin s op l r -> fill-two (fuel - 1) mode (\x y -> EBin s op x y) l r groups fix
     ERecordField s label value rest -> fill-two (fuel - 1) mode (\x y -> ERecordField s label x y) value rest groups fix
+    ERecordInit s path opt rest -> case opt of
+      Some value -> fill-two (fuel - 1) mode (\x y -> ERecordInit s path (Some x) y) value rest groups fix
+      None -> fill-node (fuel - 1) mode (ERecordInit s path None) rest groups fix
+    ERecordSpread s spread rest -> fill-two (fuel - 1) mode (\x y -> ERecordSpread s x y) spread rest groups fix
     ELocalStrict s p value rest -> fill-two (fuel - 1) mode (\x y -> ELocalStrict s p x y) value rest groups fix
     ELocalMemo s name value rest -> fill-two (fuel - 1) mode (\x y -> ELocalMemo s name x y) value rest groups fix
     EGuarded s guard body -> fill-two (fuel - 1) mode (\x y -> EGuarded s x y) guard body groups fix

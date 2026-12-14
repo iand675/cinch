@@ -921,7 +921,7 @@ core-value-foreign-valid: String -> Json -> Bool
 core-value-foreign-valid home rows = case rows of
   JArr row rest ->
     (if text (field "external" row) == "cinch.compiler.core-value" then
-      (home == "Effect.Test.Mutate" || home == "effect/test/mutate") && text (field "symbol" row) == "core-value"
+      (home == "effect/test/mutate" || home == "effect/test/mutate") && text (field "symbol" row) == "core-value"
       && text (field "kind" row) == "intrinsic" && text (field "abi" row) == "ccall"
       && text (field "effects" row) == "" && (case field "params" row of JArrEnd -> True; other -> False)
       else True) && core-value-foreign-valid home rest
@@ -1807,9 +1807,9 @@ ordering-slot-present slot rows = case rows of
 ordering-owner-valid: String -> Json -> ModuleClosure -> InterfaceIndex -> Bool
 ordering-owner-valid identity row reachable ix =
   let owner = body-node-owner ix identity in
-  name-in owner reachable && name-in "Relation.Ord" reachable &&
-  (case (interface-by-name ix owner, interface-by-name ix "Relation.Ord", read-keyed-ordering identity (field "keyed_ordering" row)) of
-    (Some provider, Some classes, Some body) -> (case (loaded-entry provider "value" identity, loaded-entry classes "signature" "Relation.Ord.Ord", keyed-ordering-slots body) of
+  name-in owner reachable && name-in "relation/ord" reachable &&
+  (case (interface-by-name ix owner, interface-by-name ix "relation/ord", read-keyed-ordering identity (field "keyed_ordering" row)) of
+    (Some provider, Some classes, Some body) -> (case (loaded-entry provider "value" identity, loaded-entry classes "signature" "relation/ord.Ord", keyed-ordering-slots body) of
       (Some defining, Some declaration, Some (less, greater)) ->
         same-contract (field "keyed_ordering" defining) (field "keyed_ordering" row)
         && same-contract (field "resolved" defining) (field "resolved" row)

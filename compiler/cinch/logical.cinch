@@ -142,7 +142,7 @@ spec-ctor-match symbol args locals ctors = case ctors of
 #[diverges]
 spec-is-nat-type: Store -> UType -> Bool
 spec-is-nat-type st ty = case normalize st ty of
-  UCon name _ -> name == "Nat" || name == "Data.Nat.Nat" || name == "Data.Core.Nat" || string-ends-with ".Nat" name
+  UCon name _ -> name == "Nat" || name == "data/nat.Nat" || name == "data/core.Nat" || string-ends-with ".Nat" name
   URefine _ _ carrier _ -> spec-is-nat-type st carrier
   URequire _ body -> spec-is-nat-type st body
   UForall _ body -> spec-is-nat-type st body
@@ -167,7 +167,7 @@ spec-unwrap-value term = case term of
   CPolyElim _ _ inner _ -> spec-unwrap-value inner
   CQualElim _ _ inner _ -> spec-unwrap-value inner
   CApply _ _ _ _ -> case spec-unwind-apply term [] of
-    (CUse _ _ sym _ _, first : _) | sym == "NonZero" || sym == global-algebra-arithmetic-nonzero || sym == "Data.Core.NonZero" || sym == interface-global "Data.Core.NonZero" || string-ends-with ".NonZero" sym ->
+    (CUse _ _ sym _ _, first : _) | sym == "NonZero" || sym == global-algebra-arithmetic-nonzero || sym == "data/core.NonZero" || sym == interface-global "data/core.NonZero" || string-ends-with ".NonZero" sym ->
       spec-unwrap-value first
     other -> term
   other -> term
@@ -349,7 +349,7 @@ spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term
     CApply _ _ _ _ -> case spec-unwind-apply (spec-unwrap-value term) [] of
       (CUse _ _ symbol role _, args) ->
         if role == "constructor" then spec-ctor-match symbol args locals ctors
-        else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then spec-ctor-match global-data-core-cons args locals ctors
+        else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then spec-ctor-match global-data-core-cons args locals ctors
         else []
       other -> []
     other -> []
@@ -480,13 +480,13 @@ spec-head-callee callees head = case head of
 spec-ho-kind: CoreTerm -> Option String
 spec-ho-kind head = case spec-head-sym head of
   Some sym ->
-    if sym == "map" || sym == "data/list.map" || sym == "Data.List.map" || sym == interface-global "Data.List.map"
+    if sym == "map" || sym == "data/list.map" || sym == "data/list.map" || sym == interface-global "data/list.map"
       || sym == "array-map" || sym == "data/array.array-map" || string-ends-with ".array-map" sym
       || string-ends-with ".map" sym || spec-op-tail sym "fmap" then Some "map"
-    else if sym == "foldr" || sym == "data/list.foldr" || sym == "Data.List.foldr" || sym == interface-global "Data.List.foldr"
+    else if sym == "foldr" || sym == "data/list.foldr" || sym == "data/list.foldr" || sym == interface-global "data/list.foldr"
       || sym == "array-foldr" || sym == "data/array.array-foldr" || string-ends-with ".array-foldr" sym
       || string-ends-with ".foldr" sym then Some "foldr"
-    else if sym == "foldl" || sym == "data/list.foldl" || sym == "Data.List.foldl" || sym == interface-global "Data.List.foldl"
+    else if sym == "foldl" || sym == "data/list.foldl" || sym == "data/list.foldl" || sym == interface-global "data/list.foldl"
       || sym == "array-foldl" || sym == "data/array.array-foldl" || string-ends-with ".array-foldl" sym
       || string-ends-with ".foldl" sym then Some "foldl"
     else None

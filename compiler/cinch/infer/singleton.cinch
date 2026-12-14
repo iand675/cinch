@@ -142,7 +142,7 @@ utype-contains-bisim ty = case ty of
 
 check-discard: Span -> Bool -> UType -> Store -> Store
 check-discard sp discarded ty st = if not discarded then st else case normalize st ty of
-  UApp (UApp (UCon name kind) error) value | (name == global-data-core-result) || name == "m.Data$2eCore.Result" ->
+  UApp (UApp (UCon name kind) error) value | (name == global-data-core-result) || name == "m.data$2fcore.Result" ->
     add-error sp "discarding a `Result`-typed expression without `ignore`: check the outcome or discard it on purpose (`ignore e`; the return-value discipline of JPL rule 7)" st
   other -> st
 
@@ -337,7 +337,7 @@ emit-sing-eq-bool sp kinds families env raw-carrier x1 x2 st =
     (CUse sp bool-ty "True" "constructor" [], st)
   else case carrier of
     UTuple fields -> emit-sing-eq-tuple sp kinds families env carrier fields x1 x2 st
-    UApp (UCon list-con _) elem-ty | (list-con == global-data-core-list) || list-con == "m.Data.Core.List" ->
+    UApp (UCon list-con _) elem-ty | (list-con == global-data-core-list) || list-con == "m.data/core.List" ->
       emit-sing-eq-list sp kinds families env carrier elem-ty x1 x2 st
     other -> case root-name carrier of
       Some owner -> case family-ctors owner families of
@@ -383,8 +383,8 @@ emit-sing-eq-pair-list sp kinds families env vs1 vs2 st =
 emit-sing-eq-list: Span -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> UType -> UType -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
 emit-sing-eq-list sp kinds families env list-ty elem-ty x1 x2 st =
   let bool-ty = primitive-type "Bool" in
-  let nil-sym = case lookup-binding global-data-core-nil env of Some _ -> global-data-core-nil; None -> "m.Data.Core.Nil" in
-  let cons-sym = case lookup-binding global-data-core-cons env of Some _ -> global-data-core-cons; None -> "m.Data.Core.Cons" in
+  let nil-sym = case lookup-binding global-data-core-nil env of Some _ -> global-data-core-nil; None -> "m.data/core.Nil" in
+  let cons-sym = case lookup-binding global-data-core-cons env of Some _ -> global-data-core-cons; None -> "m.data/core.Cons" in
   let cons-ctor-ty = UFun elem-ty (UFun list-ty list-ty) in
   let go-ty = UFun list-ty (UFun list-ty bool-ty) in
   case fresh-id st of
@@ -550,8 +550,8 @@ obligation-text ty = case ty of
   UPropNonNegative body -> "NonNegative " <> obligation-text body
   UIndexForget value -> obligation-text value
   UIndexPromote value -> obligation-text value
-  UIndexStringLength value -> string-concat-all ["(Data.String.string-length ", obligation-text value, ")"]
-  UIndexByteLength value -> string-concat-all ["(Data.Bytes.bytes-len ", obligation-text value, ")"]
+  UIndexStringLength value -> string-concat-all ["(data/string.string-length ", obligation-text value, ")"]
+  UIndexByteLength value -> string-concat-all ["(data/bytes.bytes-len ", obligation-text value, ")"]
   UIndexMeasure measure value -> string-concat-all ["(", index-measure-name measure, " ", obligation-text value, ")"]
   UIndexMath op left right -> string-concat-all ["(", obligation-text left, " ", op, " ", obligation-text right, ")"]
   other -> display-type-text ty

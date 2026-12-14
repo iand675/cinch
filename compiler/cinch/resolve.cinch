@@ -347,6 +347,17 @@ rename-expr visible locals e = case e of
   ERecordField s name value rest -> case rename-expr visible locals value of
     (renamed, errors) -> case rename-expr visible locals rest of
       (more, others) -> (ERecordField s name renamed more, errors <> others)
+  ERecordInit s path opt rest ->
+    let (val-opt, val-errs) = case opt of
+          Some v -> case rename-expr visible locals v of (rv, ve) -> (Some rv, ve)
+          None -> case path of
+            [label] -> case rename-expr visible locals (EVar s label) of (rv, ve) -> (Some rv, ve)
+            other -> (None, fail s "field punning in record update only applies to single field names") in
+    case rename-expr visible locals rest of
+      (more, others) -> (ERecordInit s path val-opt more, val-errs <> others)
+  ERecordSpread s spread rest -> case rename-expr visible locals spread of
+    (rspread, serrs) -> case rename-expr visible locals rest of
+      (more, others) -> (ERecordSpread s rspread more, serrs <> others)
   EProject s value name -> case rename-expr visible locals value of
     (renamed, errors) -> (EProject s renamed name, errors)
   EVar s name -> case resolve-use s False visible locals name of
@@ -1104,7 +1115,7 @@ resolve-context-with prepared p available base checked = case p of
           finish-resolution p sp modules sources prepared
             (resolve-ordered ordered blocked [] scopes base [] checked) [] base
         ((ordered, blocked), None) ->
-          let targets = import-target-index modules (reference-index ["Prelude"]) in
+          let targets = import-target-index modules (reference-index ["prelude", "prelude"]) in
           case interface-contexts targets available of
             (interfaces, headers) -> finish-resolution p sp modules sources prepared
               (resolve-ordered ordered blocked (reverse interfaces) (scope-index interfaces hash-map-empty) base [] checked)
@@ -1119,7 +1130,9 @@ finish-resolution p sp modules sources prepared resolution headers base = case r
     let source-records = source-record-symbols modules in
     let records = source-records <> imported-records in
     let record-index = reference-index-from source-records imported-record-index in
-    let prelude-available = (case hash-map-lookup "Prelude" indexed of Some prelude -> True; None -> False) in
+    let prelude-available = (case hash-map-lookup "prelude" indexed of
+      Some _ -> Some "prelude"
+      None -> case hash-map-lookup "prelude" indexed of Some _ -> Some "prelude"; None -> None) in
     let header-index = (case prepared of
       Some (PreparedDeclarations externals names indexed-records imports known scopes) -> index-module-names (reverse modules) imports
       None -> module-name-index (modules <> headers)) in
@@ -1194,7 +1207,7 @@ resolve-u64-to-nat u = case checked-u64-to-i64 u of
   Some i -> if 0 <= i then nat-from-i64 i else 0
   None -> 0
 
-source-contexts: HashMap String Module -> HashMap String Scoped -> List Scoped -> Bool -> (List String, HashMap String Bool) -> List Binding -> List Decl
+source-contexts: HashMap String Module -> HashMap String Scoped -> List Scoped -> Option String -> (List String, HashMap String Bool) -> List Binding -> List Decl
 source-contexts available all-scopes scopes prelude records base = case scopes of
   [] -> []
   (Scoped name surface body bindings) : rest ->
@@ -1365,7 +1378,7 @@ known-imports declarations seen names = case declarations of
 -- and their transitive imports. Runtime clients may import names that the
 -- producer has yet to generate. The expanded program checks those imports.
 source-import-closure: String -> List Module -> List String
-source-import-closure owner modules = walk-source-imports [owner, "Prelude"] (module-name-index modules) hash-map-empty []
+source-import-closure owner modules = walk-source-imports [owner, "prelude", "prelude"] (module-name-index modules) hash-map-empty []
 
 #[diverges]
 walk-source-imports: List String -> HashMap String Module -> HashMap String Bool -> List String -> List String
@@ -1375,11 +1388,13 @@ walk-source-imports pending modules seen visited = case pending of
     let declarations = (case hash-map-lookup name modules of Some m -> module-decls m; None -> []) in
     walk-source-imports (declared-imports declarations [] <> rest) modules (hash-map-insert name True seen) (name : visited)
 
-module-imports: String -> List Decl -> Bool -> List Binding -> List Binding -> List Decl -> List String
+module-imports: String -> List Decl -> Option String -> List Binding -> List Binding -> List Decl -> List String
 module-imports name declarations prelude base surface body = declared-imports declarations
-  (if prelude && name /= "Prelude" then ["Prelude"] else case base of
-    [] -> []
-    other -> consumed-base-imports base (binding-references surface <> declaration-references body) [])
+  (case prelude of
+    Some pname | name /= pname -> [pname]
+    other -> case base of
+      [] -> []
+      more -> consumed-base-imports base (binding-references surface <> declaration-references body) [])
 consumed-base-imports: List Binding -> List String -> List String -> List String
 consumed-base-imports bindings references found = case bindings of
   [] -> found

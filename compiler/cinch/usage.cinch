@@ -84,7 +84,7 @@ parameter-prefix rows = case rows of
 parameter-words: List Quant -> String
 parameter-words rows = case rows of
   [] -> ""
-  first : rest -> string-concat-all [if first.only then "{" else "(", first.name, " :: ", kind-text (first.kind), if first.only then "}" else ")", (case rest of [] -> ""; other -> " "), parameter-words rest]
+  first : rest -> string-concat-all [if first.only then "{" else "(", first.name, ": ", kind-text (first.kind), if first.only then "}" else ")", (case rest of [] -> ""; other -> " "), parameter-words rest]
 
 -- | Remove only the generated outer binder group, never a field's own unsupported forall.
 field-syntax: List Quant -> String -> Result String TypeExpr
@@ -141,8 +141,8 @@ apply-usage-args head items = case items of [] -> head; (ty, k) : rest -> apply-
 -- properties of the container and its element in the checked context.
 usage-container: String -> Option String
 usage-container name = if cell-type-name name || array-type-name name then Some name
-  else if name == "Data.Core.List" then Some (global-data-core-list)
-  else if name == "Data.Core.Option" then Some (global-data-core-option)
+  else if name == "data/core.List" then Some (global-data-core-list)
+  else if name == "data/core.Option" then Some (global-data-core-option)
   else None
 
 -- | Decode only closed first-order fields with actual kernel or nominal carrier kinds.

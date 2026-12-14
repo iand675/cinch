@@ -97,7 +97,7 @@ overloads i names = case names of
     other -> overloads i rest
 
 sequencing-providers: List String
-sequencing-providers = ["Effect.Sequencing.DirectSequencing", "Effect.Sequencing.ResultSequencing", "Effect.Sequencing.OptionSequencing", "Effect.Stm.StmSequencing"]
+sequencing-providers = ["effect/sequencing.DirectSequencing", "effect/sequencing.ResultSequencing", "effect/sequencing.OptionSequencing", "effect/stm.StmSequencing"]
 
 overload-candidates: Json -> List String
 overload-candidates candidates = case candidates of
@@ -114,12 +114,12 @@ candidate-references: List String -> List String -> List String
 candidate-references identities more = case identities of
   [] -> more
   identity : rest -> let tail = candidate-references rest more in
-    let methods = if identity == "Effect.Sequencing.DirectSequencing.pure" then
+    let methods = if identity == "effect/sequencing.DirectSequencing.pure" then
           map (\owner -> interface-global (string-concat owner ".pure")) sequencing-providers <> tail else tail in
     (interface-global identity) : (interface-global (nominal-owner identity)) : methods
 sequencing-references: List String -> List String
 sequencing-references providers = case providers of
-  [] -> [interface-global "Effect.Sequencing.SeqDirect"]
+  [] -> [interface-global "effect/sequencing.SeqDirect"]
   owner : rest -> (interface-global owner) : (interface-global (string-concat owner ".bind")) : (sequencing-references rest)
 
 candidate-json: List String -> Json
@@ -191,7 +191,7 @@ native-interface-mentioned: List String -> Bool
 native-interface-mentioned names = case names of
   [] -> False
   name : rest -> (case export-global name of
-    Ok identity -> has identity ["Effect.Test.Mutate.MutateCtx", "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.Mutant", "Effect.Test.Mutate.core-value", "Effect.Test.Property.Sample"]
+    Ok identity -> has identity ["effect/test/mutate.MutateCtx", "effect/test/mutate.CoreExpr", "effect/test/mutate.Mutant", "effect/test/mutate.core-value", "effect/test/property.Sample"]
     Err _ -> False) || native-interface-mentioned rest
 
 -- A source with a large reference list is cheaper to handle by scanning
@@ -224,15 +224,15 @@ compare-external-position (first, a) (second, b) =
 
 core-value-abi-references: HashMap String Bool -> List String
 core-value-abi-references refs =
-  if referenced (interface-global "Effect.Test.Mutate.core-value") refs then
+  if referenced (interface-global "effect/test/mutate.core-value") refs then
     map interface-global
-      [ "Effect.Test.Mutate.CoreSymbol", "Effect.Test.Mutate.MkCoreSymbol"
-      , "Effect.Test.Mutate.CoreType", "Effect.Test.Mutate.CTBool", "Effect.Test.Mutate.CTNominal"
-      , "Effect.Test.Mutate.CTFunction", "Effect.Test.Mutate.CTTuple", "Effect.Test.Mutate.CTVariable", "Effect.Test.Mutate.CTOpaque"
-      , "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.CLocal", "Effect.Test.Mutate.CGlobal"
-      , "Effect.Test.Mutate.CInt", "Effect.Test.Mutate.CBool", "Effect.Test.Mutate.CCall"
-      , "Effect.Test.Mutate.CIf", "Effect.Test.Mutate.COpaque"
-      , "Data.Core.List", "Data.Core.Nil", "Data.Core.Cons"
+      [ "effect/test/mutate.CoreSymbol", "effect/test/mutate.MkCoreSymbol"
+      , "effect/test/mutate.CoreType", "effect/test/mutate.CTBool", "effect/test/mutate.CTNominal"
+      , "effect/test/mutate.CTFunction", "effect/test/mutate.CTTuple", "effect/test/mutate.CTVariable", "effect/test/mutate.CTOpaque"
+      , "effect/test/mutate.CoreExpr", "effect/test/mutate.CLocal", "effect/test/mutate.CGlobal"
+      , "effect/test/mutate.CInt", "effect/test/mutate.CBool", "effect/test/mutate.CCall"
+      , "effect/test/mutate.CIf", "effect/test/mutate.COpaque"
+      , "data/core.List", "data/core.Nil", "data/core.Cons"
       ]
   else []
 
@@ -365,17 +365,17 @@ kernel-references used ds = case ds of
 -- mention; aliases have already resolved to the defining global here.
 float-arithmetic-references: String -> List String
 float-arithmetic-references symbol =
-  if symbol == "i.Data$2eMachine$2eadd$2df64" then ["i.Data$2eMachine$2eadd$2dfinite$2df64"]
-  else if symbol == "i.Data$2eMachine$2esub$2df64" then ["i.Data$2eMachine$2esub$2dfinite$2df64"]
-  else if symbol == "i.Data$2eMachine$2emul$2df64" then ["i.Data$2eMachine$2emul$2dfinite$2df64"]
-  else if symbol == "i.Data$2eMachine$2ediv$2df64" then ["i.Data$2eMachine$2ediv$2dfinite$2df64"]
-  else if symbol == "i.Data$2eMachine$2eadd$2df32" then ["i.Data$2eMachine$2eadd$2dfinite$2df32"]
-  else if symbol == "i.Data$2eMachine$2esub$2df32" then ["i.Data$2eMachine$2esub$2dfinite$2df32"]
-  else if symbol == "i.Data$2eMachine$2emul$2df32" then ["i.Data$2eMachine$2emul$2dfinite$2df32"]
-  else if symbol == "i.Data$2eMachine$2ediv$2df32" then ["i.Data$2eMachine$2ediv$2dfinite$2df32"]
+  if symbol == "i.data$2fmachine$2eadd$2df64" then ["i.data$2fmachine$2eadd$2dfinite$2df64"]
+  else if symbol == "i.data$2fmachine$2esub$2df64" then ["i.data$2fmachine$2esub$2dfinite$2df64"]
+  else if symbol == "i.data$2fmachine$2emul$2df64" then ["i.data$2fmachine$2emul$2dfinite$2df64"]
+  else if symbol == "i.data$2fmachine$2ediv$2df64" then ["i.data$2fmachine$2ediv$2dfinite$2df64"]
+  else if symbol == "i.data$2fmachine$2eadd$2df32" then ["i.data$2fmachine$2eadd$2dfinite$2df32"]
+  else if symbol == "i.data$2fmachine$2esub$2df32" then ["i.data$2fmachine$2esub$2dfinite$2df32"]
+  else if symbol == "i.data$2fmachine$2emul$2df32" then ["i.data$2fmachine$2emul$2dfinite$2df32"]
+  else if symbol == "i.data$2fmachine$2ediv$2df32" then ["i.data$2fmachine$2ediv$2dfinite$2df32"]
   else []
 kernel-canonical-reference: String -> List String
-kernel-canonical-reference name = if has name ["List", "Option", "Result"] then [interface-global (string-concat "Data.Core." name)] else []
+kernel-canonical-reference name = if has name ["List", "Option", "Result"] then [interface-global (string-concat "data/core." name)] else []
 kernel-canonical-references: List String -> List String
 kernel-canonical-references names = case names of
   [] -> []
@@ -396,7 +396,7 @@ external-type s name kind metadata =
 -- `kernel-canonical-type` states the same rule for its own path).
 canonical-kernel-type: TypeExpr -> TypeExpr
 canonical-kernel-type syntax = case syntax of
-  TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "Data.Core." name)) else syntax
+  TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "data/core." name)) else syntax
   TForall sp qs body -> TForall sp qs (canonical-kernel-type body)
   TFun sp domain result -> TFun sp (canonical-kernel-type domain) (canonical-kernel-type result)
   TApp sp head args -> TApp sp (canonical-kernel-type head) (canonical-kernel-arguments args)
@@ -469,7 +469,7 @@ patterns-references ps = case ps of [] -> []; p : rest -> pat-references p <> pa
 
 expr-references: Expr -> List String
 expr-references e = case e of
-  EVar s name -> if name == "b.parMap" then [name, interface-global "Data.Array.array-from-list", interface-global "Data.Array.array-to-list"] else [name]
+  EVar s name -> if name == "b.parMap" then [name, interface-global "data/array.array-from-list", interface-global "data/array.array-to-list"] else [name]
   EClosedMutationQuote sp owner original operand -> expr-references operand
   -- The resolver keeps the bare predicate name only inside kernel decide.
   -- Elaborating that test needs the checked list constructors in scope.
@@ -479,18 +479,20 @@ expr-references e = case e of
   ECon s name args -> name : (expr-references args)
   ERecord s name fields -> name : (expr-references fields)
   ERecordField s name value rest -> expr-references value <> expr-references rest
+  ERecordInit s path opt rest -> (case opt of Some v -> expr-references v; None -> []) <> expr-references rest
+  ERecordSpread s spread rest -> expr-references spread <> expr-references rest
   EProject s value name -> expr-references value
   ETuple s args -> expr-references args
-  EMap s args -> [global-data-core-nil, global-data-core-cons, interface-global "Data.FromMap.FromMap.from-map"] <> expr-references args
+  EMap s args -> [global-data-core-nil, global-data-core-cons, interface-global "data/from-map.FromMap.from-map"] <> expr-references args
   ERange s args -> global-data-fromlist-fromlist-from-list : ((interface-global (case args of
-    EArg a lo (EArg b hi (EArgsEnd end)) -> "Data.Enum.enum-from-to"
-    other -> "Data.Enum.enum-from-then-to")) : (expr-references args))
+    EArg a lo (EArg b hi (EArgsEnd end)) -> "data/enum.enum-from-to"
+    other -> "data/enum.enum-from-then-to")) : (expr-references args))
   EList s args -> [global-data-core-nil, global-data-core-cons, global-data-fromlist-fromlist-from-list] <> expr-references args
   ESupplied s f a -> expr-references f <> expr-references a
   EApp s f a -> expr-references f <> expr-references a
   EBin s op a b -> expr-references a <> expr-references b
   ENeg s (ELitInt at text) -> []
-  ENeg s x -> (interface-global "Algebra.Arithmetic.Neg.negate") : (expr-references x)
+  ENeg s x -> (interface-global "algebra/arithmetic.Neg.negate") : (expr-references x)
   ELam s ps body -> patterns-references ps <> expr-references body
   ELet s bs body -> expr-references bs <> expr-references body
   ELetScope sp body -> expr-references body
@@ -719,7 +721,7 @@ declaration-reference d = case d of
   DMethod s label name ty -> type-references ty
   DLaw s name syntax -> law-references syntax
   DMutateAttr sp name (Ok attribute) -> case mutate-attr-kind attribute of
-    MutateCheckKind -> case mutate-attr-mutators attribute of [] -> [interface-global "Effect.Test.Mutate.default-mutators"]; selected -> selected
+    MutateCheckKind -> case mutate-attr-mutators attribute of [] -> [interface-global "effect/test/mutate.default-mutators"]; selected -> selected
     other -> []
   DRewrite s name (RewriteSyntax targeted params bounds pattern replacement guard evidence) ->
     param-references params <> type-references bounds <> expr-references pattern <> expr-references replacement
@@ -737,8 +739,8 @@ declaration-reference d = case d of
   DCodata s name params observations -> param-references params <> ctor-references observations
   DEffect s name params ops -> param-references params <> ctor-references ops
   DInstance s only name params class-app members -> param-references params <> type-references class-app <> declaration-references (decls-of members)
-    <> (if has (interface-global "Effect.Test.Property.Sample") (type-references class-app) then
-      map interface-global ["Effect.Test.Property.gen-pure", "Effect.Test.Property.gen-pair", "Effect.Test.Property.prop-check"] else [])
+    <> (if has (interface-global "effect/test/property.Sample") (type-references class-app) then
+      map interface-global ["effect/test/property.gen-pure", "effect/test/property.gen-pair", "effect/test/property.prop-check"] else [])
   DReprBuilder s ctor pats rhs -> patterns-references pats <> expr-references rhs
   DReprJustify s tgt pats pf -> patterns-references pats <> expr-references pf
   DReprSpecialize s tgt pats rhs jopt -> tgt : (patterns-references pats <> expr-references rhs <> (case jopt of Some pf -> expr-references pf; None -> []))

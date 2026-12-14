@@ -553,7 +553,9 @@ module-visibility m done base checked =
   let (views, errors) = import-views (module-decls m) done in
   let (bare, clashes) = bare-imports views [] hash-map-empty in
   let qualified = qualified-imports views in
-  let prelude-bindings = case hash-map-lookup "Prelude" done of None -> base; Some (Scoped n surface body bindings) -> surface in
+  let prelude-bindings = case hash-map-lookup "prelude" done of
+        Some (Scoped n surface body bindings) -> surface
+        None -> base in
   let implicit-mutation = if mutation-requested (module-decls m) then mutation-api-bindings done checked else [] in
   let visible = declared <> qualify home declared <> bare <> qualified <> prelude-bindings <> implicit-mutation <> kernel-bindings builtin-bindings in
   (declared, visible, views, errors <> clashes <> qualified-duplicates (m.span) qualified hash-map-empty)
@@ -575,13 +577,15 @@ mutation-requested declarations = case declarations of
   DSource sp "#mutation-targets" metadata : rest -> True
   _ : rest -> mutation-requested rest
 mutation-api-bindings: HashMap String Scoped -> List LoadedInterface -> List Binding
-mutation-api-bindings scopes checked = let bindings = (case hash-map-lookup "Effect.Test.Mutate" scopes of
-  Some scope -> case scope.surface of [] -> mutation-interface-bindings checked; other -> other
-  None -> mutation-interface-bindings checked) in bindings <> qualify "Effect.Test.Mutate" bindings
+mutation-api-bindings scopes checked = case hash-map-lookup "effect/test/mutate" scopes of
+  Some scope -> let bindings = (case scope.surface of [] -> mutation-interface-bindings checked; other -> other) in bindings <> qualify "effect/test/mutate" bindings
+  None -> case hash-map-lookup "effect/test/mutate" scopes of
+    Some scope -> let bindings = (case scope.surface of [] -> mutation-interface-bindings checked; other -> other) in bindings <> qualify "effect/test/mutate" bindings
+    None -> let bindings = mutation-interface-bindings checked in bindings <> qualify "effect/test/mutate" bindings <> qualify "effect/test/mutate" bindings
 mutation-interface-bindings: List LoadedInterface -> List Binding
 mutation-interface-bindings interfaces = case interfaces of
   [] -> []
-  interface : rest -> if interface.name == "Effect.Test.Mutate" then interface-bindings interface else mutation-interface-bindings rest
+  interface : rest -> if interface.name == "effect/test/mutate" || interface.name == "effect/test/mutate" then interface-bindings interface else mutation-interface-bindings rest
 
 find-home: String -> List (String, LexicalScope) -> Option LexicalScope
 find-home name homes = case homes of
@@ -785,8 +789,8 @@ resolve-global-use sp constructor visible name = case visible-lookup name visibl
 -- bare prelude list constructor also denotes an indexed Vec constructor.
 vector-alternative: String -> String -> Option String
 vector-alternative written resolved =
-  if written == "Nil" && (resolved == global-data-core-nil || resolved == "m.Data.Core.Nil") then Some "b.Vec.Nil"
-  else if written == "Cons" && (resolved == global-data-core-cons || resolved == "m.Data.Core.Cons") then Some "b.Vec.Cons"
+  if written == "Nil" && (resolved == global-data-core-nil || resolved == "m.data/core.Nil") then Some "b.Vec.Nil"
+  else if written == "Cons" && (resolved == global-data-core-cons || resolved == "m.data/core.Cons") then Some "b.Vec.Cons"
   else None
 
 list-pattern: Span -> Pat -> Pat
@@ -874,10 +878,10 @@ branch-predicate-former visible name =
   (has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative"]) && (case visible-lookup name visible of
     Some binding ->
       (name == "NonZero" && binding.symbol == global-algebra-arithmetic-nonzero)
-      || (name == "NotNaN" && (binding.symbol == "i.Data$2eMachine$2eNotNaN" || binding.symbol == "s.Data$2eMachine$2eNotNaN" || binding.symbol == global-name "Data.Machine" "NotNaN"))
-      || (name == "Finite" && (binding.symbol == "i.Data$2eMachine$2eFinite" || binding.symbol == "s.Data$2eMachine$2eFinite" || binding.symbol == global-name "Data.Machine" "Finite"))
-      || (name == "Positive" && (binding.symbol == "i.Data$2eFloat$2ePositive" || binding.symbol == "s.Data$2eFloat$2ePositive" || binding.symbol == global-name "Data.Float" "Positive"))
-      || (name == "NonNegative" && (binding.symbol == "i.Data$2eFloat$2eNonNegative" || binding.symbol == "s.Data$2eFloat$2eNonNegative" || binding.symbol == global-name "Data.Float" "NonNegative"))
+      || (name == "NotNaN" && (binding.symbol == "i.data$2fmachine$2eNotNaN" || binding.symbol == "s.data$2fmachine$2eNotNaN" || binding.symbol == global-name "data/machine" "NotNaN"))
+      || (name == "Finite" && (binding.symbol == "i.data$2fmachine$2eFinite" || binding.symbol == "s.data$2fmachine$2eFinite" || binding.symbol == global-name "data/machine" "Finite"))
+      || (name == "Positive" && (binding.symbol == "i.data$2ffloat$2ePositive" || binding.symbol == "s.data$2ffloat$2ePositive" || binding.symbol == global-name "data/float" "Positive"))
+      || (name == "NonNegative" && (binding.symbol == "i.data$2ffloat$2eNonNegative" || binding.symbol == "s.data$2ffloat$2eNonNegative" || binding.symbol == global-name "data/float" "NonNegative"))
     None -> True)
 branch-literal: String -> Expr -> Bool
 branch-literal expected syntax = case syntax of

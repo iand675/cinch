@@ -86,19 +86,19 @@ evidence-arg-count ev = case ev of
 hashmap-mono-suffix-global: List CoreEvidence -> Option String
 hashmap-mono-suffix-global evidence = case evidence of
   [CEInstance _ _ h _ _, CEInstance _ _ e _ _] ->
-    if (same-str h "i.Data$2eString$2eHash_String" && same-str e "i.Data$2eString$2eEq_String")
-       || (same-str h "i.Data$2eString$2eEq_String" && same-str e "i.Data$2eString$2eHash_String") then Some "$2dstr"
-    else if (same-str h "i.Data$2eNat$2eHash_Nat" && same-str e "i.Data$2eNat$2eEq_Nat")
-       || (same-str h "i.Data$2eNat$2eEq_Nat" && same-str e "i.Data$2eNat$2eHash_Nat") then Some "$2dnat"
+    if (same-str h "i.data$2fstring$2eHash_String" && same-str e "i.data$2fstring$2eEq_String")
+       || (same-str h "i.data$2fstring$2eEq_String" && same-str e "i.data$2fstring$2eHash_String") then Some "$2dstr"
+    else if (same-str h "i.data$2fnat$2eHash_Nat" && same-str e "i.data$2fnat$2eEq_Nat")
+       || (same-str h "i.data$2fnat$2eEq_Nat" && same-str e "i.data$2fnat$2eHash_Nat") then Some "$2dnat"
     else None
   other -> None
 
 hashmap-mono-borrow-key: String -> Nat -> List CoreEvidence -> Option String
 hashmap-mono-borrow-key name argc evidence =
   let prefix-opt =
-        if same-str name "i.Data$2eHashMap$2ehash$2dmap$2dlookup" && argc == 2 then Some name
-        else if same-str name "i.Data$2eHashMap$2ehash$2dmap$2dinsert" && argc == 3 then Some name
-        else if same-str name "i.Data$2eHashMap$2ehash$2dmap$2ddelete" && argc == 2 then Some name
+        if same-str name "i.data$2fhash$2dmap$2ehash$2dmap$2dlookup" && argc == 2 then Some name
+        else if same-str name "i.data$2fhash$2dmap$2ehash$2dmap$2dinsert" && argc == 3 then Some name
+        else if same-str name "i.data$2fhash$2dmap$2ehash$2dmap$2ddelete" && argc == 2 then Some name
         else None in
   case prefix-opt of
     None -> None
@@ -1541,12 +1541,12 @@ is-concurrency-name name =
   || same-str name "cinch.runtime.selectTryWait" || same-str name "cinch.runtime.selectTakeRecv"
   || same-str name "cinch.runtime.selectTakeSend" || same-str name "cinch.runtime.selectTakeSendMust"
   || same-str name "cinch.runtime.stmPublish" || same-str name "cinch.runtime.stmState"
-  || string-starts-with "i.Effect$2eChannel$2e" name || string-starts-with "Effect.Channel." name
-  || string-starts-with "i.Effect$2eMVar$2e" name || string-starts-with "Effect.MVar." name
-  || string-starts-with "i.Effect$2eRwLock$2e" name || string-starts-with "Effect.RwLock." name
-  || string-starts-with "i.Effect$2eAtomic$2e" name || string-starts-with "Effect.Atomic." name
-  || string-starts-with "i.Effect$2eSTM$2e" name || string-starts-with "Effect.STM." name
-  || string-starts-with "i.Effect$2ePar$2e" name || string-starts-with "Effect.Par." name
+  || string-starts-with "i.effect$2fchannel$2e" name || string-starts-with "effect/channel." name
+  || string-starts-with "i.effect$2fconcurrent$2fmvar$2e" name || string-starts-with "effect/concurrent/mvar." name
+  || string-starts-with "i.effect$2fconcurrent$2frwlock$2e" name || string-starts-with "effect/concurrent/rwlock." name
+  || string-starts-with "i.effect$2fconcurrent$2fatomic$2e" name || string-starts-with "effect/concurrent/atomic." name
+  || string-starts-with "i.effect$2fstm$2e" name || string-starts-with "effect/stm." name
+  || string-starts-with "i.effect$2fconcurrent$2e" name || string-starts-with "effect/concurrent." name
 
 #[diverges]
 term-uses-concurrency: CoreTerm -> Bool

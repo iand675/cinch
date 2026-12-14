@@ -67,11 +67,11 @@ product-pattern sp patterns = case patterns of
   p : rest -> CPTuple sp (product-type patterns) (CPField sp p (CPField sp (product-pattern sp rest) (CPDone sp)))
 decode-result: McValue -> Result String (Bool, String)
 decode-result result = case result of
-  McNominal name fields | canonical-native-identity name == "Data.Core.Ok" -> case mc-fields-to-list fields of
+  McNominal name fields | canonical-native-identity name == "data/core.Ok" -> case mc-fields-to-list fields of
     [McInt trials] -> Ok (True, "checked (" <> int-to-string trials <> " native generated trials; sampled, not proved)")
     other -> Err "native prop-check returned malformed successful trial count"
-  McNominal name fields | canonical-native-identity name == "Data.Core.Err" -> case mc-fields-to-list fields of
-    [McNominal failure details] | canonical-native-identity failure == "Effect.Test.Property.PropFailure" ->
+  McNominal name fields | canonical-native-identity name == "data/core.Err" -> case mc-fields-to-list fields of
+    [McNominal failure details] | canonical-native-identity failure == "effect/test/property.PropFailure" ->
       case mc-fields-to-list details of
         [trial, original, shrunk, shrinks, choices] ->
           Ok (False, "native generated counterexample: trial=" <> render-value trial <> "; original=" <> render-value original

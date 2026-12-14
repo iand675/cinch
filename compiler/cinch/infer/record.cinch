@@ -94,7 +94,7 @@ constrained-pure givens candidates = case givens of
 lookup-overload: Span -> String -> List String -> List CheckedBinding -> Store -> (CoreTerm, Store)
 lookup-overload sp name candidates env st =
   let givens = env-givens env in
-  if has "Effect.Sequencing.DirectSequencing.pure" candidates then
+  if has "effect/sequencing.DirectSequencing.pure" candidates then
     (case constrained-pure givens candidates of
       Some selected -> lookup-value sp (interface-global selected) env st
       None -> case select-provider givens of
@@ -170,20 +170,20 @@ decision-operator: String -> Option String
 decision-operator name =
   if has name ["&&", "||", "<", "<=", ">", ">=", "==", "/="] then Some name
   else case export-global name of
-    Ok "Relation.Eq.Eq.==" -> Some "=="
-    Ok "Relation.Eq.Eq./=" -> Some "/="
-    Ok "Relation.Ord.Ord.<" -> Some "<"
-    Ok "Relation.Ord.Ord.<=" -> Some "<="
-    Ok "Relation.Ord.Ord.>" -> Some ">"
-    Ok "Relation.Ord.Ord.>=" -> Some ">="
+    Ok "relation/eq.Eq.==" -> Some "=="
+    Ok "relation/eq.Eq./=" -> Some "/="
+    Ok "relation/ord.Ord.<" -> Some "<"
+    Ok "relation/ord.Ord.<=" -> Some "<="
+    Ok "relation/ord.Ord.>" -> Some ">"
+    Ok "relation/ord.Ord.>=" -> Some ">="
     other -> None
 decision-math-operator: String -> Option String
 decision-math-operator name =
   if has name ["+", "-", "*"] then Some name
   else case export-global name of
-    Ok "Algebra.Arithmetic.Add.+" -> Some "+"
-    Ok "Algebra.Arithmetic.Sub.-" -> Some "-"
-    Ok "Algebra.Arithmetic.Mul.*" -> Some "*"
+    Ok "algebra/arithmetic.Add.+" -> Some "+"
+    Ok "algebra/arithmetic.Sub.-" -> Some "-"
+    Ok "algebra/arithmetic.Mul.*" -> Some "*"
     other -> None
 decision-hint: List CheckedBinding -> Expr -> Option UType
 decision-hint env expression = case expression of

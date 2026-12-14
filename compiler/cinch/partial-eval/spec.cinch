@@ -1159,7 +1159,7 @@ pe-is-word-type non-words ty =
     Some name ->
       if name == "I128" || name == "U128"
          || name == "Borrow" || name == "MutBorrow" || name == "Ref" || name == "Mut"
-         || name == "FixedArray" || name == "Prim.Array.FixedArray" || name == "Data.Array.FixedArray"
+         || name == "FixedArray" || name == "Prim.Array.FixedArray" || name == "data/array.FixedArray"
          || pe-in-string-set name non-words
       then False
       else True

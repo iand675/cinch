@@ -659,7 +659,7 @@ tv-rich-runtime-name raw =
 tv-rich-is-dma: String -> Bool
 tv-rich-is-dma raw =
   let name = tv-rich-runtime-name raw in
-  string-starts-with "Prim.Atomic.raw-load-" name || string-starts-with "Prim.Atomic.raw-store-" name
+  string-starts-with "prim/atomic.raw-load-" name || string-starts-with "prim/atomic.raw-store-" name
 
 tv-rich-bind-llvm-args: List String -> List String -> Result String (List (String, String))
 tv-rich-bind-llvm-args params args = case (params, args) of

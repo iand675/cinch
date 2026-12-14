@@ -219,31 +219,31 @@ ctx-sym: AdCtx -> String -> String
 ctx-sym ctx canonical = lookup-binding-sym canonical (ctx.syms)
 
 mk-fadd: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm -> CoreTerm
-mk-fadd ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.add-f32"; PF64 -> "Data.Machine.add-f64")) [t, t] t [a, b]
+mk-fadd ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.add-f32"; PF64 -> "data/machine.add-f64")) [t, t] t [a, b]
 
 mk-fsub: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm -> CoreTerm
-mk-fsub ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.sub-f32"; PF64 -> "Data.Machine.sub-f64")) [t, t] t [a, b]
+mk-fsub ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.sub-f32"; PF64 -> "data/machine.sub-f64")) [t, t] t [a, b]
 
 mk-fmul: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm -> CoreTerm
-mk-fmul ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.mul-f32"; PF64 -> "Data.Machine.mul-f64")) [t, t] t [a, b]
+mk-fmul ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.mul-f32"; PF64 -> "data/machine.mul-f64")) [t, t] t [a, b]
 
 mk-fdiv: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm -> CoreTerm
-mk-fdiv ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.div-f32"; PF64 -> "Data.Machine.div-f64")) [t, t] t [a, b]
+mk-fdiv ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.div-f32"; PF64 -> "data/machine.div-f64")) [t, t] t [a, b]
 
 mk-fneg: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm
-mk-fneg ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.neg-f32"; PF64 -> "Data.Machine.neg-f64")) [t] t [a]
+mk-fneg ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.neg-f32"; PF64 -> "data/machine.neg-f64")) [t] t [a]
 
 mk-fge: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm -> CoreTerm
-mk-fge ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.Machine.fge-f32"; PF64 -> "Data.Machine.fge-f64")) [t, t] ty-bool [a, b]
+mk-fge ctx sp p a b = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/machine.fge-f32"; PF64 -> "data/machine.fge-f64")) [t, t] ty-bool [a, b]
 
 mk-fsin: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm
-mk-fsin ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.AD.sin-f32"; PF64 -> "Data.AD.sin-f64")) [t] t [a]
+mk-fsin ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/ad.sin-f32"; PF64 -> "data/ad.sin-f64")) [t] t [a]
 
 mk-fcos: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm
-mk-fcos ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.AD.cos-f32"; PF64 -> "Data.AD.cos-f64")) [t] t [a]
+mk-fcos ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/ad.cos-f32"; PF64 -> "data/ad.cos-f64")) [t] t [a]
 
 mk-fexp: AdCtx -> Span -> FPrec -> CoreTerm -> CoreTerm
-mk-fexp ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "Data.AD.exp-f32"; PF64 -> "Data.AD.exp-f64")) [t] t [a]
+mk-fexp ctx sp p a = let t = prec-ty p in mk-prim-call sp (ctx-sym ctx (case p of PF32 -> "data/ad.exp-f32"; PF64 -> "data/ad.exp-f64")) [t] t [a]
 
 -- Array runtime calls
 mk-arr-len: Span -> UType -> CoreTerm -> CoreTerm
@@ -498,24 +498,24 @@ head-use-info term = case strip-wrappers term of
   other -> None
 
 is-jvp2-name: String -> Bool
-is-jvp2-name name = name == "cinch.ad.jvp2" || canonical-sym name == "Data.AD.jvp2"
+is-jvp2-name name = name == "cinch.ad.jvp2" || canonical-sym name == "data/ad.jvp2"
 
 is-vjp2-name: String -> Bool
-is-vjp2-name name = name == "cinch.ad.vjp2" || canonical-sym name == "Data.AD.vjp2"
+is-vjp2-name name = name == "cinch.ad.vjp2" || canonical-sym name == "data/ad.vjp2"
 
 is-ad-wrapper-name: String -> Bool
 is-ad-wrapper-name name =
   let c = canonical-sym name in
-  c == "Data.AD.jvp"
-  || c == "Data.AD.vjp"
-  || c == "Data.AD.deriv-f32"
-  || c == "Data.AD.deriv-f64"
-  || c == "Data.AD.grad-f32"
-  || c == "Data.AD.grad-f64"
-  || c == "Data.AD.value-and-grad-f32"
-  || c == "Data.AD.value-and-grad-f64"
-  || c == "Data.AD.hvp-f32"
-  || c == "Data.AD.hvp-f64"
+  c == "data/ad.jvp"
+  || c == "data/ad.vjp"
+  || c == "data/ad.deriv-f32"
+  || c == "data/ad.deriv-f64"
+  || c == "data/ad.grad-f32"
+  || c == "data/ad.grad-f64"
+  || c == "data/ad.value-and-grad-f32"
+  || c == "data/ad.value-and-grad-f64"
+  || c == "data/ad.hvp-f32"
+  || c == "data/ad.hvp-f64"
 
 #[diverges]
 term-mentions-ad: CoreTerm -> Bool
@@ -1022,28 +1022,28 @@ classify-scalar-op: String -> Option ScalarOp
 classify-scalar-op raw =
   let sym = canonical-sym raw in
   case sym of
-  "Data.Machine.add-f32" -> Some (SOAdd PF32)
-  "Data.Machine.sub-f32" -> Some (SOSub PF32)
-  "Data.Machine.mul-f32" -> Some (SOMul PF32)
-  "Data.Machine.div-f32" -> Some (SODiv PF32)
-  "Data.Machine.neg-f32" -> Some (SONeg PF32)
-  "Data.Machine.abs-f32" -> Some (SOAbs PF32)
-  "Data.Machine.sqrt-f32" -> Some (SOSqrt PF32)
-  "Data.AD.sin-f32" -> Some (SOSin PF32)
-  "Data.AD.cos-f32" -> Some (SOCos PF32)
-  "Data.AD.exp-f32" -> Some (SOExp PF32)
-  "Data.AD.log-f32" -> Some (SOLog PF32)
-  "Data.Machine.add-f64" -> Some (SOAdd PF64)
-  "Data.Machine.sub-f64" -> Some (SOSub PF64)
-  "Data.Machine.mul-f64" -> Some (SOMul PF64)
-  "Data.Machine.div-f64" -> Some (SODiv PF64)
-  "Data.Machine.neg-f64" -> Some (SONeg PF64)
-  "Data.Machine.abs-f64" -> Some (SOAbs PF64)
-  "Data.Machine.sqrt-f64" -> Some (SOSqrt PF64)
-  "Data.AD.sin-f64" -> Some (SOSin PF64)
-  "Data.AD.cos-f64" -> Some (SOCos PF64)
-  "Data.AD.exp-f64" -> Some (SOExp PF64)
-  "Data.AD.log-f64" -> Some (SOLog PF64)
+  "data/machine.add-f32" -> Some (SOAdd PF32)
+  "data/machine.sub-f32" -> Some (SOSub PF32)
+  "data/machine.mul-f32" -> Some (SOMul PF32)
+  "data/machine.div-f32" -> Some (SODiv PF32)
+  "data/machine.neg-f32" -> Some (SONeg PF32)
+  "data/machine.abs-f32" -> Some (SOAbs PF32)
+  "data/machine.sqrt-f32" -> Some (SOSqrt PF32)
+  "data/ad.sin-f32" -> Some (SOSin PF32)
+  "data/ad.cos-f32" -> Some (SOCos PF32)
+  "data/ad.exp-f32" -> Some (SOExp PF32)
+  "data/ad.log-f32" -> Some (SOLog PF32)
+  "data/machine.add-f64" -> Some (SOAdd PF64)
+  "data/machine.sub-f64" -> Some (SOSub PF64)
+  "data/machine.mul-f64" -> Some (SOMul PF64)
+  "data/machine.div-f64" -> Some (SODiv PF64)
+  "data/machine.neg-f64" -> Some (SONeg PF64)
+  "data/machine.abs-f64" -> Some (SOAbs PF64)
+  "data/machine.sqrt-f64" -> Some (SOSqrt PF64)
+  "data/ad.sin-f64" -> Some (SOSin PF64)
+  "data/ad.cos-f64" -> Some (SOCos PF64)
+  "data/ad.exp-f64" -> Some (SOExp PF64)
+  "data/ad.log-f64" -> Some (SOLog PF64)
   _ -> None
 
 -- ---------------------------------------------------------------------------

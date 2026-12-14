@@ -803,11 +803,35 @@ record-init-separator fuel sp build toks src fix acc =
       else PBad
     [] -> PBad
 
--- The initializers as a spine, in written order.
-record-init-spine: Span -> List Expr -> Expr
-record-init-spine sp fields = case fields of
+-- The initializers as a spine, in written order. Plain construction and
+-- field punning produce `ERecordField` directly so every consumer sees the
+-- uniform record-literal representation; spreads and nested paths keep
+-- `ERecordSpread`/`ERecordInit` nodes.
+plain-record-inits: List Expr -> Bool
+plain-record-inits fields = case fields of
+  [] -> True
+  ERecordInit _ [label] _ _ : rest -> plain-record-inits rest
+  other : rest -> False
+
+record-field-spine: Span -> List Expr -> Expr
+record-field-spine sp fields = case fields of
   [] -> EArgsEnd sp
-  f : rest -> ERecordField (expr-span f) "" f (record-init-spine sp rest)
+  ERecordInit fsp [label] opt _ : rest ->
+    let val = case opt of Some v -> v; None -> EVar fsp label in
+    ERecordField (expr-span val) label val (record-field-spine sp rest)
+  f : rest -> record-field-spine sp rest
+
+record-update-spine: Span -> List Expr -> Expr
+record-update-spine sp fields = case fields of
+  [] -> EArgsEnd sp
+  ERecordInit fsp path opt _ : rest -> ERecordInit fsp path opt (record-update-spine sp rest)
+  ERecordSpread fsp spread _ : rest -> ERecordSpread fsp spread (record-update-spine sp rest)
+  f : rest -> record-update-spine sp rest
+
+record-init-spine: Span -> List Expr -> Expr
+record-init-spine sp fields =
+  if plain-record-inits fields then record-field-spine sp fields
+  else record-update-spine sp fields
 
 #[decreases(fuel)]
 parse-prefix: Nat -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr

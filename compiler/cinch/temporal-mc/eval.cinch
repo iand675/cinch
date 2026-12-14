@@ -836,7 +836,7 @@ enumerate-builtin-domain ctx ty datas = case ty of
   UCon name _ -> case find-core-data name datas of
     Some dt -> case nullary-ctor-names (core-data-constructors dt) of
       Some ctors -> Ok (make-nullary-values ctors)
-      None -> Err (cat ["temporal machine action parameter type `", short-ident name, "` has no finite enumerable domain (use `Bool`, a finite enum `data`, `Fin n`, `InRange 0 2 Nat`, or implement `Data.Finite.Finite`)"])
+      None -> Err (cat ["temporal machine action parameter type `", short-ident name, "` has no finite enumerable domain (use `Bool`, a finite enum `data`, `Fin n`, `InRange 0 2 Nat`, or implement `data/finite.Finite`)"])
     None -> Err (cat ["temporal machine action parameter type `", short-ident name, "` has no finite enumerable domain"])
   UApp (UCon name _) inner | ends-with-dot name "Option" || same (short-ident name) "Option" ->
     (case enumerate-domain ctx inner datas of
@@ -856,7 +856,7 @@ enumerate-builtin-domain ctx ty datas = case ty of
       (Some lo, Some hi) | lo <= hi && int-sub hi lo <= 256 -> Ok (int-range-values lo hi)
       other -> Err (cat ["temporal machine action parameter refinement `", type-text ty, "` has no finite integer bounds (use `InRange lo hi Nat` or `lo <= x && x <= hi`)"])
   UTuple spine -> enumerate-tuple-spine ctx spine datas
-  other -> Err (cat ["temporal machine action parameter type `", type-text ty, "` has no finite enumerable domain (use `Bool`, a finite enum `data`, `Fin n`, `InRange 0 2 Nat`, or implement `Data.Finite.Finite`)"])
+  other -> Err (cat ["temporal machine action parameter type `", type-text ty, "` has no finite enumerable domain (use `Bool`, a finite enum `data`, `Fin n`, `InRange 0 2 Nat`, or implement `data/finite.Finite`)"])
 
 is-nat-type: UType -> Bool
 is-nat-type ty = case ty of UCon name _ -> same name "Nat"; other -> False

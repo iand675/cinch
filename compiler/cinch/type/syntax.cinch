@@ -371,9 +371,9 @@ data TypeFamilyRuleSet = {
 
 }
 promoted-nil-name: String
-promoted-nil-name = "ctor:Data.Core.Nil"
+promoted-nil-name = "ctor:data/core.Nil"
 promoted-cons-name: String
-promoted-cons-name = "ctor:Data.Core.Cons"
+promoted-cons-name = "ctor:data/core.Cons"
 promoted-ctor-name: String -> Bool
 promoted-ctor-name name = ge-i64 (string-compare name "ctor:") 0 && lt-i64 (string-compare name "ctor;") 0
 strip-ctor-prefix: String -> String

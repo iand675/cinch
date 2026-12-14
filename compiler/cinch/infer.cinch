@@ -425,15 +425,15 @@ core-zero-alloc-callee name =
     || ends-with-text name ".&&" || ends-with-text name ".||" || ends-with-text name ".not"
     || ends-with-text name ".wrapping-add-i64" || ends-with-text name ".wrapping-sub-i64"
     || ends-with-text name ".wrapping-mul-i64" || ends-with-text name ".eq-i64"
-    || string-starts-with "i.Prim$2eMachine$2e" name || string-starts-with "i.Data$2eMachine$2e" name
-    || string-starts-with "i.Prim$2eWide$2e" name || string-starts-with "i.Data$2eWide$2e" name
-    || string-starts-with "Prim.Machine." name || string-starts-with "Data.Machine." name
-    || string-starts-with "Prim.Wide." name || string-starts-with "Data.Wide." name
-    || string-starts-with "i.Algebra$2eArithmetic$2e" name || string-starts-with "Algebra.Arithmetic." name
-    || string-starts-with "i.Algebra$2eBits$2e" name || string-starts-with "Algebra.Bits." name
-    || string-starts-with "i.Data$2eCompare$2e" name || string-starts-with "Data.Compare." name
-    || string-starts-with "i.Relation$2eEq$2e" name || string-starts-with "Relation.Eq." name
-    || string-starts-with "i.Relation$2eOrd$2e" name || string-starts-with "Relation.Ord." name
+    || string-starts-with "i.prim$2fmachine$2e" name || string-starts-with "i.data$2fmachine$2e" name
+    || string-starts-with "i.prim$2fwide$2e" name || string-starts-with "i.data$2fwide$2e" name
+    || string-starts-with "prim/machine." name || string-starts-with "data/machine." name
+    || string-starts-with "prim/wide." name || string-starts-with "data/wide." name
+    || string-starts-with "i.algebra$2farithmetic$2e" name || string-starts-with "algebra/arithmetic." name
+    || string-starts-with "i.algebra$2fbits$2e" name || string-starts-with "algebra/bits." name
+    || string-starts-with "i.data$2fcompare$2e" name || string-starts-with "data/compare." name
+    || string-starts-with "i.relation$2feq$2e" name || string-starts-with "relation/eq." name
+    || string-starts-with "i.relation$2ford$2e" name || string-starts-with "relation/ord." name
     || ends-with-text name ".lt-i64" || ends-with-text name ".le-i64"
     || ends-with-text name ".nat-to-int" || ends-with-text name ".int-to-nat"
     || ends-with-text name ".nat-sub" || ends-with-text name ".nat-cmp"

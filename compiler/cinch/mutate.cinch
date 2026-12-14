@@ -502,16 +502,16 @@ prepare-mutation-modules modules entries = case modules of
       let sp = m.span in
       let helper = fresh-mutation-root declarations 0 in
       let selectors = entry-selector-expressions selected in
-      let expression = TName sp "Effect.Test.Mutate.CoreExpr" in
-      let mutant = TName sp "Effect.Test.Mutate.Mutant" in
-      let context = TName sp "Effect.Test.Mutate.MutateCtx" in
+      let expression = TName sp "effect/test/mutate.CoreExpr" in
+      let mutant = TName sp "effect/test/mutate.Mutant" in
+      let context = TName sp "effect/test/mutate.MutateCtx" in
       let plugin = TFun sp context (TFun sp expression (mutation-list-type sp mutant)) in
       let metadata = JObj "symbols" (mutation-names-json (map mut-entry-fn selected)) (JObj "helper" (JStr helper) JObjEnd) in
-      let imports = (if m.name == "Data.Core" then [] else [DImport sp "Data.Core" [] (Some "Data.Core") [] [] []]) <> (if m.name == "Effect.Test.Mutate" then [] else [DImport sp "Effect.Test.Mutate" [] (Some "Effect.Test.Mutate") [] [] []]) in
+      let imports = (if m.name == "data/core" then [] else [DImport sp "data/core" [] (Some "data/core") [] [] []]) <> (if m.name == "effect/test/mutate" then [] else [DImport sp "effect/test/mutate" [] (Some "effect/test/mutate") [] [] []]) in
       Module sp (m.name) (decl-spine sp (imports <> declarations <>
         [DSig sp helper (mutation-list-type sp plugin), DFun sp helper [([], EList sp (expr-spine sp selectors))], DSource sp "#mutation-targets" metadata])) : prepare-mutation-modules rest entries
 mutation-list-type: Span -> TypeExpr -> TypeExpr
-mutation-list-type sp element = TApp sp (TName sp "Data.Core.List") (TArg sp element (TArgsEnd sp))
+mutation-list-type sp element = TApp sp (TName sp "data/core.List") (TArg sp element (TArgsEnd sp))
 module-mutation-entries: String -> List MutationEntry -> List MutationEntry
 module-mutation-entries home entries = case entries of [] -> []; entry : rest -> if mut-entry-module entry == home then entry : module-mutation-entries home rest else module-mutation-entries home rest
 entry-selector-expressions: List MutationEntry -> List Expr
@@ -568,7 +568,7 @@ find-fn-clauses mname fname ms = case ms of
 
 mutation-selectors: List String -> List String
 mutation-selectors selected = case selected of
-  [] -> ["Effect.Test.Mutate.default-mutators"]
+  [] -> ["effect/test/mutate.default-mutators"]
   _ -> selected
 
 mutate-checked-clauses: (List CoreGiven -> UType -> Bool) -> CheckedProgram -> CoreDefinition -> String -> String -> List String -> List (List Pat, Expr) -> List (List Pat, Expr) -> List CoreClause -> Nat -> Result String (List GeneratedMutant, Nat)

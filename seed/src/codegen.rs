@@ -5521,13 +5521,16 @@ const CPR_MAX_FIELDS: usize = 3;
 /// A self tail call is a jump and counts for neither rule. An apply twin
 /// enters a unit outside the set with an ordinary call, which adds one
 /// frame that the next call does not grow.
-/// LLVM's AArch64 `-O0` (GlobalISel) backend miscompiles `musttail call tailcc`
-/// when `i128` (`Class::Wide`) arguments spill past the 8 integer argument
-/// registers (`x0..x7`) onto the stack: the callee-pops stack argument copy
-/// corrupts stack-passed `i128` slots even between identical prototypes, while
-/// the C convention lowers the same `musttail` cleanly. Keep units with a
-/// stack-spilled `Wide` parameter on the C convention on AArch64.
-fn has_stack_wide_param(f: &FnDef, reg: &Registry, arch: &str) -> bool {
+/// LLVM's AArch64 backend miscompiles `musttail call tailcc` when a function's
+/// arguments spill past the 8 integer argument registers (`x0..x7`) onto the
+/// stack: under `-O0` (GlobalISel), callee-pops stack argument copy corrupts
+/// stack-passed `i128` (`Class::Wide`) slots, and under `-O1`/`-O2` (Apple Clang
+/// 21 / LLVM), sibling tail branches out of a stack-spilled `tailcc` function
+/// fail to pop the incoming `tailcc` stack-argument bytes while callers still
+/// adjust `sp`, corrupting `fp`/`lr`. Keeping units with any stack-spilled
+/// parameter on the C convention on AArch64 preserves both correctness and
+/// constant stack via widened `#tail` workers.
+fn has_stack_param_on_aarch64(f: &FnDef, reg: &Registry, arch: &str) -> bool {
     if arch != "aarch64" {
         return false;
     }
@@ -5538,12 +5541,12 @@ fn has_stack_wide_param(f: &FnDef, reg: &Registry, arch: &str) -> bool {
             || f.repr.params.get(i).copied() == Some(Class::Wide);
         if is_wide {
             regs = (regs + 1) & !1;
-            if regs + 2 > 8 {
-                return true;
-            }
             regs += 2;
         } else {
             regs += 1;
+        }
+        if regs > 8 {
+            return true;
         }
     }
     false
@@ -5553,7 +5556,7 @@ fn tail_units(p: &Program, reg: &Registry, arch: &str) -> HashSet<String> {
     let blocked: HashSet<&str> = p
         .fns
         .iter()
-        .filter(|f| has_stack_wide_param(f, reg, arch))
+        .filter(|f| has_stack_param_on_aarch64(f, reg, arch))
         .map(|f| f.id.0.as_str())
         .collect();
     fn result(reg: &Registry, unit: &str) -> (Option<String>, Option<(String, String)>, &'static str) {
@@ -20795,6 +20798,44 @@ int main(void) {{
             assert!(!ir.contains("define tailcc i64 @\"T.g#cc\""), "stack-wide unit must stay off tailcc:\n{ir}");
         }
         assert_eq!(run("stack_wide_mutual_tail", &prog), 42);
+    }
+
+    #[test]
+    fn stack_spilled_scalar_tail_unit_stays_off_tailcc_on_aarch64() {
+        // Two mutually tail-recursive units with 10 scalar words: past 8
+        // argument registers on AArch64, `tailcc` spills params onto the
+        // stack where LLVM sibling-call optimization corrupts SP adjustment.
+        let params: Vec<&str> = vec!["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9"];
+        let f = fndef(
+            "T.f",
+            &params,
+            Core::If(
+                Box::new(app(p(cmp(CmpOp::Eq)), vec![v(0), n(0)])),
+                CBranch::new(v(9)),
+                CBranch::new(app(
+                    g("T.g"),
+                    vec![
+                        app(p(arith(ArithOp::Sub)), vec![v(0), n(1)]),
+                        v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9),
+                    ],
+                )),
+            ),
+        );
+        let gg = fndef(
+            "T.g",
+            &params,
+            app(g("T.f"), vec![v(0), v(1), v(2), v(3), v(4), v(5), v(6), v(7), v(8), v(9)]),
+        );
+        let prog = main_prog(
+            vec![f, gg],
+            app(g("T.f"), vec![n(10), n(1), n(2), n(3), n(4), n(5), n(6), n(7), n(8), n(42)]),
+        );
+        let ir = emit(&prog).expect("emit");
+        if cfg!(target_arch = "aarch64") {
+            assert!(!ir.contains("define tailcc i64 @\"T.f#cc\""), "stack-spilled scalar unit must stay off tailcc:\n{ir}");
+            assert!(!ir.contains("define tailcc i64 @\"T.g#cc\""), "stack-spilled scalar unit must stay off tailcc:\n{ir}");
+        }
+        assert_eq!(run("stack_spilled_scalar_tail", &prog), 42);
     }
 
     #[test]

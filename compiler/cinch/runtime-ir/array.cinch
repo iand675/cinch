@@ -1391,7 +1391,7 @@ trmc-all-pure-after w idx hole-idx args = case args of
 trmc-ctor-resolve: Writer -> String -> List UType -> List CoreTerm -> Option (CoreData, CoreConstructor, List Nat, Nat)
 trmc-ctor-resolve w name actuals args =
   let dname = display-global-name name in
-  let cname = (if dname == "Data.List.:" && list-is-singleton actuals && list-length args == 2 then
+  let cname = (if dname == "data/list.:" && list-is-singleton actuals && list-length args == 2 then
         (case constructor global-data-core-cons (writer-program w) of
           Some _ -> global-data-core-cons
           None -> name)
@@ -1433,7 +1433,7 @@ trmc-find-var-hole lid args idx found = case args of
 
 trmc-ctor-spine: CoreTerm -> Option (String, List UType, List CoreTerm)
 trmc-ctor-spine term = case head term of
-  CUse _ _ cname role actuals | role == "constructor" || (display-global-name cname == "Data.List.:" && list-is-singleton actuals) ->
+  CUse _ _ cname role actuals | role == "constructor" || (display-global-name cname == "data/list.:" && list-is-singleton actuals) ->
     Some (cname, actuals, arguments term [])
   other -> None
 

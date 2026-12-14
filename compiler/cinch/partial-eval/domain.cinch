@@ -443,15 +443,15 @@ pe-zero-for-ty sp ty = CInt sp ty "0"
 pe-is-not-op: String -> Bool
 pe-is-not-op op = case op of
   "cinch.prim.notBool" -> True
-  "Data.Bool.not" -> True
-  "i.Data$2eBool$2enot" -> True
-  "Data.Bool.prim-not-bool" -> True
-  "i.Data$2eBool$2eprim$2dnot$2dbool" -> True
+  "data/bool.not" -> True
+  "i.data$2fbool$2enot" -> True
+  "data/bool.prim-not-bool" -> True
+  "i.data$2fbool$2eprim$2dnot$2dbool" -> True
   other -> False
 
 pe-is-nil-term: CoreTerm -> Bool
 pe-is-nil-term term = case term of
-  CUse _ _ "i.Data$2eCore$2eNil" "constructor" _ -> True
+  CUse _ _ "i.data$2fcore$2eNil" "constructor" _ -> True
   other -> False
 
 pe-is-empty-str: CoreTerm -> Bool
@@ -731,10 +731,10 @@ pe-is-pure-machine-or-scalar-extern gname =
     Some _ -> True
     None ->
       let dec = pe-raw-global-name gname in
-      dec == "Data.Bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
-        || dec == "Data.Nat.nat-to-i64" || dec == "cinch.runtime.natToI64"
-        || dec == "Data.Bytes.bytes-get-u8" || dec == "Data.Bytes.bytes-get-u8-at"
-        || dec == "Data.Char.char-to-u32"
+      dec == "data/bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
+        || dec == "data/nat.nat-to-i64" || dec == "cinch.runtime.natToI64"
+        || dec == "data/bytes.bytes-get-u8" || dec == "data/bytes.bytes-get-u8-at"
+        || dec == "data/char.char-to-u32"
 
 pe-is-callable-pure-role: String -> String -> Bool
 pe-is-callable-pure-role role gname =
@@ -1101,79 +1101,79 @@ pe-method-op: CoreTerm -> Option (String, String)
 pe-method-op head = case head of
   CMethod _ _ _ _ slot _ [CEInstance _ _ dict [] (CEArgumentsEnd _)] ->
     case dict of
-      "i.Data$2eInt$2eAdd_Int" -> if slot == 0 then Some ("+", "Int") else None
-      "i.Data$2eInt$2eSub_Int" -> if slot == 0 then Some ("-", "Int") else None
-      "i.Data$2eInt$2eMul_Int" -> if slot == 0 then Some ("*", "Int") else None
-      "i.Data$2eInt$2eNeg_Int" -> if slot == 0 then Some ("negate", "Int") else None
-      "i.Data$2eInt$2eEq_Int" -> pe-tag-opt "Int" (pe-eq-slot-op slot)
-      "i.Data$2eInt$2eOrd_Int" -> pe-tag-opt "Int" (pe-ord-slot-op slot)
-      "i.Data$2eNat$2eAdd_Nat" -> if slot == 0 then Some ("+", "Nat") else None
-      "i.Data$2eNat$2eSub_Nat" -> if slot == 0 then Some ("-", "Nat") else None
-      "i.Data$2eNat$2eMul_Nat" -> if slot == 0 then Some ("*", "Nat") else None
-      "i.Data$2eNat$2eEq_Nat" -> pe-tag-opt "Nat" (pe-eq-slot-op slot)
-      "i.Data$2eNat$2eOrd_Nat" -> pe-tag-opt "Nat" (pe-ord-slot-op slot)
-      "i.Data$2eBool$2eEq_Bool" -> pe-tag-opt "Bool" (pe-eq-slot-op slot)
-      "i.Data$2eBool$2eOrd_Bool" -> pe-tag-opt "Bool" (pe-ord-slot-op slot)
-      "i.Data$2eChar$2eEq_Char" -> pe-tag-opt "Char" (pe-eq-slot-op slot)
-      "i.Data$2eChar$2eOrd_Char" -> pe-tag-opt "Char" (pe-ord-slot-op slot)
-      "i.Data$2eString$2eEq_String" -> pe-tag-opt "String" (pe-eq-slot-op slot)
-      "i.Data$2eString$2eOrd_String" -> pe-tag-opt "String" (pe-ord-slot-op slot)
-      "i.Data$2eString$2eSemigroup_String" -> if slot == 0 then Some ("str<>", "String") else None
-      "i.Data$2eMachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
-      "i.Data$2eMachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
-      "i.Data$2eMachine$2eAdd_I64" -> if slot == 0 then Some ("wrapping-add", "I64") else None
-      "i.Data$2eMachine$2eSub_I64" -> if slot == 0 then Some ("wrapping-sub", "I64") else None
-      "i.Data$2eMachine$2eMul_I64" -> if slot == 0 then Some ("wrapping-mul", "I64") else None
-      "i.Data$2eMachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
-      "i.Data$2eMachine$2eOrd_U64" -> pe-tag-opt "U64" (pe-ord-slot-op slot)
-      "i.Data$2eMachine$2eAdd_U64" -> if slot == 0 then Some ("wrapping-add", "U64") else None
-      "i.Data$2eMachine$2eSub_U64" -> if slot == 0 then Some ("wrapping-sub", "U64") else None
-      "i.Data$2eMachine$2eMul_U64" -> if slot == 0 then Some ("wrapping-mul", "U64") else None
-      "i.Data$2eMachine$2eEq_I32" -> pe-tag-opt "I32" (pe-eq-slot-op slot)
-      "i.Data$2eMachine$2eOrd_I32" -> pe-tag-opt "I32" (pe-ord-slot-op slot)
-      "i.Data$2eMachine$2eAdd_I32" -> if slot == 0 then Some ("wrapping-add", "I32") else None
-      "i.Data$2eMachine$2eSub_I32" -> if slot == 0 then Some ("wrapping-sub", "I32") else None
-      "i.Data$2eMachine$2eMul_I32" -> if slot == 0 then Some ("wrapping-mul", "I32") else None
-      "i.Data$2eMachine$2eEq_U32" -> pe-tag-opt "U32" (pe-eq-slot-op slot)
-      "i.Data$2eMachine$2eOrd_U32" -> pe-tag-opt "U32" (pe-ord-slot-op slot)
-      "i.Data$2eMachine$2eAdd_U32" -> if slot == 0 then Some ("wrapping-add", "U32") else None
-      "i.Data$2eMachine$2eSub_U32" -> if slot == 0 then Some ("wrapping-sub", "U32") else None
-      "i.Data$2eMachine$2eMul_U32" -> if slot == 0 then Some ("wrapping-mul", "U32") else None
-      "i.Data$2eMachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
-      "i.Data$2eMachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
-      "i.Data$2eMachine$2eAdd_U8" -> if slot == 0 then Some ("wrapping-add", "U8") else None
-      "i.Data$2eMachine$2eSub_U8" -> if slot == 0 then Some ("wrapping-sub", "U8") else None
-      "i.Data$2eMachine$2eMul_U8" -> if slot == 0 then Some ("wrapping-mul", "U8") else None
+      "i.data$2fint$2eAdd_Int" -> if slot == 0 then Some ("+", "Int") else None
+      "i.data$2fint$2eSub_Int" -> if slot == 0 then Some ("-", "Int") else None
+      "i.data$2fint$2eMul_Int" -> if slot == 0 then Some ("*", "Int") else None
+      "i.data$2fint$2eNeg_Int" -> if slot == 0 then Some ("negate", "Int") else None
+      "i.data$2fint$2eEq_Int" -> pe-tag-opt "Int" (pe-eq-slot-op slot)
+      "i.data$2fint$2eOrd_Int" -> pe-tag-opt "Int" (pe-ord-slot-op slot)
+      "i.data$2fnat$2eAdd_Nat" -> if slot == 0 then Some ("+", "Nat") else None
+      "i.data$2fnat$2eSub_Nat" -> if slot == 0 then Some ("-", "Nat") else None
+      "i.data$2fnat$2eMul_Nat" -> if slot == 0 then Some ("*", "Nat") else None
+      "i.data$2fnat$2eEq_Nat" -> pe-tag-opt "Nat" (pe-eq-slot-op slot)
+      "i.data$2fnat$2eOrd_Nat" -> pe-tag-opt "Nat" (pe-ord-slot-op slot)
+      "i.data$2fbool$2eEq_Bool" -> pe-tag-opt "Bool" (pe-eq-slot-op slot)
+      "i.data$2fbool$2eOrd_Bool" -> pe-tag-opt "Bool" (pe-ord-slot-op slot)
+      "i.data$2fchar$2eEq_Char" -> pe-tag-opt "Char" (pe-eq-slot-op slot)
+      "i.data$2fchar$2eOrd_Char" -> pe-tag-opt "Char" (pe-ord-slot-op slot)
+      "i.data$2fstring$2eEq_String" -> pe-tag-opt "String" (pe-eq-slot-op slot)
+      "i.data$2fstring$2eOrd_String" -> pe-tag-opt "String" (pe-ord-slot-op slot)
+      "i.data$2fstring$2eSemigroup_String" -> if slot == 0 then Some ("str<>", "String") else None
+      "i.data$2fmachine$2eEq_I64" -> pe-tag-opt "I64" (pe-eq-slot-op slot)
+      "i.data$2fmachine$2eOrd_I64" -> pe-tag-opt "I64" (pe-ord-slot-op slot)
+      "i.data$2fmachine$2eAdd_I64" -> if slot == 0 then Some ("wrapping-add", "I64") else None
+      "i.data$2fmachine$2eSub_I64" -> if slot == 0 then Some ("wrapping-sub", "I64") else None
+      "i.data$2fmachine$2eMul_I64" -> if slot == 0 then Some ("wrapping-mul", "I64") else None
+      "i.data$2fmachine$2eEq_U64" -> pe-tag-opt "U64" (pe-eq-slot-op slot)
+      "i.data$2fmachine$2eOrd_U64" -> pe-tag-opt "U64" (pe-ord-slot-op slot)
+      "i.data$2fmachine$2eAdd_U64" -> if slot == 0 then Some ("wrapping-add", "U64") else None
+      "i.data$2fmachine$2eSub_U64" -> if slot == 0 then Some ("wrapping-sub", "U64") else None
+      "i.data$2fmachine$2eMul_U64" -> if slot == 0 then Some ("wrapping-mul", "U64") else None
+      "i.data$2fmachine$2eEq_I32" -> pe-tag-opt "I32" (pe-eq-slot-op slot)
+      "i.data$2fmachine$2eOrd_I32" -> pe-tag-opt "I32" (pe-ord-slot-op slot)
+      "i.data$2fmachine$2eAdd_I32" -> if slot == 0 then Some ("wrapping-add", "I32") else None
+      "i.data$2fmachine$2eSub_I32" -> if slot == 0 then Some ("wrapping-sub", "I32") else None
+      "i.data$2fmachine$2eMul_I32" -> if slot == 0 then Some ("wrapping-mul", "I32") else None
+      "i.data$2fmachine$2eEq_U32" -> pe-tag-opt "U32" (pe-eq-slot-op slot)
+      "i.data$2fmachine$2eOrd_U32" -> pe-tag-opt "U32" (pe-ord-slot-op slot)
+      "i.data$2fmachine$2eAdd_U32" -> if slot == 0 then Some ("wrapping-add", "U32") else None
+      "i.data$2fmachine$2eSub_U32" -> if slot == 0 then Some ("wrapping-sub", "U32") else None
+      "i.data$2fmachine$2eMul_U32" -> if slot == 0 then Some ("wrapping-mul", "U32") else None
+      "i.data$2fmachine$2eEq_U8" -> pe-tag-opt "U8" (pe-eq-slot-op slot)
+      "i.data$2fmachine$2eOrd_U8" -> pe-tag-opt "U8" (pe-ord-slot-op slot)
+      "i.data$2fmachine$2eAdd_U8" -> if slot == 0 then Some ("wrapping-add", "U8") else None
+      "i.data$2fmachine$2eSub_U8" -> if slot == 0 then Some ("wrapping-sub", "U8") else None
+      "i.data$2fmachine$2eMul_U8" -> if slot == 0 then Some ("wrapping-mul", "U8") else None
       other -> None
-  CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.Data$2eList$2eSemigroup_List" [_] (CEArgumentsEnd _)] ->
+  CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.data$2flist$2eSemigroup_List" [_] (CEArgumentsEnd _)] ->
     Some ("list<>", "List")
   other -> None
 
 pe-canon-gvn-global: String -> String
 pe-canon-gvn-global gname = case gname of
-  "i.Data$2eBytes$2ebytes$2dlen" -> "cinch.runtime.bytesLen"
-  "i.Data$2eBytes$2ebytes$2dlen$2di64" -> "cinch.runtime.bytesLenI64"
-  "i.Data$2eArray$2earray$2dlen" -> "cinch.runtime.arrayLen"
-  "i.Data$2eBool$2enot" -> "cinch.prim.notBool"
-  "Data.Bool.not" -> "cinch.prim.notBool"
-  "Data.Bool.prim-not-bool" -> "cinch.prim.notBool"
-  "i.Data$2eBool$2eprim$2dnot$2dbool" -> "cinch.prim.notBool"
-  "i.Data$2eBool$2eand" -> "cinch.prim.andBool"
-  "i.Data$2eBool$2eprim$2dand$2dbool" -> "cinch.prim.andBool"
-  "i.Data$2eBool$2eor" -> "cinch.prim.orBool"
-  "i.Data$2eBool$2eprim$2dor$2dbool" -> "cinch.prim.orBool"
-  "i.Data$2eChar$2eeq$2dchar" -> "=="
-  "i.Data$2eChar$2ene$2dchar" -> "/="
-  "i.Data$2eChar$2elt$2dchar" -> "<"
-  "i.Data$2eChar$2ele$2dchar" -> "<="
-  "i.Data$2eChar$2egt$2dchar" -> ">"
-  "i.Data$2eChar$2ege$2dchar" -> ">="
-  "i.Data$2eInt$2eint$2dneg" -> "cinch.runtime.intNeg"
-  "i.Data$2eNat$2enat$2dto$2dint" -> "cinch.runtime.intFromNat"
-  "i.Data$2eString$2estring$2dconcat" -> "str<>"
+  "i.data$2fbytes$2ebytes$2dlen" -> "cinch.runtime.bytesLen"
+  "i.data$2fbytes$2ebytes$2dlen$2di64" -> "cinch.runtime.bytesLenI64"
+  "i.data$2farray$2earray$2dlen" -> "cinch.runtime.arrayLen"
+  "i.data$2fbool$2enot" -> "cinch.prim.notBool"
+  "data/bool.not" -> "cinch.prim.notBool"
+  "data/bool.prim-not-bool" -> "cinch.prim.notBool"
+  "i.data$2fbool$2eprim$2dnot$2dbool" -> "cinch.prim.notBool"
+  "i.data$2fbool$2eand" -> "cinch.prim.andBool"
+  "i.data$2fbool$2eprim$2dand$2dbool" -> "cinch.prim.andBool"
+  "i.data$2fbool$2eor" -> "cinch.prim.orBool"
+  "i.data$2fbool$2eprim$2dor$2dbool" -> "cinch.prim.orBool"
+  "i.data$2fchar$2eeq$2dchar" -> "=="
+  "i.data$2fchar$2ene$2dchar" -> "/="
+  "i.data$2fchar$2elt$2dchar" -> "<"
+  "i.data$2fchar$2ele$2dchar" -> "<="
+  "i.data$2fchar$2egt$2dchar" -> ">"
+  "i.data$2fchar$2ege$2dchar" -> ">="
+  "i.data$2fint$2eint$2dneg" -> "cinch.runtime.intNeg"
+  "i.data$2fnat$2enat$2dto$2dint" -> "cinch.runtime.intFromNat"
+  "i.data$2fstring$2estring$2dconcat" -> "str<>"
   other ->
     let dec = pe-raw-global-name gname in
-    if string-starts-with "Prim.Machine." dec then dec else gname
+    if string-starts-with "prim/machine." dec then dec else gname
 
 -- Heap-buffer length queries are used as Perceus FFI keep-alive barriers
 -- (`sys-held b x = case bytes-len b of _ -> x` in `Prim.Sys.Darwin`), so
@@ -1183,7 +1183,7 @@ pe-is-keepalive-op op = case op of
   "cinch.runtime.bytesLen" -> True
   "cinch.runtime.bytesLenI64" -> True
   "cinch.runtime.arrayLen" -> True
-  "i.Data$2eString$2estring$2dlength" -> True
+  "i.data$2fstring$2estring$2dlength" -> True
   other -> False
 
 pe-is-pure-prim-op: Bool -> String -> Bool
@@ -1224,9 +1224,9 @@ pe-is-pure-prim-op allow-let-only op = case op of
   "cinch.runtime.bytesLen" -> True
   "cinch.runtime.bytesLenI64" -> True
   "cinch.runtime.arrayLen" -> True
-  "i.Data$2eNat$2enat$2dto$2dint" -> True
-  "i.Data$2eNat$2enat$2dto$2di64" -> True
-  "i.Data$2eString$2estring$2dlength" -> True
+  "i.data$2fnat$2enat$2dto$2dint" -> True
+  "i.data$2fnat$2enat$2dto$2di64" -> True
+  "i.data$2fstring$2estring$2dlength" -> True
   "cinch.runtime.natSub" -> allow-let-only
   "cinch.runtime.natFromI64" -> allow-let-only
   other -> False

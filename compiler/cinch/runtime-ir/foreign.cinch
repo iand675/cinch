@@ -377,7 +377,7 @@ ev-row-first-label row = case row of
   other -> None
 ev-lookup-op-slot: String -> List CoreEffect -> Option Nat
 ev-lookup-op-slot name effects = case effects of
-  [] -> if display-global-name name == "Effect.Throw.throw" then Some 1 else None
+  [] -> if display-global-name name == "effect/throw.throw" then Some 1 else None
   decl : rest -> case handler-operation-slot name (decl.effect-operations) of
     Some slot -> Some slot
     None -> ev-lookup-op-slot name rest
@@ -536,10 +536,10 @@ hashmap-mono-suffix evidence = case evidence of
   [CEInstance _ _ h-name _ _, CEInstance _ _ e-name _ _] ->
     let h = display-global-name h-name in
     let e = display-global-name e-name in
-    if (h == "Data.String.Hash_String" && e == "Data.String.Eq_String")
-       || (h == "Data.String.Eq_String" && e == "Data.String.Hash_String") then Some "$2dstr"
-    else if (h == "Data.Nat.Hash_Nat" && e == "Data.Nat.Eq_Nat")
-       || (h == "Data.Nat.Eq_Nat" && e == "Data.Nat.Hash_Nat") then Some "$2dnat"
+    if (h == "data/string.Hash_String" && e == "data/string.Eq_String")
+       || (h == "data/string.Eq_String" && e == "data/string.Hash_String") then Some "$2dstr"
+    else if (h == "data/nat.Hash_Nat" && e == "data/nat.Eq_Nat")
+       || (h == "data/nat.Eq_Nat" && e == "data/nat.Hash_Nat") then Some "$2dnat"
     else None
   other -> None
 
@@ -547,9 +547,9 @@ hashmap-mono-target: String -> Nat -> List CoreEvidence -> Option String
 hashmap-mono-target name argc evidence =
   let dname = display-global-name name in
   let base-opt =
-        if dname == "Data.HashMap.hash-map-lookup" && argc == 2 then Some "i.Data$2eHashMap$2ehash$2dmap$2dlookup"
-        else if dname == "Data.HashMap.hash-map-insert" && argc == 3 then Some "i.Data$2eHashMap$2ehash$2dmap$2dinsert"
-        else if dname == "Data.HashMap.hash-map-delete" && argc == 2 then Some "i.Data$2eHashMap$2ehash$2dmap$2ddelete"
+        if dname == "data/hash-map.hash-map-lookup" && argc == 2 then Some "i.data$2fhash$2dmap$2ehash$2dmap$2dlookup"
+        else if dname == "data/hash-map.hash-map-insert" && argc == 3 then Some "i.data$2fhash$2dmap$2ehash$2dmap$2dinsert"
+        else if dname == "data/hash-map.hash-map-delete" && argc == 2 then Some "i.data$2fhash$2dmap$2ehash$2dmap$2ddelete"
         else None in
   case base-opt of
     None -> None

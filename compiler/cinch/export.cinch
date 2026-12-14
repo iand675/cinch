@@ -201,7 +201,7 @@ source-scalar-foreign: String -> CheckedBinding -> Result String (Option Json)
 source-scalar-foreign owner binding = case checked-intrinsic-symbol binding of
   None -> if checked-role binding == "compiler-core-value" then
     (case export-global (checked-name binding) of
-      Ok identity -> if identity /= "Effect.Test.Mutate.core-value" || owner /= "Effect.Test.Mutate" then Err "core-value intrinsic has the wrong defining identity"
+      Ok identity -> if (identity /= "effect/test/mutate.core-value" || owner /= "effect/test/mutate") && (identity /= "effect/test/mutate.core-value" || owner /= "effect/test/mutate") then Err "core-value intrinsic has the wrong defining identity"
         else (case export-scheme (checked-scheme binding) of
           Ok scheme -> Ok (Some (intrinsic-foreign-row "core-value"
             (JObj "identity" (JStr "cinch.compiler.core-value") (JObj "scheme" (JStr scheme) JObjEnd))))

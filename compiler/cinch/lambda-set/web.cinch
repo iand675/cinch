@@ -850,7 +850,7 @@ lss-is-obj-capture-type data-map ty =
     other -> case pe-type-head-name b of
       None -> False
       Some name ->
-        if name == "String" || name == "Bytes" || name == "Data.String.String" || name == "Data.Bytes.Bytes" then True
+        if name == "String" || name == "Bytes" || name == "data/string.String" || name == "data/bytes.Bytes" then True
         else case hash-map-lookup name data-map of
           None -> False
           Some d -> case (core-data-layout d, core-data-params d) of
@@ -909,7 +909,7 @@ lss-const-slot-allowed ctx lit fty =
       CInt _ _ _ -> pe-is-word-int-ty fty || pe-named fty "Int" || pe-named fty "Nat"
       CChar _ _ _ -> pe-named fty "Char"
       CUnit _ _ -> pe-named fty "Unit"
-      CString _ _ _ -> pe-named fty "String" || pe-named fty "Data.String.String"
+      CString _ _ _ -> pe-named fty "String" || pe-named fty "data/string.String"
       CSymbol _ _ _ -> True
       CUse _ _ cname "constructor" [] -> pe-is-true lit || pe-is-false lit || pe-in-string-set cname (ctx.nullary-ctors)
       other -> False)

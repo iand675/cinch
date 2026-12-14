@@ -248,7 +248,7 @@ jvp-app ctx env term out-ty out-ad st =
             -- 2. Array runtime primitives
             if is-array-ad-prim name then jvp-array-op ctx env sp name actuals args out-ty st
             -- 3. `nd-pack-f32` linear repacking fast path
-            else if canonical-sym name == "Data.Array.ND.nd-pack-f32" then
+            else if canonical-sym name == "data/array/nd.nd-pack-f32" then
               jvp-eval-args ctx env args (\ps ts _ s1 -> case (ps, ts) of
                 ([p], [t]) -> (mk-pair sp (apply-args sp head [p]) (apply-args sp head [t]), s1)
                 other -> (CError sp, s1)) st
@@ -284,13 +284,13 @@ jvp-scalar-op ctx env sp sop args st =
     (SONeg p, [a], [da]) -> (mk-pair sp (mk-fneg ctx sp p a) (mk-fneg ctx sp p da), s1)
     (SOAbs p, [a], [da]) ->
       let t = prec-ty p in
-      let abs-sym = ctx-sym ctx (case p of PF32 -> "Data.Machine.abs-f32"; PF64 -> "Data.Machine.abs-f64") in
+      let abs-sym = ctx-sym ctx (case p of PF32 -> "data/machine.abs-f32"; PF64 -> "data/machine.abs-f64") in
       let primal = mk-prim-call sp abs-sym [t] t [a] in
       let tang = CIf sp t (mk-fge ctx sp p a (prec-lit sp p "0.0")) da (mk-fneg ctx sp p da) in
       (mk-pair sp primal tang, s1)
     (SOSqrt p, [a], [da]) ->
       let t = prec-ty p in
-      let sqrt-sym = ctx-sym ctx (case p of PF32 -> "Data.Machine.sqrt-f32"; PF64 -> "Data.Machine.sqrt-f64") in
+      let sqrt-sym = ctx-sym ctx (case p of PF32 -> "data/machine.sqrt-f32"; PF64 -> "data/machine.sqrt-f64") in
       case fresh-ad-id s1 of
         (sid, s2) ->
           let sv = CLocal sp t sid "$sq" [] in
@@ -306,7 +306,7 @@ jvp-scalar-op ctx env sp sop args st =
           (CLet sp (ty-pair t t) eid "$ex" (mono t) (mk-fexp ctx sp p a) (mk-pair sp ev (mk-fmul ctx sp p ev da)), s2)
     (SOLog p, [a], [da]) ->
       let t = prec-ty p in
-      let log-sym = ctx-sym ctx (case p of PF32 -> "Data.AD.log-f32"; PF64 -> "Data.AD.log-f64") in
+      let log-sym = ctx-sym ctx (case p of PF32 -> "data/ad.log-f32"; PF64 -> "data/ad.log-f64") in
       (mk-pair sp (mk-prim-call sp log-sym [t] t [a]) (mk-fdiv ctx sp p da a), s1)
     other -> (CError sp, s1)) st
 
@@ -946,7 +946,7 @@ vjp-app ctx sp term out-ty out-ad fwds revs env st =
             if is-array-ad-prim name then
               vjp-array-fwd ctx sp head name args out-ty out-ad fwds revs env st
             -- 3. `nd-pack-f32` fast path
-            else if canonical-sym name == "Data.Array.ND.nd-pack-f32" then
+            else if canonical-sym name == "data/array/nd.nd-pack-f32" then
               case vjp-fwd-args ctx args fwds revs env st of
                 (ps, oids, fwds1, revs1, env1, s1) -> case fresh-ad-id s1 of
                   (yid, s2) ->

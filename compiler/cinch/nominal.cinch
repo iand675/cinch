@@ -318,45 +318,45 @@ write-raw-identity input at output pos =
 -- comparison. Each constant is `interface-global` of the identity its
 -- comment names, and the checker compares against that spelling.
 global-data-core-nil: String
-global-data-core-nil = "i.Data$2eCore$2eNil"  -- Data.Core.Nil
+global-data-core-nil = "i.data$2fcore$2eNil"  -- data/core.Nil
 global-data-core-cons: String
-global-data-core-cons = "i.Data$2eCore$2eCons"  -- Data.Core.Cons
+global-data-core-cons = "i.data$2fcore$2eCons"  -- data/core.Cons
 global-data-core-list: String
-global-data-core-list = "i.Data$2eCore$2eList"  -- Data.Core.List
+global-data-core-list = "i.data$2fcore$2eList"  -- data/core.List
 global-data-core-result: String
-global-data-core-result = "i.Data$2eCore$2eResult"  -- Data.Core.Result
+global-data-core-result = "i.data$2fcore$2eResult"  -- data/core.Result
 global-data-core-option: String
-global-data-core-option = "i.Data$2eCore$2eOption"  -- Data.Core.Option
+global-data-core-option = "i.data$2fcore$2eOption"  -- data/core.Option
 global-data-core-some: String
-global-data-core-some = "i.Data$2eCore$2eSome"  -- Data.Core.Some
+global-data-core-some = "i.data$2fcore$2eSome"  -- data/core.Some
 global-data-core-none: String
-global-data-core-none = "i.Data$2eCore$2eNone"  -- Data.Core.None
+global-data-core-none = "i.data$2fcore$2eNone"  -- data/core.None
 global-data-core-ok: String
-global-data-core-ok = "i.Data$2eCore$2eOk"  -- Data.Core.Ok
+global-data-core-ok = "i.data$2fcore$2eOk"  -- data/core.Ok
 global-data-core-err: String
-global-data-core-err = "i.Data$2eCore$2eErr"  -- Data.Core.Err
+global-data-core-err = "i.data$2fcore$2eErr"  -- data/core.Err
 global-data-string-length: String
-global-data-string-length = "i.Data$2eString$2estring$2dlength"
+global-data-string-length = "i.data$2fstring$2estring$2dlength"
 global-data-string-string: String
-global-data-string-string = "i.Data$2eString$2eString"  -- Data.String.String
+global-data-string-string = "i.data$2fstring$2eString"  -- data/string.String
 global-data-fromlist-fromlist: String
-global-data-fromlist-fromlist = "i.Data$2eFromList$2eFromList"  -- Data.FromList.FromList
+global-data-fromlist-fromlist = "i.data$2ffrom$2dlist$2eFromList"  -- data/from-list.FromList
 global-data-fromlist-fromlist-from-list: String
-global-data-fromlist-fromlist-from-list = "i.Data$2eFromList$2eFromList$2efrom$2dlist"  -- Data.FromList.FromList.from-list
+global-data-fromlist-fromlist-from-list = "i.data$2ffrom$2dlist$2eFromList$2efrom$2dlist"  -- data/from-list.FromList.from-list
 global-relation-ord-ord: String
-global-relation-ord-ord = "i.Relation$2eOrd$2eOrd"  -- Relation.Ord.Ord
+global-relation-ord-ord = "i.relation$2ford$2eOrd"  -- relation/ord.Ord
 global-data-ordering-ordering: String
-global-data-ordering-ordering = "i.Data$2eOrdering$2eOrdering"  -- Data.Ordering.Ordering
+global-data-ordering-ordering = "i.data$2fordering$2eOrdering"  -- data/ordering.Ordering
 global-data-ordering-lt: String
-global-data-ordering-lt = "i.Data$2eOrdering$2eLT"  -- Data.Ordering.LT
+global-data-ordering-lt = "i.data$2fordering$2eLT"  -- data/ordering.LT
 global-data-ordering-eq: String
-global-data-ordering-eq = "i.Data$2eOrdering$2eEQ"  -- Data.Ordering.EQ
+global-data-ordering-eq = "i.data$2fordering$2eEQ"  -- data/ordering.EQ
 global-data-ordering-gt: String
-global-data-ordering-gt = "i.Data$2eOrdering$2eGT"  -- Data.Ordering.GT
+global-data-ordering-gt = "i.data$2fordering$2eGT"  -- data/ordering.GT
 global-algebra-arithmetic-nonzero: String
-global-algebra-arithmetic-nonzero = "i.Algebra$2eArithmetic$2eNonZero"  -- Algebra.Arithmetic.NonZero
+global-algebra-arithmetic-nonzero = "i.algebra$2farithmetic$2eNonZero"  -- algebra/arithmetic.NonZero
 global-data-bool-not: String
-global-data-bool-not = "i.Data$2eBool$2enot"  -- Data.Bool.not
+global-data-bool-not = "i.data$2fbool$2enot"  -- data/bool.not
 -- The compile-time code type has ONE identity, spelled two ways: `Code` in
 -- ordinary source and `#StageCode` inside the synthesized stage module.
 -- Both resolve to the declaration the expander builds, so a `Code t` a

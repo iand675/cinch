@@ -399,12 +399,12 @@ pe-eval-domain vals doms depth term =
           None -> case pe-spine resolved [] of
             (CUse _ _ gname role [], args) | pe-is-callable-pure-role role gname ->
               let dec = pe-raw-global-name gname in
-              if dec == "Data.Bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
-                || dec == "Data.Nat.nat-to-i64" || dec == "cinch.runtime.natToI64" then
+              if dec == "data/bytes.bytes-len-i64" || dec == "cinch.runtime.bytesLenI64"
+                || dec == "data/nat.nat-to-i64" || dec == "cinch.runtime.natToI64" then
                 Some pe-dom-nonneg-i64
-              else if dec == "Data.Bytes.bytes-get-u8" || dec == "Data.Bytes.bytes-get-u8-at" then
+              else if dec == "data/bytes.bytes-get-u8" || dec == "data/bytes.bytes-get-u8-at" then
                 pe-dom-for-scalar "U8"
-              else if dec == "Data.Char.char-to-u32" then
+              else if dec == "data/char.char-to-u32" then
                 pe-dom-for-scalar "Char"
               else pe-eval-op-domain vals doms (depth - 1) dec ty args
             (head, args) ->
@@ -1028,14 +1028,14 @@ pe-app tables env fuel sp ty row-opt f x =
           -- 2a. Rewrite saturated `Data.List.(:)` to `Data.Core.Cons` when
           -- `Data.Core.Cons` is in scope, eliminating the out-of-line wrapper
           -- call and exposing list constructors to PE matching & specialization.
-          if uname == "i.Data$2eList$2e$3a" && urole == "value" && list-length uactuals == 1 && list-length args == 2 then
-            (case hash-map-lookup "i.Data$2eCore$2eCons" (tables.ctors) of
+          if uname == "i.data$2flist$2e$3a" && urole == "value" && list-length uactuals == 1 && list-length args == 2 then
+            (case hash-map-lookup "i.data$2fcore$2eCons" (tables.ctors) of
               Some 2 ->
-                (case pe-rebuild-spine sp (CUse usp uty "i.Data$2eCore$2eCons" "constructor" uactuals) args of
+                (case pe-rebuild-spine sp (CUse usp uty "i.data$2fcore$2eCons" "constructor" uactuals) args of
                   Some cons-term -> cons-term
                   None -> rebuilt)
               other2 -> rebuilt)
-          else if (uname == "Data.List.FromList_List.from-list" || uname == "i.Data$2eList$2eFromList_List$2efrom$2dlist") && urole == "value" then
+          else if (uname == "data/from-list.FromList_List.from-list" || uname == "i.data$2ffrom$2dlist$2eFromList_List$2efrom$2dlist") && urole == "value" then
             (case args of
               [xs] -> xs
               other2 -> rebuilt)

@@ -90,7 +90,7 @@ effect-decl-uninhabited name effects = case effects of
   decl : rest -> if decl.effect-name == name then effect-ops-have-uninhabited (decl.effect-operations) else effect-decl-uninhabited name rest
 label-is-uninhabited-effect: List CoreEffect -> UType -> Bool
 label-is-uninhabited-effect effects label = case label-head-name-core label of
-  Some name -> name == "Effect.Throw.Throw" || name == interface-global "Effect.Throw.Throw" || effect-decl-uninhabited name effects
+  Some name -> name == "effect/throw.Throw" || name == interface-global "effect/throw.Throw" || effect-decl-uninhabited name effects
   None -> False
 labels-have-uninhabited-effect: List CoreEffect -> UType -> Bool
 labels-have-uninhabited-effect effects labels = case labels of
@@ -134,7 +134,7 @@ label-in-list label xs = case xs of
     other -> False) || label-in-list label rest
 label-is-user-effect: List CoreEffect -> UType -> Bool
 label-is-user-effect effects label = case label-head-name-core label of
-  Some name -> name == "Effect.Throw.Throw" || name == interface-global "Effect.Throw.Throw" || effect-decl-exists name effects
+  Some name -> name == "effect/throw.Throw" || name == interface-global "effect/throw.Throw" || effect-decl-exists name effects
   None -> False
 labels-have-user-effect: List CoreEffect -> UType -> Bool
 labels-have-user-effect effects labels = case labels of
@@ -158,7 +158,7 @@ row-has-unhandled-abort-effect effects exact-labels row = case row of
   other -> False
 op-head-is-uninhabited: List CoreEffect -> CoreTerm -> Bool
 op-head-is-uninhabited effects term = case term of
-  CUse sp ty name role actuals -> role == "operation" && (name == "Effect.Throw.throw" || name == interface-global "Effect.Throw.throw" || lookup-op-is-uninhabited name effects)
+  CUse sp ty name role actuals -> role == "operation" && (name == "effect/throw.throw" || name == interface-global "effect/throw.throw" || lookup-op-is-uninhabited name effects)
   CApply sp ty f x -> op-head-is-uninhabited effects f
   CApplyEff sp ty row f x -> op-head-is-uninhabited effects f
   CDischarge sp ty ev _ f -> op-head-is-uninhabited effects f
@@ -478,15 +478,15 @@ opaque-symbol-writes sp name role =
 -- every call is checked against these, and a literal is one static
 -- constant where interface-global would encode the identity again.
 bytes-len-global: String
-bytes-len-global = "i.Data$2eBytes$2ebytes$2dlen"
+bytes-len-global = "i.data$2fbytes$2ebytes$2dlen"
 bytes-get-global: String
-bytes-get-global = "i.Data$2eBytes$2ebytes$2dget"
+bytes-get-global = "i.data$2fbytes$2ebytes$2dget"
 bytes-set-global: String
-bytes-set-global = "i.Data$2eBytes$2ebytes$2dset"
+bytes-set-global = "i.data$2fbytes$2ebytes$2dset"
 bytes-copy-range-global: String
-bytes-copy-range-global = "i.Data$2eBytes$2ebytes$2dcopy$2drange"
+bytes-copy-range-global = "i.data$2fbytes$2ebytes$2dcopy$2drange"
 bytes-new-global: String
-bytes-new-global = "i.Data$2eBytes$2ebytes$2dnew"
+bytes-new-global = "i.data$2fbytes$2ebytes$2dnew"
 
 map-scheme: (UType -> UType) -> Scheme -> Scheme
 map-scheme f sc = map-scheme-types f sc
@@ -1007,7 +1007,7 @@ byte-length-function result function symbol role =
     UFun domain output -> contract-equal domain (UCon "Bytes" KType) && contract-equal output result
     UPi id binder domain (URow UEnd) output -> contract-equal domain (UCon "Bytes" KType) && contract-equal (numeric-carrier-view output) carrier
     other -> False))
-  || ((symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64") && (case carrier of UCon name KType -> name == "I64"; other -> False))
+  || ((symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "data/bytes.bytes-len-i64") && (case carrier of UCon name KType -> name == "I64"; other -> False))
 -- The length of immutable text is opaque to arithmetic. The independent
 -- Core check compares only observations of the same scoped String value.
 string-length-function: UType -> UType -> String -> String -> Bool

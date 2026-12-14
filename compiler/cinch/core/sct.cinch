@@ -339,7 +339,7 @@ core-proof-term-origins origins ctors term = case term of
   CApply _ _ _ _ -> case structural-core-spine term [] of
     (CUse _ _ symbol role _, args) ->
       if role == "constructor" then core-proof-ctor-match symbol args origins ctors
-      else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then core-proof-ctor-match global-data-core-cons args origins ctors
+      else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then core-proof-ctor-match global-data-core-cons args origins ctors
       else []
     other -> []
   other -> []

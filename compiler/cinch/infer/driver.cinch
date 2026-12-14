@@ -533,12 +533,12 @@ checked-law-generators: List (String, Kind) -> TypeContext -> List CheckedBindin
 checked-law-generators classes kinds env patterns st = case patterns of
   [] -> Ok []
   (CPVar sp ty id name) : rest ->
-    let sample = source-method-symbol "Effect.Test.Property.Sample" "sample" in
+    let sample = source-method-symbol "effect/test/property.Sample" "sample" in
     (case lookup-binding sample env of
       None -> Err ("no checked Sample.sample method is available for law binder `" <> name <> "`")
       Some binding -> case lookup-expression-value sp kinds sample env st of
         (generator, opened) ->
-          let expected = UApp (UCon (interface-global "Effect.Test.Property.Gen") (KFun KType KType)) ty in
+          let expected = UApp (UCon (interface-global "effect/test/property.Gen") (KFun KType KType)) ty in
           let typed = unify sp (core-type generator) expected opened in
           case resolve-inventory-term False classes (env-inventory env) [] generator typed of
             (resolved, checked) -> if store-error-count checked /= store-error-count st then

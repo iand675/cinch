@@ -159,21 +159,21 @@ lookup-promoted-fn wanted fns = case fns of
 -- Built-in promoted prelude fast paths (keyed by canonical identity).
 promoted-builtin-arity: String -> Option Nat
 promoted-builtin-arity id =
-  if id == "Data.List.reverse" || id == "reverse" then Some 1
-  else if id == "Data.List.length" || id == "length" then Some 1
-  else if id == "Data.List.map" || id == "map" then Some 2
-  else if id == "Data.List.append" || id == "append" then Some 2
-  else if id == "Data.List.head" || id == "head" then Some 1
-  else if id == "Data.List.tail" || id == "tail" then Some 1
-  else if id == "Data.List.concat" || id == "concat" then Some 1
-  else if id == "Data.List.foldl" || id == "foldl" then Some 3
-  else if id == "Data.List.foldr" || id == "foldr" then Some 3
-  else if id == "Data.List.take" || id == "take" then Some 2
-  else if id == "Data.List.drop" || id == "drop" then Some 2
-  else if id == "Data.String.string-concat" || id == "string-concat" then Some 2
-  else if id == "Data.Bool.not" || id == "Data.Core.not" || id == "not" then Some 1
-  else if id == "Data.Tuple.fst" || id == "Data.Core.fst" || id == "fst" then Some 1
-  else if id == "Data.Tuple.snd" || id == "Data.Core.snd" || id == "snd" then Some 1
+  if id == "data/list.reverse" || id == "reverse" then Some 1
+  else if id == "data/list.length" || id == "length" then Some 1
+  else if id == "data/list.map" || id == "map" then Some 2
+  else if id == "data/list.append" || id == "append" then Some 2
+  else if id == "data/list.head" || id == "head" then Some 1
+  else if id == "data/list.tail" || id == "tail" then Some 1
+  else if id == "data/list.concat" || id == "concat" then Some 1
+  else if id == "data/list.foldl" || id == "foldl" then Some 3
+  else if id == "data/list.foldr" || id == "foldr" then Some 3
+  else if id == "data/list.take" || id == "take" then Some 2
+  else if id == "data/list.drop" || id == "drop" then Some 2
+  else if id == "data/string.string-concat" || id == "string-concat" then Some 2
+  else if id == "data/bool.not" || id == "data/bool.not" || id == "not" then Some 1
+  else if id == "function/combinators.fst" || id == "function/combinators.fst" || id == "fst" then Some 1
+  else if id == "function/combinators.snd" || id == "function/combinators.snd" || id == "snd" then Some 1
   else None
 
 fn-arity-in: List PromotedFn -> String -> Option Nat
@@ -182,10 +182,10 @@ fn-arity-in fns id = case lookup-promoted-fn id fns of
   None -> promoted-builtin-arity id
 
 cons-ctor-name: String
-cons-ctor-name = "ctor:Data.Core.Cons"
+cons-ctor-name = "ctor:data/core.Cons"
 
 nil-ctor-name: String
-nil-ctor-name = "ctor:Data.Core.Nil"
+nil-ctor-name = "ctor:data/core.Nil"
 
 is-nil-ctor: String -> Bool
 is-nil-ctor name = name == nil-ctor-name || name == "ctor:Nil"
@@ -476,65 +476,65 @@ eval-builtin-call fns id args fuel depth =
     Some arity ->
       let n = pval-list-len args in
       if n < arity then (Some (PVPartial id arity args), fuel)
-      else if id == "Data.String.string-concat" || id == "string-concat" then
+      else if id == "data/string.string-concat" || id == "string-concat" then
         case args of
           PVArg (PVStr a) (PVArg (PVStr b) PVEnd) -> (Some (PVStr (a <> b)), fuel)
           other -> (None, fuel)
-      else if id == "Data.Bool.not" || id == "Data.Core.not" || id == "not" then
+      else if id == "data/bool.not" || id == "data/bool.not" || id == "not" then
         case args of
           PVArg (PVBool b) PVEnd -> (Some (PVBool (not b)), fuel)
           other -> (None, fuel)
-      else if id == "Data.Tuple.fst" || id == "Data.Core.fst" || id == "fst" then
+      else if id == "function/combinators.fst" || id == "function/combinators.fst" || id == "fst" then
         case args of
           PVArg (PVTuple (PVArg a (PVArg _ PVEnd))) PVEnd -> (Some a, fuel)
           other -> (None, fuel)
-      else if id == "Data.Tuple.snd" || id == "Data.Core.snd" || id == "snd" then
+      else if id == "function/combinators.snd" || id == "function/combinators.snd" || id == "snd" then
         case args of
           PVArg (PVTuple (PVArg _ (PVArg b PVEnd))) PVEnd -> (Some b, fuel)
           other -> (None, fuel)
-      else if id == "Data.List.reverse" || id == "reverse" then
+      else if id == "data/list.reverse" || id == "reverse" then
         case args of
           PVArg xs PVEnd -> (builtin-list-reverse xs (PVCon nil-ctor-name PVEnd), fuel)
           other -> (None, fuel)
-      else if id == "Data.List.length" || id == "length" then
+      else if id == "data/list.length" || id == "length" then
         case args of
           PVArg xs PVEnd -> (builtin-list-length xs 0, fuel)
           other -> (None, fuel)
-      else if id == "Data.List.append" || id == "append" then
+      else if id == "data/list.append" || id == "append" then
         case args of
           PVArg xs (PVArg ys PVEnd) -> (builtin-list-append xs ys, fuel)
           other -> (None, fuel)
-      else if id == "Data.List.head" || id == "head" then
+      else if id == "data/list.head" || id == "head" then
         case args of
-          PVArg (PVCon c (PVArg h (PVArg _ PVEnd))) PVEnd | is-cons-ctor c -> (Some (PVCon "ctor:Data.Core.Some" (PVArg h PVEnd)), fuel)
-          PVArg (PVCon c PVEnd) PVEnd | is-nil-ctor c -> (Some (PVCon "ctor:Data.Core.None" PVEnd), fuel)
+          PVArg (PVCon c (PVArg h (PVArg _ PVEnd))) PVEnd | is-cons-ctor c -> (Some (PVCon "ctor:data/core.Some" (PVArg h PVEnd)), fuel)
+          PVArg (PVCon c PVEnd) PVEnd | is-nil-ctor c -> (Some (PVCon "ctor:data/core.None" PVEnd), fuel)
           other -> (None, fuel)
-      else if id == "Data.List.tail" || id == "tail" then
+      else if id == "data/list.tail" || id == "tail" then
         case args of
           PVArg (PVCon c (PVArg _ (PVArg t PVEnd))) PVEnd | is-cons-ctor c -> (Some t, fuel)
           PVArg (PVCon c PVEnd) PVEnd | is-nil-ctor c -> (Some (PVCon nil-ctor-name PVEnd), fuel)
           other -> (None, fuel)
-      else if id == "Data.List.map" || id == "map" then
+      else if id == "data/list.map" || id == "map" then
         case args of
           PVArg fn (PVArg xs PVEnd) -> builtin-list-map fns fn xs fuel depth
           other -> (None, fuel)
-      else if id == "Data.List.foldl" || id == "foldl" then
+      else if id == "data/list.foldl" || id == "foldl" then
         case args of
           PVArg fn (PVArg acc (PVArg xs PVEnd)) -> builtin-list-foldl fns fn acc xs fuel depth
           other -> (None, fuel)
-      else if id == "Data.List.foldr" || id == "foldr" then
+      else if id == "data/list.foldr" || id == "foldr" then
         case args of
           PVArg fn (PVArg acc (PVArg xs PVEnd)) -> builtin-list-foldr fns fn acc xs fuel depth
           other -> (None, fuel)
-      else if id == "Data.List.concat" || id == "concat" then
+      else if id == "data/list.concat" || id == "concat" then
         case args of
           PVArg xss PVEnd -> (builtin-list-concat xss, fuel)
           other -> (None, fuel)
-      else if id == "Data.List.take" || id == "take" then
+      else if id == "data/list.take" || id == "take" then
         case args of
           PVArg (PVNat k) (PVArg xs PVEnd) -> (builtin-list-take k xs, fuel)
           other -> (None, fuel)
-      else if id == "Data.List.drop" || id == "drop" then
+      else if id == "data/list.drop" || id == "drop" then
         case args of
           PVArg (PVNat k) (PVArg xs PVEnd) -> (builtin-list-drop k xs, fuel)
           other -> (None, fuel)

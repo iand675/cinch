@@ -192,9 +192,9 @@ mutation-law-syntax description member declarations rows = case declared-cited-l
       None -> None
 mutation-law-member: String -> Option String
 mutation-law-member owner =
-  if owner == "Algebra.Commutative.Commutative" then Some "comm"
-  else if owner == "Algebra.Commutative.Idempotent" then Some "idempotent"
-  else if owner == "Algebra.Semigroup.Semigroup" then Some "assoc"
+  if owner == "algebra/commutative.Commutative" then Some "comm"
+  else if owner == "algebra/commutative.Idempotent" then Some "idempotent"
+  else if owner == "algebra/semigroup.Semigroup" then Some "assoc"
   else None
 certified-array-payload: TypeContext -> UType -> Option UType
 certified-array-payload context ty = case ty of
@@ -312,7 +312,7 @@ reify-ordinary-argument sp env term st = case term of
       UFun domain result -> same-type domain (primitive-type "Bytes") && same-type result (normalize st ty) && same-type (predicate-base-carrier result) (primitive-type "Nat")
       UPi id binder domain (URow UEnd) result -> same-type domain (primitive-type "Bytes") && same-type (predicate-base-carrier result) (primitive-type "Nat") && same-type (predicate-base-carrier (normalize st ty)) (primitive-type "Nat")
       other -> False))
-      || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64" then
+      || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "data/bytes.bytes-len-i64" then
       (case reify-argument sp env input st of
         (value, checked) -> checked-typed-source-index sp (UIndexByteLength value) checked)
     else if string-length-function (normalize st ty) (normalize st function) symbol role then
@@ -336,7 +336,7 @@ reify-ordinary-argument sp env term st = case term of
       else case body of
         CRefine at ty evidence actual -> reify-argument sp env actual (unify sp carrier domain st)
         CApply at result (CUse source function symbol role []) input ->
-          if (symbol == "cinch.runtime.bytesLen" && role == "intrinsic") || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64" then reify-argument sp env body (unify sp carrier domain st)
+          if (symbol == "cinch.runtime.bytesLen" && role == "intrinsic") || symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "data/bytes.bytes-len-i64" then reify-argument sp env body (unify sp carrier domain st)
           else (case reify-argument sp env body st of
             (value, checked) -> checked-typed-source-index sp (UIndexForget value) (unify sp carrier domain checked))
         other -> case reify-argument sp env body st of
@@ -589,7 +589,7 @@ provider-owners givens = case givens of
       None -> more)
 select-provider: List CoreGiven -> Result String String
 select-provider givens = case provider-owners givens of
-  [] -> Ok "Effect.Sequencing.DirectSequencing"
+  [] -> Ok "effect/sequencing.DirectSequencing"
   [owner] -> Ok owner
   other -> Err "two active sequencing providers in one selection scope are ambiguous; bind one explicitly"
 env-givens: List CheckedBinding -> List CoreGiven
@@ -746,7 +746,7 @@ bind-sing-pattern sp classes kinds families env raw-carrier pat st =
       other -> (CPWild s carrier, UError, [], add-error s "tuple pattern on non-tuple Sing carrier" st)
     PFamilyCon s fallback _ args -> bind-sing-pattern sp classes kinds families env raw-carrier (PCon s fallback args) st
     PList s args -> bind-sing-pattern sp classes kinds families env raw-carrier (desugar-sing-list-pat s (pats-of args)) st
-    PCons s head tail -> bind-sing-pattern sp classes kinds families env raw-carrier (PCon s "Data.Core.Cons" (PArg (pat-span head) head (PArg (pat-span tail) tail (PArgsEnd s)))) st
+    PCons s head tail -> bind-sing-pattern sp classes kinds families env raw-carrier (PCon s "data/core.Cons" (PArg (pat-span head) head (PArg (pat-span tail) tail (PArgsEnd s)))) st
     PCon s cname args ->
       if cname == "True" then
         (CPConstructor s (primitive-type "Bool") "True" [] (primitive-type "Bool") (CPDone s), UCon "ctor:True" KType, [], unify s carrier (primitive-type "Bool") st)

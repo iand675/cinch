@@ -50,7 +50,7 @@ field key value = case value of JObj name item rest -> if key == name then item 
 canonical: String -> String
 canonical name = case export-global name of Ok identity -> identity; Err _ -> name
 property-functions: List String
-property-functions = map interface-global ["Effect.Test.Property.gen-pure", "Effect.Test.Property.gen-pair", "Effect.Test.Property.prop-check", "Effect.Test.Mutate.core-value"]
+property-functions = map interface-global ["effect/test/property.gen-pure", "effect/test/property.gen-pair", "effect/test/property.prop-check", "effect/test/mutate.core-value"]
 native-root-requested: (String -> Bool) -> List Decl -> Bool
 native-root-requested used declarations = case native-roots used declarations of [] -> False; other -> True
 native-roots: (String -> Bool) -> List Decl -> List String
@@ -71,7 +71,7 @@ binding-roots used rows = case rows of
   other -> []
 sample-target: TypeExpr -> Bool
 sample-target subject = case subject of
-  TName sp name -> canonical name == "Effect.Test.Property.Sample"
+  TName sp name -> canonical name == "effect/test/property.Sample"
   TApp sp fn args -> sample-target fn
   TForall sp params body -> sample-target body
   TUsing sp bounds body -> sample-target body
@@ -483,7 +483,7 @@ constructor-value-header name declarations = case declarations of
       && resolved-entry-valid metadata) || constructor-value-header name rest
   other : rest -> constructor-value-header name rest
 reflection-roots: List Decl -> List String
-reflection-roots declarations = map (\name -> source-defining-symbol ("Effect.Test.Mutate." <> name) declarations)
+reflection-roots declarations = map (\name -> source-defining-symbol ("effect/test/mutate." <> name) declarations)
   ["MkCoreSymbol", "CTBool", "CTNominal", "CTFunction", "CTTuple", "CTOpaque", "CTVariable", "CGlobal", "CInt", "CBool", "CCall", "CIf", "COpaque"]
 source-defining-symbol: String -> List Decl -> String
 source-defining-symbol identity declarations = case declarations of
@@ -644,7 +644,7 @@ demand-native references original retained pool source portable pending seen add
   [] -> Ok (added, dependencies)
   name : rest -> if present name seen then demand-native references original retained pool source portable rest seen added dependencies else
     let visited = hash-map-insert name True seen in
-    let next = if canonical name == "Effect.Test.Mutate.core-value" then reflection-roots original <> rest else rest in
+    let next = if canonical name == "effect/test/mutate.core-value" then reflection-roots original <> rest else rest in
     case hash-map-lookup name source of
       Some declarations -> let reached = native-concat-map references declarations in
         demand-native references original retained pool source portable (reached <> next) visited added (reached <> dependencies)

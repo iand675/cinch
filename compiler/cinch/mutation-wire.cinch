@@ -38,8 +38,8 @@ same a b = json-eq a b
 definition-reference: (String -> Option String) -> String -> Option String
 definition-reference globals name = case globals name of Some identity -> Some identity; None -> if default-local name then Some name else None
 reference: String -> Option String
-reference name = if name == "Data.Core.Nil" then Some global-data-core-nil
-  else if name == "Data.Core.Cons" then Some global-data-core-cons
+reference name = if name == "data/core.Nil" then Some global-data-core-nil
+  else if name == "data/core.Cons" then Some global-data-core-cons
   else if valid-raw-interface-global name then Some name
   else if (let bs = string-to-bytes name in 1 < bytes-len bs && bytes-get bs 0 == 98 && bytes-get bs 1 == 46)
     || member name primitive-type-names

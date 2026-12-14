@@ -200,13 +200,13 @@ canonical-identity: String -> String
 canonical-identity name = case export-global name of Ok id -> id; Err _ -> name
 canonical-ctor-name: String -> String
 canonical-ctor-name name =
-  if name == "Nil" || name == "Data.Core.Nil" || name == global-data-core-nil then promoted-nil-name
-  else if name == "Cons" || name == "Data.Core.Cons" || name == global-data-core-cons then promoted-cons-name
+  if name == "Nil" || name == "data/core.Nil" || name == global-data-core-nil then promoted-nil-name
+  else if name == "Cons" || name == "data/core.Cons" || name == global-data-core-cons then promoted-cons-name
   else string-concat "ctor:" (canonical-identity name)
 is-list-type-name: String -> Bool
-is-list-type-name name = name == "List" || name == "Data.Core.List" || name == global-data-core-list
+is-list-type-name name = name == "List" || name == "data/core.List" || name == global-data-core-list
 is-scalar-carrier-name: String -> Bool
-is-scalar-carrier-name name = has name ["Nat", "Int", "I8", "I16", "I32", "I64", "I128", "U8", "U16", "U32", "U64", "U128", "Isize", "Usize", "F32", "F64", "Char", "Bytes", "Symbol", "Unit", "()", "String", "Data.String.String"] || name == global-data-string-string
+is-scalar-carrier-name name = has name ["Nat", "Int", "I8", "I16", "I32", "I64", "I128", "U8", "U16", "U32", "U64", "U128", "Isize", "Usize", "F32", "F64", "Char", "Bytes", "Symbol", "Unit", "()", "String", "data/string.String"] || name == global-data-string-string
 is-type-family-in: String -> List TypeFamilyRuleSet -> Bool
 is-type-family-in name fams = case fams of
   [] -> False
@@ -234,7 +234,7 @@ parse-pdk-inner kinds ty = case ty of
   TName _ name ->
     if name == "Type" then Some PDKType
     else if name == "Nat" then Some PDKNat
-    else if name == "String" || name == "Data.String.String" || name == global-data-string-string then Some PDKString
+    else if name == "String" || name == "data/string.String" || name == global-data-string-string then Some PDKString
     else if name == "Bool" then Some (PDKData "Bool" PDKEnd)
     else if is-promoted-data-type kinds name then Some (PDKData (canonical-identity name) PDKEnd)
     else None
@@ -282,26 +282,26 @@ pdk-ctor-kind spine = case spine of
 lookup-promoted-ctor: TypeContext -> String -> Option PromotedCtorInfo
 lookup-promoted-ctor kinds name =
   let canon = canonical-ctor-name name in
-  if name == "Nil" || name == "Data.Core.Nil" || name == global-data-core-nil || canon == "ctor:Data.Core.Nil" then
-    Some (PromotedCtorInfo promoted-nil-name "Data.Core.List" PDKEnd)
+  if name == "Nil" || name == "data/core.Nil" || name == global-data-core-nil || canon == "ctor:data/core.Nil" then
+    Some (PromotedCtorInfo promoted-nil-name "data/core.List" PDKEnd)
   else if name == "True" || canon == "ctor:True" then
     Some (PromotedCtorInfo "ctor:True" "Bool" PDKEnd)
   else if name == "False" || canon == "ctor:False" then
     Some (PromotedCtorInfo "ctor:False" "Bool" PDKEnd)
-  else if canon == "ctor:Data.Core.Some" then
-    Some (PromotedCtorInfo "ctor:Data.Core.Some" "Data.Core.Option" (PDKArg PDKType PDKEnd))
-  else if canon == "ctor:Data.Core.None" then
-    Some (PromotedCtorInfo "ctor:Data.Core.None" "Data.Core.Option" PDKEnd)
-  else if canon == "ctor:Data.Core.Left" then
-    Some (PromotedCtorInfo "ctor:Data.Core.Left" "Data.Core.Either" (PDKArg PDKType PDKEnd))
-  else if canon == "ctor:Data.Core.Right" then
-    Some (PromotedCtorInfo "ctor:Data.Core.Right" "Data.Core.Either" (PDKArg PDKType PDKEnd))
-  else if canon == "ctor:Data.Core.LT" then
-    Some (PromotedCtorInfo "ctor:Data.Core.LT" "Data.Core.Ordering" PDKEnd)
-  else if canon == "ctor:Data.Core.EQ" then
-    Some (PromotedCtorInfo "ctor:Data.Core.EQ" "Data.Core.Ordering" PDKEnd)
-  else if canon == "ctor:Data.Core.GT" then
-    Some (PromotedCtorInfo "ctor:Data.Core.GT" "Data.Core.Ordering" PDKEnd)
+  else if canon == "ctor:data/core.Some" then
+    Some (PromotedCtorInfo "ctor:data/core.Some" "data/core.Option" (PDKArg PDKType PDKEnd))
+  else if canon == "ctor:data/core.None" then
+    Some (PromotedCtorInfo "ctor:data/core.None" "data/core.Option" PDKEnd)
+  else if canon == "ctor:data/core.Left" then
+    Some (PromotedCtorInfo "ctor:data/core.Left" "data/core.Either" (PDKArg PDKType PDKEnd))
+  else if canon == "ctor:data/core.Right" then
+    Some (PromotedCtorInfo "ctor:data/core.Right" "data/core.Either" (PDKArg PDKType PDKEnd))
+  else if canon == "ctor:data/ordering.LT" then
+    Some (PromotedCtorInfo "ctor:data/ordering.LT" "data/ordering.Ordering" PDKEnd)
+  else if canon == "ctor:data/ordering.EQ" then
+    Some (PromotedCtorInfo "ctor:data/ordering.EQ" "data/ordering.Ordering" PDKEnd)
+  else if canon == "ctor:data/ordering.GT" then
+    Some (PromotedCtorInfo "ctor:data/ordering.GT" "data/ordering.Ordering" PDKEnd)
   else case context-promoted-ctors kinds of
     [] -> None
     _ -> hash-map-lookup canon ((context-family-index kinds).pcs-map)
@@ -340,7 +340,7 @@ is-nat-kind k = case value-carrier k of
   Some (UCon name KType) -> name == "Nat"
   other -> False
 is-promoted-cons-name: String -> Bool
-is-promoted-cons-name name = name == "Cons" || name == "Data.Core.Cons" || name == global-data-core-cons
+is-promoted-cons-name name = name == "Cons" || name == "data/core.Cons" || name == global-data-core-cons
 promoted-ctor-ok-for-pdk: PromotedCtorInfo -> Option PromotedDataKind -> Bool
 promoted-ctor-ok-for-pdk info expected = case expected of
   None -> True
@@ -924,14 +924,14 @@ lookup-promoted-fn-in kinds name =
   case hash-map-lookup canon ((context-family-index kinds).pfs-map) of
     Some f -> Some (f.fn-identity, f.fn-arity, f.fn-returns-idx)
     None -> case promoted-builtin-arity canon of
-      Some arity -> Some (canon, arity, canon == "Data.List.length" || canon == "length")
+      Some arity -> Some (canon, arity, canon == "data/list.length" || canon == "length")
       None -> case promoted-builtin-arity name of
-        Some arity -> Some (name, arity, name == "Data.List.length" || name == "length")
+        Some arity -> Some (name, arity, name == "data/list.length" || name == "length")
         None -> None
 
 is-promoted-length-call: TypeContext -> List (String, UType) -> String -> TypeExpr -> Bool
 is-promoted-length-call kinds locals name args =
-  if not (name == "length" || canonical-identity name == "Data.List.length") then False
+  if not (name == "length" || canonical-identity name == "data/list.length") then False
   else case args of
     TArg _ input (TArgsEnd _) -> case input of
       TList _ _ -> True
@@ -1045,7 +1045,7 @@ apply-pexpr-list fn args = case args of
 resolve-parent-carrier: TypeContext -> String -> UType
 resolve-parent-carrier kinds parent =
   if parent == "Bool" then primitive-type "Bool"
-  else if parent == "Data.Core.List" then UCon global-data-core-list (KFun KType KType)
+  else if parent == "data/core.List" then UCon global-data-core-list (KFun KType KType)
   else case context-kind parent kinds of
     Some k -> UCon parent k
     None ->

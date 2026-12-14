@@ -360,9 +360,9 @@ valid-instance-context classes requirements st = case requirements of
   [] -> True
   first : rest -> valid-goal classes (normalize st (first.ty)) && valid-instance-context classes rest st
 global-data-frommap-frommap: String
-global-data-frommap-frommap = interface-global "Data.FromMap.FromMap"
+global-data-frommap-frommap = interface-global "data/from-map.FromMap"
 global-data-map-type: UType
-global-data-map-type = UCon (interface-global "Data.Map.Map") (KFun KType (KFun KType KType))
+global-data-map-type = UCon (interface-global "data/map.Map") (KFun KType (KFun KType KType))
 collection-default: UType -> Store -> Store
 collection-default wanted st = case normalize st wanted of
   UApp (UApp (UApp (UCon name kind) container) key) value | (name == global-data-frommap-frommap) -> (case container of

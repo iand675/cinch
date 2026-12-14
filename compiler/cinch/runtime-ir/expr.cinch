@@ -1083,7 +1083,7 @@ ev-external-catch definitions locals w sp actuals body-arg = case actuals of
   err-ty : ok-ty : rest ->
     case (word-class (w.context) err-ty, word-class (w.context) ok-ty) of
       (Some err-code, Some ok-code) ->
-        let label = UApp (UCon "Effect.Throw.Throw" (KFun KType KEffect)) err-ty in
+        let label = UApp (UCon "effect/throw.Throw" (KFun KType KEffect)) err-ty in
         let hash-str = ev-label-hash label in
         let err-desc = shape-description 1 0 [err-code] in
         let ok-desc = shape-description 1 1 [ok-code] in
@@ -1131,7 +1131,7 @@ ev-external-catch definitions locals w sp actuals body-arg = case actuals of
 ev-external-try-throw: List CoreDefinition -> List Local -> Writer -> Span -> List UType -> CoreTerm -> (Writer, String)
 ev-external-try-throw definitions locals w sp actuals res-arg = case actuals of
   err-ty : ok-ty : rest ->
-    let label = UApp (UCon "Effect.Throw.Throw" (KFun KType KEffect)) err-ty in
+    let label = UApp (UCon "effect/throw.Throw" (KFun KType KEffect)) err-ty in
     let hash-str = ev-label-hash label in
     case expression definitions locals w res-arg of
       (w1, res-word) ->
@@ -1161,29 +1161,29 @@ reader-box sp payload-ty val w = case word-class (w.context) payload-ty of
 
 ev-external-reader: List CoreDefinition -> List Local -> Writer -> Span -> String -> List UType -> List String -> List CoreTerm -> Option (Writer, String)
 ev-external-reader definitions locals w sp dname actuals givens args =
-  if dname == "Effect.Reader.ask" then
+  if dname == "effect/reader.ask" then
     (case (actuals, givens, args) of
       (a : _, [cap], []) -> Some (reader-unbox a cap w)
       other -> None)
-  else if dname == "Effect.Reader.ask-tagged" then
+  else if dname == "effect/reader.ask-tagged" then
     (case (actuals, givens, args) of
       (_ : a : _, [cap], []) -> Some (reader-unbox a cap w)
       other -> None)
-  else if dname == "Effect.Reader.asks" then
+  else if dname == "effect/reader.asks" then
     (case (actuals, givens, args) of
       (a : _, [cap], [f-term]) ->
         Some (case expression definitions locals w f-term of
           (w1, f-w) -> case reader-unbox a cap w1 of
             (w2, x-w) -> apply-one w2 f-w x-w)
       other -> None)
-  else if dname == "Effect.Reader.asks-tagged" then
+  else if dname == "effect/reader.asks-tagged" then
     (case (actuals, givens, args) of
       (_ : a : _, [cap], [f-term]) ->
         Some (case expression definitions locals w f-term of
           (w1, f-w) -> case reader-unbox a cap w1 of
             (w2, x-w) -> apply-one w2 f-w x-w)
       other -> None)
-  else if dname == "Effect.Reader.run-reader" then
+  else if dname == "effect/reader.run-reader" then
     (case (actuals, givens, args) of
       (a : b : _, [], [val-term, act-term]) ->
         Some (case expressions definitions locals w [val-term, act-term] of
@@ -1191,7 +1191,7 @@ ev-external-reader definitions locals w sp dname actuals givens args =
             (w2, cap-w) -> reader-run-action locals b act-w cap-w w2
           (w1, _) -> unsupported w1 sp "run-reader arguments mismatch")
       other -> None)
-  else if dname == "Effect.Reader.run-tagged-reader" then
+  else if dname == "effect/reader.run-tagged-reader" then
     (case (actuals, givens, args) of
       (_ : a : b : _, [], [val-term, act-term]) ->
         Some (case expressions definitions locals w [val-term, act-term] of
@@ -1199,7 +1199,7 @@ ev-external-reader definitions locals w sp dname actuals givens args =
             (w2, cap-w) -> reader-run-action locals b act-w cap-w w2
           (w1, _) -> unsupported w1 sp "run-tagged-reader arguments mismatch")
       other -> None)
-  else if dname == "Effect.Reader.local" then
+  else if dname == "effect/reader.local" then
     (case (actuals, givens, args) of
       (a : b : _, [cap], [f-term, act-term]) ->
         Some (case expressions definitions locals w [f-term, act-term] of
@@ -1209,7 +1209,7 @@ ev-external-reader definitions locals w sp dname actuals givens args =
                 (w4, cap2-w) -> reader-run-action locals b act-w cap2-w w4
           (w1, _) -> unsupported w1 sp "local arguments mismatch")
       other -> None)
-  else if dname == "Effect.Reader.local-tagged" then
+  else if dname == "effect/reader.local-tagged" then
     (case (actuals, givens, args) of
       (_ : a : b : _, [cap], [f-term, act-term]) ->
         Some (case expressions definitions locals w [f-term, act-term] of
@@ -1219,7 +1219,7 @@ ev-external-reader definitions locals w sp dname actuals givens args =
                 (w4, cap2-w) -> reader-run-action locals b act-w cap2-w w4
           (w1, _) -> unsupported w1 sp "local-tagged arguments mismatch")
       other -> None)
-  else if dname == "Effect.Reader.with-reader" then
+  else if dname == "effect/reader.with-reader" then
     (case (actuals, givens, args) of
       (a : b : c : _, [cap], [f-term, act-term]) ->
         Some (case expressions definitions locals w [f-term, act-term] of
@@ -1229,7 +1229,7 @@ ev-external-reader definitions locals w sp dname actuals givens args =
                 (w4, cap2-w) -> reader-run-action locals c act-w cap2-w w4
           (w1, _) -> unsupported w1 sp "with-reader arguments mismatch")
       other -> None)
-  else if dname == "Effect.Reader.with-tagged-reader" then
+  else if dname == "effect/reader.with-tagged-reader" then
     (case (actuals, givens, args) of
       (_ : _ : a : b : c : _, [cap], [f-term, act-term]) ->
         Some (case expressions definitions locals w [f-term, act-term] of
@@ -1326,7 +1326,7 @@ alloc-extract-body definitions locals w body-arg =
 ev-external-allocator: List CoreDefinition -> List Local -> Writer -> Span -> String -> List UType -> List String -> List CoreTerm -> Option (Writer, String)
 ev-external-allocator definitions locals w sp dname actuals givens args =
   if not (list-null givens) then None
-  else if dname == "Effect.Allocator.with-global-allocator" then
+  else if dname == "effect/allocator.with-global-allocator" then
     (case args of
       [body-arg] ->
         let (w1, body-fn) = alloc-extract-body definitions locals w body-arg in
@@ -1335,7 +1335,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
           (w3, wrap-clo) -> case call w3 "@cinch_alloc_with_global" [wrap-clo, body-fn] of
             (w4, res-w) -> Some (count-line False body-fn (count-line False wrap-clo w4), res-w)
       other -> None)
-  else if dname == "Effect.Allocator.with-bump-allocator" then
+  else if dname == "effect/allocator.with-bump-allocator" then
     (case (actuals, args) of
       (ok-ty : _, [body-arg]) ->
         case word-class (w.context) ok-ty of
@@ -1347,9 +1347,9 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
                 (w4, res-w) -> Some (count-line False body-fn (count-line False wrap-clo w4), res-w)
           None -> Some (unsupported w sp "with-bump-allocator needs checked runtime representation")
       other -> None)
-  else if dname == "Effect.Allocator.with-fixed-buffer-allocator"
-    || dname == "Effect.Allocator.with-pool-allocator"
-    || dname == "Effect.Allocator.with-budget-allocator" then
+  else if dname == "effect/allocator.with-fixed-buffer-allocator"
+    || dname == "effect/allocator.with-pool-allocator"
+    || dname == "effect/allocator.with-budget-allocator" then
     (case (actuals, args) of
       (ok-ty : _, [cap-arg, body-arg]) ->
         case word-class (w.context) ok-ty of
@@ -1364,9 +1364,9 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
                     (w4, ok-clo) -> case closure sp (arena-helper-symbol "exh") [0] [] w4 of
                       (w5, exh-clo) ->
                         let call-res =
-                              if dname == "Effect.Allocator.with-fixed-buffer-allocator" then
+                              if dname == "effect/allocator.with-fixed-buffer-allocator" then
                                 call w5 "@cinch_alloc_with_fixed_buffer" [cap-w, nat-to-string ok-code, wrap-clo, body-fn, ok-clo, exh-clo]
-                              else if dname == "Effect.Allocator.with-pool-allocator" then
+                              else if dname == "effect/allocator.with-pool-allocator" then
                                 call w5 "@cinch_alloc_with_pool" [cap-w, nat-to-string ok-code, wrap-clo, body-fn, ok-clo, exh-clo]
                               else
                                 call w5 "@cinch_alloc_with_budget" [cap-w, wrap-clo, body-fn, ok-clo, exh-clo] in
@@ -1374,7 +1374,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
                           (w6, res-w) -> Some (count-line False body-fn (count-line False exh-clo (count-line False ok-clo (count-line False wrap-clo w6))), res-w)
           None -> Some (unsupported w sp "scoped allocator needs checked runtime representation")
       other -> None)
-  else if dname == "Effect.Allocator.with-custom-allocator" then
+  else if dname == "effect/allocator.with-custom-allocator" then
     (case (actuals, args) of
       (ok-ty : _, [alloc-arg, free-arg, body-arg]) ->
         case word-class (w.context) ok-ty of
@@ -1389,7 +1389,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
               (w0, _) -> None
           None -> Some (unsupported w sp "with-custom-allocator needs checked runtime representation")
       other -> None)
-  else if dname == "Effect.Allocator.alloc-bytes" then
+  else if dname == "effect/allocator.alloc-bytes" then
     (case args of
       [alloc-arg, len-arg] ->
         case expressions definitions locals w [alloc-arg, len-arg] of
@@ -1406,7 +1406,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
             Some (call w10 "@cinch_alloc_cap_bytes" [h-w, nat-len])
           (w1, _) -> None
       other -> None)
-  else if dname == "Effect.Allocator.alloc-raw" then
+  else if dname == "effect/allocator.alloc-raw" then
     (case args of
       [alloc-arg, sz-arg, al-arg] ->
         case expressions definitions locals w [alloc-arg, sz-arg, al-arg] of
@@ -1415,7 +1415,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
             Some (call w2 "@cinch_alloc_cap_raw" [h-w, sz-w, al-w])
           (w1, _) -> None
       other -> None)
-  else if dname == "Effect.Allocator.free-raw" then
+  else if dname == "effect/allocator.free-raw" then
     (case args of
       [alloc-arg, ptr-arg, sz-arg, al-arg] ->
         case expressions definitions locals w [alloc-arg, ptr-arg, sz-arg, al-arg] of
@@ -1424,23 +1424,23 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
             Some (call w2 "@cinch_alloc_cap_free_raw" [h-w, ptr-w, sz-w, al-w])
           (w1, _) -> None
       other -> None)
-  else if dname == "Effect.Allocator.alloc-used-bytes"
-    || dname == "Effect.Allocator.alloc-peak-bytes"
-    || dname == "Effect.Allocator.alloc-count"
-    || dname == "Effect.Allocator.alloc-reset" then
+  else if dname == "effect/allocator.alloc-used-bytes"
+    || dname == "effect/allocator.alloc-peak-bytes"
+    || dname == "effect/allocator.alloc-count"
+    || dname == "effect/allocator.alloc-reset" then
     (case args of
       [alloc-arg] ->
         case expression definitions locals w alloc-arg of
           (w1, alloc-w) ->
             let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
             let fn-sym =
-                  if dname == "Effect.Allocator.alloc-used-bytes" then "@cinch_alloc_cap_used"
-                  else if dname == "Effect.Allocator.alloc-peak-bytes" then "@cinch_alloc_cap_peak"
-                  else if dname == "Effect.Allocator.alloc-count" then "@cinch_alloc_cap_count"
+                  if dname == "effect/allocator.alloc-used-bytes" then "@cinch_alloc_cap_used"
+                  else if dname == "effect/allocator.alloc-peak-bytes" then "@cinch_alloc_cap_peak"
+                  else if dname == "effect/allocator.alloc-count" then "@cinch_alloc_cap_count"
                   else "@cinch_alloc_cap_reset" in
             Some (call w2 fn-sym [h-w])
       other -> None)
-  else if dname == "Effect.Allocator.in-allocator" then
+  else if dname == "effect/allocator.in-allocator" then
     (case args of
       [alloc-arg, thunk-arg] ->
         case expressions definitions locals w [alloc-arg, thunk-arg] of
@@ -1450,7 +1450,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
               (w3, res-w) -> Some (count-line False thunk-w w3, res-w)
           (w1, _) -> None
       other -> None)
-  else if dname == "Effect.Allocator.evacuate" then
+  else if dname == "effect/allocator.evacuate" then
     (case (alloc-last-type actuals, args) of
       (Some val-ty, [alloc-arg, val-arg]) ->
         case word-class (w.context) val-ty of
@@ -1465,7 +1465,7 @@ ev-external-allocator definitions locals w sp dname actuals givens args =
               (w1, _) -> None
           None -> Some (unsupported w sp "evacuate needs checked runtime representation")
       other -> None)
-  else if dname == "Effect.Allocator.evacuate-global" then
+  else if dname == "effect/allocator.evacuate-global" then
     (case (actuals, args) of
       (val-ty : _, [val-arg]) ->
         case word-class (w.context) val-ty of
@@ -1733,7 +1733,7 @@ application definitions locals w sp term f x = case head term of
                     && external-call-compatible w unit method-sc then
                     (let noted = note-version owner slot own-codes w in
                      if ctx-arity == 0 && list-length args == ulen then
-                       if string-starts-with "Data.List.FromList_List.from-list" (unit.symbol) then
+                       if string-starts-with "data/from-list.FromList_List.from-list" (unit.symbol) then
                          (case args of [xs] -> expression definitions locals noted xs; other -> external-call-unit definitions locals noted sp unit method-sc [] args)
                        else
                        (case inline-total definitions locals noted (imported-native-body (unit.symbol) (writer-program w)) unit method-sc [] args of
@@ -2529,25 +2529,25 @@ call-name definitions locals w sp name actuals givens args = if (case program-fo
           None -> unsupported w sp "function parameters need first-order or erased representation classes"
         None ->
           let dname = display-global-name name in
-          if dname == "Data.List.:" && list-is-singleton actuals && (case (givens, args) of ([], [_, _]) -> True; other -> False) then
+          if dname == "data/list.:" && list-is-singleton actuals && (case (givens, args) of ([], [_, _]) -> True; other -> False) then
             (case constructor global-data-core-cons (writer-program w) of
               Some _ -> direct-call definitions locals w sp global-data-core-cons actuals args
               None -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Effect.Throw.catch" && (case (givens, args) of ([], [single]) -> True; other -> False) then
+          else if dname == "effect/throw.catch" && (case (givens, args) of ([], [single]) -> True; other -> False) then
             (case args of [single] -> ev-external-catch definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Effect.Throw.try-throw" && (case (givens, args) of ([], [single]) -> True; other -> False) then
+          else if dname == "effect/throw.try-throw" && (case (givens, args) of ([], [single]) -> True; other -> False) then
             (case args of [single] -> ev-external-try-throw definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Effect.Arena.arena-abort" && (case (givens, args) of ([], [tok, err]) -> True; other -> False) then
+          else if dname == "effect/arena.arena-abort" && (case (givens, args) of ([], [tok, err]) -> True; other -> False) then
             (case args of [tok, err] -> ev-external-arena-abort definitions locals w sp tok err; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Data.Mutable.run-mut" && (case (givens, args) of ([], [body]) -> True; other -> False) then
+          else if dname == "data/mutable.run-mut" && (case (givens, args) of ([], [body]) -> True; other -> False) then
             (case args of [body] -> ev-external-run-mut definitions locals w sp body; other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Effect.Arena.with-arena" && (case (givens, args) of ([], [body]) -> True; other -> False) then
+          else if dname == "effect/arena.with-arena" && (case (givens, args) of ([], [body]) -> True; other -> False) then
             (case (actuals, args) of
               (err-ty : ok-ty : _, [body]) -> case (word-class (w.context) err-ty, word-class (w.context) ok-ty) of
                 (Some err-code, Some ok-code) -> ev-external-arena-run definitions locals w sp False err-code ok-code None body
                 other -> unsupported w sp "with-arena needs checked runtime representations"
               other -> external-call definitions locals w sp name actuals givens args)
-          else if dname == "Effect.Arena.with-arena-budget" && (case (givens, args) of ([], [budget, body]) -> True; other -> False) then
+          else if dname == "effect/arena.with-arena-budget" && (case (givens, args) of ([], [budget, body]) -> True; other -> False) then
             (case (actuals, args) of
               (ok-ty : _, [budget, body]) -> case word-class (w.context) ok-ty of
                 Some ok-code -> ev-external-arena-run definitions locals w sp True 1 ok-code (Some budget) body
@@ -2808,7 +2808,7 @@ external-call definitions locals w sp name actuals givens args = case (writer-pr
 -- reaches.
 inline-external: List CoreDefinition -> List Local -> Writer -> String -> RuntimeUnit -> Scheme -> List String -> List CoreTerm -> Option (Writer, String)
 inline-external definitions locals w name unit sc givens args =
-  if (name == "Data.List.FromList_List.from-list" || display-global-name name == "Data.List.FromList_List.from-list" || string-starts-with "Data.List.FromList_List.from-list" (unit.symbol)) && list-length givens == 0 then
+  if (name == "data/from-list.FromList_List.from-list" || display-global-name name == "data/from-list.FromList_List.from-list" || string-starts-with "data/from-list.FromList_List.from-list" (unit.symbol)) && list-length givens == 0 then
     (case args of
       [xs] -> Some (expression definitions locals w xs)
       other -> None)
@@ -3175,7 +3175,7 @@ external-call-unit definitions locals w sp unit sc givens args =
                     let sym = cat [unit.symbol, "$base"] in
                     RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape)
                   other -> unit) in
-                let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul" || unit.symbol == "Prim.Wide.cpu-has-sha2" || unit.symbol == "Prim.Wide.cpu-has-sha3" || unit.symbol == "Prim.Wide.cpu-has-sha512" || unit.symbol == "Prim.Wide.cpu-has-sve" || unit.symbol == "Prim.Wide.cpu-has-sve2" || unit.symbol == "Prim.Wide.cpu-has-sme" || unit.symbol == "Prim.Wide.cpu-has-sme2" || unit.symbol == "Prim.Wide.cpu-has-sme-fa64" || unit.symbol == "Prim.Wide.cpu-has-avx2" || unit.symbol == "Prim.Wide.cpu-has-avx512" || unit.symbol == "Prim.Wide.cpu-has-vaes" || unit.symbol == "Prim.Wide.cpu-has-vpclmul" || unit.symbol == "Prim.Wide.cpu-has-shani") in
+                let is-isa-probe = ext-isa /= 0 && (unit.symbol == "prim/wide.cpu-has-aes" || unit.symbol == "prim/wide.cpu-has-clmul" || unit.symbol == "prim/wide.cpu-has-sha2" || unit.symbol == "prim/wide.cpu-has-sha3" || unit.symbol == "prim/wide.cpu-has-sha512" || unit.symbol == "prim/wide.cpu-has-sve" || unit.symbol == "prim/wide.cpu-has-sve2" || unit.symbol == "prim/wide.cpu-has-sme" || unit.symbol == "prim/wide.cpu-has-sme2" || unit.symbol == "prim/wide.cpu-has-sme-fa64" || unit.symbol == "prim/wide.cpu-has-avx2" || unit.symbol == "prim/wide.cpu-has-avx512" || unit.symbol == "prim/wide.cpu-has-vaes" || unit.symbol == "prim/wide.cpu-has-vpclmul" || unit.symbol == "prim/wide.cpu-has-shani") in
                 let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
                   Some (cm, True) | isa-mask-covers cm ext-isa -> Some "1"
                   Some (cm, False) -> Some "0"
