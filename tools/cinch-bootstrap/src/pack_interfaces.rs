@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 use crate::json::{self, Json};
 
 pub const STRUCTURED_ABI_MAGIC: &[u8; 8] = b"CINCHPK4";
+pub const SEED_PACKAGE_MAGIC: &[u8; 8] = b"CINCHPK1";
+
+pub fn is_packed_magic(data: &[u8]) -> bool {
+    data.starts_with(STRUCTURED_ABI_MAGIC) || data.starts_with(SEED_PACKAGE_MAGIC)
+}
 
 const NULL: u32 = 0;
 const FALSE: u32 = 1;
@@ -761,12 +766,14 @@ pub fn pack_refs(rows: &[(&str, &str, &Json)], objects: Option<&Json>) -> Result
 }
 
 pub fn packed_sections(data: &[u8]) -> Result<[&[u8]; 9], String> {
-    if data.len() < FLAT_HEADER_SIZE || &data[..8] != STRUCTURED_ABI_MAGIC {
+    if data.len() < FLAT_HEADER_SIZE || !is_packed_magic(data) {
         return Err("invalid packed interface header".into());
     }
     let total_len = read_u32(data, 8)? as usize;
     let version = read_u32(data, 12)?;
-    if total_len != data.len() || version != 4 {
+    let valid_version = (&data[..8] == STRUCTURED_ABI_MAGIC && version == 4)
+        || (&data[..8] == SEED_PACKAGE_MAGIC && version == 1);
+    if total_len != data.len() || !valid_version {
         return Err("invalid packed interface length".into());
     }
     let mut sections: [&[u8]; 9] = [&[]; 9];
@@ -1194,7 +1201,7 @@ impl<'a> PackedInterfaces<'a> {
             return Err("packed interface package has no object ABI".into());
         }
         let string_count = self.strings.len();
-        self.decode_value(&self.abi[4..], false, string_count)
+        self.decode_value(&self.abi[4..], true, string_count)
     }
 
     pub fn full_metadata(&mut self) -> Result<Json, String> {
@@ -1293,7 +1300,7 @@ pub fn read_abi(config_path: &Path) -> Result<(PathBuf, Json), String> {
     let parent = config_path.parent().unwrap_or_else(|| Path::new("."));
     let path = parent.join(rel);
     let data = fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    if data.starts_with(STRUCTURED_ABI_MAGIC) {
+    if is_packed_magic(&data) {
         let meta = PackedInterfaces::parse(&data)?.metadata()?;
         Ok((path, meta))
     } else {

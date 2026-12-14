@@ -759,6 +759,10 @@ fn slice_ir_for_backend(
     Ok((shards, objects))
 }
 
+fn module_dir_name(module: &str) -> String {
+    module.replace('/', "__")
+}
+
 /// Try to restore a module from `<shared_module_cache>/<module>/<frontend_key>/`.
 ///
 /// - If `backend_key` is `Some` and `objects.<bk>.json` (or legacy `objects.json`)
@@ -773,7 +777,7 @@ fn try_restore_shared_module(
     backend_key: Option<&str>,
     local_dir: &Path,
 ) -> Option<Built> {
-    let entry_dir = shared_root.join(module).join(key);
+    let entry_dir = shared_root.join(module_dir_name(module)).join(key);
     let src_cpk = entry_dir.join("layer.cpk");
     let src_delta = entry_dir.join("delta.json");
     let src_ir_sha = entry_dir.join("ir.sha256");
@@ -897,7 +901,7 @@ fn try_restore_shared_module(
 /// Publish frontend artifacts (`layer.cpk`, `delta.json`, `ir.sha256`, `unit.ll`)
 /// into `<shared_root>/<module>/<frontend_key>/`.
 fn publish_shared_frontend(shared_root: &Path, module: &str, local_dir: &Path, built: &Built) {
-    let dst = shared_root.join(module).join(&built.key);
+    let dst = shared_root.join(module_dir_name(module)).join(&built.key);
     if dst.join("unit.ll").is_file() && dst.join("layer.cpk").is_file() {
         return;
     }
@@ -939,7 +943,7 @@ fn publish_shared_backend_objects(
         return;
     }
     publish_shared_frontend(shared_root, module, local_dir, built);
-    let dst = shared_root.join(module).join(&built.key);
+    let dst = shared_root.join(module_dir_name(module)).join(&built.key);
     if !dst.is_dir() {
         return;
     }
@@ -961,7 +965,7 @@ fn build_one(
     roots: &[Json],
     built: &BTreeMap<String, Arc<Built>>,
 ) -> Result<Front, String> {
-    let directory = config.out.join("modules").join(module);
+    let directory = config.out.join("modules").join(module_dir_name(module));
     io(fs::create_dir_all(&directory))?;
     let key = hash(&frontend_key(config, module, roots, built));
     let stamp = directory.join("key");
@@ -1048,10 +1052,11 @@ fn build_one(
         remove(&directory.join(objects_list_filename(bk_str)))?;
     }
     let source = format!("{module}.cinch");
-    io(fs::write(
-        directory.join(&source),
-        &config.graph.sources[module],
-    ))?;
+    let source_path = directory.join(&source);
+    if let Some(parent) = source_path.parent() {
+        io(fs::create_dir_all(parent))?;
+    }
+    io(fs::write(&source_path, &config.graph.sources[module]))?;
     let previous = provider(config, &directory, &config.graph.closure[module], built)?;
     let mut argv = vec![path_str(&config.compiler), "--emit-object".into()];
     if let Some(ref triple) = config.target_triple {
@@ -1329,6 +1334,11 @@ pub fn sweep_orphaned_module_dirs(out: &Path, graph: &Graph) -> usize {
     let Ok(entries) = fs::read_dir(&modules_dir) else {
         return 0;
     };
+    let active: BTreeSet<String> = graph
+        .sources
+        .keys()
+        .map(|name| module_dir_name(name))
+        .collect();
     let mut removed = 0usize;
     for entry in entries.flatten() {
         let p = entry.path();
@@ -1336,7 +1346,7 @@ pub fn sweep_orphaned_module_dirs(out: &Path, graph: &Graph) -> usize {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name != "Main" && !graph.sources.contains_key(&name) {
+        if name != "Main" && !active.contains(&name) {
             if fs::remove_dir_all(&p).is_ok() {
                 removed += 1;
             }
@@ -1473,7 +1483,7 @@ impl Builder {
         let bk = self.config.backend_key.clone();
         let shared_root = self.config.shared_module_cache.clone();
         for (name, b) in &mut self.built {
-            let local_dir = self.config.out.join("modules").join(name);
+            let local_dir = self.config.out.join("modules").join(module_dir_name(name));
             if let Some(ref bk_str) = bk {
                 write_json_atomic(
                     &local_dir.join(objects_list_filename(bk_str)),

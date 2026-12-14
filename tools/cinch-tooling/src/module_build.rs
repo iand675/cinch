@@ -87,30 +87,53 @@ pub fn main(argv: &[String]) -> Result<i32> {
         ),
     );
 
-    let candidate = ctx.runtime_provider()?;
-    let selected =
-        base_artifact::selected_provider(&ctx, &candidate.configuration, &candidate.identity)?;
-    let base = if let Some(ref triple) = target_triple {
+    let explicit_base =
+        target_triple.is_some() || (base_object.is_some() && base_interfaces.is_some());
+    let (selected, base, graph) = if explicit_base {
         let obj = base_object
             .as_deref()
-            .ok_or("--target requires --base-object PATH (target base.o)")?;
+            .ok_or("explicit base mode requires --base-object PATH (target base.o)")?;
         let cpk = base_interfaces
             .as_deref()
-            .ok_or("--target requires --base-interfaces PATH (target base.cpk)")?;
+            .ok_or("explicit base mode requires --base-interfaces PATH (target base.cpk)")?;
         let rt = runtime_archive
             .as_deref()
             .unwrap_or_else(|| Path::new(""));
         if !skip_link && rt.as_os_str().is_empty() {
-            return Err("--target without --skip-link requires --runtime-archive PATH".into());
+            return Err("explicit base mode without --skip-link requires --runtime-archive PATH".into());
         }
-        Base::from_files(triple, cpk, obj, rt, &out, &clang)?
+        let triple = match target_triple {
+            Some(ref t) => t.clone(),
+            None => {
+                let bytes = io(fs::read(cpk))?;
+                let mut packed = cinch_bootstrap::pack_interfaces::PackedInterfaces::parse(&bytes)?;
+                let meta = packed.metadata()?;
+                meta.get_str("target")
+                    .ok_or("base interfaces metadata missing target")?
+                    .to_owned()
+            }
+        };
+        let base = Base::from_files(&triple, cpk, obj, rt, &out, &clang)?;
+        let mut sources =
+            ctx.collect_compiler_sources_for_target(None, target_triple.as_deref())?;
+        sources.retain(|k, _| {
+            let mod_name = k.strip_suffix(".cinch").unwrap_or(k);
+            !base.rows.contains_key(mod_name)
+        });
+        let graph = module_graph(sources)?;
+        (None, base, graph)
     } else {
-        Base::from_provider(selected.provider(), &out, &clang)?
+        let candidate = ctx.runtime_provider()?;
+        let selected =
+            base_artifact::selected_provider(&ctx, &candidate.configuration, &candidate.identity)?;
+        let base = Base::from_provider(selected.provider(), &out, &clang)?;
+        let graph = module_graph(ctx.collect_compiler_sources_for_target(
+            selected.runtime_artifact(),
+            target_triple.as_deref(),
+        )?)?;
+        (Some(selected), base, graph)
     };
-    let graph = module_graph(ctx.collect_compiler_sources_for_target(
-        selected.runtime_artifact(),
-        target_triple.as_deref(),
-    )?)?;
+    let _ = &selected;
     let mut clang_flags: Vec<String> = Vec::new();
     if let Some(ref triple) = target_triple {
         clang_flags.extend(["-target".into(), triple.clone()]);

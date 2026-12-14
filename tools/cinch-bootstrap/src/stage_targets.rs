@@ -13,7 +13,7 @@ use crate::bootstrap::{self, BootstrapContext};
 use crate::bootstrap_objects;
 use crate::build_slots;
 use crate::json::{self, Json};
-use crate::pack_interfaces::{self, PackedInterfaces, STRUCTURED_ABI_MAGIC};
+use crate::pack_interfaces::{self, PackedInterfaces};
 use crate::sha256;
 use crate::sys::{self, flock_file, LOCK_EX, LOCK_NB, LOCK_SH};
 use crate::toml;
@@ -44,7 +44,7 @@ pub fn publish_interfaces(manifest: &Path, source: &Path, prefix: &Path) -> Resu
         .join("build");
     fs::create_dir_all(&build).map_err(|e| format!("create {}: {e}", build.display()))?;
     let data = fs::read(manifest).map_err(|e| format!("read {}: {e}", manifest.display()))?;
-    if data.starts_with(STRUCTURED_ABI_MAGIC) {
+    if pack_interfaces::is_packed_magic(&data) {
         let mut packed = PackedInterfaces::parse(&data)?;
         for (name, _, doc) in packed.documents()? {
             fs::write(build.join(format!("{name}.cinchif")), pack_interfaces::canonical(&doc))

@@ -394,6 +394,38 @@
       "symbol": "category/traversable.sequence-a"
     },
     {
+      "classes": "O",
+      "symbol": "data/array.array-append"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-from-list"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/array.array-from-list"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-get"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/array.array-get"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-length"
+    },
+    {
+      "classes": "T",
+      "symbol": "data/array.array-length"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/array.array-to-list"
+    },
+    {
       "classes": "R",
       "symbol": "data/bool.bool"
     },
@@ -650,6 +682,14 @@
       "symbol": "data/enum.enum-from-to"
     },
     {
+      "classes": "OO",
+      "symbol": "data/hash-map.hash-map-delete"
+    },
+    {
+      "classes": "OR",
+      "symbol": "data/hash-map.hash-map-delete"
+    },
+    {
       "classes": "OT",
       "symbol": "data/hash-map.hash-map-delete"
     },
@@ -850,6 +890,14 @@
       "symbol": "data/hash-map.hash-map-map"
     },
     {
+      "classes": "OO",
+      "symbol": "data/hash-map.hash-map-size"
+    },
+    {
+      "classes": "OR",
+      "symbol": "data/hash-map.hash-map-size"
+    },
+    {
       "classes": "OT",
       "symbol": "data/hash-map.hash-map-size"
     },
@@ -876,6 +924,10 @@
     {
       "classes": "TT",
       "symbol": "data/hash-map.hash-map-union-with"
+    },
+    {
+      "classes": "OO",
+      "symbol": "data/hash-map.hash-map-values"
     },
     {
       "classes": "TT",
@@ -1006,12 +1058,20 @@
       "symbol": "data/list.last"
     },
     {
+      "classes": "O",
+      "symbol": "data/list.length"
+    },
+    {
       "classes": "R",
       "symbol": "data/list.length"
     },
     {
       "classes": "T",
       "symbol": "data/list.length"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.list-length"
     },
     {
       "classes": "R",
@@ -1078,6 +1138,10 @@
       "symbol": "data/list.reverse"
     },
     {
+      "classes": "R",
+      "symbol": "data/list.reverse"
+    },
+    {
       "classes": "T",
       "symbol": "data/list.reverse"
     },
@@ -1104,6 +1168,10 @@
     {
       "classes": "T",
       "symbol": "data/list.span"
+    },
+    {
+      "classes": "O",
+      "symbol": "data/list.split-at"
     },
     {
       "classes": "T",

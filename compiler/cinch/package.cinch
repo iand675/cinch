@@ -72,6 +72,7 @@ data PackageSnapshot = {
   table: StringTable,
   texts: Array String,
   abi: Region,
+  definitions: Definitions,
 }
 data PackedBodyTable = {
   field0: CheckedBodyTable,
@@ -205,12 +206,12 @@ decode-packaged-abi source size =
     (case package-header address size of
       Err message -> Err message
       Ok (Package strings modules format documents abi) ->
-        (case decode-package-abi source abi (string-table address strings) None of
+        (case decode-package-abi source (Some format) None abi (string-table address strings) None of
           Err message -> Err message
           Ok artifact -> Ok (Some artifact)))
 
-decode-package-abi: forall r. Bytes -> Region -> Result String StringTable -> Option (Array String) -> [IO r] Result String Json
-decode-package-abi source (Region start length) table prefix =
+decode-package-abi: forall r. Bytes -> Option FlatBodies -> Option Definitions -> Region -> Result String StringTable -> Option (Array String) -> [IO r] Result String Json
+decode-package-abi source maybe-format maybe-defs (Region start length) table prefix =
   let address = bytes-data source in
   if length == 0 then Err "interface package has no object ABI"
   else if length < 4 then Err "truncated structured ABI header"
@@ -219,13 +220,20 @@ decode-package-abi source (Region start length) table prefix =
     Ok (StringTable beginning count raw) -> if word address start > count then Err "invalid structured ABI string boundary"
       else (case abi-texts source address (StringTable beginning count raw) prefix of
         Err message -> Err message
-        Ok texts -> read-document address texts NoDefinitions (Region (start + 4) (length - 4))))
+        Ok texts -> case maybe-defs of
+          Some defs -> read-document address texts defs (Region (start + 4) (length - 4))
+          None -> case maybe-format of
+            Some (FlatBodies bodies edges nodes operands) | region-size bodies > 0 ->
+              (case read-package-definitions source texts (FlatBodies bodies edges nodes operands) of
+                Err message -> Err message
+                Ok defs -> read-document address texts defs (Region (start + 4) (length - 4)))
+            other -> read-document address texts NoDefinitions (Region (start + 4) (length - 4))))
 
 authenticated-snapshot-abi: forall r. String -> PackageSnapshot -> [IO r] Result String Json
 authenticated-snapshot-abi sha package-snapshot = case package-snapshot of
-  PackageSnapshot source table texts abi ->
+  PackageSnapshot source table texts abi definitions ->
     if sha256-hex source /= sha then Err "runtime object artifact digest mismatch"
-    else hold-package-source source (decode-package-abi source abi (Ok table) (Some texts))
+    else hold-package-source source (decode-package-abi source None (Some definitions) abi (Ok table) (Some texts))
 
 text-at: Bytes -> I64 -> Region -> Nat -> Result String String
 text-at source address strings at = case row-span address strings at of
@@ -1034,7 +1042,7 @@ read-rows source address raw table strings documents definitions base count inde
                 read-rows source address raw table strings documents decoded base count (index + 1)
                   ((PackageContract name digest document resolved-hash None) : items))
 
-decode-package: forall r. Bytes -> [IO r] Result String (List PackageContract, StringTable, Array String, Region)
+decode-package: forall r. Bytes -> [IO r] Result String (List PackageContract, StringTable, Array String, Region, Definitions)
 decode-package source =
   let address = bytes-data source in
   case package-header address (bytes-len source) of
@@ -1052,7 +1060,7 @@ decode-package source =
                 Err message -> Err message
                 Ok (rows, decoded) ->
                   let bodies = retain-body-table decoded in
-                  Ok (map (attach-package-bodies bodies) rows, table, texts, abi)
+                  Ok (map (attach-package-bodies bodies) rows, table, texts, abi, decoded)
 
 attach-package-bodies: Option PackedBodyTable -> PackageContract -> PackageContract
 attach-package-bodies bodies (PackageContract name declared doc computed previous) =
@@ -1069,7 +1077,7 @@ read-package-snapshot path = case read-package-source path of
 decode-package-snapshot: forall r. Bytes -> [IO r] Result String (List PackageContract, PackageSnapshot)
 decode-package-snapshot source = case hold-package-source source (decode-package source) of
   Err message -> Err message
-  Ok (rows, table, texts, abi) -> Ok (rows, PackageSnapshot source table texts abi)
+  Ok (rows, table, texts, abi, definitions) -> Ok (rows, PackageSnapshot source table texts abi definitions)
 
 read-package-source: forall r. String -> [IO r] Result String Bytes
 read-package-source path = case sys-open-read path of
