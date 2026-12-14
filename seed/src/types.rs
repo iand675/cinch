@@ -2509,7 +2509,7 @@ impl Sorts {
                 _ => None,
             },
             ITerm::App(f, args) => match &**f {
-                ITerm::Fn(h) => self.fun(h, args.len()),
+                ITerm::Fn(h) | ITerm::Var(h) => self.fun(h, args.len()),
                 ITerm::Inst(call) => match &call.head {
                     IndexHead::Function(head) => self.fun(head, args.len()),
                     _ => None,

@@ -11217,14 +11217,48 @@ impl Checker {
         raw_hyps: &[PTerm],
         goal: &PTerm,
     ) -> Sorts {
+        self.sorts_for_hyps_and_goal_with_env(None, evidence, raw_hyps, goal)
+    }
+
+    fn sorts_for_hyps_and_goal_with_env(
+        &self,
+        env: Option<&Env>,
+        evidence: &Evidence,
+        raw_hyps: &[PTerm],
+        goal: &PTerm,
+    ) -> Sorts {
         let mut heads: Vec<(String, usize)> = Vec::new();
         for p in raw_hyps.iter().chain(std::iter::once(goal)) {
             index_heads(p, &mut heads);
         }
-        let fns = heads
+        let mut fns: Vec<(String, usize, crate::types::IntSort)> = heads
             .into_iter()
             .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
             .collect();
+        if let Some(env) = env {
+            for (name, _, scheme) in env.locals.iter().rev() {
+                let mut ty = self.uni.zonk(&scheme.ty);
+                let mut arity = 0usize;
+                loop {
+                    match ty {
+                        Ty::Fun(_, _, _, cod) => {
+                            arity += 1;
+                            ty = self.uni.zonk(&cod);
+                        }
+                        Ty::Pi { cod, .. } => {
+                            arity += 1;
+                            ty = self.uni.zonk(&cod);
+                        }
+                        _ => break,
+                    }
+                }
+                if arity > 0 && !fns.iter().any(|(h, k, _)| h == name && *k == arity) {
+                    if let Some((s, _)) = self.int_view(&ty) {
+                        fns.push((name.clone(), arity, s));
+                    }
+                }
+            }
+        }
         Sorts {
             vars: evidence.sorts.clone(),
             values: evidence.value_sorts.clone(),
@@ -11319,13 +11353,14 @@ impl Checker {
 
     fn grind_discharge_on_hyps(
         &self,
+        env: &Env,
         evidence: &Evidence,
         hyps: &[(Vec<usize>, PTerm)],
         goal: &PTerm,
     ) -> Option<Vec<usize>> {
-        // Peel top-level `Implies` / `Forall` in the goal and perform bounded
-        // E-matching instantiation on universal/implication hypotheses while
-        // preserving exact dependency indices for stale-evidence checking.
+        // Peel top-level `Implies` / `Forall` in the goal; `grind_solve_with_eval_and_ctors`
+        // handles quantifier E-matching modulo congruence and `Implies` saturation
+        // while preserving exact dependency indices for stale-evidence checking.
         let mut expanded: Vec<(Vec<usize>, PTerm)> = hyps.to_vec();
         let mut cur_goal = goal.clone();
         loop {
@@ -11346,100 +11381,6 @@ impl Checker {
                 _ => break,
             }
         }
-        // Collect ground terms for E-matching instantiation.
-        let mut ground_terms: Vec<ITerm> = Vec::new();
-        let mut add_term = |t: &ITerm| {
-            if ground_terms.len() < 24 && !ground_terms.iter().any(|x| x.eq(t)) {
-                ground_terms.push(t.clone());
-            }
-        };
-        #[crate::grows_stack]
-        fn collect_subterms(t: &ITerm, f: &mut impl FnMut(&ITerm)) {
-            f(t);
-            match t {
-                ITerm::App(_, args) => {
-                    for a in args {
-                        collect_subterms(a, f);
-                    }
-                }
-                ITerm::Bin(_, a, b) => {
-                    collect_subterms(a, f);
-                    collect_subterms(b, f);
-                }
-                ITerm::Proj(inner, _) | ITerm::Force(inner) | ITerm::Delay(inner) => {
-                    collect_subterms(inner, f);
-                }
-                _ => {}
-            }
-        }
-        #[crate::grows_stack]
-        fn collect_terms(p: &PTerm, f: &mut impl FnMut(&ITerm)) {
-            match p {
-                PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
-                    collect_subterms(a, f);
-                    collect_subterms(b, f);
-                }
-                PTerm::Pred(_, a) => collect_subterms(a, f),
-                PTerm::App(_, args) => {
-                    for a in args {
-                        collect_subterms(a, f);
-                    }
-                }
-                PTerm::Not(q) => collect_terms(q, f),
-                PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
-                    collect_terms(a, f);
-                    collect_terms(b, f);
-                }
-                _ => {}
-            }
-        }
-        collect_terms(&cur_goal, &mut add_term);
-        for (_, h) in &expanded {
-            collect_terms(h, &mut add_term);
-        }
-        // Instantiate `Forall` hypotheses over collected ground terms (1 round, bounded).
-        let snapshot_len = expanded.len();
-        for i in 0..snapshot_len {
-            if let PTerm::Forall(x, ty, body) = expanded[i].1.clone() {
-                let deps = expanded[i].0.clone();
-                let needs_nat = matches!(self.uni.zonk(&ty), Ty::Nat);
-                for gt in &ground_terms {
-                    if needs_nat {
-                        let is_nat = matches!(gt, ITerm::Num(s) if !s.starts_with("-"))
-                            || expanded.iter().any(|(_, h)| {
-                                matches!(h, PTerm::Cmp(IdxCmp::Ge, a, b) if a.as_ref().eq(gt) && b.as_ref().eq(&ITerm::num(0)))
-                            });
-                        if !is_nat {
-                            continue;
-                        }
-                    }
-                    let inst = body.subst(&x, gt);
-                    if expanded.len() < 96 && !expanded.iter().any(|(_, h)| h.eq(&inst)) {
-                        expanded.push((deps.clone(), inst));
-                    }
-                }
-            }
-        }
-        // Modus ponens on `Implies(p, q)` hypotheses (2 passes).
-        for _ in 0..2 {
-            let cur_len = expanded.len();
-            for i in 0..cur_len {
-                if let PTerm::Implies(p, q) = expanded[i].1.clone() {
-                    let deps_i = expanded[i].0.clone();
-                    if let Some((deps_p, _)) = expanded.iter().find(|(_, h)| h.eq(&p)) {
-                        let mut merged = deps_i;
-                        for &d in deps_p {
-                            if !merged.contains(&d) {
-                                merged.push(d);
-                            }
-                        }
-                        if expanded.len() < 128 && !expanded.iter().any(|(_, h)| h.eq(&q)) {
-                            expanded.push((merged, *q));
-                        }
-                    }
-                }
-            }
-        }
         let hyps = &expanded[..];
         let goal = &cur_goal;
         let base_len = hyps.len();
@@ -11455,7 +11396,7 @@ impl Checker {
                     full_hyps.push(cf);
                 }
             }
-            let sorts = self.sorts_for_hyps_and_goal(evidence, &full_hyps, g);
+            let sorts = self.sorts_for_hyps_and_goal_with_env(Some(env), evidence, &full_hyps, g);
             let used_idx = crate::grind::grind_solve_with_eval_and_ctors(
                 &full_hyps,
                 base_len,
@@ -12377,7 +12318,7 @@ impl Checker {
                     crate::simp::SimpStepResult::Transformed { .. } => None,
                 }
             }
-            ParsedTacticStep::Grind => self.grind_discharge_on_hyps(evidence, hyps, goal),
+            ParsedTacticStep::Grind => self.grind_discharge_on_hyps(env, evidence, hyps, goal),
             ParsedTacticStep::BvDecide => match self.bv_decide_discharge(env, evidence, goal) {
                 Ok(Some(u)) => Some(u),
                 Ok(None) => None,
@@ -12685,6 +12626,28 @@ impl Checker {
             PTerm::Or(a, b) => PTerm::Or(
                 Box::new(self.canonicalize_promoted_prop(&a)),
                 Box::new(self.canonicalize_promoted_prop(&b)),
+            ),
+            PTerm::Implies(a, b) => PTerm::Implies(
+                Box::new(self.canonicalize_promoted_prop(&a)),
+                Box::new(self.canonicalize_promoted_prop(&b)),
+            ),
+            PTerm::Iff(a, b) => PTerm::Iff(
+                Box::new(self.canonicalize_promoted_prop(&a)),
+                Box::new(self.canonicalize_promoted_prop(&b)),
+            ),
+            PTerm::Forall(x, ty, body) => PTerm::Forall(
+                x,
+                Box::new(self.uni.zonk(&ty)),
+                Box::new(self.canonicalize_promoted_prop(&body)),
+            ),
+            PTerm::Exists(x, ty, body) => PTerm::Exists(
+                x,
+                Box::new(self.uni.zonk(&ty)),
+                Box::new(self.canonicalize_promoted_prop(&body)),
+            ),
+            PTerm::App(f, args) => PTerm::App(
+                f,
+                args.iter().map(|a| self.canonicalize_promoted_idx(a)).collect(),
             ),
             PTerm::Pred(pf, a) => PTerm::Pred(pf, Box::new(self.canonicalize_promoted_idx(&a))),
             other => other,

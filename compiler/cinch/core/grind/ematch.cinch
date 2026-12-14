@@ -1,0 +1,1115 @@
+-- Congruence-aware, pattern-guided E-matching and domain-safe quantifier
+-- saturation for Stage 3 `grind`.
+--
+-- Follows Leonardo de Moura and Nikolaj Bjørner,
+-- "Efficient E-Matching for SMT Solvers" (CADE 2007):
+--   * Extracts multi-binder `EMRule`s from `UPropForall` hypotheses.
+--   * Selects minimal covering trigger patterns (`EMPat`), including
+--     multi-patterns when no single term covers every bound variable.
+--   * Matches patterns directly against `GrindGraph` e-classes modulo
+--     `grind-find` congruence, supporting non-linear variable constraints
+--     and commutative `+` / `*` matching.
+--   * Enforces `Nat` domain soundness so `forall (x: Nat)` never
+--     instantiates with negative constants or unchecked `Int` variables.
+--   * Interleaves E-matching, modulo-CC/LA `UPropImplies` modus ponens,
+--     congruence closure, and LA equality propagation.
+
+import cinch/index
+import cinch/type/syntax (KType, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UPi, UPropAnd, UPropApp, UPropExists, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropOr, UPropPositive, URigid, UType, index-of-type, natural-carrier, promoted-ctor-name, type-text)
+import cinch/type/subst (typed-index-carrier)
+import cinch/proof
+import cinch/core/ops (ProofScope, numeric-carrier-view)
+import cinch/core/total (GrindFact, GrindGraph, GrindNode, GNApp, GNAtom, GNBin, GNConst, GNCtor, const-index-int, grind-empty-graph, grind-encode-ctor-key, grind-find, grind-flatten-fact, grind-kind-owner-key, grind-short-ctor-name, grind-uapp-spine, grind-uarg-list, integer-index-carrier, proof-local, proof-variable)
+import cinch/core/proof-scope (grind-assert-facts, grind-class-const, grind-intern, grind-intern-facts, grind-intern-prop, grind-lookup-term, grind-term-of)
+import cinch/core/grind/graph (grind-la-hyps, grind-la-proves-fast, grind-rewrite-prop)
+import algebra/semigroup
+import data/nat (nat-div, nat-from-int, nat-rem)
+import data/string (string-byte-length, string-slice)
+import text/scan (string-starts-with)
+
+export EMPat, EMPVar, EMPConst, EMPGround, EMPApp, EMPBin
+export EMRule, EMatchHooks
+export em-close-grind-open, em-utype-is-nat, em-subst-utype-many, em-peel-goal-utype, em-filter-nat-terms, em-uapp-head-key, em-has-quant-or-imp, em-index-term-arith
+
+data EMPat
+  | EMPVar: Nat -> EMPat
+  | EMPConst: Int -> EMPat
+  | EMPGround: Arithmetic -> EMPat
+  | EMPApp: String -> List EMPat -> EMPat
+  | EMPBin: String -> EMPat -> EMPat -> EMPat
+
+data EMRule = {
+  emr-binders: List (String, Bool),
+  emr-body: UType,
+  emr-triggers: List (List EMPat),
+}
+
+data EMatchEnv = {
+  eme-reps: List (Nat, Int),
+  eme-anchors: List (Nat, Int),
+}
+
+data EMatchHooks = {
+  emh-to-prop: UType -> Option Proposition,
+  emh-to-arith: UType -> Option Arithmetic,
+  emh-propagate: List GrindFact -> GrindGraph -> GrindGraph,
+  emh-la-propagate: List GrindFact -> GrindGraph -> List Proposition -> (Bool, GrindGraph),
+  emh-check-closed: GrindGraph -> List GrindFact -> Proposition -> Bool,
+  emh-check-entailed: GrindGraph -> List GrindFact -> Proposition -> Bool,
+  emh-ring-or-refl: List UType -> UType -> Bool,
+}
+
+-- === Small list & bitmask helpers ===
+
+#[diverges]
+em-pow2: Nat -> Nat
+em-pow2 k = if k == 0 then 1 else 2 * em-pow2 (k - 1)
+
+#[diverges]
+em-has-bit: Nat -> Nat -> Bool
+em-has-bit mask bit =
+  if bit == 0 then nat-rem mask 2 == 1
+  else em-has-bit (nat-div mask 2) (bit - 1)
+
+#[diverges]
+em-or-mask: Nat -> Nat -> Nat -> Nat -> Nat
+em-or-mask bit count a b =
+  if bit >= count then 0
+  else
+    let rest = em-or-mask (bit + 1) count a b in
+    if em-has-bit a bit || em-has-bit b bit then em-pow2 bit + rest else rest
+
+#[diverges]
+em-popcount: Nat -> Nat
+em-popcount mask =
+  if mask == 0 then 0
+  else nat-rem mask 2 + em-popcount (nat-div mask 2)
+
+em-pat-mask: EMPat -> Nat
+em-pat-mask pat = case pat of
+  EMPVar i -> em-pow2 i
+  EMPConst _ -> 0
+  EMPGround _ -> 0
+  EMPApp _ args -> em-pats-mask args
+  EMPBin _ a b -> em-or-mask 0 8 (em-pat-mask a) (em-pat-mask b)
+
+em-pats-mask: List EMPat -> Nat
+em-pats-mask pats = case pats of
+  [] -> 0
+  p : rest -> em-or-mask 0 8 (em-pat-mask p) (em-pats-mask rest)
+
+em-pat-is-app: EMPat -> Bool
+em-pat-is-app pat = case pat of EMPApp _ _ -> True; _ -> False
+
+em-pat-equal: EMPat -> EMPat -> Bool
+em-pat-equal a b = case (a, b) of
+  (EMPVar i, EMPVar j) -> i == j
+  (EMPConst x, EMPConst y) -> x == y
+  (EMPGround x, EMPGround y) -> arithmetic-equal x y
+  (EMPApp h1 a1, EMPApp h2 a2) -> h1 == h2 && em-pats-equal a1 a2
+  (EMPBin o1 a1 b1, EMPBin o2 a2 b2) -> o1 == o2 && em-pat-equal a1 a2 && em-pat-equal b1 b2
+  _ -> False
+
+em-pats-equal: List EMPat -> List EMPat -> Bool
+em-pats-equal xs ys = case (xs, ys) of
+  ([], []) -> True
+  (x : r1, y : r2) -> em-pat-equal x y && em-pats-equal r1 r2
+  _ -> False
+
+em-has-pat: EMPat -> List EMPat -> Bool
+em-has-pat needle xs = case xs of
+  [] -> False
+  p : rest -> em-pat-equal needle p || em-has-pat needle rest
+
+em-lookup-bvar: String -> List (String, Nat) -> Option Nat
+em-lookup-bvar name bvars = case bvars of
+  [] -> None
+  (k, v) : rest -> if k == name then Some v else em-lookup-bvar name rest
+
+em-drop-bvar: String -> List (String, Nat) -> List (String, Nat)
+em-drop-bvar name bvars = case bvars of
+  [] -> []
+  (k, v) : rest -> if k == name then em-drop-bvar name rest else (k, v) : em-drop-bvar name rest
+
+em-lookup-utype: String -> List (String, UType) -> Option UType
+em-lookup-utype name map = case map of
+  [] -> None
+  (k, v) : rest -> if k == name then Some v else em-lookup-utype name rest
+
+em-drop-utype: String -> List (String, UType) -> List (String, UType)
+em-drop-utype name map = case map of
+  [] -> []
+  (k, v) : rest -> if k == name then em-drop-utype name rest else (k, v) : em-drop-utype name rest
+
+-- === Domain-safe Nat checking & simultaneous capture-avoiding substitution ===
+
+em-decimal-nat: String -> Option Nat
+em-decimal-nat s = em-decimal-nat-acc s 0 0
+
+#[diverges]
+em-decimal-nat-acc: String -> Nat -> Nat -> Option Nat
+em-decimal-nat-acc s idx acc =
+  if idx >= string-byte-length s then if idx == 0 then None else Some acc
+  else
+    let d = string-slice s idx (idx + 1) in
+    let digit =
+          if d == "0" then Some 0 else if d == "1" then Some 1 else if d == "2" then Some 2
+          else if d == "3" then Some 3 else if d == "4" then Some 4 else if d == "5" then Some 5
+          else if d == "6" then Some 6 else if d == "7" then Some 7 else if d == "8" then Some 8
+          else if d == "9" then Some 9 else None in
+    case digit of
+      Some n -> em-decimal-nat-acc s (idx + 1) (acc * 10 + n)
+      None -> None
+
+em-fn-codomain-is-nat: UType -> Nat -> Bool
+em-fn-codomain-is-nat ty arity =
+  if arity == 0 then natural-carrier ty
+  else case ty of
+    UFun _ cod -> em-fn-codomain-is-nat cod (arity - 1)
+    UFunEff _ _ cod -> em-fn-codomain-is-nat cod (arity - 1)
+    UPi _ _ _ _ cod -> em-fn-codomain-is-nat cod (arity - 1)
+    _ -> False
+
+em-utype-is-nat: ProofScope -> List UType -> UType -> Bool
+em-utype-is-nat gamma hyps ty = case ty of
+  UIndex carrier (IInteger n) -> n >= 0 && (natural-carrier carrier || integer-index-carrier carrier)
+  UIndex carrier (IRigid id _ _) ->
+    natural-carrier carrier
+      || (case proof-local id gamma of Some decl -> natural-carrier decl; None -> False)
+  UIndex carrier (IBound _ _) -> natural-carrier carrier
+  UIndexMath op a b ->
+    (op == "+" || op == "*") && em-utype-is-nat gamma hyps a && em-utype-is-nat gamma hyps b
+  UIndexPromote inner -> em-utype-is-nat gamma hyps inner
+  UIndexForget inner -> em-utype-is-nat gamma hyps inner
+  UIndexByteLength _ -> True
+  UIndexStringLength _ -> True
+  UIndexMeasure _ _ -> True
+  UApp _ _ ->
+    case typed-index-carrier ty of
+      Some c | natural-carrier c -> True
+      _ -> case grind-uapp-spine ty [] of
+        (URigid fid _ _ _, args) -> case proof-local fid gamma of
+          Some fty -> em-fn-codomain-is-nat fty (list-length args)
+          None -> False
+        _ -> False
+  URigid id _ _ _ -> case proof-local id gamma of
+    Some decl -> natural-carrier decl
+    None -> False
+  _ -> case typed-index-carrier ty of
+    Some c -> natural-carrier c
+    None -> False
+
+em-utype-has-nonneg-hyp: UType -> List UType -> Bool
+em-utype-has-nonneg-hyp term-u hyps =
+  let ttxt = type-text term-u in
+  case hyps of
+    [] -> False
+    h : rest ->
+      let ok = case h of
+            UCompare rel a b ->
+              if rel == ">=" then type-text a == ttxt && (case const-index-int b of Some k -> k >= 0; None -> False)
+              else if rel == ">" then type-text a == ttxt && (case const-index-int b of Some k -> k >= -1; None -> False)
+              else if rel == "<=" then type-text b == ttxt && (case const-index-int a of Some k -> k >= 0; None -> False)
+              else if rel == "<" then type-text b == ttxt && (case const-index-int a of Some k -> k >= -1; None -> False)
+              else False
+            _ -> False in
+      ok || em-utype-has-nonneg-hyp term-u rest
+
+em-filter-nat-terms: ProofScope -> List UType -> List UType -> List UType
+em-filter-nat-terms gamma hyps terms = case terms of
+  [] -> []
+  t : rest ->
+    let more = em-filter-nat-terms gamma hyps rest in
+    if em-utype-is-nat gamma hyps t || em-utype-has-nonneg-hyp t hyps then t : more else more
+
+em-is-signed-utype: UType -> Bool
+em-is-signed-utype u = case u of
+  UIndex c _ -> integer-index-carrier c && not (natural-carrier c)
+  UIndexPromote _ -> True
+  _ -> False
+
+em-promote-to-int: UType -> UType
+em-promote-to-int u = case u of
+  UIndex c (IInteger n) -> UIndex (UCon "Int" KType) (IInteger n)
+  UIndexPromote _ -> u
+  _ -> if em-is-signed-utype u then u else UIndexPromote u
+
+-- Convert `UIndex c (IAdd/ISubtract/IMultiply ...)` into `UIndexMath` when a
+-- replacement `UType` is not itself a `UIndex`, so arithmetic patterns like
+-- `x + 1` instantiate cleanly with `f a` or `a + b`.
+em-subst-index-as-utype: UType -> List (String, UType) -> IndexTerm -> UType
+em-subst-index-as-utype carrier map idx = case idx of
+  IBound _ name -> case em-lookup-utype name map of
+    Some repl -> repl
+    None -> UIndex carrier idx
+  IRigid _ name _ -> case em-lookup-utype name map of
+    Some repl -> repl
+    None -> UIndex carrier idx
+  IAdd a b ->
+    let ua = em-subst-index-as-utype carrier map a in
+    let ub = em-subst-index-as-utype carrier map b in
+    let c2 = if natural-carrier carrier && (em-is-signed-utype ua || em-is-signed-utype ub) then UCon "Int" KType else carrier in
+    case (ua, ub) of
+      (UIndex _ (IInteger x), UIndex _ (IInteger y)) -> UIndex c2 (IInteger (x + y))
+      _ -> case (index-of-type ua, index-of-type ub) of
+        (Some ia, Some ib) -> UIndex c2 (IAdd ia ib)
+        _ -> UIndexMath "+" ua ub
+  ISubtract a b ->
+    let ua = em-subst-index-as-utype carrier map a in
+    let ub = em-subst-index-as-utype carrier map b in
+    let c2 = if natural-carrier carrier && (em-is-signed-utype ua || em-is-signed-utype ub) then UCon "Int" KType else carrier in
+    case (ua, ub) of
+      (UIndex _ (IInteger x), UIndex _ (IInteger y)) -> UIndex c2 (IInteger (x - y))
+      _ -> case (index-of-type ua, index-of-type ub) of
+        (Some ia, Some ib) -> UIndex c2 (ISubtract ia ib)
+        _ -> UIndexMath "-" ua ub
+  IMultiply a b ->
+    let ua = em-subst-index-as-utype carrier map a in
+    let ub = em-subst-index-as-utype carrier map b in
+    let c2 = if natural-carrier carrier && (em-is-signed-utype ua || em-is-signed-utype ub) then UCon "Int" KType else carrier in
+    case (ua, ub) of
+      (UIndex _ (IInteger x), UIndex _ (IInteger y)) -> UIndex c2 (IInteger (x * y))
+      _ -> case (index-of-type ua, index-of-type ub) of
+        (Some ia, Some ib) -> UIndex c2 (IMultiply ia ib)
+        _ -> UIndexMath "*" ua ub
+  IApply f x ->
+    let uf = em-subst-index-as-utype carrier map f in
+    let ux = em-subst-index-as-utype carrier map x in
+    case (index-of-type uf, index-of-type ux) of
+      (Some fi, Some xi) -> UIndex carrier (IApply fi xi)
+      _ -> UApp uf ux
+  _ -> UIndex carrier idx
+
+em-subst-utype-many: List (String, UType) -> UType -> UType
+em-subst-utype-many map ty = case map of
+  [] -> ty
+  _ : _ -> case ty of
+    UBound _ name _ -> case em-lookup-utype name map of Some r -> r; None -> ty
+    URigid _ name _ _ -> case em-lookup-utype name map of Some r -> r; None -> ty
+    UIndex c idx -> em-subst-index-as-utype c map idx
+    UCompare rel a b ->
+      let sa = em-subst-utype-many map a in
+      let sb = em-subst-utype-many map b in
+      if em-is-signed-utype sa || em-is-signed-utype sb then
+        UCompare rel (em-promote-to-int sa) (em-promote-to-int sb)
+      else UCompare rel sa sb
+    UIndexMath op a b ->
+      let sa = em-subst-utype-many map a in
+      let sb = em-subst-utype-many map b in
+      case (sa, sb) of
+        (UIndex c (IInteger x), UIndex _ (IInteger y)) ->
+          if op == "+" then UIndex c (IInteger (x + y))
+          else if op == "-" then UIndex c (IInteger (x - y))
+          else if op == "*" then UIndex c (IInteger (x * y))
+          else UIndexMath op sa sb
+        _ -> UIndexMath op sa sb
+    UIndexCall fn args -> UIndexCall fn (em-subst-utype-many map args)
+    UIndexStructural fn actuals args -> UIndexStructural fn actuals (em-subst-utype-many map args)
+    UIndexPromote inner -> UIndexPromote (em-subst-utype-many map inner)
+    UIndexForget inner -> UIndexForget (em-subst-utype-many map inner)
+    UIndexByteLength inner -> UIndexByteLength (em-subst-utype-many map inner)
+    UIndexStringLength inner -> UIndexStringLength (em-subst-utype-many map inner)
+    UIndexBorrowRead inner -> UIndexBorrowRead (em-subst-utype-many map inner)
+    UIndexMeasure m inner -> UIndexMeasure m (em-subst-utype-many map inner)
+    UIndexList elem fields -> UIndexList elem (em-subst-utype-many map fields)
+    UIndexTuple elem fields -> UIndexTuple elem (em-subst-utype-many map fields)
+    UIndexConstructor n c arg -> UIndexConstructor n c (em-subst-utype-many map arg)
+    UApp f x -> UApp (em-subst-utype-many map f) (em-subst-utype-many map x)
+    UArg first rest -> UArg (em-subst-utype-many map first) (em-subst-utype-many map rest)
+    UPropAnd a b -> UPropAnd (em-subst-utype-many map a) (em-subst-utype-many map b)
+    UPropOr a b -> UPropOr (em-subst-utype-many map a) (em-subst-utype-many map b)
+    UPropImplies a b -> UPropImplies (em-subst-utype-many map a) (em-subst-utype-many map b)
+    UPropIff a b -> UPropIff (em-subst-utype-many map a) (em-subst-utype-many map b)
+    UPropNot a -> UPropNot (em-subst-utype-many map a)
+    UPropNonZero a -> UPropNonZero (em-subst-utype-many map a)
+    UPropPositive a -> UPropPositive (em-subst-utype-many map a)
+    UPropNonNegative a -> UPropNonNegative (em-subst-utype-many map a)
+    UPropApp p args -> UPropApp p (em-subst-utype-many map args)
+    UPropForall x d body -> UPropForall x d (em-subst-utype-many (em-drop-utype x map) body)
+    UPropExists x d body -> UPropExists x d (em-subst-utype-many (em-drop-utype x map) body)
+    _ -> ty
+
+-- === Pattern extraction & trigger selection ===
+
+em-iapply-spine: IndexTerm -> List IndexTerm -> (IndexTerm, List IndexTerm)
+em-iapply-spine idx acc = case idx of
+  IApply f x -> em-iapply-spine f (x : acc)
+  other -> (other, acc)
+
+em-iapply-head-key: IndexTerm -> Option String
+em-iapply-head-key head = case head of
+  IRigid fid _ _ -> Some ("#tf-local:" <> nat-to-string fid)
+  IBound _ bname -> if string-byte-length bname > 0 then Some ("#tf-bound:" <> bname) else None
+  IGlobal gname -> if string-byte-length gname > 0 then Some ("#tf:" <> gname) else None
+  _ -> None
+
+em-index-term-arith: ProofScope -> IndexTerm -> Option Arithmetic
+em-index-term-arith gamma idx = case idx of
+  IInteger n -> Some (AInteger n)
+  IRigid id _ _ -> case proof-local id gamma of
+    Some decl ->
+      if integer-index-carrier (numeric-carrier-view decl) then Some (proof-variable id)
+      else Some (AVariable ("#nominal-value:" <> nat-to-string id))
+    None -> None
+  IAdd a b -> case (em-index-term-arith gamma a, em-index-term-arith gamma b) of
+    (Some xa, Some xb) -> Some (APlus xa xb)
+    _ -> None
+  ISubtract a b -> case (em-index-term-arith gamma a, em-index-term-arith gamma b) of
+    (Some xa, Some xb) -> Some (AMinus xa xb)
+    _ -> None
+  IMultiply a b -> case (em-index-term-arith gamma a, em-index-term-arith gamma b) of
+    (Some xa, Some xb) -> Some (ATimes xa xb)
+    _ -> None
+  IApply _ _ ->
+    let (head, args) = em-iapply-spine idx [] in
+    (case (em-iapply-head-key head, em-index-args-arith gamma args) of
+      (Some hkey, Some arith-args) -> Some (ACall hkey arith-args)
+      _ -> None)
+  _ -> None
+
+em-index-args-arith: ProofScope -> List IndexTerm -> Option Arithmetic
+em-index-args-arith gamma xs = case xs of
+  [] -> Some AArgumentsEnd
+  a : rest -> case (em-index-term-arith gamma a, em-index-args-arith gamma rest) of
+    (Some xa, Some xrest) -> Some (AArgument xa xrest)
+    _ -> None
+
+em-uapp-head-key: UType -> Option String
+em-uapp-head-key head = case head of
+  UCon name kind ->
+    if string-byte-length name == 0 then None
+    else if promoted-ctor-name name then
+      let raw-ctor = string-slice name 5 (string-byte-length name) in
+      let owner = grind-kind-owner-key kind in
+      Some (if string-byte-length owner > 0 then "#ctor:" <> owner <> "|" <> grind-short-ctor-name raw-ctor else "#ctor:" <> grind-short-ctor-name raw-ctor)
+    else Some ("#tf:" <> name)
+  URigid fid _ _ _ -> Some ("#tf-local:" <> nat-to-string fid)
+  UBound _ bname _ -> Some ("#tf-bound:" <> bname)
+  UIndex _ idx -> em-iapply-head-key idx
+  _ -> None
+
+em-indexes-to-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> List IndexTerm -> Option (List EMPat)
+em-indexes-to-pats to-arith bvars args = case args of
+  [] -> Some []
+  a : rest -> case (em-index-to-pat to-arith bvars a, em-indexes-to-pats to-arith bvars rest) of
+    (Some p, Some ps) -> Some (p : ps)
+    _ -> None
+
+em-index-to-pat: (UType -> Option Arithmetic) -> List (String, Nat) -> IndexTerm -> Option EMPat
+em-index-to-pat to-arith bvars idx = case idx of
+  IInteger n -> Some (EMPConst n)
+  IBound _ name -> case em-lookup-bvar name bvars of
+    Some i -> Some (EMPVar i)
+    None -> case to-arith (UIndex (UCon "Int" KType) idx) of Some a -> Some (EMPGround a); None -> None
+  IRigid id name _ -> case em-lookup-bvar name bvars of
+    Some i -> Some (EMPVar i)
+    None -> Some (EMPGround (proof-variable id))
+  IAdd a b -> case (em-index-to-pat to-arith bvars a, em-index-to-pat to-arith bvars b) of
+    (Some pa, Some pb) -> Some (EMPBin "+" pa pb)
+    _ -> None
+  ISubtract a b -> case (em-index-to-pat to-arith bvars a, em-index-to-pat to-arith bvars b) of
+    (Some pa, Some pb) -> Some (EMPBin "-" pa pb)
+    _ -> None
+  IMultiply a b -> case (em-index-to-pat to-arith bvars a, em-index-to-pat to-arith bvars b) of
+    (Some pa, Some pb) -> Some (EMPBin "*" pa pb)
+    _ -> None
+  IApply _ _ ->
+    let (head, args) = em-iapply-spine idx [] in
+    (case (em-iapply-head-key head, em-indexes-to-pats to-arith bvars args) of
+      (Some hkey, Some ps) -> Some (EMPApp hkey ps)
+      _ -> None)
+  _ -> None
+
+#[diverges]
+em-utype-to-pat: (UType -> Option Arithmetic) -> List (String, Nat) -> UType -> Option EMPat
+em-utype-to-pat to-arith bvars ty = case ty of
+  UBound _ name _ -> case em-lookup-bvar name bvars of
+    Some i -> Some (EMPVar i)
+    None -> case to-arith ty of Some a -> Some (EMPGround a); None -> None
+  URigid _ name _ _ -> case em-lookup-bvar name bvars of
+    Some i -> Some (EMPVar i)
+    None -> case to-arith ty of Some a -> Some (EMPGround a); None -> None
+  UIndex carrier idx -> case em-index-to-pat to-arith bvars idx of
+    Some p -> case p of
+      EMPGround _ -> (case to-arith ty of Some a -> Some (EMPGround a); None -> Some p)
+      _ -> Some p
+    None -> case to-arith ty of Some a -> Some (EMPGround a); None -> None
+  UIndexMath op a b -> case (em-utype-to-pat to-arith bvars a, em-utype-to-pat to-arith bvars b) of
+    (Some pa, Some pb) ->
+      if em-pat-mask pa == 0 && em-pat-mask pb == 0 then
+        case to-arith ty of Some ar -> Some (EMPGround ar); None -> Some (EMPBin op pa pb)
+      else Some (EMPBin op pa pb)
+    _ -> None
+  UIndexPromote inner -> em-utype-to-pat to-arith bvars inner
+  UIndexForget inner -> em-utype-to-pat to-arith bvars inner
+  UApp _ _ -> case grind-uapp-spine ty [] of
+    (head, args) -> case em-uapp-head-key head of
+      Some hkey ->
+        let pargs = em-utypes-to-pats to-arith bvars args in
+        case pargs of
+          Some ps ->
+            if em-pats-mask ps == 0 then
+              case to-arith ty of Some ar -> Some (EMPGround ar); None -> Some (EMPApp hkey ps)
+            else Some (EMPApp hkey ps)
+          None -> None
+      None -> None
+  UIndexConstructor name cty arg ->
+    let key = grind-encode-ctor-key cty name in
+    let args = case arg of UEnd -> []; _ -> grind-uarg-list arg in
+    case em-utypes-to-pats to-arith bvars args of
+      Some ps ->
+        if em-pats-mask ps == 0 then
+          case to-arith ty of Some ar -> Some (EMPGround ar); None -> Some (EMPApp key ps)
+        else Some (EMPApp key ps)
+      None -> None
+  _ -> case to-arith ty of Some ar -> Some (EMPGround ar); None -> None
+
+#[diverges]
+em-utypes-to-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> List UType -> Option (List EMPat)
+em-utypes-to-pats to-arith bvars args = case args of
+  [] -> Some []
+  a : rest -> case (em-utype-to-pat to-arith bvars a, em-utypes-to-pats to-arith bvars rest) of
+    (Some p, Some ps) -> Some (p : ps)
+    _ -> None
+
+em-collect-index-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> UType -> IndexTerm -> List EMPat -> List EMPat
+em-collect-index-pats to-arith bvars carrier idx acc =
+  let u = UIndex carrier idx in
+  let acc1 = case em-utype-to-pat to-arith bvars u of
+        Some p ->
+          if em-pat-mask p > 0 && not (case p of EMPVar _ -> True; _ -> False) && not (em-has-pat p acc) then
+            p : acc
+          else acc
+        None -> acc in
+  case idx of
+    IApply f x -> em-collect-index-pats to-arith bvars carrier x (em-collect-index-pats to-arith bvars carrier f acc1)
+    IAdd a b -> em-collect-index-pats to-arith bvars carrier b (em-collect-index-pats to-arith bvars carrier a acc1)
+    ISubtract a b -> em-collect-index-pats to-arith bvars carrier b (em-collect-index-pats to-arith bvars carrier a acc1)
+    IMultiply a b -> em-collect-index-pats to-arith bvars carrier b (em-collect-index-pats to-arith bvars carrier a acc1)
+    _ -> acc1
+
+em-collect-term-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> UType -> List EMPat -> List EMPat
+em-collect-term-pats to-arith bvars ty acc =
+  let acc1 = case em-utype-to-pat to-arith bvars ty of
+        Some p ->
+          if em-pat-mask p > 0 && not (case p of EMPVar _ -> True; _ -> False) && not (em-has-pat p acc) then
+            p : acc
+          else acc
+        None -> acc in
+  case ty of
+    UIndex carrier idx -> em-collect-index-pats to-arith bvars carrier idx acc1
+    UIndexMath _ a b -> em-collect-term-pats to-arith bvars b (em-collect-term-pats to-arith bvars a acc1)
+    UApp f x -> em-collect-term-pats to-arith bvars x (em-collect-term-pats to-arith bvars f acc1)
+    UArg a rest -> em-collect-term-pats to-arith bvars rest (em-collect-term-pats to-arith bvars a acc1)
+    UIndexPromote inner -> em-collect-term-pats to-arith bvars inner acc1
+    UIndexForget inner -> em-collect-term-pats to-arith bvars inner acc1
+    UIndexConstructor _ _ arg -> em-collect-term-pats to-arith bvars arg acc1
+    _ -> acc1
+
+em-collect-prop-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> UType -> List EMPat -> List EMPat
+em-collect-prop-pats to-arith bvars ty acc = case ty of
+  UCompare _ a b -> em-collect-term-pats to-arith bvars b (em-collect-term-pats to-arith bvars a acc)
+  UPropAnd a b -> em-collect-prop-pats to-arith bvars b (em-collect-prop-pats to-arith bvars a acc)
+  UPropOr a b -> em-collect-prop-pats to-arith bvars b (em-collect-prop-pats to-arith bvars a acc)
+  UPropImplies a b -> em-collect-prop-pats to-arith bvars b (em-collect-prop-pats to-arith bvars a acc)
+  UPropIff a b -> em-collect-prop-pats to-arith bvars b (em-collect-prop-pats to-arith bvars a acc)
+  UPropNot a -> em-collect-prop-pats to-arith bvars a acc
+  UPropApp _ args -> em-collect-term-pats to-arith bvars args acc
+  UPropForall x _ body -> em-collect-prop-pats to-arith (em-drop-bvar x bvars) body acc
+  _ -> acc
+
+em-filter-app-pats: List EMPat -> List EMPat
+em-filter-app-pats ps = case ps of
+  [] -> []
+  p : rest -> if em-pat-is-app p then p : em-filter-app-pats rest else em-filter-app-pats rest
+
+em-single-triggers: Nat -> List EMPat -> List (List EMPat)
+em-single-triggers full-mask ps = case ps of
+  [] -> []
+  p : rest ->
+    let more = em-single-triggers full-mask rest in
+    if em-pat-mask p == full-mask then [p] : more else more
+
+em-pair-triggers-with: Nat -> EMPat -> List EMPat -> List (List EMPat)
+em-pair-triggers-with full-mask first rest = case rest of
+  [] -> []
+  p : more ->
+    let m1 = em-pat-mask first in
+    let m2 = em-pat-mask p in
+    let tail = em-pair-triggers-with full-mask first more in
+    if em-or-mask 0 8 m1 m2 == full-mask then [first, p] : tail else tail
+
+em-pair-triggers: Nat -> List EMPat -> List (List EMPat)
+em-pair-triggers full-mask ps = case ps of
+  [] -> []
+  p : rest -> em-pair-triggers-with full-mask p rest <> em-pair-triggers full-mask rest
+
+em-greedy-trigger: Nat -> Nat -> List EMPat -> List EMPat -> Option (List EMPat)
+em-greedy-trigger full-mask covered ps acc =
+  if covered == full-mask then Some (reverse acc)
+  else case ps of
+    [] -> None
+    p : rest ->
+      let next = em-or-mask 0 8 covered (em-pat-mask p) in
+      if next /= covered then em-greedy-trigger full-mask next rest (p : acc)
+      else em-greedy-trigger full-mask covered rest acc
+
+#[diverges]
+em-take-n: Nat -> List (List EMPat) -> List (List EMPat)
+em-take-n n xs = if n == 0 then [] else case xs of [] -> []; x : rest -> x : em-take-n (n - 1) rest
+
+em-select-triggers: (UType -> Option Arithmetic) -> Nat -> List (String, Nat) -> UType -> List (List EMPat)
+em-select-triggers to-arith num-binders bvars body =
+  if num-binders == 0 || num-binders > 8 then []
+  else
+    let pow = em-pow2 num-binders in
+    let full-mask = if pow >= 1 then pow - 1 else 0 in
+    let all-pats = reverse (em-collect-prop-pats to-arith bvars body []) in
+    let app-pats = em-filter-app-pats all-pats in
+    let singles-app = em-single-triggers full-mask app-pats in
+    case singles-app of
+      _ : _ -> em-take-n 4 singles-app
+      [] ->
+        let singles-any = em-single-triggers full-mask all-pats in
+        (case singles-any of
+          _ : _ -> em-take-n 4 singles-any
+          [] ->
+            let pairs = em-pair-triggers full-mask all-pats in
+            (case pairs of
+              _ : _ -> em-take-n 4 pairs
+              [] ->
+                (case em-greedy-trigger full-mask 0 all-pats [] of
+                  Some multi -> [multi]
+                  None -> [])))
+
+em-peel-forall: UType -> List (String, Bool) -> (List (String, Bool), UType)
+em-peel-forall ty acc =
+  if list-length acc >= 8 then (reverse acc, ty)
+  else case ty of
+    UPropForall x dom body ->
+      em-peel-forall body ((x, natural-carrier dom) : acc)
+    _ -> (reverse acc, ty)
+
+em-bvar-index-list: List (String, Bool) -> Nat -> List (String, Nat)
+em-bvar-index-list binders idx = case binders of
+  [] -> []
+  (name, _) : rest -> (name, idx) : em-bvar-index-list rest (idx + 1)
+
+em-extract-rule: (UType -> Option Arithmetic) -> UType -> Option EMRule
+em-extract-rule to-arith ty = case em-peel-forall ty [] of
+  ([], _) -> None
+  (binders, body) ->
+    let bvars = em-bvar-index-list binders 0 in
+    let triggers = em-select-triggers to-arith (list-length binders) bvars body in
+    Some (EMRule binders body triggers)
+
+em-extract-rules: (UType -> Option Arithmetic) -> List UType -> List EMRule
+em-extract-rules to-arith hyps = case hyps of
+  [] -> []
+  h : rest -> case em-extract-rule to-arith h of
+    Some r -> r : em-extract-rules to-arith rest
+    None -> em-extract-rules to-arith rest
+
+-- === Modulo-congruence E-matching over GrindGraph ===
+
+em-node-head-args: GrindNode -> Option (String, List Int)
+em-node-head-args node = case node of
+  GNApp head args -> Some (head, args)
+  GNCtor _ cname args -> Some (cname, args)
+  _ -> None
+
+em-lookup-nat: Nat -> List (Nat, Int) -> Option Int
+em-lookup-nat k xs = case xs of
+  [] -> None
+  (k0, v0) : rest -> if k == k0 then Some v0 else em-lookup-nat k rest
+
+#[diverges]
+em-match-in-class: GrindGraph -> EMPat -> Int -> EMatchEnv -> List EMatchEnv
+em-match-in-class gg pat actual-id env =
+  let rep = grind-find gg actual-id in
+  case pat of
+    EMPVar v -> case em-lookup-nat v (env.eme-reps) of
+      None -> [EMatchEnv ((v, rep) : (env.eme-reps)) ((v, actual-id) : (env.eme-anchors))]
+      Some prev -> if prev == rep then [env] else []
+    EMPConst c -> case grind-class-const gg rep of
+      Some (cc, _) -> if cc == c then [env] else []
+      None -> []
+    EMPGround arith -> case grind-lookup-term gg arith of
+      Some tid -> if grind-find gg tid == rep then [env] else []
+      None -> []
+    EMPApp head arg-pats ->
+      em-match-class-nodes gg rep head arg-pats (gg.gg-nodes) env []
+    EMPBin op pa pb ->
+      em-match-class-bins gg rep op pa pb (gg.gg-nodes) env []
+
+#[diverges]
+em-match-class-nodes: GrindGraph -> Int -> String -> List EMPat -> List (Int, GrindNode) -> EMatchEnv -> List EMatchEnv -> List EMatchEnv
+em-match-class-nodes gg rep head arg-pats nodes env acc =
+  if list-length acc >= 24 then acc
+  else case nodes of
+    [] -> acc
+    (nid, node) : rest ->
+      let acc1 =
+            if grind-find gg nid /= rep then acc
+            else case em-node-head-args node of
+              Some (nh, nargs) | nh == head && list-length nargs == list-length arg-pats ->
+                acc <> em-match-slice gg arg-pats nargs [env]
+              _ -> acc in
+      em-match-class-nodes gg rep head arg-pats rest env acc1
+
+#[diverges]
+em-match-class-bins: GrindGraph -> Int -> String -> EMPat -> EMPat -> List (Int, GrindNode) -> EMatchEnv -> List EMatchEnv -> List EMatchEnv
+em-match-class-bins gg rep op pa pb nodes env acc =
+  if list-length acc >= 24 then acc
+  else case nodes of
+    [] -> acc
+    (nid, node) : rest ->
+      let acc1 =
+            if grind-find gg nid /= rep then acc
+            else case node of
+              GNBin mop ma mb | mop == op ->
+                let fwd = em-match-pair gg pa pb ma mb env in
+                let rev = if op /= "-" then em-match-pair gg pa pb mb ma env else [] in
+                acc <> fwd <> rev
+              _ -> acc in
+      em-match-class-bins gg rep op pa pb rest env acc1
+
+#[diverges]
+em-match-pair: GrindGraph -> EMPat -> EMPat -> Int -> Int -> EMatchEnv -> List EMatchEnv
+em-match-pair gg pa pb ia ib env =
+  let mid = em-match-in-class gg pa ia env in
+  em-match-in-envs gg pb ib mid
+
+#[diverges]
+em-match-in-envs: GrindGraph -> EMPat -> Int -> List EMatchEnv -> List EMatchEnv
+em-match-in-envs gg pat nid envs = case envs of
+  [] -> []
+  e : rest ->
+    let m = em-match-in-class gg pat nid e in
+    let more = em-match-in-envs gg pat nid rest in
+    if list-length m >= 24 then m else m <> more
+
+#[diverges]
+em-match-slice: GrindGraph -> List EMPat -> List Int -> List EMatchEnv -> List EMatchEnv
+em-match-slice gg pats nids envs = case (pats, nids) of
+  ([], []) -> envs
+  (p : ps, n : ns) ->
+    let next = em-match-in-envs gg p n envs in
+    case next of
+      [] -> []
+      _ -> em-match-slice gg ps ns next
+  _ -> []
+
+em-match-root-pat: GrindGraph -> EMPat -> List (Int, GrindNode) -> EMatchEnv -> List EMatchEnv -> List EMatchEnv
+em-match-root-pat gg pat nodes env acc =
+  if list-length acc >= 24 then acc
+  else case nodes of
+    [] -> acc
+    (nid, node) : rest ->
+      let matched = case (pat, node) of
+            (EMPApp head arg-pats, _) -> case em-node-head-args node of
+              Some (nh, nargs) | nh == head && list-length nargs == list-length arg-pats ->
+                em-match-slice gg arg-pats nargs [env]
+              _ -> []
+            (EMPBin op pa pb, GNBin mop ma mb) | mop == op ->
+              let fwd = em-match-pair gg pa pb ma mb env in
+              if op /= "-" then fwd <> em-match-pair gg pa pb mb ma env else fwd
+            _ -> [] in
+      em-match-root-pat gg pat rest env (acc <> matched)
+
+em-match-trigger: GrindGraph -> List EMPat -> List EMatchEnv -> List EMatchEnv
+em-match-trigger gg trigger envs = case trigger of
+  [] -> envs
+  pat : rest ->
+    let next = em-match-trigger-step gg pat envs in
+    case next of
+      [] -> []
+      _ -> em-match-trigger gg rest next
+
+em-match-trigger-step: GrindGraph -> EMPat -> List EMatchEnv -> List EMatchEnv
+em-match-trigger-step gg pat envs = case envs of
+  [] -> []
+  e : rest -> em-match-root-pat gg pat (gg.gg-nodes) e [] <> em-match-trigger-step gg pat rest
+
+-- === Graph-level Nat domain verification & UType reconstruction ===
+
+em-atom-is-nat: ProofScope -> String -> Bool
+em-atom-is-nat gamma s =
+  if string-starts-with "#value:" s then
+    case em-decimal-nat (string-slice s 7 (string-byte-length s)) of
+      Some id -> case proof-local id gamma of Some ty -> natural-carrier ty; None -> False
+      None -> False
+  else if string-starts-with "#nominal-value:" s then
+    case em-decimal-nat (string-slice s 15 (string-byte-length s)) of
+      Some id -> case proof-local id gamma of Some ty -> natural-carrier ty; None -> False
+      None -> False
+  else if string-starts-with "#local:" s then
+    case em-decimal-nat (string-slice s 7 (string-byte-length s)) of
+      Some id -> case proof-local id gamma of Some ty -> natural-carrier ty; None -> False
+      None -> False
+  else False
+
+em-app-is-nat: ProofScope -> String -> List Int -> Bool
+em-app-is-nat gamma head args =
+  if string-starts-with "#tf-local:" head then
+    case em-decimal-nat (string-slice head 10 (string-byte-length head)) of
+      Some fid -> case proof-local fid gamma of
+        Some fty -> em-fn-codomain-is-nat fty (list-length args)
+        None -> False
+      None -> False
+  else False
+
+em-class-has-nonneg-bound: GrindGraph -> Int -> List GrindFact -> Bool
+em-class-has-nonneg-bound gg rep facts = case facts of
+  [] -> False
+  (GrindFact _ prop) : rest ->
+    let ok = case prop of
+          PCompare AtLeast a (AInteger k) -> k >= 0 && (case grind-lookup-term gg a of Some ia -> grind-find gg ia == rep; None -> False)
+          PCompare Greater a (AInteger k) -> k >= -1 && (case grind-lookup-term gg a of Some ia -> grind-find gg ia == rep; None -> False)
+          PCompare AtMost (AInteger k) b -> k >= 0 && (case grind-lookup-term gg b of Some ib -> grind-find gg ib == rep; None -> False)
+          PCompare Less (AInteger k) b -> k >= -1 && (case grind-lookup-term gg b of Some ib -> grind-find gg ib == rep; None -> False)
+          _ -> False in
+    ok || em-class-has-nonneg-bound gg rep rest
+
+#[diverges]
+em-class-is-nat-nodes: ProofScope -> GrindGraph -> List GrindFact -> Int -> Nat -> List (Int, GrindNode) -> Bool
+em-class-is-nat-nodes gamma gg facts rep depth nodes = case nodes of
+  [] -> False
+  (nid, node) : rest ->
+    let here =
+          if grind-find gg nid /= rep then False
+          else case node of
+            GNConst c -> c >= 0
+            GNAtom s -> em-atom-is-nat gamma s
+            GNApp h args -> em-app-is-nat gamma h args
+            GNBin op a b ->
+              (op == "+" || op == "*")
+                && depth > 0
+                && em-class-is-nat gamma gg facts (grind-find gg a) (depth - 1)
+                && em-class-is-nat gamma gg facts (grind-find gg b) (depth - 1)
+            _ -> False in
+    here || em-class-is-nat-nodes gamma gg facts rep depth rest
+
+#[diverges]
+em-class-is-nat: ProofScope -> GrindGraph -> List GrindFact -> Int -> Nat -> Bool
+em-class-is-nat gamma gg facts rep depth =
+  em-class-is-nat-nodes gamma gg facts rep depth (gg.gg-nodes)
+    || em-class-has-nonneg-bound gg rep facts
+
+em-collect-index-terms: (UType -> Option Arithmetic) -> UType -> IndexTerm -> List (Arithmetic, UType) -> List (Arithmetic, UType)
+em-collect-index-terms to-arith carrier idx acc =
+  let u = UIndex carrier idx in
+  let acc1 = case to-arith u of Some a -> (a, u) : acc; None -> acc in
+  case idx of
+    IApply f x -> em-collect-index-terms to-arith carrier x (em-collect-index-terms to-arith carrier f acc1)
+    IAdd a b -> em-collect-index-terms to-arith carrier b (em-collect-index-terms to-arith carrier a acc1)
+    ISubtract a b -> em-collect-index-terms to-arith carrier b (em-collect-index-terms to-arith carrier a acc1)
+    IMultiply a b -> em-collect-index-terms to-arith carrier b (em-collect-index-terms to-arith carrier a acc1)
+    _ -> acc1
+
+-- Index original `UType` subterms by `Arithmetic` so matched e-graph nodes
+-- reconstruct exact source `UType`s without loss of type/carrier structure.
+em-collect-utype-terms: (UType -> Option Arithmetic) -> UType -> List (Arithmetic, UType) -> List (Arithmetic, UType)
+em-collect-utype-terms to-arith ty acc =
+  let acc1 = case to-arith ty of
+        Some a -> (a, ty) : acc
+        None -> acc in
+  case ty of
+    UIndex carrier idx -> em-collect-index-terms to-arith carrier idx acc1
+    UCompare _ a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UIndexMath _ a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UApp f x -> em-collect-utype-terms to-arith x (em-collect-utype-terms to-arith f acc1)
+    UArg a rest -> em-collect-utype-terms to-arith rest (em-collect-utype-terms to-arith a acc1)
+    UPropAnd a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UPropOr a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UPropImplies a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UPropIff a b -> em-collect-utype-terms to-arith b (em-collect-utype-terms to-arith a acc1)
+    UPropNot a -> em-collect-utype-terms to-arith a acc1
+    UPropApp _ args -> em-collect-utype-terms to-arith args acc1
+    UIndexPromote inner -> em-collect-utype-terms to-arith inner acc1
+    UIndexForget inner -> em-collect-utype-terms to-arith inner acc1
+    _ -> acc1
+
+em-collect-utype-terms-list: (UType -> Option Arithmetic) -> List UType -> List (Arithmetic, UType) -> List (Arithmetic, UType)
+em-collect-utype-terms-list to-arith xs acc = case xs of
+  [] -> acc
+  x : rest -> em-collect-utype-terms-list to-arith rest (em-collect-utype-terms to-arith x acc)
+
+em-lookup-utype-by-arith: Arithmetic -> List (Arithmetic, UType) -> Option UType
+em-lookup-utype-by-arith a table = case table of
+  [] -> None
+  (k, v) : rest -> if arithmetic-equal a k then Some v else em-lookup-utype-by-arith a rest
+
+em-arith-args-to-list: Arithmetic -> List Arithmetic
+em-arith-args-to-list a = case a of
+  AArgumentsEnd -> []
+  AArgument first rest -> first : em-arith-args-to-list rest
+  _ -> [a]
+
+em-apply-utypes: UType -> List UType -> UType
+em-apply-utypes head args = case args of
+  [] -> head
+  a : rest -> em-apply-utypes (UApp head a) rest
+
+#[diverges]
+em-arith-to-utype: ProofScope -> List (Arithmetic, UType) -> Bool -> Arithmetic -> Option UType
+em-arith-to-utype gamma ut-map is-nat a = case em-lookup-utype-by-arith a ut-map of
+  Some u -> Some u
+  None -> case a of
+    AInteger n ->
+      let carrier = if is-nat && n >= 0 then UCon "Nat" KType else UCon "Int" KType in
+      Some (UIndex carrier (IInteger n))
+    AVariable s ->
+      if string-starts-with "#value:" s then
+        (case em-decimal-nat (string-slice s 7 (string-byte-length s)) of
+          Some id ->
+            (case proof-local id gamma of
+              Some ty -> Some (UIndex ty (IRigid id ("x" <> nat-to-string id) 0))
+              None -> None)
+          None -> None)
+      else if string-starts-with "#nominal-value:" s then
+        (case em-decimal-nat (string-slice s 15 (string-byte-length s)) of
+          Some id ->
+            (case proof-local id gamma of
+              Some ty -> Some (UIndex ty (IRigid id ("x" <> nat-to-string id) 0))
+              None -> None)
+          None -> None)
+      else None
+    APlus x y -> case (em-arith-to-utype gamma ut-map is-nat x, em-arith-to-utype gamma ut-map is-nat y) of
+      (Some ux, Some uy) -> Some (UIndexMath "+" ux uy)
+      _ -> None
+    AMinus x y -> case (em-arith-to-utype gamma ut-map is-nat x, em-arith-to-utype gamma ut-map is-nat y) of
+      (Some ux, Some uy) -> Some (UIndexMath "-" ux uy)
+      _ -> None
+    ATimes x y -> case (em-arith-to-utype gamma ut-map is-nat x, em-arith-to-utype gamma ut-map is-nat y) of
+      (Some ux, Some uy) -> Some (UIndexMath "*" ux uy)
+      _ -> None
+    ACall h args ->
+      if string-starts-with "#tf-local:" h then
+        (case em-decimal-nat (string-slice h 10 (string-byte-length h)) of
+          Some fid ->
+            (case em-ariths-to-utypes gamma ut-map (em-arith-args-to-list args) of
+              Some us -> Some (em-apply-utypes (URigid fid ("f" <> nat-to-string fid) 0 KType) us)
+              None -> None)
+          None -> None)
+      else None
+    _ -> None
+
+#[diverges]
+em-ariths-to-utypes: ProofScope -> List (Arithmetic, UType) -> List Arithmetic -> Option (List UType)
+em-ariths-to-utypes gamma ut-map xs = case xs of
+  [] -> Some []
+  x : rest -> case (em-arith-to-utype gamma ut-map False x, em-ariths-to-utypes gamma ut-map rest) of
+    (Some u, Some us) -> Some (u : us)
+    _ -> None
+
+em-build-subst: ProofScope -> GrindGraph -> List GrindFact -> List UType -> List (Arithmetic, UType) -> Nat -> List (String, Bool) -> EMatchEnv -> Option (List (String, UType), List Int)
+em-build-subst gamma gg facts ut-hyps ut-map idx binders env = case binders of
+  [] -> Some ([], [])
+  (name, is-nat) : rest ->
+    case (em-lookup-nat idx (env.eme-reps), em-lookup-nat idx (env.eme-anchors)) of
+      (Some rep, Some anchor) ->
+        case grind-term-of gg anchor of
+          None -> None
+          Some arith ->
+            case em-arith-to-utype gamma ut-map is-nat arith of
+              None -> None
+              Some ut ->
+                let nat-ok =
+                      if not is-nat then True
+                      else em-class-is-nat gamma gg facts rep 4 || em-utype-is-nat gamma ut-hyps ut || em-utype-has-nonneg-hyp ut ut-hyps in
+                if not nat-ok then None
+                else case em-build-subst gamma gg facts ut-hyps ut-map (idx + 1) rest env of
+                  Some (pairs, reps) -> Some ((name, ut) : pairs, rep : reps)
+                  None -> None
+      _ -> None
+
+-- === Instantiation & saturation loop ===
+
+em-rep-key: Nat -> List Int -> String
+em-rep-key rule-idx reps = nat-to-string rule-idx <> ":" <> em-ints-key reps
+
+em-ints-key: List Int -> String
+em-ints-key xs = case xs of
+  [] -> ""
+  x : rest -> nat-to-string (if x >= 0 then nat-from-int x else 0) <> "," <> em-ints-key rest
+
+em-has-str: String -> List String -> Bool
+em-has-str k xs = case xs of [] -> False; x : rest -> k == x || em-has-str k rest
+
+em-push-utype-fact: EMatchHooks -> UType -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool)
+em-push-utype-fact hooks u state = case state of
+  (ut-hyps, facts, rules, gg, changed) -> case u of
+    UPropLit True -> state
+    UPropAnd a b ->
+      em-push-utype-fact hooks b (em-push-utype-fact hooks a state)
+    UPropForall _ _ _ ->
+      case em-extract-rule (hooks.emh-to-arith) u of
+        Some r -> (u : ut-hyps, facts, rules <> [r], gg, True)
+        None -> (u : ut-hyps, facts, rules, gg, changed)
+    UPropImplies _ _ -> (u : ut-hyps, facts, rules, gg, True)
+    _ ->
+      let ut1 = u : ut-hyps in
+      case (hooks.emh-to-prop) u of
+        None -> (ut1, facts, rules, gg, changed)
+        Some p ->
+          let flat = grind-flatten-fact (-1) p [] in
+          let g1 = grind-intern-facts flat gg in
+          let g2 = grind-assert-facts flat g1 in
+          (ut1, facts <> flat, rules, g2, True)
+
+em-fire-implies: EMatchHooks -> List UType -> List String -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> List String -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool, List String)
+em-fire-implies hooks scan fired state next-fired = case scan of
+  [] -> case state of (u, f, r, g, ch) -> (u, f, r, g, ch, next-fired)
+  h : rest -> case h of
+    UPropImplies prem concl ->
+      let key = type-text h in
+      if em-has-str key fired then
+        em-fire-implies hooks rest fired state next-fired
+      else
+        let entailed = case state of
+              (_, facts, _, gg, _) -> case (hooks.emh-to-prop) prem of
+                Some pp -> (hooks.emh-check-entailed) gg facts pp
+                None -> False in
+        if entailed then
+          let st1 = em-push-utype-fact hooks concl state in
+          em-fire-implies hooks rest fired st1 (key : next-fired)
+        else em-fire-implies hooks rest fired state next-fired
+    _ -> em-fire-implies hooks rest fired state next-fired
+
+em-apply-envs: EMatchHooks -> ProofScope -> List (Arithmetic, UType) -> Nat -> EMRule -> List EMatchEnv -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> List String -> Nat -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool, List String, Nat)
+em-apply-envs hooks gamma ut-map rule-idx rule envs state seen count =
+  if count >= 48 then case state of (u, f, r, g, ch) -> (u, f, r, g, ch, seen, count)
+  else case envs of
+    [] -> case state of (u, f, r, g, ch) -> (u, f, r, g, ch, seen, count)
+    env : rest -> case state of
+      (ut-hyps, facts, rules, gg, changed) ->
+        case em-build-subst gamma gg facts ut-hyps ut-map 0 (rule.emr-binders) env of
+          None -> em-apply-envs hooks gamma ut-map rule-idx rule rest state seen count
+          Some (pairs, reps) ->
+            let key = em-rep-key rule-idx reps in
+            if em-has-str key seen then
+              em-apply-envs hooks gamma ut-map rule-idx rule rest state seen count
+            else
+              let inst = em-subst-utype-many pairs (rule.emr-body) in
+              let st1 = em-push-utype-fact hooks inst state in
+              em-apply-envs hooks gamma ut-map rule-idx rule rest st1 (key : seen) (count + 1)
+
+em-run-rules: EMatchHooks -> ProofScope -> List (Arithmetic, UType) -> Nat -> List EMRule -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> List String -> Nat -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool, List String, Nat)
+em-run-rules hooks gamma ut-map rule-idx rules state seen count =
+  if count >= 48 then case state of (u, f, r, g, ch) -> (u, f, r, g, ch, seen, count)
+  else case rules of
+    [] -> case state of (u, f, r, g, ch) -> (u, f, r, g, ch, seen, count)
+    rule : rest ->
+      let (ut-hyps, facts, _, gg, _) = state in
+      let (st1, seen1, cnt1) = case rule.emr-triggers of
+            [] -> em-run-patternless hooks gamma ut-map rule-idx rule (gg.gg-nodes) state seen count 0
+            _ : _ -> em-run-triggers hooks gamma ut-map rule-idx rule (rule.emr-triggers) state seen count in
+      em-run-rules hooks gamma ut-map (rule-idx + 1) rest st1 seen1 cnt1
+
+em-run-triggers: EMatchHooks -> ProofScope -> List (Arithmetic, UType) -> Nat -> EMRule -> List (List EMPat) -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> List String -> Nat -> ((List UType, List GrindFact, List EMRule, GrindGraph, Bool), List String, Nat)
+em-run-triggers hooks gamma ut-map rule-idx rule triggers state seen count =
+  if count >= 48 then (state, seen, count)
+  else case triggers of
+    [] -> (state, seen, count)
+    trig : rest ->
+      let (_, _, _, gg, _) = state in
+      let envs = em-match-trigger gg trig [EMatchEnv [] []] in
+      case em-apply-envs hooks gamma ut-map rule-idx rule envs state seen count of
+        (u1, f1, r1, g1, ch1, seen1, cnt1) ->
+          em-run-triggers hooks gamma ut-map rule-idx rule rest (u1, f1, r1, g1, ch1) seen1 cnt1
+
+em-run-patternless: EMatchHooks -> ProofScope -> List (Arithmetic, UType) -> Nat -> EMRule -> List (Int, GrindNode) -> (List UType, List GrindFact, List EMRule, GrindGraph, Bool) -> List String -> Nat -> Nat -> ((List UType, List GrindFact, List EMRule, GrindGraph, Bool), List String, Nat)
+em-run-patternless hooks gamma ut-map rule-idx rule nodes state seen count per-rule =
+  if count >= 48 || per-rule >= 10 then (state, seen, count)
+  else case nodes of
+    [] -> (state, seen, count)
+    (nid, _) : rest ->
+      let (_, _, _, gg, _) = state in
+      if grind-find gg nid /= nid || list-length (rule.emr-binders) /= 1 then
+        em-run-patternless hooks gamma ut-map rule-idx rule rest state seen count per-rule
+      else
+        let env = EMatchEnv [(0, nid)] [(0, nid)] in
+        case em-apply-envs hooks gamma ut-map rule-idx rule [env] state seen count of
+          (u1, f1, r1, g1, ch1, seen1, cnt1) ->
+            let delta = if cnt1 > count then (1: Nat) else 0 in
+            em-run-patternless hooks gamma ut-map rule-idx rule rest (u1, f1, r1, g1, ch1) seen1 cnt1 (per-rule + delta)
+
+#[diverges]
+em-saturate-loop: EMatchHooks -> ProofScope -> List (Arithmetic, UType) -> Nat -> List UType -> List GrindFact -> List EMRule -> GrindGraph -> Proposition -> UType -> List String -> List String -> Nat -> Bool
+em-saturate-loop hooks gamma ut-map rounds ut-hyps facts rules gg goal-p goal-u seen fired count =
+  if (hooks.emh-check-closed) gg facts goal-p then True
+  else if (hooks.emh-ring-or-refl) ut-hyps goal-u then True
+  else if rounds == 0 then False
+  else
+    let (u1, f1, r1, g1, ch1, fired1) = em-fire-implies hooks ut-hyps fired (ut-hyps, facts, rules, gg, False) fired in
+    let (u2, f2, r2, g2, ch2, seen2, cnt2) = em-run-rules hooks gamma ut-map 0 r1 (u1, f1, r1, g1, ch1) seen count in
+    let g3 = if ch2 then (hooks.emh-propagate) f2 g2 else g2 in
+    let (la-merged, g4) = (hooks.emh-la-propagate) f2 g3 (grind-la-hyps g3 f2) in
+    if ch2 || la-merged then
+      em-saturate-loop hooks gamma ut-map (rounds - 1) u2 f2 r2 g4 goal-p goal-u seen2 fired1 cnt2
+    else False
+
+-- Peel leading `UPropImplies` and `UPropForall` from a goal `UType`,
+-- instantiating `UPropForall` binders with fresh `IRigid` locals in `ProofScope`
+-- so `index-arithmetic` and `omega` treat them identically to parameters.
+em-peel-goal-utype: ProofScope -> UType -> List UType -> Nat -> (ProofScope, UType, List UType)
+em-peel-goal-utype gamma goal hyps fresh-id = case goal of
+  UPropImplies p q -> em-peel-goal-utype gamma q (p : hyps) fresh-id
+  UPropForall x d body ->
+    let repl =
+          if integer-index-carrier d || natural-carrier d then
+            UIndex d (IRigid fresh-id x 0)
+          else URigid fresh-id x 0 KType in
+    let next-gamma = case gamma of
+          ProofScope types values proofs bodies guards effs sources obs ->
+            ProofScope ((fresh-id, d) : types) values proofs bodies guards effs sources obs in
+    let opened = em-subst-utype-many [(x, repl)] body in
+    let next-hyps =
+          if natural-carrier d then
+            UCompare ">=" repl (UIndex (UCon "Int" KType) (IInteger 0)) : hyps
+          else hyps in
+    em-peel-goal-utype next-gamma opened next-hyps (fresh-id + 1)
+  _ -> (gamma, goal, hyps)
+
+em-init-facts: EMatchHooks -> List UType -> List Proposition -> List GrindFact
+em-init-facts hooks ut-hyps base-facts = case ut-hyps of
+  [] -> em-flatten-props base-facts
+  u : rest ->
+    let more = em-init-facts hooks rest base-facts in
+    case (hooks.emh-to-prop) u of
+      Some p -> grind-flatten-fact (-1) p more
+      None -> more
+
+em-flatten-props: List Proposition -> List GrindFact
+em-flatten-props ps = case ps of
+  [] -> []
+  p : rest -> grind-flatten-fact (-1) p (em-flatten-props rest)
+
+em-is-quant-or-imp: UType -> Bool
+em-is-quant-or-imp u = case u of
+  UPropForall _ _ _ -> True
+  UPropImplies _ _ -> True
+  _ -> False
+
+em-has-quant-or-imp: UType -> List (Nat, UType) -> Bool
+em-has-quant-or-imp goal proofs =
+  em-is-quant-or-imp goal || em-any-quant-proof proofs
+
+em-any-quant-proof: List (Nat, UType) -> Bool
+em-any-quant-proof proofs = case proofs of
+  [] -> False
+  (_, t) : rest -> em-is-quant-or-imp t || em-any-quant-proof rest
+
+em-close-grind-open: EMatchHooks -> ProofScope -> List Proposition -> UType -> List UType -> Bool
+em-close-grind-open hooks gamma base-facts goal-u hyps =
+  if (hooks.emh-ring-or-refl) hyps goal-u then True
+  else case (hooks.emh-to-prop) goal-u of
+    None -> False
+    Some goal-p ->
+      let ut-map = em-collect-utype-terms (hooks.emh-to-arith) goal-u (em-collect-utype-terms-list (hooks.emh-to-arith) hyps []) in
+      let rules = em-extract-rules (hooks.emh-to-arith) hyps in
+      let facts0 = em-init-facts hooks hyps base-facts in
+      let g0 = grind-intern-prop goal-p (grind-intern-facts facts0 grind-empty-graph) in
+      let g1 = (hooks.emh-propagate) facts0 (grind-assert-facts facts0 g0) in
+      em-saturate-loop hooks gamma ut-map 4 hyps facts0 rules g1 goal-p goal-u [] [] 0
