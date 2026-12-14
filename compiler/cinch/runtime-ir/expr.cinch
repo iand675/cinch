@@ -2362,13 +2362,13 @@ builtin-worker name w =
       (case wrapping-worker-plan name of
         Some (operation, unsigned-narrow) -> wrapping-word-worker started operation unsigned-narrow
         None -> unsupported started (Span 0 0 1 1) "checked machine worker has no wrapping operation")
-    else if name == "b.ioWrite" then (case call started "@cinch_io_write" ["%arg1"] of (done, result) -> (count-line False "%arg1" done, "0"))
-    else if name == "b.ioRead" then (case call started "@cinch_nat_to_len" ["%arg1"] of
+    else if name == "b.ioWrite" then (case call started "@cinch_io_write" ["%arg0"] of (done, result) -> (count-line False "%arg0" done, "0"))
+    else if name == "b.ioRead" then (case call started "@cinch_nat_to_len" ["%arg0"] of
       (converted, length) -> case call converted "@cinch_io_read" [length] of
-        (read, bytes) -> case compare-word (count-line False "%arg1" read) "eq" bytes "0" of
+        (read, bytes) -> case compare-word (count-line False "%arg0" read) "eq" bytes "0" of
           (checked, absent) -> array-option checked (Span 0 0 1 1) 1 absent "" [bytes])
-    else if name == "b.ioSleep" then (case call started "@cinch_nat_to_len" ["%arg1"] of
-      (converted, length) -> case call converted "@cinch_io_sleep" [length] of (done, result) -> (count-line False "%arg1" done, "0"))
+    else if name == "b.ioSleep" then (case call started "@cinch_nat_to_len" ["%arg0"] of
+      (converted, length) -> case call converted "@cinch_io_sleep" [length] of (done, result) -> (count-line False "%arg0" done, "0"))
     else if name == "b.pollCancel" then call started "@cinch_task_poll_cancel" []
     else if name == "cinch.runtime.bytesNew" then (case call started "@cinch_nat_to_len" ["%arg0"] of
       (converted, length) -> case call converted "@cinch_bytes_new" [length] of (done, result) -> (count-line False "%arg0" done, result))

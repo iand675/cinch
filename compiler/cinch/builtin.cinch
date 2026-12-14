@@ -553,10 +553,10 @@ represent-class-declaration =
 builtin-declarations: List Decl
 builtin-declarations =
   [ entry "newIO" "NewIO" "forall (r: Region). Unit -> Io r" True
-  , entry "ioWrite" "IoWrite" "forall (r: Region). (io: Io r) => Bytes -> [IO r] Unit" False
-  , entry "ioRead" "IoRead" "forall (r: Region). (io: Io r) => Nat -> [IO r, Diverge] Option Bytes" False
-  , entry "ioSleep" "IoSleep" "forall (r: Region). (io: Io r) => Nat -> [IO r, Cancel r] Unit" False
-  , entry "pollCancel" "PollCancel" "forall (r: Region). (io: Io r) => Unit -> [Cancel r] Bool" False
+  , entry "ioWrite" "IoWrite" "forall (r: Region). Bytes -> [IO r] Unit" False
+  , entry "ioRead" "IoRead" "forall (r: Region). Nat -> [IO r] Option Bytes" False
+  , entry "ioSleep" "IoSleep" "forall (r: Region). Nat -> [IO r, Cancel r] Unit" False
+  , entry "pollCancel" "PollCancel" "forall (r: Region). Unit -> [Cancel r] Bool" False
   , task-rule "withScope" "WithScope" 1 False
   , task-rule "spawn" "Spawn" 2 False
   , task-rule "joinAllOrCancel" "JoinAllOrCancel" 2 True
