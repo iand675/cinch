@@ -36,7 +36,7 @@ fn cinch_err_opt(err: &str) -> &'static str {
 
 fn run_strconv_rows(tag: &str, rows: &[String]) {
     let main_src = format!(
-        "{HELPERS}\n  -- | Evaluate every vector row and return 200 on full pass or the failing row index.\n  main: Int\n  main = first [\n    {}\n  ] 0\n",
+        "{HELPERS}\n-- | Evaluate every vector row and return 200 on full pass or the failing row index.\nmain: Int\nmain = first [\n    {}\n  ] 0\n",
         rows.join(",\n    ")
     );
     let dir = common::project(
@@ -197,6 +197,80 @@ fn strconv_format_float_32_vectors() {
     for (idx, chunk) in f32_rows.chunks(500).enumerate() {
         run_strconv_rows(&format!("strconv-ff32-{idx}"), chunk);
     }
+}
+
+/// Edge-case and exact round-trip verification for Dragonbox F64/F32 and JSON shortest formatting.
+#[test]
+fn strconv_dragonbox_edge_cases_and_round_trips() {
+    let f64_cases: Vec<u64> = vec![
+        0.0f64.to_bits(),
+        (-0.0f64).to_bits(),
+        1.0f64.to_bits(),
+        (-1.0f64).to_bits(),
+        2.5f64.to_bits(),
+        (-42.625f64).to_bits(),
+        0.1f64.to_bits(),
+        0.2f64.to_bits(),
+        0.3f64.to_bits(),
+        1u64,                       // smallest positive subnormal 5e-324
+        (1u64 << 63) | 1u64,        // negative smallest subnormal
+        (1u64 << 52) - 1,           // largest subnormal
+        1u64 << 52,                 // f64::MIN_POSITIVE
+        (1u64 << 52) + 1,           // smallest normal + 1 ulp
+        f64::MAX.to_bits(),         // max finite
+        (-f64::MAX).to_bits(),      // min finite
+        0x3e60_0000_0000_0000u64,   // 2^-25 exact binary halfway tie
+        (1e-7f64).to_bits(),
+        (1e-6f64).to_bits(),
+        (1e-5f64).to_bits(),
+        (1e-4f64).to_bits(),
+        (1e5f64).to_bits(),
+        (1e6f64).to_bits(),
+        (1e20f64).to_bits(),
+        (1e21f64).to_bits(),
+        std::f64::consts::PI.to_bits(),
+        std::f64::consts::E.to_bits(),
+    ];
+    let f32_cases: Vec<u32> = vec![
+        0.0f32.to_bits(),
+        (-0.0f32).to_bits(),
+        1.0f32.to_bits(),
+        (-1.0f32).to_bits(),
+        0.1f32.to_bits(),
+        0.2f32.to_bits(),
+        0.3f32.to_bits(),
+        1u32,                       // smallest f32 subnormal
+        (1u32 << 31) | 1u32,        // negative smallest f32 subnormal
+        (1u32 << 23) - 1,           // largest f32 subnormal
+        1u32 << 23,                 // f32::MIN_POSITIVE
+        (1u32 << 23) + 1,
+        f32::MAX.to_bits(),
+        (-f32::MAX).to_bits(),
+        (1e-7f32).to_bits(),
+        (1e-6f32).to_bits(),
+        (1e-5f32).to_bits(),
+        (1e20f32).to_bits(),
+        (1e21f32).to_bits(),
+        std::f32::consts::PI.to_bits(),
+    ];
+    let mut rows: Vec<String> = Vec::new();
+    for bits in f64_cases {
+        rows.push(format!("chk-rt64 {bits}"));
+    }
+    for bits in f32_cases {
+        rows.push(format!("chk-rt32 {bits}"));
+    }
+    // Verify exact Dragonbox (sig, exp10) parts on canonical cases (including 2^-25 round-to-even tie)
+    rows.push("chk-db64 0 0 0".into());
+    rows.push(format!("chk-db64 {} 0 0", (-0.0f64).to_bits()));
+    rows.push(format!("chk-db64 {} 1 0", 1.0f64.to_bits()));
+    rows.push(format!("chk-db64 {} 25 (wrapping-neg-i64 1)", 2.5f64.to_bits()));
+    rows.push(format!("chk-db64 {} 29802322387695312 (wrapping-neg-i64 24)", 0x3e60_0000_0000_0000u64)); // 2^-25
+    rows.push("chk-db32 0 0 0".into());
+    rows.push(format!("chk-db32 {} 0 0", (-0.0f32).to_bits()));
+    rows.push(format!("chk-db32 {} 1 (wrapping-neg-i64 1)", (0.1f32).to_bits()));
+    rows.push(format!("chk-db32 {} 2 (wrapping-neg-i64 1)", (0.2f32).to_bits()));
+    run_strconv_rows("strconv-dragonbox-edges", &rows);
 }
 
 /// Quoting, unquoting, quoted-prefix, unquote-char, can-backquote, is-print, and is-graphic vectors.
@@ -444,6 +518,38 @@ chk-ff32 bits fmt prec want-hex =
   case format-float32 (f32-from-bits bits) fmt prec of
     Ok s -> s == hs want-hex
     Err _ -> False
+
+-- | Check exact Dragonbox F64 (sig, exp10) output.
+chk-db64: U64 -> U64 -> I64 -> Bool
+chk-db64 bits want-sig want-exp =
+  let (sig, exp10) = dragonbox-f64 (f64-from-bits bits) in
+  eq-u64 sig want-sig && eq-i64 exp10 want-exp
+
+-- | Check exact Dragonbox F32 (sig, exp10) output.
+chk-db32: U32 -> U64 -> I64 -> Bool
+chk-db32 bits want-sig want-exp =
+  let (sig, exp10) = dragonbox-f32 (f32-from-bits bits) in
+  eq-u64 sig want-sig && eq-i64 exp10 want-exp
+
+-- | Check round-trip bit identity for shortest format-float64 across 'e', 'f', 'g'.
+chk-rt64: U64 -> Bool
+chk-rt64 bits =
+  let v = f64-from-bits bits in
+  let neg = wrapping-neg-i64 1 in
+  let ok-f fmt = case format-float64 v fmt neg of
+        Ok s -> (case parse-float64 s of Ok back -> eq-u64 (f64-bits back) bits; Err _ -> False)
+        Err _ -> False in
+  ok-f 'e' && ok-f 'f' && ok-f 'g'
+
+-- | Check round-trip bit identity for shortest format-float32 across 'e', 'f', 'g'.
+chk-rt32: U32 -> Bool
+chk-rt32 bits =
+  let v = f32-from-bits bits in
+  let neg = wrapping-neg-i64 1 in
+  let ok-f fmt = case format-float32 v fmt neg of
+        Ok s -> (case parse-float32 s of Ok back -> eq-u32 (f32-bits back) bits; Err _ -> False)
+        Err _ -> False in
+  ok-f 'e' && ok-f 'f' && ok-f 'g'
 
 -- | Check quote-bytes* and (when valid UTF-8) quote*.
 chk-quote: String -> Bool -> String -> String -> String -> Bool

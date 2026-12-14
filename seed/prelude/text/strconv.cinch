@@ -34,7 +34,7 @@ export parse-bool, format-bool, append-bool
 export parse-int, parse-int-with-clamp, parse-uint, parse-uint-with-clamp, atoi, atoi-with-clamp
 export format-int, format-uint, itoa, append-int, append-uint
 export parse-float64, parse-float64-with-clamp, parse-float32, parse-float32-with-clamp
-export format-float64, format-float32, append-float64, append-float32
+export format-float64, format-float32, append-float64, append-float32, dragonbox-f64, dragonbox-f32
 export parse-complex128, parse-complex128-with-clamp, parse-complex64, parse-complex64-with-clamp
 export format-complex128, format-complex64
 export quote, quote-to-ascii, quote-to-graphic, quote-bytes, quote-bytes-to-ascii, quote-bytes-to-graphic
@@ -738,89 +738,351 @@ dec-round dec nd = case dec of
       else if dec-should-round-up d n then dec-round-up dec nd
       else dec-round-down dec nd
 
+-- | Fast floor(log10(2^e)) for |e| <= 2000 (Jeon 2020/2024).
+floor-log10-pow2: I64 -> I64
+floor-log10-pow2 e = wrapping-shr-i64 (wrapping-mul-i64 e 1262611) 22
+
+-- | Fast floor(log10(2^e) - log10(4/3)) for irregular lower-exponent Dragonbox boundary.
+floor-log10-pow2-minus-four-thirds: I64 -> I64
+floor-log10-pow2-minus-four-thirds e = wrapping-shr-i64 (wrapping-sub-i64 (wrapping-mul-i64 e 1262611) 524031) 22
+
+-- | Fast floor(log2(10^e)) for |e| <= 400 (Jeon 2020/2024).
+floor-log2-pow10: I64 -> I64
+floor-log2-pow10 e = wrapping-shr-i64 (wrapping-mul-i64 e 1741647) 19
+
+-- | Compute the upper 128 bits of x * (phi_hi * 2^64 + phi_lo), packed unboxed as U128.
+umul128-upper128: U64 -> U64 -> U64 -> U128
+umul128-upper128 x phi-hi phi-lo =
+  let x128 = u64-to-u128 x in
+  let a = wrapping-mul-u128 x128 (u64-to-u128 phi-lo) in
+  let b = wrapping-mul-u128 x128 (u64-to-u128 phi-hi) in
+  wrapping-add-u128 b (wrapping-shr-u128 a 64)
+
+-- | Compute the 128-bit normalized Dragonbox significand of 10^neg_k (bits 64..127 = phi_hi, bits 0..63 = phi_lo).
+pow5-dragonbox: I64 -> U128
+pow5-dragonbox neg-k =
+  let w = pow5-wide neg-k in
+  if gt-i64 neg-k 55 then wrapping-add-u128 w 1 else w
+
+-- | Pack (sig, exp10) into one unboxed U128 register pair (sig in low 64, exp10 in high 64).
+pack-dragonbox: U64 -> I64 -> U128
+pack-dragonbox sig exp10 =
+  bit-or-u128 (wrapping-shl-u128 (u64-to-u128 (wrapping-i64-to-u64 exp10)) 64) (u64-to-u128 sig)
+
+-- | Extract the significand from a packed Dragonbox U128 result.
+unpack-dragonbox-sig: U128 -> U64
+unpack-dragonbox-sig packed = wrapping-u128-to-u64 packed
+
+-- | Extract the base-10 exponent from a packed Dragonbox U128 result.
+unpack-dragonbox-exp: U128 -> I64
+unpack-dragonbox-exp packed = wrapping-u64-to-i64 (wrapping-u128-to-u64 (wrapping-shr-u128 packed 64))
+
+-- | Divide a non-zero decimal significand by powers of 10 with bounded fuel, returning packed (sig, exp10).
+strip-trailing-zeros: U64 -> I64 -> Nat -> U128
+strip-trailing-zeros sig exp10 fuel =
+  if fuel == 0 then pack-dragonbox sig exp10
+  else
+    let q100 = div-u64 sig 100 in
+    let r100 = wrapping-sub-u64 sig (wrapping-mul-u64 q100 100) in
+    if ge-u64 sig 100 && eq-u64 r100 0 then
+      strip-trailing-zeros q100 (wrapping-add-i64 exp10 2) (fuel - 1)
+    else
+      let q10 = div-u64 sig 10 in
+      let r10 = wrapping-sub-u64 sig (wrapping-mul-u64 q10 10) in
+      if eq-u64 r10 0 then
+        pack-dragonbox q10 (wrapping-add-i64 exp10 1)
+      else pack-dragonbox sig exp10
+
+-- | Divide by 100 using round-to-nearest-even from integer part u_c and 64-bit fractional bits f_c.
+round-ne100: U64 -> U64 -> U64
+round-ne100 u-c f-c =
+  let q = div-u64 u-c 100 in
+  let r = wrapping-sub-u64 u-c (wrapping-mul-u64 q 100) in
+  if gt-u64 r 50 || (eq-u64 r 50 && (ne-u64 f-c 0 || ne-u64 (bit-and-u64 q 1) 0)) then
+    wrapping-add-u64 q 1
+  else q
+
+-- | Divide by 10 using round-to-nearest-even from integer part u_c and 64-bit fractional bits f_c.
+round-ne10: U64 -> U64 -> U64
+round-ne10 u-c f-c =
+  let q = div-u64 u-c 10 in
+  let r = wrapping-sub-u64 u-c (wrapping-mul-u64 q 10) in
+  if gt-u64 r 5 || (eq-u64 r 5 && (ne-u64 f-c 0 || ne-u64 (bit-and-u64 q 1) 0)) then
+    wrapping-add-u64 q 1
+  else q
+
+-- | Unboxed-U128 Dragonbox core (Jeon 2020/2024; Zverovich 2025 Zmij):
+-- given (2*f_c, exponent, is_regular, accept_bounds), return packed (sig, exp10) with sig % 10 != 0.
+dragonbox-core: U64 -> I64 -> Bool -> Bool -> U128
+dragonbox-core two-fc exponent is-regular accept-bounds =
+  if is-regular then
+    let minus-k = wrapping-sub-i64 (floor-log10-pow2 exponent) 2 in
+    let neg-k = wrapping-neg-i64 minus-k in
+    let beta = wrapping-i64-to-u32 (wrapping-add-i64 exponent (floor-log2-pow10 neg-k)) in
+    let phi = pow5-dragonbox neg-k in
+    let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
+    let phi-lo = wrapping-u128-to-u64 phi in
+    let prod-r = umul128-upper128 (wrapping-shl-u64 (wrapping-add-u64 two-fc 1) beta) phi-hi phi-lo in
+    let u-r = wrapping-u128-to-u64 (wrapping-shr-u128 prod-r 64) in
+    let f-r = wrapping-u128-to-u64 prod-r in
+    let prod-l = umul128-upper128 (wrapping-shl-u64 (wrapping-sub-u64 two-fc 1) beta) phi-hi phi-lo in
+    let u-l = wrapping-u128-to-u64 (wrapping-shr-u128 prod-l 64) in
+    let f-l = wrapping-u128-to-u64 prod-l in
+    let prod-c = umul128-upper128 (wrapping-shl-u64 two-fc beta) phi-hi phi-lo in
+    let u-c = wrapping-u128-to-u64 (wrapping-shr-u128 prod-c 64) in
+    let f-c = wrapping-u128-to-u64 prod-c in
+    let min-int = if accept-bounds && eq-u64 f-l 0 then u-l else wrapping-add-u64 u-l 1 in
+    let max-int = if accept-bounds || ne-u64 f-r 0 then u-r else wrapping-sub-u64 u-r 1 in
+    let q1000 = div-u64 max-int 1000 in
+    if ge-u64 (wrapping-mul-u64 q1000 1000) min-int then
+      strip-trailing-zeros q1000 (wrapping-add-i64 minus-k 3) 20
+    else
+      let c0 = round-ne100 u-c f-c in
+      let p0 = wrapping-mul-u64 c0 100 in
+      let cand100 =
+            if lt-u64 p0 min-int then div-u64 (wrapping-add-u64 min-int 99) 100
+            else if gt-u64 p0 max-int then div-u64 max-int 100
+            else c0 in
+      let cp100 = wrapping-mul-u64 cand100 100 in
+      if le-u64 min-int cp100 && le-u64 cp100 max-int then
+        pack-dragonbox cand100 (wrapping-add-i64 minus-k 2)
+      else
+        let d0 = round-ne10 u-c f-c in
+        let q0 = wrapping-mul-u64 d0 10 in
+        let cand10 =
+              if lt-u64 q0 min-int then div-u64 (wrapping-add-u64 min-int 9) 10
+              else if gt-u64 q0 max-int then div-u64 max-int 10
+              else d0 in
+        pack-dragonbox cand10 (wrapping-add-i64 minus-k 1)
+  else
+    let minus-k = floor-log10-pow2-minus-four-thirds exponent in
+    let neg-k = wrapping-neg-i64 minus-k in
+    let beta = wrapping-i64-to-u32 (wrapping-add-i64 exponent (floor-log2-pow10 neg-k)) in
+    let phi = pow5-dragonbox neg-k in
+    let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
+    let phi-lo = wrapping-u128-to-u64 phi in
+    let two-fc-twice = wrapping-shl-u64 two-fc 1 in
+    let prod-l = umul128-upper128 (wrapping-shl-u64 (wrapping-sub-u64 two-fc-twice 1) beta) phi-hi phi-lo in
+    let hi-l = wrapping-u128-to-u64 (wrapping-shr-u128 prod-l 64) in
+    let lo-l = wrapping-u128-to-u64 prod-l in
+    let prod-r = umul128-upper128 (wrapping-shl-u64 (wrapping-shl-u64 (wrapping-add-u64 two-fc 1) 1) beta) phi-hi phi-lo in
+    let hi-r = wrapping-u128-to-u64 (wrapping-shr-u128 prod-r 64) in
+    let lo-r = wrapping-u128-to-u64 prod-r in
+    let prod-c = umul128-upper128 (wrapping-shl-u64 two-fc-twice beta) phi-hi phi-lo in
+    let hi-c = wrapping-u128-to-u64 (wrapping-shr-u128 prod-c 64) in
+    let lo-c = wrapping-u128-to-u64 prod-c in
+    let u-l = wrapping-shr-u64 hi-l 1 in
+    let x-int-l = eq-u64 (bit-and-u64 hi-l 1) 0 && eq-u64 lo-l 0 in
+    let u-r = wrapping-shr-u64 hi-r 1 in
+    let x-int-r = eq-u64 (bit-and-u64 hi-r 1) 0 && eq-u64 lo-r 0 in
+    let u-c = wrapping-shr-u64 hi-c 1 in
+    let min-int = if accept-bounds && x-int-l then u-l else wrapping-add-u64 u-l 1 in
+    let max-int = if accept-bounds || not x-int-r then u-r else wrapping-sub-u64 u-r 1 in
+    let q10 = div-u64 max-int 10 in
+    if ge-u64 (wrapping-mul-u64 q10 10) min-int then
+      strip-trailing-zeros q10 (wrapping-add-i64 minus-k 1) 20
+    else
+      let half-up = ne-u64 (bit-and-u64 hi-c 1) 0 && (ne-u64 lo-c 0 || ne-u64 (bit-and-u64 u-c 1) 0) in
+      let cand0 = if half-up then wrapping-add-u64 u-c 1 else u-c in
+      let cand = if lt-u64 cand0 min-int then min-int else if gt-u64 cand0 max-int then max-int else cand0 in
+      pack-dragonbox cand minus-k
+
+-- | Run Dragonbox on a decomposed finite (mant, exp, mantbits) triple returning packed (sig, exp10).
+dragonbox-decomposed-packed: U64 -> I64 -> I64 -> U128
+dragonbox-decomposed-packed mant exp mantbits =
+  if eq-u64 mant 0 then pack-dragonbox 0 0
+  else
+    let implicit-bit = wrapping-shl-u64 1 (wrapping-i64-to-u32 mantbits) in
+    let frac-mask = wrapping-sub-u64 implicit-bit 1 in
+    let is-subnormal = eq-u64 (bit-and-u64 mant implicit-bit) 0 in
+    let min-norm-exp = if eq-i64 mantbits 52 then wrapping-neg-i64 1022 else wrapping-neg-i64 126 in
+    let is-regular = is-subnormal || ne-u64 (bit-and-u64 mant frac-mask) 0 || eq-i64 exp min-norm-exp in
+    let two-fc = wrapping-shl-u64 mant 1 in
+    let exponent = wrapping-sub-i64 exp mantbits in
+    let accept-bounds = eq-u64 (bit-and-u64 mant 1) 0 in
+    dragonbox-core two-fc exponent is-regular accept-bounds
+
+-- | Run unboxed Dragonbox on a finite F64, returning packed (sig, exp10).
+dragonbox-f64-packed: F64 -> U128
+dragonbox-f64-packed f =
+  let bits = bit-and-u64 (f64-bits f) 9223372036854775807 in
+  if eq-u64 bits 0 then pack-dragonbox 0 0
+  else
+    let exp-bits = wrapping-u64-to-i64 (wrapping-shr-u64 bits 52) in
+    let frac-bits = bit-and-u64 bits 4503599627370495 in
+    let is-sub = eq-i64 exp-bits 0 in
+    let two-fc = wrapping-shl-u64 (if is-sub then frac-bits else bit-or-u64 frac-bits 4503599627370496) 1 in
+    let exponent = if is-sub then wrapping-neg-i64 1074 else wrapping-sub-i64 exp-bits 1075 in
+    let is-regular = is-sub || ne-u64 frac-bits 0 || eq-i64 exp-bits 1 in
+    let accept-bounds = eq-u64 (bit-and-u64 two-fc 2) 0 in
+    dragonbox-core two-fc exponent is-regular accept-bounds
+
+-- | Run Dragonbox on a finite binary64 value, returning shortest (significand, exp10) with |f| = sig * 10^exp10.
+dragonbox-f64: F64 -> (U64, I64)
+dragonbox-f64 f =
+  let packed = dragonbox-f64-packed f in
+  (unpack-dragonbox-sig packed, unpack-dragonbox-exp packed)
+
+-- | Run unboxed Dragonbox on a finite F32, returning packed (sig, exp10).
+dragonbox-f32-packed: F32 -> U128
+dragonbox-f32-packed f =
+  let bits = bit-and-u32 (f32-bits f) 2147483647 in
+  if eq-u32 bits 0 then pack-dragonbox 0 0
+  else
+    let exp-bits = u32-to-i64 (wrapping-shr-u32 bits 23) in
+    let frac-bits = u32-to-u64 (bit-and-u32 bits 8388607) in
+    let is-sub = eq-i64 exp-bits 0 in
+    let two-fc = wrapping-shl-u64 (if is-sub then frac-bits else bit-or-u64 frac-bits 8388608) 1 in
+    let exponent = if is-sub then wrapping-neg-i64 149 else wrapping-sub-i64 exp-bits 150 in
+    let is-regular = is-sub || ne-u64 frac-bits 0 || eq-i64 exp-bits 1 in
+    let accept-bounds = eq-u64 (bit-and-u64 two-fc 2) 0 in
+    dragonbox-core two-fc exponent is-regular accept-bounds
+
+-- | Run Dragonbox on a finite binary32 value, returning shortest (significand, exp10) with |f| = sig * 10^exp10.
+dragonbox-f32: F32 -> (U64, I64)
+dragonbox-f32 f =
+  let packed = dragonbox-f32-packed f in
+  (unpack-dragonbox-sig packed, unpack-dragonbox-exp packed)
+
+-- | Convert a packed Dragonbox (sig, exp10) result into a normalized ExactDec.
+packed-to-exact-dec: U128 -> ExactDec
+packed-to-exact-dec packed =
+  let sig = unpack-dragonbox-sig packed in
+  if eq-u64 sig 0 then ExactDec (bytes-new 0) 0
+  else
+    let exp10 = unpack-dragonbox-exp packed in
+    let raw = format-u64-dec-bytes sig in
+    let dp = wrapping-add-i64 exp10 (u64-dec-len sig) in
+    ExactDec raw (int-from-i64 dp)
+
 -- | Compute the shortest decimal representation for a binary32 value that rounds back identically.
 f32-shortest-decimal: U64 -> I64 -> ExactDec
-f32-shortest-decimal mant exp =
-  if eq-u64 mant 0 then ExactDec (bytes-new 0) 0
-  else
-    let d = exact-binary-decimal mant (wrapping-sub-i64 exp 23) in
-    let upper = exact-binary-decimal (wrapping-add-u64 (wrapping-shl-u64 mant 1) 1) (wrapping-sub-i64 exp 24) in
-    let minexp = wrapping-neg-i64 126 in
-    let mantlo = if gt-u64 mant 8388608 || eq-i64 exp minexp then wrapping-sub-u64 mant 1 else wrapping-sub-u64 (wrapping-shl-u64 mant 1) 1 in
-    let explo = if gt-u64 mant 8388608 || eq-i64 exp minexp then exp else wrapping-sub-i64 exp 1 in
-    let lower = exact-binary-decimal (wrapping-add-u64 (wrapping-shl-u64 mantlo 1) 1) (wrapping-sub-i64 explo 24) in
-    let inclusive = eq-u64 (bit-and-u64 mant 1) 0 in
-    round-shortest-walk d lower upper inclusive 0 0
+f32-shortest-decimal mant exp = packed-to-exact-dec (dragonbox-decomposed-packed mant exp 23)
 
--- | Walk digits of d, lower, and upper simultaneously to find the shortest round-trip prefix.
-#[diverges]
-round-shortest-walk: ExactDec -> ExactDec -> ExactDec -> Bool -> Int -> Nat -> ExactDec
-round-shortest-walk dec lower upper inclusive ui upper-delta =
-  case dec of
-    ExactDec dd ddp ->
-      case lower of
-        ExactDec ld ldp ->
-          case upper of
-            ExactDec ud udp ->
-              let mi = ui - udp + ddp in
-              if mi >= nat-to-int (bytes-len dd) then dec
-              else
-                let li = ui - udp + ldp in
-                let l = if li >= 0 then (let nli = nat-from-int li in if nli < bytes-len ld then bytes-get ld nli else 48) else 48 in
-                let m = if mi >= 0 then (let nmi = nat-from-int mi in if nmi < bytes-len dd then bytes-get dd nmi else 48) else 48 in
-                let u = if ui >= 0 then (let nui = nat-from-int ui in if nui < bytes-len ud then bytes-get ud nui else 48) else 48 in
-                let ok-down = l /= m || (inclusive && li + 1 == nat-to-int (bytes-len ld)) in
-                let next-delta = (if upper-delta == 0 && m + 1 < u then (2: Nat) else if upper-delta == 0 && m /= u then 1 else if upper-delta == 1 && (m /= 57 || u /= 48) then 2 else upper-delta) in
-                let ok-up = next-delta > 0 && (inclusive || next-delta > 1 || ui + 1 < nat-to-int (bytes-len ud)) in
-                if ok-down && ok-up then dec-round dec (mi + 1)
-                else if ok-down then dec-round-down dec (mi + 1)
-                else if ok-up then dec-round-up dec (mi + 1)
-                else round-shortest-walk dec lower upper inclusive (ui + 1) next-delta
-
--- | Parse the runtime shortest scientific string from `f64-to-decimal (abs-f64 f)` into ExactDec.
+-- | Compute the shortest decimal representation for a binary64 value into ExactDec via Dragonbox.
 f64-shortest-decimal: F64 -> ExactDec
-f64-shortest-decimal f =
-  let raw = f64-to-decimal (abs-f64 f) in
-  parse-sci-decimal raw 0 Nil
+f64-shortest-decimal f = packed-to-exact-dec (dragonbox-f64-packed f)
 
--- | Scan mantissa digits from `f64-to-decimal` up to the exponent marker 'e'.
-#[diverges]
-parse-sci-decimal: Bytes -> Nat -> List (InRange 0 255 Nat) -> ExactDec
-parse-sci-decimal raw i acc =
-  if i >= bytes-len raw then
-    let digs = bytes-from-list (reverse acc) in
-    make-exact-dec digs (nat-to-int (bytes-len digs))
+-- | Write `count` ASCII '0' bytes starting at `pos`.
+fill-ascii-zeros: Bytes -> I64 -> Nat -> Unit
+fill-ascii-zeros buf pos count =
+  if count == 0 then ()
   else
-    let c = bytes-get raw i in
-    if c == 101 || c == 69 then
-      let digs = bytes-from-list (reverse acc) in
-      let exp = parse-sci-exp raw (i + 1) in
-      make-exact-dec digs (exp + 1)
-    else if c == 46 then
-      parse-sci-decimal raw (i + 1) acc
+    let _ = if 0 <= pos && pos < bytes-len-i64 buf then bytes-set-u8-at buf pos 48 else () in
+    fill-ascii-zeros buf (wrapping-add-i64 pos 1) (count - 1)
+
+-- | Copy `count` bytes one position to the left inside `buf` (`buf[dst+i] = buf[src+i]`).
+shift-bytes-left: Bytes -> I64 -> I64 -> Nat -> Unit
+shift-bytes-left buf dst src count =
+  if count == 0 then ()
+  else
+    let b = if 0 <= src && src < bytes-len-i64 buf then bytes-get-u8-at buf src else 48 in
+    let _ = if 0 <= dst && dst < bytes-len-i64 buf then bytes-set-u8-at buf dst b else () in
+    shift-bytes-left buf (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (count - 1)
+
+-- | Format shortest scientific notation `[-]d[.ddd](e|E)[+-]dd+` directly into one exact Bytes buffer.
+format-shortest-e: Bool -> U64 -> I64 -> I64 -> Nat -> String
+format-shortest-e neg sig sci-exp nd efmt =
+  let sign-len = if neg then (1: I64) else 0 in
+  let frac-dot = if gt-i64 nd 1 then (1: I64) else 0 in
+  let exp-neg = lt-i64 sci-exp 0 in
+  let abs-exp = if exp-neg then wrapping-neg-u64 (wrapping-i64-to-u64 sci-exp) else wrapping-i64-to-u64 sci-exp in
+  let edig-raw = u64-dec-len abs-exp in
+  let edig-len = if lt-i64 edig-raw 2 then (2: I64) else edig-raw in
+  let mant-end = wrapping-add-i64 (wrapping-add-i64 sign-len nd) frac-dot in
+  let total = wrapping-add-i64 (wrapping-add-i64 mant-end 2) edig-len in
+  if 0 < total then
+    let buf = bytes-new (nat-from-i64 total) in
+    let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+    let _ = write-u64-dec-end buf mant-end sig in
+    let _ =
+          if gt-i64 nd 1 then
+            let d0-pos = wrapping-add-i64 sign-len 1 in
+            let d0 = if 0 <= d0-pos && d0-pos < bytes-len-i64 buf then bytes-get-u8-at buf d0-pos else 48 in
+            let _ = if 0 <= sign-len && sign-len < bytes-len-i64 buf then bytes-set-u8-at buf sign-len d0 else () in
+            if 0 <= d0-pos && d0-pos < bytes-len-i64 buf then bytes-set-u8-at buf d0-pos 46 else ()
+          else () in
+    let ebyte = if efmt == 69 then (69: U8) else 101 in
+    let esign = if exp-neg then (45: U8) else 43 in
+    let esign-pos = wrapping-add-i64 mant-end 1 in
+    let _ = if 0 <= mant-end && mant-end < bytes-len-i64 buf then bytes-set-u8-at buf mant-end ebyte else () in
+    let _ = if 0 <= esign-pos && esign-pos < bytes-len-i64 buf then bytes-set-u8-at buf esign-pos esign else () in
+    let _ =
+          if lt-u64 abs-exp 10 then
+            let zpos = wrapping-add-i64 mant-end 2 in
+            let dpos = wrapping-add-i64 mant-end 3 in
+            let _ = if 0 <= zpos && zpos < bytes-len-i64 buf then bytes-set-u8-at buf zpos 48 else () in
+            if 0 <= dpos && dpos < bytes-len-i64 buf then bytes-set-u8-at buf dpos (wrapping-add-u8 (wrapping-u64-to-u8 abs-exp) 48) else ()
+          else write-u64-dec-end buf total abs-exp in
+    ascii-bytes-to-string buf
+  else ""
+
+-- | Format shortest fixed-point notation directly into one exact Bytes buffer.
+format-shortest-f: Bool -> U64 -> I64 -> I64 -> String
+format-shortest-f neg sig dp nd =
+  let sign-len = if neg then (1: I64) else 0 in
+  if dp <= 0 then
+    let lz = wrapping-neg-i64 dp in
+    let total = wrapping-add-i64 (wrapping-add-i64 (wrapping-add-i64 sign-len 2) lz) nd in
+    if 0 < total then
+      let buf = bytes-new (nat-from-i64 total) in
+      let dot-pos = wrapping-add-i64 sign-len 1 in
+      let zstart = wrapping-add-i64 sign-len 2 in
+      let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+      let _ = if 0 <= sign-len && sign-len < bytes-len-i64 buf then bytes-set-u8-at buf sign-len 48 else () in
+      let _ = if 0 <= dot-pos && dot-pos < bytes-len-i64 buf then bytes-set-u8-at buf dot-pos 46 else () in
+      let _ = if 0 < lz then fill-ascii-zeros buf zstart (nat-from-i64 lz) else () in
+      let _ = write-u64-dec-end buf total sig in
+      ascii-bytes-to-string buf
+    else "0"
+  else if dp >= nd then
+    let tz = wrapping-sub-i64 dp nd in
+    let dig-end = wrapping-add-i64 sign-len nd in
+    let total = wrapping-add-i64 dig-end tz in
+    if 0 < total then
+      let buf = bytes-new (nat-from-i64 total) in
+      let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+      let _ = write-u64-dec-end buf dig-end sig in
+      let _ = if 0 < tz then fill-ascii-zeros buf dig-end (nat-from-i64 tz) else () in
+      ascii-bytes-to-string buf
+    else "0"
+  else
+    let total = wrapping-add-i64 (wrapping-add-i64 sign-len nd) 1 in
+    if 0 < total then
+      let buf = bytes-new (nat-from-i64 total) in
+      let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+      let _ = write-u64-dec-end buf total sig in
+      let src0 = wrapping-add-i64 sign-len 1 in
+      let dot-pos = wrapping-add-i64 sign-len dp in
+      let _ = if 0 <= dp then shift-bytes-left buf sign-len src0 (nat-from-i64 dp) else () in
+      let _ = if 0 <= dot-pos && dot-pos < bytes-len-i64 buf then bytes-set-u8-at buf dot-pos 46 else () in
+      ascii-bytes-to-string buf
+    else "0"
+
+-- | Directly format Dragonbox packed (sig, exp10) into 'e'/'E'/'f'/'g'/'G' with zero intermediate ExactDec allocations.
+format-shortest-direct: Bool -> U128 -> Nat -> String
+format-shortest-direct neg packed fc =
+  let sig = unpack-dragonbox-sig packed in
+  if eq-u64 sig 0 then
+    if fc == 101 then (if neg then "-0e+00" else "0e+00")
+    else if fc == 69 then (if neg then "-0E+00" else "0E+00")
+    else if neg then "-0"
+    else "0"
+  else
+    let exp10 = unpack-dragonbox-exp packed in
+    let nd = u64-dec-len sig in
+    let sci-exp = wrapping-sub-i64 (wrapping-add-i64 exp10 nd) 1 in
+    if fc == 101 || fc == 69 then
+      format-shortest-e neg sig sci-exp nd fc
+    else if fc == 102 then
+      let dp = wrapping-add-i64 exp10 nd in
+      format-shortest-f neg sig dp nd
+    else if lt-i64 sci-exp (wrapping-neg-i64 4) || ge-i64 sci-exp 6 then
+      let efmt = if fc == 71 then (69: Nat) else 101 in
+      format-shortest-e neg sig sci-exp nd efmt
     else
-      parse-sci-decimal raw (i + 1) (Cons c acc)
-
--- | Parse the signed decimal exponent following 'e' in `f64-to-decimal`.
-parse-sci-exp: Bytes -> Nat -> Int
-parse-sci-exp raw i =
-  if i >= bytes-len raw then 0
-  else
-    let c = bytes-get raw i in
-    let neg = c == 45 in
-    let start = if c == 45 || c == 43 then i + 1 else i in
-    let mag = parse-sci-exp-digits raw start 0 in
-    if neg then 0 - nat-to-int mag else nat-to-int mag
-
--- | Accumulate unsigned decimal exponent digits.
-#[diverges]
-parse-sci-exp-digits: Bytes -> Nat -> Nat -> Nat
-parse-sci-exp-digits raw i acc =
-  if i >= bytes-len raw then acc
-  else
-    let c = bytes-get raw i in
-    if c >= 48 && c <= 57 then parse-sci-exp-digits raw (i + 1) (acc * 10 + (c - 48))
-    else acc
+      let dp = wrapping-add-i64 exp10 nd in
+      format-shortest-f neg sig dp nd
 
 -- ---------------------------------------------------------------------
 -- Floating-point formatting.
@@ -890,12 +1152,7 @@ format-float-finite is64 f64-val neg mant exp mantbits fmt prec =
   else
     let shortest = lt-i64 prec 0 in
     if shortest then
-      let dec = (if eq-u64 mant 0 then ExactDec (bytes-new 0) 0 else if is64 then f64-shortest-decimal f64-val else f32-shortest-decimal mant exp) in
-      case dec of
-        ExactDec digs dp ->
-          let nd = nat-to-int (bytes-len digs) in
-          let sprec = (if fc == 101 || fc == 69 then (if nd > 0 then nd - 1 else 0) else if fc == 102 then (if nd > dp then nd - dp else 0) else nd) in
-          format-decimal-digits True neg dec sprec fc
+      format-shortest-direct neg (dragonbox-decomposed-packed mant exp mantbits) fc
     else
       let exact = exact-binary-decimal mant (wrapping-sub-i64 exp mantbits) in
       let iprec = int-from-i64 prec in
@@ -1539,7 +1796,7 @@ pow5-small r = case r of
   15 -> 30517578125
   _ -> 1
 
--- | Top 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..41.
+-- | Top 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..43.
 pow5-coarse-hi: U32 -> U64
 pow5-coarse-hi k = case k of
   0 -> 14790561230404931453
@@ -1584,9 +1841,11 @@ pow5-coarse-hi k = case k of
   39 -> 13639663065038175362
   40 -> 15143067982934716300
   41 -> 16812182738118149117
+  42 -> 9332636185032188789
+  43 -> 10361307573072618726
   _ -> 0
 
--- | Middle 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..41.
+-- | Middle 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..43.
 pow5-coarse-mid: U32 -> U64
 pow5-coarse-mid k = case k of
   0 -> 41224521807705895
@@ -1631,9 +1890,11 @@ pow5-coarse-mid k = case k of
   39 -> 5417133557047315992
   40 -> 8323548129336963345
   41 -> 5172023733869224041
+  42 -> 16618587752372659776
+  43 -> 2394313059052595121
   _ -> 0
 
--- | Bottom 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..41.
+-- | Bottom 64 bits of 192-bit normalized 5^(16*(k-22)) for k in 0..43.
 pow5-coarse-lo: U32 -> U64
 pow5-coarse-lo k = case k of
   0 -> 8779370984975028652
@@ -1678,9 +1939,11 @@ pow5-coarse-lo k = case k of
   39 -> 10385887606337610153
   40 -> 16294741154977620354
   41 -> 7925577506409985721
+  42 -> 2436088873790235373
+  43 -> 10705166096382495758
   _ -> 0
 
--- | Compute the exact 128-bit normalized Eisel-Lemire power-of-5 significand as an unboxed U128 for q in -342..308.
+-- | Compute the exact 128-bit normalized Eisel-Lemire power-of-5 significand as an unboxed U128 for q in -342..336.
 pow5-wide: I64 -> U128
 pow5-wide q =
   let idx = wrapping-i64-to-u32 (wrapping-add-i64 q 352) in

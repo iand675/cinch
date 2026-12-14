@@ -559,17 +559,13 @@ pub unsafe extern "C" fn cinch_text_hmac_sha256(key: i64, message: i64) -> i64 {
 }
 
 /// `textF64ToDecimal :: F64 -> Bytes`: the shortest round-trip decimal
-/// text of one float (`{:e}` scientific form), as a fresh buffer.
+/// text of one float (`{:e}` scientific form), as a fresh buffer,
+/// computed via Dragonbox / Zmij without formatting allocations.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_text_f64_to_decimal(v: f64) -> i64 {
-    use std::io::Write as _;
-    let mut buf = [0u8; 64];
-    let mut cursor = std::io::Cursor::new(&mut buf[..]);
-    if write!(cursor, "{v:e}").is_ok() {
-        let len = cursor.position() as usize;
-        return crate::abi::box_bytes_copy_slice(&buf[..len]);
-    }
-    crate::abi::box_bytes(crate::bytes::Bytes::from(format!("{v:e}").into_bytes()))
+    let mut buf = [0u8; 32];
+    let len = crate::dragonbox::format_f64_sci(v, &mut buf);
+    crate::abi::box_bytes_copy_slice(&buf[..len])
 }
 
 /// `textF64FromDecimal :: Bytes -> F64`: the float one decimal spelling
@@ -803,6 +799,188 @@ mod tests {
         assert_eq!(text(2.5), "2.5e0");
         assert_eq!(text(-42.0), "-4.2e1");
         assert_eq!(text(100.0), "1e2");
+    }
+
+    #[test]
+    fn dragonbox_f64_matches_std_fmt_and_round_trips() {
+        let format_got = |v: f64| {
+            let mut buf = [0u8; 32];
+            let len = crate::dragonbox::format_f64_sci(v, &mut buf);
+            String::from_utf8(buf[..len].to_vec()).expect("ascii")
+        };
+        let check_one = |v: f64| {
+            let got = format_got(v);
+            let std_s = format!("{v:e}");
+            if v.is_nan() {
+                assert_eq!(got, "NaN");
+                return;
+            }
+            if v.is_infinite() {
+                assert_eq!(got, std_s);
+                return;
+            }
+            let parsed: f64 = got.parse().expect("valid float");
+            assert_eq!(
+                parsed.to_bits(),
+                v.to_bits(),
+                "round-trip mismatch for {v:e} ({:#018x}): got={got}",
+                v.to_bits()
+            );
+            assert_eq!(
+                got.len(),
+                std_s.len(),
+                "length mismatch for {v:e} ({:#018x}): got={got} std={std_s}",
+                v.to_bits()
+            );
+            if got != std_s {
+                // Only exact binary midpoint ties can break round-to-even vs round-half-away.
+                let std_parsed: f64 = std_s.parse().expect("valid std float");
+                assert_eq!(std_parsed.to_bits(), v.to_bits());
+                let g_sig_end = got.find('e').unwrap();
+                let s_sig_end = std_s.find('e').unwrap();
+                assert_eq!(got[g_sig_end..], std_s[s_sig_end..]);
+                let g_last = got.as_bytes()[g_sig_end - 1];
+                let s_last = std_s.as_bytes()[s_sig_end - 1];
+                assert!(
+                    g_last.abs_diff(s_last) <= 1 && &got[..g_sig_end - 1] == &std_s[..s_sig_end - 1],
+                    "non-tie difference for {v:e}: got={got} std={std_s}"
+                );
+            }
+        };
+
+        for &special in &[
+            0.0f64,
+            -0.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::MIN_POSITIVE,
+            -f64::MIN_POSITIVE,
+            f64::MAX,
+            -f64::MAX,
+            f64::from_bits(1),
+            f64::from_bits(2),
+            f64::from_bits((1u64 << 52) - 1),
+            f64::from_bits(1u64 << 52),
+            f64::from_bits((1u64 << 52) + 1),
+            f64::from_bits(0x3e60_0000_0000_0000), // 2^-25 tie
+            1e-7,
+            1e-6,
+            1e20,
+            1e21,
+            0.1,
+            0.2,
+            0.3,
+            3.141592653589793,
+            1234567890123456.0,
+        ] {
+            check_one(special);
+        }
+        for exp in -1074..=1023 {
+            let p2 = 2.0f64.powi(exp);
+            check_one(p2);
+            check_one(-p2);
+            let bits = p2.to_bits();
+            if bits > 1 {
+                check_one(f64::from_bits(bits - 1));
+            }
+            check_one(f64::from_bits(bits + 1));
+        }
+        for p in -324..=308 {
+            if let Ok(v) = format!("1e{p}").parse::<f64>() {
+                check_one(v);
+                check_one(-v);
+            }
+        }
+        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+        for _ in 0..100_000 {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            let bits = seed.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            let v = f64::from_bits(bits);
+            if v.is_finite() {
+                check_one(v);
+            }
+        }
+    }
+
+    #[test]
+    fn dragonbox_f32_round_trips_and_is_minimal() {
+        let check_one = |v: f32| {
+            let (sig, exp10) = crate::dragonbox::dragonbox_f32_parts(v);
+            if v == 0.0 {
+                assert_eq!((sig, exp10), (0, 0));
+                return;
+            }
+            assert!(sig > 0 && sig % 10 != 0, "trailing zero for {v}: sig={sig}");
+            let sign = if v.is_sign_negative() { "-" } else { "" };
+            let formatted = format!("{sign}{sig}e{exp10}");
+            let parsed: f32 = formatted.parse().expect("valid f32 decimal");
+            assert_eq!(
+                parsed.to_bits(),
+                v.to_bits(),
+                "f32 round trip mismatch for {v} ({:#010x}): {formatted}",
+                v.to_bits()
+            );
+            if sig >= 10 {
+                // Dropping the last digit must not preserve round-trip identity.
+                let shorter = format!("{sign}{}e{}", sig / 10, exp10 + 1);
+                if let Ok(sp) = shorter.parse::<f32>() {
+                    assert_ne!(
+                        sp.to_bits(),
+                        v.to_bits(),
+                        "non-minimal f32 for {v} ({:#010x}): {formatted} vs {shorter}",
+                        v.to_bits()
+                    );
+                }
+            }
+        };
+
+        for &special in &[
+            0.0f32,
+            -0.0,
+            f32::MIN_POSITIVE,
+            -f32::MIN_POSITIVE,
+            f32::MAX,
+            -f32::MAX,
+            f32::from_bits(1),
+            f32::from_bits(2),
+            f32::from_bits((1u32 << 23) - 1),
+            f32::from_bits(1u32 << 23),
+            f32::from_bits((1u32 << 23) + 1),
+            0.1f32,
+            0.2f32,
+            0.3f32,
+            1e-7f32,
+            1e-6f32,
+            1e20f32,
+            1e21f32,
+            std::f32::consts::PI,
+        ] {
+            check_one(special);
+        }
+        for exp in -149..=127 {
+            let p2 = 2.0f32.powi(exp);
+            check_one(p2);
+            check_one(-p2);
+            let bits = p2.to_bits();
+            if bits > 1 {
+                check_one(f32::from_bits(bits - 1));
+            }
+            check_one(f32::from_bits(bits + 1));
+        }
+        let mut seed: u64 = 0xd1b5_4a32_d192_ed03;
+        for _ in 0..100_000 {
+            seed ^= seed >> 12;
+            seed ^= seed << 25;
+            seed ^= seed >> 27;
+            let bits = (seed.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32) as u32;
+            let v = f32::from_bits(bits);
+            if v.is_finite() {
+                check_one(v);
+            }
+        }
     }
 
     #[test]

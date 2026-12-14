@@ -1149,25 +1149,77 @@ decimal-fixed digits negative exponent = case decimal-text digits of
         Err error -> Err error
         Ok left -> case decimal-text (codec-part digits point (bytes-len digits - point)) of Err error -> Err error; Ok right -> Ok (string-concat-all [left, ".", right])
 
--- | Normalize a finite shortest decimal to JSON's fixed/scientific thresholds and exponent notation.
+-- | Fill `count` ASCII `'0'` bytes in `buf` starting at `at`.
+codec-fill-zeros: Bytes -> Nat -> Nat -> Unit
+codec-fill-zeros buf at count =
+  if count == 0 then ()
+  else
+    let _ = if at < bytes-len buf then bytes-set buf at 48 else () in
+    codec-fill-zeros buf (at + 1) (count - 1)
+
+-- | Copy digits from `input[at..end)` into `out[dst..)` skipping `'.'`.
+#[diverges]
+codec-copy-digits: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat
+codec-copy-digits input at end out dst =
+  if at >= end || at >= bytes-len input then dst
+  else
+    let b = bytes-get input at in
+    if b >= 48 && b <= 57 then
+      let _ = if dst < bytes-len out then bytes-set out dst b else () in
+      codec-copy-digits input (at + 1) end out (dst + 1)
+    else codec-copy-digits input (at + 1) end out dst
+
+-- | Normalize a finite shortest decimal to JSON's fixed/scientific thresholds and exponent notation in one exact buffer.
 float64-text: F64 -> Result JsonError String
 float64-text value =
-  let input = f64-to-decimal value in let end = decimal-marker input 0 in
-  let negative = bytes-len input > 0 && bytes-get input 0 == 45 in
+  let input = f64-to-decimal value in let len = bytes-len input in let end = decimal-marker input 0 in
+  let negative = len > 0 && bytes-get input 0 == 45 in
   let begin = if negative then (1: Nat) else 0 in
-  let exponent-start = if end < bytes-len input then end + 1 else end in
-  let exponent-negative = exponent-start < bytes-len input && bytes-get input exponent-start == 45 in
-  let exponent-digits = if exponent-start < bytes-len input && (bytes-get input exponent-start == 45 || bytes-get input exponent-start == 43) then exponent-start + 1 else exponent-start in
+  let exponent-start = if end < len then end + 1 else end in
+  let exponent-negative = exponent-start < len && bytes-get input exponent-start == 45 in
+  let exponent-digits = if exponent-start < len && (bytes-get input exponent-start == 45 || bytes-get input exponent-start == 43) then exponent-start + 1 else exponent-start in
   let exponent = decimal-exponent input exponent-digits 0 in
-  let digits = decimal-digits input begin end Nil in
   let scientific = if exponent-negative then exponent > 6 else exponent >= 21 in
   if begin <= end then
-    if scientific then case decimal-text (codec-part input begin (end - begin)) of
-      Err error -> Err error
-      Ok coefficient -> Ok (string-concat-all [if negative then "-" else "", coefficient, if exponent-negative then "e-" else "e+", nat-to-string exponent])
-    else case decimal-fixed digits exponent-negative exponent of
-      Err error -> Err error
-      Ok body -> Ok (string-concat (if negative then "-" else "") body)
+    let sign-len = if negative then (1: Nat) else 0 in
+    let nd = if end > begin + 1 then end - begin - 1 else end - begin in
+    if scientific then
+      let exp-len = if len > exponent-digits then len - exponent-digits else 1 in
+      let out = bytes-new (end + 2 + exp-len) in
+      let _ = if end <= bytes-len out && end <= len then bytes-copy-range out input 0 0 end else () in
+      let _ = if end < bytes-len out then bytes-set out end 101 else () in
+      let _ = if end + 1 < bytes-len out then bytes-set out (end + 1) (if exponent-negative then 45 else 43) else () in
+      let _ = if end + 2 + exp-len <= bytes-len out && exponent-digits + exp-len <= len then bytes-copy-range out input (end + 2) exponent-digits exp-len else () in
+      decimal-text out
+    else if exponent-negative && exponent > 0 then
+      let lead-zeros = exponent - 1 in
+      let total = sign-len + 2 + lead-zeros + nd in
+      let out = bytes-new total in
+      let _ = if negative && 0 < bytes-len out then bytes-set out 0 45 else () in
+      let _ = if sign-len < bytes-len out then bytes-set out sign-len 48 else () in
+      let _ = if sign-len + 1 < bytes-len out then bytes-set out (sign-len + 1) 46 else () in
+      let _ = codec-fill-zeros out (sign-len + 2) lead-zeros in
+      let _ = codec-copy-digits input begin end out (sign-len + 2 + lead-zeros) in
+      decimal-text out
+    else
+      let point = exponent + 1 in
+      if point >= nd then
+        let tail-zeros = point - nd in
+        let out = bytes-new (sign-len + nd + tail-zeros) in
+        let _ = if negative && 0 < bytes-len out then bytes-set out 0 45 else () in
+        let _ = codec-copy-digits input begin end out sign-len in
+        let _ = codec-fill-zeros out (sign-len + nd) tail-zeros in
+        decimal-text out
+      else
+        let out = bytes-new (sign-len + nd + 1) in
+        let _ = if negative && 0 < bytes-len out then bytes-set out 0 45 else () in
+        let _ = if sign-len < bytes-len out && begin < len then bytes-set out sign-len (bytes-get input begin) else () in
+        let _ = if point > 1 && begin + 2 + (point - 1) <= len && sign-len + 1 + (point - 1) <= bytes-len out then bytes-copy-range out input (sign-len + 1) (begin + 2) (point - 1) else () in
+        let _ = if sign-len + point < bytes-len out then bytes-set out (sign-len + point) 46 else () in
+        let frac-len = nd - point in
+        let src-frac = begin + 1 + point in
+        let _ = if frac-len > 0 && src-frac + frac-len <= len && sign-len + point + 1 + frac-len <= bytes-len out then bytes-copy-range out input (sign-len + point + 1) src-frac frac-len else () in
+        decimal-text out
   else Err (JsonValueError "F64" "runtime decimal coefficient interval is reversed")
 
 -- | Encode finite floating values and refuse NaN/infinity with structured value errors.

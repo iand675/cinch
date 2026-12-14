@@ -3,6 +3,7 @@
 -- comparisons repair binary64 double rounding without accumulating input bignums.
 import data/bool
 import data/bytes
+import data/bytes-builder (u64-dec-len, write-u64-dec-end)
 import data/bytes/word
 import data/int
 import data/list
@@ -10,6 +11,7 @@ import data/machine
 import data/nat
 import data/option
 import data/string
+import data/wide (u64-to-u128, wrapping-u128-to-u64, wrapping-mul-u128, wrapping-add-u128, wrapping-shl-u128, wrapping-shr-u128, bit-or-u128, leading-zeros-u128)
 
 export binary32-from-decimal, binary32-to-decimal
 
@@ -182,9 +184,307 @@ binary32-shortest bits digits exponent count =
     let alternate-text = string-to-bytes (decimal-render alternate alternate-exponent) in
     if eq-u32 (binary32-bits (binary32-from-decimal alternate-text)) bits then alternate-text else binary32-shortest bits digits exponent (count + 1)
 
--- | Format a finite binary32 as its shortest exact JSON decimal, preserving negative zero.
+-- | Small powers of 5 (`5^r` for `r` in 0..15) for standalone binary32 Dragonbox.
+f32-pow5-small: U32 -> U64
+f32-pow5-small r = case r of
+  0 -> 1
+  1 -> 5
+  2 -> 25
+  3 -> 125
+  4 -> 625
+  5 -> 3125
+  6 -> 15625
+  7 -> 78125
+  8 -> 390625
+  9 -> 1953125
+  10 -> 9765625
+  11 -> 48828125
+  12 -> 244140625
+  13 -> 1220703125
+  14 -> 6103515625
+  15 -> 30517578125
+  _ -> 1
+
+-- | Top 64 bits of 192-bit normalized 5^(16*(idx-3)) for binary32 neg_k in -48..47.
+f32-pow5-hi: U32 -> U64
+f32-pow5-hi k = case k of
+  0 -> 13479973333575319897
+  1 -> 14965776766268445882
+  2 -> 16615349947311448411
+  3 -> 9223372036854775808
+  4 -> 10240000000000000000
+  5 -> 11368683772161602973
+  _ -> 0
+
+-- | Middle 64 bits of 192-bit normalized 5^(16*(idx-3)) for binary32 neg_k in -48..47.
+f32-pow5-mid: U32 -> U64
+f32-pow5-mid k = case k of
+  0 -> 6152128301777116498
+  1 -> 7484447039699372786
+  2 -> 5489534351736154547
+  3 -> 0
+  4 -> 0
+  5 -> 17302829768357445632
+  _ -> 0
+
+-- | Bottom 64 bits of 192-bit normalized 5^(16*(idx-3)) for binary32 neg_k in -48..47.
+f32-pow5-lo: U32 -> U64
+f32-pow5-lo k = case k of
+  0 -> 4207248508845946676
+  1 -> 818277032479480223
+  2 -> 13794925996247871622
+  3 -> 0
+  4 -> 0
+  5 -> 0
+  _ -> 0
+
+-- | Compute the 128-bit normalized Dragonbox significand of 10^neg_k for binary32 (neg_k in -31..47) as unboxed U128.
+f32-dragonbox-pow10: I64 -> U128
+f32-dragonbox-pow10 neg-k =
+  let idx = wrapping-i64-to-u32 (wrapping-add-i64 neg-k 48) in
+  let k-idx = wrapping-shr-u32 idx 4 in
+  let r = bit-and-u32 idx 15 in
+  let c-hi = f32-pow5-hi k-idx in
+  let c-mid = f32-pow5-mid k-idx in
+  if eq-u32 r 0 then
+    let w0 = bit-or-u128 (wrapping-shl-u128 (u64-to-u128 c-hi) 64) (u64-to-u128 c-mid) in
+    if lt-i64 neg-k 0 then wrapping-add-u128 w0 1 else w0
+  else
+    let c-lo = f32-pow5-lo k-idx in
+    let p5r = u64-to-u128 (f32-pow5-small r) in
+    let lo-prod = wrapping-mul-u128 (u64-to-u128 c-lo) p5r in
+    let mid-prod = wrapping-add-u128 (wrapping-mul-u128 (u64-to-u128 c-mid) p5r) (wrapping-shr-u128 lo-prod 64) in
+    let hi-prod = wrapping-add-u128 (wrapping-mul-u128 (u64-to-u128 c-hi) p5r) (wrapping-shr-u128 mid-prod 64) in
+    let lz = leading-zeros-u128 hi-prod in
+    let sh = wrapping-sub-u32 64 lz in
+    let mid-u64 = wrapping-u128-to-u64 mid-prod in
+    let w0 = bit-or-u128 (wrapping-shl-u128 hi-prod lz) (u64-to-u128 (wrapping-shr-u64 mid-u64 sh)) in
+    if lt-i64 neg-k 0 then wrapping-add-u128 w0 1 else w0
+
+-- | Compute the upper 128 bits of x * (phi_hi * 2^64 + phi_lo) as an unboxed U128.
+f32-umul128-upper: U64 -> U64 -> U64 -> U128
+f32-umul128-upper x phi-hi phi-lo =
+  let x128 = u64-to-u128 x in
+  let a = wrapping-mul-u128 x128 (u64-to-u128 phi-lo) in
+  let b = wrapping-mul-u128 x128 (u64-to-u128 phi-hi) in
+  wrapping-add-u128 b (wrapping-shr-u128 a 64)
+
+-- | Pack (sig, exp10) into unboxed U128 (sig in low 64 bits, exp10 in high 64 bits).
+f32-pack-dragonbox: U64 -> I64 -> U128
+f32-pack-dragonbox sig exp10 =
+  bit-or-u128 (wrapping-shl-u128 (u64-to-u128 (wrapping-i64-to-u64 exp10)) 64) (u64-to-u128 sig)
+
+-- | Strip trailing decimal zeros from a binary32 Dragonbox candidate with bounded fuel, returning packed (sig, exp10).
+f32-strip-trailing-zeros: U64 -> I64 -> Nat -> U128
+f32-strip-trailing-zeros sig exp10 fuel =
+  if fuel == 0 then f32-pack-dragonbox sig exp10
+  else
+    let q100 = div-u64 sig 100 in
+    let r100 = wrapping-sub-u64 sig (wrapping-mul-u64 q100 100) in
+    if ge-u64 sig 100 && eq-u64 r100 0 then
+      f32-strip-trailing-zeros q100 (wrapping-add-i64 exp10 2) (fuel - 1)
+    else
+      let q10 = div-u64 sig 10 in
+      let r10 = wrapping-sub-u64 sig (wrapping-mul-u64 q10 10) in
+      if eq-u64 r10 0 then f32-pack-dragonbox q10 (wrapping-add-i64 exp10 1)
+      else f32-pack-dragonbox sig exp10
+
+-- | Divide by 100 using round-to-nearest-even from integer part u_c and 64-bit fractional bits f_c.
+f32-rne100: U64 -> U64 -> U64
+f32-rne100 u-c f-c =
+  let q = div-u64 u-c 100 in
+  let r = wrapping-sub-u64 u-c (wrapping-mul-u64 q 100) in
+  if gt-u64 r 50 || (eq-u64 r 50 && (ne-u64 f-c 0 || ne-u64 (bit-and-u64 q 1) 0)) then
+    wrapping-add-u64 q 1
+  else q
+
+-- | Divide by 10 using round-to-nearest-even from integer part u_c and 64-bit fractional bits f_c.
+f32-rne10: U64 -> U64 -> U64
+f32-rne10 u-c f-c =
+  let q = div-u64 u-c 10 in
+  let r = wrapping-sub-u64 u-c (wrapping-mul-u64 q 10) in
+  if gt-u64 r 5 || (eq-u64 r 5 && (ne-u64 f-c 0 || ne-u64 (bit-and-u64 q 1) 0)) then
+    wrapping-add-u64 q 1
+  else q
+
+-- | Unboxed-U128 binary32 Dragonbox (Jeon 2020/2024; Zverovich 2025): returns packed (sig, exp10).
+f32-dragonbox: U32 -> U128
+f32-dragonbox bits =
+  if eq-u32 bits 0 then f32-pack-dragonbox 0 0
+  else
+    let exp-bits = u32-to-i64 (wrapping-shr-u32 bits 23) in
+    let frac-bits = u32-to-u64 (bit-and-u32 bits 8388607) in
+    let is-sub = eq-i64 exp-bits 0 in
+    let two-fc = wrapping-shl-u64 (if is-sub then frac-bits else bit-or-u64 frac-bits 8388608) 1 in
+    let exponent = if is-sub then wrapping-neg-i64 149 else wrapping-sub-i64 exp-bits 150 in
+    let is-regular = is-sub || ne-u64 frac-bits 0 || eq-i64 exp-bits 1 in
+    let accept-bounds = eq-u64 (bit-and-u64 two-fc 2) 0 in
+    if is-regular then
+      let minus-k = wrapping-sub-i64 (wrapping-shr-i64 (wrapping-mul-i64 exponent 1262611) 22) 2 in
+      let neg-k = wrapping-neg-i64 minus-k in
+      let beta = wrapping-i64-to-u32 (wrapping-add-i64 exponent (wrapping-shr-i64 (wrapping-mul-i64 neg-k 1741647) 19)) in
+      let phi = f32-dragonbox-pow10 neg-k in
+      let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
+      let phi-lo = wrapping-u128-to-u64 phi in
+      let prod-r = f32-umul128-upper (wrapping-shl-u64 (wrapping-add-u64 two-fc 1) beta) phi-hi phi-lo in
+      let u-r = wrapping-u128-to-u64 (wrapping-shr-u128 prod-r 64) in
+      let f-r = wrapping-u128-to-u64 prod-r in
+      let prod-l = f32-umul128-upper (wrapping-shl-u64 (wrapping-sub-u64 two-fc 1) beta) phi-hi phi-lo in
+      let u-l = wrapping-u128-to-u64 (wrapping-shr-u128 prod-l 64) in
+      let f-l = wrapping-u128-to-u64 prod-l in
+      let prod-c = f32-umul128-upper (wrapping-shl-u64 two-fc beta) phi-hi phi-lo in
+      let u-c = wrapping-u128-to-u64 (wrapping-shr-u128 prod-c 64) in
+      let f-c = wrapping-u128-to-u64 prod-c in
+      let min-int = if accept-bounds && eq-u64 f-l 0 then u-l else wrapping-add-u64 u-l 1 in
+      let max-int = if accept-bounds || ne-u64 f-r 0 then u-r else wrapping-sub-u64 u-r 1 in
+      let q1000 = div-u64 max-int 1000 in
+      if ge-u64 (wrapping-mul-u64 q1000 1000) min-int then
+        f32-strip-trailing-zeros q1000 (wrapping-add-i64 minus-k 3) 12
+      else
+        let c0 = f32-rne100 u-c f-c in
+        let p0 = wrapping-mul-u64 c0 100 in
+        let cand100 =
+              if lt-u64 p0 min-int then div-u64 (wrapping-add-u64 min-int 99) 100
+              else if gt-u64 p0 max-int then div-u64 max-int 100
+              else c0 in
+        let cp100 = wrapping-mul-u64 cand100 100 in
+        if le-u64 min-int cp100 && le-u64 cp100 max-int then
+          f32-pack-dragonbox cand100 (wrapping-add-i64 minus-k 2)
+        else
+          let d0 = f32-rne10 u-c f-c in
+          let q0 = wrapping-mul-u64 d0 10 in
+          let cand10 =
+                if lt-u64 q0 min-int then div-u64 (wrapping-add-u64 min-int 9) 10
+                else if gt-u64 q0 max-int then div-u64 max-int 10
+                else d0 in
+          f32-pack-dragonbox cand10 (wrapping-add-i64 minus-k 1)
+    else
+      let minus-k = wrapping-shr-i64 (wrapping-sub-i64 (wrapping-mul-i64 exponent 1262611) 524031) 22 in
+      let neg-k = wrapping-neg-i64 minus-k in
+      let beta = wrapping-i64-to-u32 (wrapping-add-i64 exponent (wrapping-shr-i64 (wrapping-mul-i64 neg-k 1741647) 19)) in
+      let phi = f32-dragonbox-pow10 neg-k in
+      let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
+      let phi-lo = wrapping-u128-to-u64 phi in
+      let two-fc-twice = wrapping-shl-u64 two-fc 1 in
+      let prod-l = f32-umul128-upper (wrapping-shl-u64 (wrapping-sub-u64 two-fc-twice 1) beta) phi-hi phi-lo in
+      let hi-l = wrapping-u128-to-u64 (wrapping-shr-u128 prod-l 64) in
+      let lo-l = wrapping-u128-to-u64 prod-l in
+      let prod-r = f32-umul128-upper (wrapping-shl-u64 (wrapping-shl-u64 (wrapping-add-u64 two-fc 1) 1) beta) phi-hi phi-lo in
+      let hi-r = wrapping-u128-to-u64 (wrapping-shr-u128 prod-r 64) in
+      let lo-r = wrapping-u128-to-u64 prod-r in
+      let prod-c = f32-umul128-upper (wrapping-shl-u64 two-fc-twice beta) phi-hi phi-lo in
+      let hi-c = wrapping-u128-to-u64 (wrapping-shr-u128 prod-c 64) in
+      let lo-c = wrapping-u128-to-u64 prod-c in
+      let u-l = wrapping-shr-u64 hi-l 1 in
+      let x-int-l = eq-u64 (bit-and-u64 hi-l 1) 0 && eq-u64 lo-l 0 in
+      let u-r = wrapping-shr-u64 hi-r 1 in
+      let x-int-r = eq-u64 (bit-and-u64 hi-r 1) 0 && eq-u64 lo-r 0 in
+      let u-c = wrapping-shr-u64 hi-c 1 in
+      let min-int = if accept-bounds && x-int-l then u-l else wrapping-add-u64 u-l 1 in
+      let max-int = if accept-bounds || not x-int-r then u-r else wrapping-sub-u64 u-r 1 in
+      let q10 = div-u64 max-int 10 in
+      if ge-u64 (wrapping-mul-u64 q10 10) min-int then
+        f32-strip-trailing-zeros q10 (wrapping-add-i64 minus-k 1) 12
+      else
+        let half-up = ne-u64 (bit-and-u64 hi-c 1) 0 && (ne-u64 lo-c 0 || ne-u64 (bit-and-u64 u-c 1) 0) in
+        let cand0 = if half-up then wrapping-add-u64 u-c 1 else u-c in
+        let cand = if lt-u64 cand0 min-int then min-int else if gt-u64 cand0 max-int then max-int else cand0 in
+        f32-pack-dragonbox cand minus-k
+
+-- | Fill `count` ASCII '0' bytes starting at `pos`.
+f32-fill-zeros: Bytes -> I64 -> Nat -> Unit
+f32-fill-zeros buf pos count =
+  if count == 0 then ()
+  else
+    let _ = if 0 <= pos && pos < bytes-len-i64 buf then bytes-set-u8-at buf pos 48 else () in
+    f32-fill-zeros buf (wrapping-add-i64 pos 1) (count - 1)
+
+-- | Copy `count` bytes one position to the left inside `buf`.
+f32-shift-left: Bytes -> I64 -> I64 -> Nat -> Unit
+f32-shift-left buf dst src count =
+  if count == 0 then ()
+  else
+    let b = if 0 <= src && src < bytes-len-i64 buf then bytes-get-u8-at buf src else 48 in
+    let _ = if 0 <= dst && dst < bytes-len-i64 buf then bytes-set-u8-at buf dst b else () in
+    f32-shift-left buf (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (count - 1)
+
+-- | Render a shortest binary32 Dragonbox result directly into one exact Bytes buffer using JSON fixed/scientific thresholds.
+render-json-decimal: Bool -> U128 -> Bytes
+render-json-decimal neg packed =
+  let sig = wrapping-u128-to-u64 packed in
+  if eq-u64 sig 0 then
+    if neg then string-to-bytes "-0" else string-to-bytes "0"
+  else
+    let exp10 = wrapping-u64-to-i64 (wrapping-u128-to-u64 (wrapping-shr-u128 packed 64)) in
+    let nd = u64-dec-len sig in
+    let exponent = wrapping-sub-i64 (wrapping-add-i64 exp10 nd) 1 in
+    let dp = wrapping-add-i64 exp10 nd in
+    let sign-len = if neg then (1: I64) else 0 in
+    if exponent < wrapping-neg-i64 6 || exponent >= 21 then
+      let frac-dot = if gt-i64 nd 1 then (1: I64) else 0 in
+      let exp-neg = lt-i64 exponent 0 in
+      let abs-exp = if exp-neg then wrapping-neg-u64 (wrapping-i64-to-u64 exponent) else wrapping-i64-to-u64 exponent in
+      let edig-len = u64-dec-len abs-exp in
+      let mant-end = wrapping-add-i64 (wrapping-add-i64 sign-len nd) frac-dot in
+      let total = wrapping-add-i64 (wrapping-add-i64 mant-end 2) edig-len in
+      if 0 < total then
+        let buf = bytes-new (nat-from-i64 total) in
+        let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+        let _ = write-u64-dec-end buf mant-end sig in
+        let _ =
+              if gt-i64 nd 1 then
+                let d0-pos = wrapping-add-i64 sign-len 1 in
+                let d0 = if 0 <= d0-pos && d0-pos < bytes-len-i64 buf then bytes-get-u8-at buf d0-pos else 48 in
+                let _ = if 0 <= sign-len && sign-len < bytes-len-i64 buf then bytes-set-u8-at buf sign-len d0 else () in
+                if 0 <= d0-pos && d0-pos < bytes-len-i64 buf then bytes-set-u8-at buf d0-pos 46 else ()
+              else () in
+        let esign-pos = wrapping-add-i64 mant-end 1 in
+        let _ = if 0 <= mant-end && mant-end < bytes-len-i64 buf then bytes-set-u8-at buf mant-end 101 else () in
+        let _ = if 0 <= esign-pos && esign-pos < bytes-len-i64 buf then bytes-set-u8-at buf esign-pos (if exp-neg then 45 else 43) else () in
+        let _ = write-u64-dec-end buf total abs-exp in
+        buf
+      else bytes-new 0
+    else if dp <= 0 then
+      let lz = wrapping-neg-i64 dp in
+      let total = wrapping-add-i64 (wrapping-add-i64 (wrapping-add-i64 sign-len 2) lz) nd in
+      if 0 < total then
+        let buf = bytes-new (nat-from-i64 total) in
+        let dot-pos = wrapping-add-i64 sign-len 1 in
+        let zstart = wrapping-add-i64 sign-len 2 in
+        let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+        let _ = if 0 <= sign-len && sign-len < bytes-len-i64 buf then bytes-set-u8-at buf sign-len 48 else () in
+        let _ = if 0 <= dot-pos && dot-pos < bytes-len-i64 buf then bytes-set-u8-at buf dot-pos 46 else () in
+        let _ = if 0 < lz then f32-fill-zeros buf zstart (nat-from-i64 lz) else () in
+        let _ = write-u64-dec-end buf total sig in
+        buf
+      else bytes-new 0
+    else if dp >= nd then
+      let tz = wrapping-sub-i64 dp nd in
+      let dig-end = wrapping-add-i64 sign-len nd in
+      let total = wrapping-add-i64 dig-end tz in
+      if 0 < total then
+        let buf = bytes-new (nat-from-i64 total) in
+        let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+        let _ = write-u64-dec-end buf dig-end sig in
+        let _ = if 0 < tz then f32-fill-zeros buf dig-end (nat-from-i64 tz) else () in
+        buf
+      else bytes-new 0
+    else
+      let total = wrapping-add-i64 (wrapping-add-i64 sign-len nd) 1 in
+      if 0 < total then
+        let buf = bytes-new (nat-from-i64 total) in
+        let _ = if neg && 0 < bytes-len-i64 buf then bytes-set-u8-at buf 0 45 else () in
+        let _ = write-u64-dec-end buf total sig in
+        let src0 = wrapping-add-i64 sign-len 1 in
+        let dot-pos = wrapping-add-i64 sign-len dp in
+        let _ = if 0 <= dp then f32-shift-left buf sign-len src0 (nat-from-i64 dp) else () in
+        let _ = if 0 <= dot-pos && dot-pos < bytes-len-i64 buf then bytes-set-u8-at buf dot-pos 46 else () in
+        buf
+      else bytes-new 0
+
+-- | Format a finite binary32 as its shortest exact JSON decimal, preserving negative zero, using standalone Dragonbox.
 binary32-to-decimal: F32 -> Bytes
 binary32-to-decimal value =
-  let representation = binary32-bits value in let bits = bit-and-u32 representation 2147483647 in
-  let body = if eq-u32 bits 0 then string-to-bytes "0" else case binary32-exact bits of Exact digits scale -> binary32-shortest bits digits (nat-to-int (bytes-len digits) + scale - 1) 1 in
-  if ne-u32 representation bits then string-to-bytes (string-concat "-" (case string-from-bytes body of Some text -> text; None -> "0")) else body
+  let representation = binary32-bits value in
+  let bits = bit-and-u32 representation 2147483647 in
+  render-json-decimal (ne-u32 representation bits) (f32-dragonbox bits)
