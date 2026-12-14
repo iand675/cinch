@@ -460,6 +460,7 @@ fn print_help() {
          options:\n  \
            --from DIR               hydrate: prebuilt bootstrap tree\n  \
            --stage {{0,1,2,3}}        stage to build or smoke (default: 1)\n  \
+           --stage0 PATH            override Stage 0 seed binary (or CINCH_STAGE0_BIN)\n  \
            --seed-stage3 PATH|auto  bootstrap from an existing Stage 3 binary (skips stages 0/1)\n  \
            -j, --jobs N             parallel clang shard jobs\n  \
            --dev                    development build (no PGO, stable {DEV_SHARDS} shards, object cache)\n  \
@@ -487,6 +488,7 @@ fn run_main(args: &[String]) -> Result<(), String> {
     let mut pgo_seed_flag = false;
     let mut no_shared_cache = false;
     let mut seed_stage3_spec: Option<String> = None;
+    let mut stage0_bin: Option<PathBuf> = None;
     let mut library_artifact: Option<PathBuf> = None;
     let mut clean_all = false;
 
@@ -513,6 +515,12 @@ fn run_main(args: &[String]) -> Result<(), String> {
                     return Err("--stage must be 0, 1, 2, or 3".into());
                 }
                 stage = v;
+            }
+            "--stage0" => {
+                i += 1;
+                stage0_bin = Some(PathBuf::from(
+                    args.get(i).ok_or("--stage0 requires a path")?,
+                ));
             }
             "--seed-stage3" => {
                 i += 1;
@@ -565,6 +573,9 @@ fn run_main(args: &[String]) -> Result<(), String> {
                 }
                 stage = v;
             }
+            s if s.starts_with("--stage0=") => {
+                stage0_bin = Some(PathBuf::from(&s["--stage0=".len()..]));
+            }
             s if s.starts_with("--seed-stage3=") => {
                 seed_stage3_spec = Some(s["--seed-stage3=".len()..].to_string());
             }
@@ -611,6 +622,14 @@ fn run_main(args: &[String]) -> Result<(), String> {
     }
 
     let mut ctx = BootstrapContext::from_env();
+    let resolved_stage0 = stage0_bin.or_else(|| {
+        env::var("CINCH_STAGE0_BIN")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+    });
+    ctx.override_build_seed = resolved_stage0.as_deref().map(sys::resolve_path);
     ctx.library_artifact = library_artifact.as_deref().map(sys::resolve_path);
     ctx.shared_cache = if no_shared_cache {
         None

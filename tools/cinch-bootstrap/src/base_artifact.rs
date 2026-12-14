@@ -55,7 +55,10 @@ pub fn build(ctx: &BootstrapContext, output: &Path, cargo_target: &Path) -> Resu
         .and_then(Json::as_object_mut).expect("provider runtime")
         .insert("build".into(), runtime_authority.receipt().to_json());
     let path = output.join("provider.json"); bootstrap::write_json(&path, &receipt)?; bootstrap_objects::artifact_provider(ctx, &path)?;
-    let string = sources.get("Data.String").ok_or("base has no Data.String")?;
+    let string = sources
+        .get("data/string")
+        .or_else(|| sources.get("Data.String"))
+        .ok_or("base has no data/string (or Data.String)")?;
     let string_bytes = fs::read(output.join(string.get_str("path").unwrap())).map_err(|e| e.to_string())?;
     bootstrap::write_json(&output.join("source-proof.json"), &json::obj([("compiler_source_sha256", Json::Str(source_hash)), ("string_sha256", string.get("sha256").unwrap().clone()), ("string_source_hash", Json::Str(content_hash(&string_bytes))), ("provider_receipt_sha256", hash(&path)?), ("source_shadow_used", Json::Bool(false))]))?;
     Ok(path)

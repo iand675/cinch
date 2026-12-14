@@ -15,7 +15,7 @@ import data/string
 import text/show (nat-to-string)
 import algebra/semigroup
 import cinch/parse/type (is-colon-t, is-qual-slash-t, PBad, POk, Ps, is-punct-t, op-name-of)
-import cinch/parse/type (parse-bounds, parse-params, parse-path, parse-type)
+import cinch/parse/type (parse-bounds, parse-params, parse-path, parse-type, parens-followed-by-darrow)
 import cinch/parse/type (parse-type-infix, sp-of)
 import cinch/parse/token (Fix, PTBench, PTBenchOnly, PTErr, PTOGroup, PTOIgnore, PTOMeasurement, PTORetries, PTOSamples)
 import cinch/parse/token (PTOSerial, PTOShouldFail, PTOTag, PTOThroughputBytes, PTOThroughputElements, PTOTimeout, PTOWarmup)
@@ -36,7 +36,7 @@ import cinch/parse/pragma (is-represent-type-head, json-marker-owner, parse-cont
 import cinch/parse/pragma (parse-effect, parse-emitted-value, parse-field-declaration, parse-fields, parse-foreign, parse-machine)
 import cinch/parse/pragma (parse-marked-decl, parse-named-sig-or-eq, parse-opaque, parse-prop-decl, parse-record, parse-refines)
 import cinch/parse/pragma (parse-repr-justify, parse-rewrite, parse-sig-or-eq, parse-static, parse-type-or-family, parse-upgrade)
-import cinch/parse/pragma (parse-when-atoms, split-specialize-clause, wrap-derive-decl)
+import cinch/parse/pragma (parse-when-atoms, split-specialize-clause, when-attribute, wrap-derive-decl)
 
 export DeriveExpandState, JsonDeriveOptions, decls-loop, derive-generic-alias, derive-json-generic-alias
 export derive-json-types-alias, derive-string-alias, parse-block, parse-decl-recover, parse-json-attr-bool
@@ -98,7 +98,9 @@ decls-loop-f fuel toks src fix acc =
                         Some cf -> function-hint-decl (fuel - 1) [] [] [(sp-of t, cf)] [] rest src fix acc
                         None -> (case mutate-attribute text of
                           Some ma -> function-hint-decl (fuel - 1) [] [] [] [(sp-of t, ma)] rest src fix acc
-                          None -> decl-step (fuel - 1) toks src fix acc))))))
+                          None -> case when-attribute (sp-of t) text of
+                            Some wres -> when-attr-decl (fuel - 1) (sp-of t) wres rest src fix acc
+                            None -> decl-step (fuel - 1) toks src fix acc))))))
       TEOF -> POk (reverse acc) toks
       _ -> decl-step (fuel - 1) toks src fix acc
     [] -> POk (reverse acc) []
@@ -163,6 +165,30 @@ has-repr-item: String -> List String -> Bool
 has-repr-item item args = case args of
   [] -> False
   arg : rest -> string-strip arg == item || has-repr-item item rest
+
+#[decreases(fuel)]
+when-attr-decl: Nat -> Span -> Result String (List Expr) -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+when-attr-decl fuel site wres toks src fix acc =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then when-attr-decl (fuel - 1) site wres rest src fix acc
+      else case lt-token t of
+        TAttr text -> case when-attribute (sp-of t) text of
+          Some wres2 -> case (wres, wres2) of
+            (Ok a1, Ok a2) -> when-attr-decl (fuel - 1) site (Ok (a1 <> a2)) rest src fix acc
+            (Err msg, _) -> when-attr-decl (fuel - 1) site (Err msg) rest src fix acc
+            (_, Err msg) -> when-attr-decl (fuel - 1) site (Err msg) rest src fix acc
+          None -> (case parse-decl-recover-f (fuel - 1) toks src fix of
+            POk d tail -> case wres of
+              Ok atoms -> decls-loop-f (fuel - 1) tail src fix ((DConditional (span-join site (decl-span d)) atoms d) : acc)
+              Err msg -> decls-loop-f (fuel - 1) tail src fix (d : (DUnmodeled site msg) : acc)
+            PBad -> PBad)
+        _ -> (case parse-decl-recover-f (fuel - 1) toks src fix of
+          POk d tail -> case wres of
+            Ok atoms -> decls-loop-f (fuel - 1) tail src fix ((DConditional (span-join site (decl-span d)) atoms d) : acc)
+            Err msg -> decls-loop-f (fuel - 1) tail src fix (d : (DUnmodeled site msg) : acc)
+          PBad -> PBad)
+    [] -> PBad
 
 #[decreases(fuel)]
 capability-decl: Nat -> Span -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
@@ -533,13 +559,13 @@ try-parse-prop-data toks src = case toks of
       POk name rest1 -> case parse-params rest1 src [] of
         POk params rest2 -> case rest2 of
           colon : ktok : more | is-colon-t (lt-token colon) -> (case lt-token ktok of
-            TCon "Prop" -> case expect-word-t more "where" of
-              POk _ rest3 -> case parse-fields rest3 src of
+            TCon "Prop" ->
+              let rest3 = case expect-word-t more "where" of POk _ after -> after; PBad -> more in
+              case parse-fields rest3 src of
                 POk fields rest4 ->
                   let sp = sp-of t in
                   POk [DProp sp (name <> "PropMarker") [] (TName sp "True"), DData sp name params fields] rest4
                 PBad -> PBad
-              PBad -> PBad
             other -> PBad)
           other -> PBad
         PBad -> PBad
@@ -642,6 +668,8 @@ parse-decl fuel toks src fix =
           PBad -> parse-sig-or-eq toks src fix)
         else if s == "unsafe" then
         (case rest of keyword : more -> if is-word-t (lt-token keyword) "prim" then parse-prim True rest src fix else parse-sig-or-eq toks src fix; [] -> PBad)
+        else if s == "named" then
+        (case rest of keyword : _ -> if is-word-t (lt-token keyword) "instance" then parse-instance (fuel - 1) rest src fix True else parse-sig-or-eq toks src fix; [] -> parse-sig-or-eq toks src fix)
         else if s == "prop" then
         (case parse-prop-decl (sp-of t) rest src of
           POk decl tail -> POk decl tail
@@ -721,13 +749,12 @@ parse-compile-time-declaration fuel staged toks src fix =
     keyword : inputs -> (case parse-value-name inputs of
       POk name args -> (case parse-pats args src of
         POk patterns (equals : quote : tail) | is-punct-t (lt-token equals) "=" && stage-word-t (lt-token quote) "quoteDecls" ->
-          (case expect-word-t tail "where" of
-            POk site block -> (case parse-block-f (fuel - 1) block src fix of
-              POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> parse-decl-nat-to-u64 (bytes-len src) in
-                let range = Span (span-start site) end (span-line site) (span-col site) in
-                let body = DDeclarationMacro (sp-of keyword) name patterns (decl-spine range declarations) in
-                POk (if staged then DStage (sp-of keyword) body else body) rest
-              PBad -> PBad)
+          let (site, block) = case expect-word-t tail "where" of POk wsp after -> (wsp, after); PBad -> (sp-of quote, tail) in
+          (case parse-block-f (fuel - 1) block src fix of
+            POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> parse-decl-nat-to-u64 (bytes-len src) in
+              let range = Span (span-start site) end (span-line site) (span-col site) in
+              let body = DDeclarationMacro (sp-of keyword) name patterns (decl-spine range declarations) in
+              POk (if staged then DStage (sp-of keyword) body else body) rest
             PBad -> PBad)
         other -> parse-marked-decl (if staged then DStage else DMacro) toks src fix)
       PBad -> PBad)
@@ -781,11 +808,10 @@ parse-stage-emit fuel sp toks src fix =
   if fuel == 0 then PBad
   else case expect-punct-t toks "(" of
     POk opened (quote : rest) -> if stage-word-t (lt-token quote) "quoteDecls" then
-      (case expect-word-t rest "where" of
-        POk where-span body -> case parse-block-f (fuel - 1) body src fix of
-          POk declarations after-template -> case expect-punct-t after-template ")" of
-            POk close tail -> POk (DStageEmit (span-join sp close) (decl-spine where-span declarations)) tail
-            PBad -> PBad
+      let (where-span, body) = case expect-word-t rest "where" of POk wsp after -> (wsp, after); PBad -> (sp-of quote, rest) in
+      (case parse-block-f (fuel - 1) body src fix of
+        POk declarations after-template -> case expect-punct-t after-template ")" of
+          POk close tail -> POk (DStageEmit (span-join sp close) (decl-spine where-span declarations)) tail
           PBad -> PBad
         PBad -> PBad)
       else parse-emitted-value sp toks src fix
@@ -967,11 +993,11 @@ parse-signature fuel toks src fix =
       if is-word-t (lt-token t) "signature" then
         case parse-ctor-name rest of
           POk name rest1 -> case parse-params rest1 src [] of
-            POk params rest2 -> case expect-word-t rest2 "where" of
-              POk _ rest3 -> case parse-block-f (fuel - 1) rest3 src fix of
+            POk params rest2 ->
+              let rest3 = case expect-word-t rest2 "where" of POk _ after -> after; PBad -> rest2 in
+              case parse-block-f (fuel - 1) rest3 src fix of
                 POk members rest4 -> POk (DClass (sp-of t) name params (decl-spine (sp-of t) members)) rest4
                 PBad -> PBad
-              PBad -> PBad
             PBad -> PBad
           PBad -> PBad
       else PBad
@@ -995,6 +1021,7 @@ law-syntax fuel toks src fix =
   else case toks of
     t : rest -> if is-word-t (lt-token t) "forall" then law-forall (fuel - 1) rest src fix
       else if is-word-t (lt-token t) "using" then law-using (fuel - 1) rest src fix
+      else if is-punct-t (lt-token t) "(" && parens-followed-by-darrow toks then law-using (fuel - 1) toks src fix
       else case lt-token t of
         TCon name -> if name == "Eq" then law-equation rest src fix else law-arrow (fuel - 1) toks src fix
         other -> law-arrow (fuel - 1) toks src fix
@@ -1058,6 +1085,21 @@ parse-instance fuel toks src fix is-impl =
 
 -- The instance after its `instance` keyword. A `named` instance must
 -- carry `name:`; an unnamed one starts directly at its class type.
+has-explicit-instance-colon: Nat -> List LToken -> Bool
+has-explicit-instance-colon depth toks = case toks of
+  [] -> False
+  t : rest -> case lt-token t of
+    TPunct p ->
+      if lt-virtual t && p == "{" then False
+      else if p == "(" || p == "[" || p == "{" then has-explicit-instance-colon (depth + 1) rest
+      else if p == ")" || p == "]" || p == "}" then if depth == 0 then False else has-explicit-instance-colon (depth - 1) rest
+      else if depth == 0 && (p == ";" || p == "." || p == "->" || p == "=>") then False
+      else has-explicit-instance-colon depth rest
+    TColon -> if depth == 0 then True else has-explicit-instance-colon depth rest
+    TWord w -> if depth == 0 && w == "where" then False else has-explicit-instance-colon depth rest
+    TEOF -> False
+    other -> has-explicit-instance-colon depth rest
+
 #[decreases(fuel)]
 instance-head: Nat -> Span -> List LToken -> Bytes -> List (String, Fix) -> Bool -> Ps Decl
 instance-head fuel sp toks src fix is-impl =
@@ -1065,21 +1107,24 @@ instance-head fuel sp toks src fix is-impl =
   else case toks of
     first : rest -> case lt-token first of
       TVar w ->
-        if w == "named" then instance-named (fuel - 1) sp rest src fix
+        if w == "named" then instance-named (fuel - 1) sp True rest src fix
+        else if has-explicit-instance-colon 0 toks then instance-named (fuel - 1) sp is-impl toks src fix
         else instance-class (fuel - 1) sp "" [] toks src fix is-impl
-      TCon w -> instance-class (fuel - 1) sp "" [] toks src fix is-impl
+      TCon w ->
+        if has-explicit-instance-colon 0 toks then instance-named (fuel - 1) sp is-impl toks src fix
+        else instance-class (fuel - 1) sp "" [] toks src fix is-impl
       _ -> PBad
     [] -> PBad
 
--- `named instance name params: Class Type`.
+-- `[named] instance name params: Class Type`.
 #[decreases(fuel)]
-instance-named: Nat -> Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
-instance-named fuel sp toks src fix =
+instance-named: Nat -> Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+instance-named fuel sp is-impl toks src fix =
   if fuel == 0 then PBad
   else case parse-ctor-name toks of
     POk name rest1 -> case parse-params rest1 src [] of
       POk params rest2 -> case rest2 of
-        c : rest3 | is-colon-t (lt-token c) -> instance-class (fuel - 1) sp name params rest3 src fix True
+        c : rest3 | is-colon-t (lt-token c) -> instance-class (fuel - 1) sp name params rest3 src fix is-impl
         other -> PBad
       PBad -> PBad
     PBad -> PBad

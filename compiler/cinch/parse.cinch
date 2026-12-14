@@ -1,7 +1,7 @@
 
 import cinch/ast
 import cinch/report
-import text/lex (Span, span-start, span-line, span-col, TVar, TPunct, TAttr, TEOF, LToken, lt-token, LexedTokens, LexedFail, lex-error-message, lex-source, lex-source-slice)
+import text/lex (Span, span-start, span-line, span-col, TVar, TPunct, TAttr, TInnerAttr, TEOF, LToken, lt-token, LexedTokens, LexedFail, lex-error-message, lex-source, lex-source-slice)
 import text/parse (ParseOutcome, Parsed, Failed, Bundle, EFail)
 import text/scan (string-index-of, string-take, string-drop, string-strip, string-split-on, string-starts-with)
 import data/array
@@ -59,7 +59,7 @@ parse-range-chunk src lex-src headers ranges acc = case ranges of
   [] -> Some (reverse acc)
   (start, finish, line) : rest -> case lex-source-slice lex-src (parse-nat-to-u64 start) (parse-nat-to-u64 finish) (parse-nat-to-u64 line) of
     LexedFail sp k -> None
-    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) toks src headers [] of
+    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) "Main" toks src headers [] of
       POk m tail -> parse-range-chunk src lex-src headers rest (m : acc)
       PBad -> None
 collect-parsed-chunks: List (Option (List Module)) -> List (List Module) -> Option (List Module)
@@ -165,19 +165,31 @@ normalize-unicode-source src =
     Some txt -> string-to-bytes (string-concat-all (norm-unicode-chars (unpack txt) 0 False False False []))
     None -> src
 
+default-module-name: String -> String
+default-module-name name =
+  if name == "" || string-starts-with "<" name || string-starts-with "/" name then "Main"
+  else case string-index-of "/" name of
+    None -> "Main"
+    Some _ ->
+      let n = string-length name in
+      if n > 6 && string-drop (parse-nat-to-u64 (n - 6)) name == ".cinch" then
+        string-take (parse-nat-to-u64 (n - 6)) name
+      else name
+
 parse-program-with-index-tuned: CompileTuning -> String -> Bytes -> HashMap String Module -> ParseOutcome Program
 parse-program-with-index-tuned tuning name raw-src interfaces =
+  let default-name = default-module-name name in
   let src = normalize-unicode-source raw-src in
   let lex-src = mask-island-source src in
   case lex-source lex-src of
   LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
   LexedTokens toks ->
-    case parse-modules (list-length toks * 4 + 64) toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
+    case parse-modules (list-length toks * 4 + 64) default-name toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
       POk headers rest ->
         let indexed = index-module-names (reverse headers) interfaces in
         case parse-modules-parallel tuning src lex-src toks indexed of
           Some ms -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
-          None -> case parse-modules (list-length toks * 4 + 64) toks src indexed [] [] of
+          None -> case parse-modules (list-length toks * 4 + 64) default-name toks src indexed [] [] of
             POk ms tail -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
             PBad -> Parsed (Program (Span 0 0 1 1) []) []
       PBad -> Parsed (Program (Span 0 0 1 1) []) []
@@ -188,25 +200,25 @@ program-span-of ms = case ms of
   [] -> Span 0 0 1 1
 
 #[decreases(fuel)]
-parse-modules: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
-parse-modules fuel toks src headers fix acc =
+parse-modules: Nat -> String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
+parse-modules fuel default-name toks src headers fix acc =
   if fuel == 0 then PBad
   else case toks of
     t : rest -> case lt-token t of
       TEOF -> POk (reverse acc) toks
       TPunct p ->
-        if p == ";" then parse-modules (fuel - 1) rest src headers fix acc
+        if p == ";" then parse-modules (fuel - 1) default-name rest src headers fix acc
         else if p == "}" then POk (reverse acc) rest
-        else module-step (fuel - 1) toks src headers fix acc
-      _ -> module-step (fuel - 1) toks src headers fix acc
+        else module-step (fuel - 1) default-name toks src headers fix acc
+      _ -> module-step (fuel - 1) default-name toks src headers fix acc
     [] -> POk (reverse acc) []
 
 #[decreases(fuel)]
-module-step: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
-module-step fuel toks src headers fix acc =
+module-step: Nat -> String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Module -> Ps (List Module)
+module-step fuel default-name toks src headers fix acc =
   if fuel == 0 then PBad
-  else case parse-module (fuel - 1) toks src headers fix of
-    POk m rest -> parse-modules (fuel - 1) rest src headers fix (m : acc)
+  else case parse-module (fuel - 1) default-name toks src headers fix of
+    POk m rest -> parse-modules (fuel - 1) default-name rest src headers fix (m : acc)
     PBad -> case take-bal toks 0 [] of
       consumed ->
         let sp = run-span toks consumed in
@@ -214,14 +226,14 @@ module-step fuel toks src headers fix acc =
         POk (reverse (m : acc)) (drop-toks toks (list-length consumed))
 
 #[decreases(fuel)]
-parse-module: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
-parse-module fuel toks src headers fix =
+parse-module: Nat -> String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> Ps Module
+parse-module fuel default-name toks src headers fix =
   if fuel == 0 then PBad
-  else parse-module-attrs (fuel - 1) toks src headers fix []
+  else parse-module-attrs (fuel - 1) default-name toks src headers fix []
 
 #[decreases(fuel)]
-parse-module-attrs: Nat -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Decl -> Ps Module
-parse-module-attrs fuel toks src headers fix profiles =
+parse-module-attrs: Nat -> String -> List LToken -> Bytes -> HashMap String Module -> List (String, Fix) -> List Decl -> Ps Module
+parse-module-attrs fuel default-name toks src headers fix profiles =
   if fuel == 0 then PBad
   else case toks of
     t : rest -> case lt-token t of
@@ -231,8 +243,24 @@ parse-module-attrs fuel toks src headers fix profiles =
               None -> case hotpatch-attribute text of
                 Some hp -> (DHotpatch (sp-of t) hp) : profiles
                 None -> profiles in
-        parse-module-attrs (fuel - 1) (field-attribute-tail rest) src headers fix next-profiles
-      TPunct ";" -> parse-module-attrs (fuel - 1) rest src headers fix profiles
+        parse-module-attrs (fuel - 1) default-name (field-attribute-tail rest) src headers fix next-profiles
+      TInnerAttr text ->
+        let next-profiles = case profile-attribute text of
+              Some prof -> (DModuleProfile (sp-of t) prof) : profiles
+              None -> case hotpatch-attribute text of
+                Some hp -> (DHotpatch (sp-of t) hp) : profiles
+                None -> profiles in
+        parse-module-attrs (fuel - 1) default-name (field-attribute-tail rest) src headers fix next-profiles
+      TPunct ";" -> parse-module-attrs (fuel - 1) default-name rest src headers fix profiles
+      TPunct "{" ->
+        let start = sp-of t in
+        case parse-module-block (fuel - 1) default-name toks src headers fix of
+          POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
+            POk (Module (Span (span-start start) finish (span-line start) (span-col start)) default-name (decl-spine start ((attach-module-hotpatch-name default-name (reverse profiles)) <> ds))) rest4
+          PBad -> PBad
+      TEOF ->
+        let start = sp-of t in
+        POk (Module start default-name (decl-spine start (attach-module-hotpatch-name default-name (reverse profiles)))) toks
       other ->
         if is-word-t (lt-token t) "module" then parse-module-rest (fuel - 1) (sp-of t) (reverse profiles) rest src headers fix
         else PBad
@@ -245,12 +273,11 @@ parse-module-rest fuel start profiles toks src headers fix =
   else case parse-path toks of
     POk name rest1 -> case rest1 of
       w : rest3 ->
-        if is-word-t (lt-token w) "where" then
-          case parse-module-block (fuel - 1) name rest3 src headers fix of
-            POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
-              POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
-            PBad -> PBad
-        else PBad
+        let body-toks = if is-word-t (lt-token w) "where" then rest3 else rest1 in
+        case parse-module-block (fuel - 1) name body-toks src headers fix of
+          POk ds rest4 -> let finish = case rest4 of next : more -> span-start (sp-of next); [] -> parse-nat-to-u64 (bytes-len src) in
+            POk (Module (Span (span-start start) finish (span-line start) (span-col start)) name (decl-spine start ((attach-module-hotpatch-name name profiles) <> ds))) rest4
+          PBad -> PBad
       [] -> PBad
     PBad -> PBad
 
@@ -1524,10 +1551,10 @@ indent-stage-lines ls = case ls of
 
 parse-stage-declarations: String -> String -> List (String, Fix) -> Result String (List Decl)
 parse-stage-declarations mod-name source fix =
-  let wrapped = "module " <> mod-name <> " where\n" <> indent-stage-lines (string-split-on "\n" source) in
+  let wrapped = "module " <> mod-name <> "\n" <> indent-stage-lines (string-split-on "\n" source) in
   let bytes = string-to-bytes wrapped in
   case lex-source bytes of
     LexedFail _ kind -> Err ("Syntax.parseDeclarations lex error: " <> lex-error-message kind)
-    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) toks bytes hash-map-empty fix of
+    LexedTokens toks -> case parse-module (list-length toks * 4 + 64) mod-name toks bytes hash-map-empty fix of
       POk m _ -> Ok (module-decls m)
       PBad -> Err "Syntax.parseDeclarations parse error"

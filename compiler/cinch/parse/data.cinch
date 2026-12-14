@@ -292,7 +292,7 @@ parse-record-body sp name params derives toks src = case toks of
     if is-punct-t (lt-token t) "{" then
       (case parse-field-list (t : rest) src [] of
         POk fields rest2 -> case parse-trailing-deriving rest2 of
-          POk post tail -> POk (wrap-derives sp (derives <> post) (DData sp name params fields)) tail
+          POk post tail -> POk (wrap-derives sp (derives <> post) (DRecord sp name params fields)) tail
           PBad -> PBad
         PBad -> PBad)
     else case parse-ctor-name toks of

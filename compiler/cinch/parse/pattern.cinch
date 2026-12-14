@@ -66,6 +66,8 @@ inline-attribute text =
     Some ("specialize", Err "`#[specialize]` takes no arguments or one integer depth in `1..=4`")
   else if family == "simp" || family == "simplify" then
     Some ("simp", if open == end then Ok "simp" else Err ("`#[" <> family <> "]` takes no arguments"))
+  else if family == "rewrite" then
+    Some ("rewrite", if open == end then Ok "rewrite" else Err "`#[rewrite]` takes no arguments")
   else if family == "no-alloc" then
     Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
   else if family == "alloc" then
@@ -92,6 +94,12 @@ inline-attribute text =
     Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
   else if string-starts-with "trust-contract " (string-strip text) then
     Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
+  else if family == "diverges" then
+    Some (family, if open == end then Ok "diverges" else Err "`#[diverges]` takes no arguments")
+  else if family == "decreases" then
+    Some (family,
+      if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then Ok ("decreases:" <> arg)
+      else Err "`#[decreases(...)]` takes a non-empty termination measure")
   else if family == "unroll" then Some (family, parsed-unroll arg)
   else if string-strip text == "unroll disable" then Some ("unroll", Ok "0")
   else None
@@ -177,8 +185,9 @@ prior-function-hint name family ds = case ds of
   (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
   (DInlineHint sp owner hint) : rest ->
     let category = (case hint of
-      Ok value | (value == "cold" || value == "multiversion" || value == "simp" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+      Ok value | (value == "cold" || value == "multiversion" || value == "simp" || value == "rewrite" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract" || value == "diverges") -> value
       Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
+      Ok value | string-starts-with "decreases:" value -> "decreases"
       Ok value | string-starts-with "alloc=" value -> "alloc"
       Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
       Ok value | string-starts-with "specialize=" value -> "specialize"
@@ -193,15 +202,15 @@ attach-hints-for-decl: Decl -> String -> List (Span, String, Result String Strin
 attach-hints-for-decl decl name hints prior = case hints of
   [] -> prior
   (sp, family, value) : rest ->
-    if family == "simp" then
+    if family == "simp" || family == "rewrite" then
       let checked = case decl of
             DProof _ _ ->
               (case repeated-hint family rest of
-                Some _ -> Err "two `simp` attributes on one construct"
-                None -> if prior-function-hint name "simp" prior then
-                  Err "two `simp` attributes on one construct"
+                Some _ -> Err ("two `" <> family <> "` attributes on one construct")
+                None -> if prior-function-hint name family prior then
+                  Err ("two `" <> family <> "` attributes on one construct")
                   else value)
-            other -> Err "`#[simp]` attaches only to a `proof` declaration" in
+            other -> Err ("`#[" <> family <> "]` attaches only to a `proof` declaration") in
       (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
     else if family == "trust-contract" then
       let checked = case decl of
@@ -241,6 +250,7 @@ attach-hints-for-decl decl name hints prior = case hints of
          else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
          else if category == "specialize" then Err "two `specialize` attributes on one construct"
          else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
+         else if category == "diverges" || category == "decreases" then Err ("two `" <> category <> "` attributes on one construct")
          else Err "one function carries one inline hint")
         else value) in
     (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)
@@ -336,7 +346,7 @@ prim-spec-tokens: List LToken -> Nat -> List LToken -> (List LToken, List LToken
 prim-spec-tokens toks depth backwards = case toks of
   [] -> (reverse backwards, [])
   first : rest -> let token = lt-token first in
-    if depth == 0 && (is-word-t token "where" || is-close-tok token || is-punct-t token ";" || is-eof-t token) then
+    if depth == 0 && (is-word-t token "where" || is-punct-t token "{" || is-close-tok token || is-punct-t token ";" || is-eof-t token) then
       (reverse backwards, toks)
     else if is-open-tok token then prim-spec-tokens rest (depth + 1) (first : backwards)
     else if is-close-tok token && 1 <= depth then prim-spec-tokens rest (depth - 1) (first : backwards)
@@ -1158,7 +1168,7 @@ name-atom sp toks acc = case toks of
   t : rest -> case lt-token t of
     TQualSlash -> case rest of
       t2 : rest2 -> case lt-token t2 of
-        TVar s2 -> finish-name sp rest2 (join-dots (s2 : acc))
+        TVar s2 -> name-atom sp rest2 (s2 : acc)
         TCon s2 -> name-atom sp rest2 (s2 : acc)
         TWord s2 -> name-atom sp rest2 (s2 : acc)
         TPunct p2 -> if p2 == "(" then (case name-atom-paren rest2 of

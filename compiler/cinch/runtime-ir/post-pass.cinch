@@ -110,7 +110,7 @@ index-function-hints: List Decl -> Option (HashMap String FunctionHints) -> Opti
 index-function-hints ds hints = case ds of
   [] -> hints
   (DInlineHint sp name (Ok hint)) : rest ->
-    if hint == "simp" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint || string-starts-with "specialize=" hint then index-function-hints rest hints
+    if hint == "simp" || hint == "rewrite" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || hint == "diverges" || string-starts-with "trust-contract:" hint || string-starts-with "decreases:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint || string-starts-with "specialize=" hint then index-function-hints rest hints
     else let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
       FunctionHints inline cold loop mv -> let updated = if hint == "cold" then FunctionHints inline True loop mv else if hint == "multiversion" then FunctionHints inline cold loop True else FunctionHints hint cold loop mv in
         index-function-hints rest (Some (hash-map-insert name updated table)))

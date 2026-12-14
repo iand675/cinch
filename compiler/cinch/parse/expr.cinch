@@ -101,13 +101,13 @@ parse-prim-f fuel unsafe-declaration toks src fix =
       POk name rest -> (case expect-colon-t rest of
         POk at type-tokens -> (case parse-type type-tokens src of
           POk ty after-ty -> (case parse-prim-spec (fuel - 1) after-ty src fix of
-            POk spec-opt after -> (case expect-word-t after "where" of
-              POk where-span block -> (case expect-punct-t block "{" of
+            POk spec-opt after ->
+              let block = case expect-word-t after "where" of POk _ b -> b; PBad -> after in
+              case expect-punct-t block "{" of
                 POk opened bodies -> (case parse-prim-bodies (fuel - 1) unsafe-declaration bodies src fix [] of
                   POk (first : more) tail -> POk (DPrim (sp-of start) name ty spec-opt (first : more)) tail
                   other -> PBad)
-                PBad -> PBad)
-              PBad -> PBad)
+                PBad -> PBad
             PBad -> PBad)
           PBad -> PBad)
         PBad -> PBad)
@@ -798,9 +798,7 @@ record-init-separator fuel sp build toks src fix acc =
   else case toks of
     t : rest ->
       if is-punct-t (lt-token t) "," then
-        (case rest of
-          next : more -> if is-punct-t (lt-token next) "}" then PBad else parse-record-expr-fields-f (fuel - 1) sp build rest src fix acc
-          [] -> PBad)
+        parse-record-expr-fields-f (fuel - 1) sp build rest src fix acc
       else if is-punct-t (lt-token t) "}" then parse-record-expr-fields-f (fuel - 1) sp build toks src fix acc
       else PBad
     [] -> PBad
@@ -842,8 +840,11 @@ parse-postfix: Nat -> Expr -> List LToken -> Bytes -> List (String, Fix) -> Ps E
 parse-postfix fuel value toks src fix =
   if fuel == 0 then PBad
   else case toks of
-    t : rest -> if is-punct-t (lt-token t) "{" then (case value of
+    t : rest -> if is-punct-t (lt-token t) "{" && not (lt-virtual t) then (case value of
       ECon sp name (EArgsEnd end) -> (case parse-record-expr-fields-f (fuel - 1) sp (\at fields -> ERecord at name fields) rest src fix [] of
+        POk constructed more -> parse-postfix (fuel - 1) constructed more src fix
+        PBad -> PBad)
+      EVar sp name -> (case parse-record-expr-fields-f (fuel - 1) sp (\at fields -> ERecord at name fields) rest src fix [] of
         POk constructed more -> parse-postfix (fuel - 1) constructed more src fix
         PBad -> PBad)
       other -> POk value toks)
@@ -857,6 +858,7 @@ parse-postfix fuel value toks src fix =
       else if is-proj-dot-t (lt-token t) then (case rest of
         label : more -> (case lt-token label of
           TVar name -> if name == "_" then PBad else parse-postfix (fuel - 1) (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
+          TWord name -> parse-postfix (fuel - 1) (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
           other -> PBad)
         [] -> PBad)
       else if is-punct-t (lt-token t) "!" then
@@ -894,7 +896,7 @@ parse-atom-base fuel toks src fix =
         else if s == "forget" then (case parse-forget (fuel - 1) (sp-of t) rest src fix [] of
           POk tree more -> POk tree more
           PBad -> POk (EVar (sp-of t) s) rest)
-        else POk (EVar (sp-of t) s) rest
+        else name-atom (sp-of t) rest ([s])
       TCon s -> name-atom (sp-of t) rest ([s])
       TPunct p ->
         if p == "(" then parse-paren-expr (fuel - 1) (sp-of t) rest src fix
@@ -915,7 +917,9 @@ parse-atom-base fuel toks src fix =
         "do" -> parse-do (fuel - 1) (sp-of t) rest src fix
         "handle" -> parse-handle (fuel - 1) (sp-of t) rest src fix
         "with" -> parse-with (fuel - 1) (sp-of t) rest src fix
-        _ -> PBad
+        _ -> case rest of
+          sl : _ | is-qual-slash-t (lt-token sl) -> name-atom (sp-of t) rest ([w])
+          _ -> PBad
       _ -> PBad
     [] -> PBad
 
@@ -1146,8 +1150,9 @@ parse-handler: Nat -> Span -> List LToken -> Bytes -> List (String, Fix) -> Ps E
 parse-handler fuel sp toks src fix =
   if fuel == 0 then PBad
   else case parse-type-app toks src of
-    POk label rest -> case expect-word-t rest "where" of
-      POk _ rest2 -> case rest2 of
+    POk label rest ->
+      let rest2 = case expect-word-t rest "where" of POk _ after -> after; PBad -> rest in
+      case rest2 of
         open : rest3 ->
           if is-punct-t (lt-token open) "{" then case handler-clauses (fuel - 1) rest3 src fix of
             POk clauses rest4 ->
@@ -1155,7 +1160,6 @@ parse-handler fuel sp toks src fix =
             PBad -> PBad
           else PBad
         [] -> PBad
-      PBad -> PBad
     PBad -> PBad
 
 #[decreases(fuel)]

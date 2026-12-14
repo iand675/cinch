@@ -344,7 +344,9 @@ join-params a b =
 function-attributes: String -> List (String, String) -> String
 function-attributes name hints = case hints of
   [] -> ""
-  (owner, attribute) : rest -> if owner == name then cat [" ", attribute, function-attributes name rest]
+  (owner, attribute) : rest ->
+    if owner == name && (attribute == "inlinehint" || attribute == "alwaysinline" || attribute == "noinline" || attribute == "cold") then
+      cat [" ", attribute, function-attributes name rest]
     else function-attributes name rest
 
 gen-define-clause: Gen -> List (String, String) -> String -> List Pat -> Expr -> Gen

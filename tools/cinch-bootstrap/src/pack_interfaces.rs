@@ -431,7 +431,7 @@ pub fn pack_refs(rows: &[(&str, &str, &Json)], objects: Option<&Json>) -> Result
     let mut documents: HashMap<&str, &Json> = HashMap::with_capacity(rows.len());
 
     for &(name, _, doc) in rows {
-        if doc.get_i64("schema") != Some(10)
+        if !matches!(doc.get_i64("schema"), Some(10 | 12))
             || doc.get_str("module") != Some(name)
             || documents.contains_key(name)
         {

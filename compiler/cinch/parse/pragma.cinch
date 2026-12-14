@@ -1,8 +1,8 @@
 
 import cinch/ast
 import cinch/report
-import text/lex (Span, Token, TVar, TCon, TOp, TInt, TStr, TWord, TPunct, TAttr, TEOF, LToken, lt-virtual, lt-token)
-import text/scan (string-strip, string-split-on, string-ends-with)
+import text/lex (Span, Token, TVar, TCon, TOp, TInt, TStr, TWord, TPunct, TAttr, TEOF, LToken, lt-virtual, lt-token, lex-source, LexedTokens)
+import text/scan (string-downcase-ascii, string-strip, string-split-on, string-ends-with)
 import data/array
 import data/bool
 import data/bytes
@@ -17,7 +17,7 @@ import cinch/parse/data (parse-codata, parse-data-decl, parse-extend, parse-open
 import cinch/parse/type (is-colon-t, is-qual-slash-t, PBad, POk, Ps, bytes-to-string, is-deriving-arg-start, is-punct-t, join-dots)
 import cinch/parse/type (parse-bounds, parse-enclosed-param, parse-params, parse-path, parse-type)
 import cinch/parse/type (parse-type-atom, parse-type-infix, sp-of, starts-type-atom)
-import cinch/parse/token (Fix, LocalSyntax, drop-toks, field-attribute-tail, is-word-t, list-start-span, name-seen, run-span)
+import cinch/parse/token (Fix, LocalSyntax, drop-toks, field-attribute-tail, is-eof-t, is-word-t, list-start-span, name-seen, run-span)
 import cinch/parse/token (slice-src, str-nat, take-bal)
 import cinch/parse/pattern (expect-colon-t, expect-punct-t, expect-word-t, join-strings-with, let-patterns, local-spine, parse-pats)
 import cinch/parse/pattern (parse-value-name, strict-locals)
@@ -30,7 +30,7 @@ export is-represent-type-head, json-marker-owner, parse-contract, parse-csv-none
 export parse-effect, parse-emitted-value, parse-field-declaration, parse-fields, parse-fields-with-evidence
 export parse-foreign, parse-machine, parse-marked-decl, parse-named-sig-or-eq, parse-opaque, parse-prop-decl
 export parse-record, parse-refines, parse-repr-justify, parse-rewrite, parse-sig-or-eq, parse-static
-export parse-type-or-family, parse-upgrade, parse-when-atoms, split-specialize-clause, wrap-derive-decl
+export parse-type-or-family, parse-upgrade, parse-when-atoms, split-specialize-clause, when-attribute, wrap-derive-decl
 
 parse-static: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-static sp toks src fix = case toks of
@@ -60,6 +60,103 @@ parse-when-atoms-f fuel toks acc =
       else POk (reverse acc) toks
     [] -> POk (reverse acc) []
 
+when-strip-root: List LToken -> List LToken
+when-strip-root toks = case toks of
+  t : rest | lt-virtual t && is-punct-t (lt-token t) "{" -> rest
+  _ -> toks
+
+when-attribute: Span -> String -> Option (Result String (List Expr))
+when-attribute sp raw =
+  let trimmed = string-strip raw in
+  if trimmed == "when" then
+    Some (Err "`#[when(...)]` expects a target condition")
+  else case lex-source (string-to-bytes trimmed) of
+    LexedTokens raw-toks -> case when-strip-root raw-toks of
+      kw : open : rest | prim-word (lt-token kw) == "when" && is-punct-t (lt-token open) "(" ->
+        (case when-attr-conj (list-length rest + 1) sp rest [] of
+          POk [] _ -> Some (Err ("`#[when(" <> trimmed <> ")]` names no atom"))
+          POk atoms (close : tail) | is-punct-t (lt-token close) ")" ->
+            if when-at-end tail then Some (Ok atoms)
+            else Some (Err ("malformed `#[when(...)]` clause: " <> trimmed))
+          _ -> Some (Err ("malformed `#[when(...)]` clause: " <> trimmed)))
+      kw : _ | prim-word (lt-token kw) == "when" ->
+        Some (Err ("malformed `#[when(...)]` clause: " <> trimmed))
+      _ -> None
+    _ -> None
+
+when-at-end: List LToken -> Bool
+when-at-end toks = case toks of
+  [] -> True
+  [t] -> is-eof-t (lt-token t) || (lt-virtual t && is-punct-t (lt-token t) "}")
+  t : rest | lt-virtual t && is-punct-t (lt-token t) "}" -> when-at-end rest
+  _ -> False
+
+when-attr-name: Token -> Option String
+when-attr-name k = case k of
+  TVar s -> Some s
+  TCon s -> Some s
+  TWord s -> Some s
+  _ -> None
+
+when-is-op: Token -> String -> Bool
+when-is-op k s = case k of
+  TOp op -> op == s
+  _ -> False
+
+#[decreases(fuel)]
+when-attr-conj: Nat -> Span -> List LToken -> List Expr -> Ps (List Expr)
+when-attr-conj fuel sp toks acc =
+  if fuel == 0 then PBad
+  else case when-attr-unary (fuel - 1) sp toks of
+    POk lhs rest -> case rest of
+      op : more | when-is-op (lt-token op) "&&" -> when-attr-conj (fuel - 1) sp more (acc <> lhs)
+      _ -> POk (acc <> lhs) rest
+    PBad -> PBad
+
+#[decreases(fuel)]
+when-attr-unary: Nat -> Span -> List LToken -> Ps (List Expr)
+when-attr-unary fuel sp toks =
+  if fuel == 0 then PBad
+  else case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "!" || when-is-op (lt-token t) "!" then
+        case when-attr-unary (fuel - 1) sp rest of
+          POk [inner] tail -> POk [EApp sp (EVar sp "not") inner] tail
+          _ -> PBad
+      else if is-punct-t (lt-token t) "(" then
+        case when-attr-conj (fuel - 1) sp rest [] of
+          POk inner (close : tail) | is-punct-t (lt-token close) ")" -> POk inner tail
+          _ -> PBad
+      else when-attr-atom sp toks
+    [] -> PBad
+
+when-attr-atom: Span -> List LToken -> Ps (List Expr)
+when-attr-atom sp toks = case toks of
+  h : rest -> case when-attr-name (lt-token h) of
+    Some "Available" -> case rest of
+      cap : tail -> case when-attr-name (lt-token cap) of
+        Some cname -> POk [EApp sp (EVar sp "Available") (EVar sp cname)] tail
+        None -> PBad
+      [] -> PBad
+    Some "target" -> case rest of
+      sl : comp : eq : val : tail | is-qual-slash-t (lt-token sl) && when-is-op (lt-token eq) "==" ->
+        (case when-attr-name (lt-token comp) of
+          Some cname ->
+            let key = if cname == "triple" then "target" else cname in
+            (case lt-token val of
+              TInt digits -> POk [EApp sp (EVar sp key) (ELitInt sp digits)] tail
+              _ -> case when-attr-name (lt-token val) of
+                Some vname ->
+                  let norm = if key == "os" || key == "arch" || key == "libc" || key == "endian"
+                        then string-downcase-ascii vname
+                        else vname in
+                  POk [EApp sp (EVar sp key) (EVar sp norm)] tail
+                None -> PBad)
+          None -> PBad)
+      _ -> PBad
+    _ -> PBad
+  [] -> PBad
+
 -- One atom: `not (<atom>)`, or `<head> <argument>` where the argument is
 -- a name or an integer. The vocabulary is validated by the checker, not
 -- here, so a clause the source misspells reaches the refusal that names
@@ -76,9 +173,9 @@ parse-rewrite targeted toks src fix = case expect-word-t toks "rewrite" of
           PBad -> PBad
           POk dot after-dot -> case parse-rewrite-context sp after-dot src of
             PBad -> PBad
-            POk bounds after-context -> case expect-word-t after-context "where" of
-              PBad -> PBad
-              POk start clauses -> case expect-punct-t clauses "{" of
+            POk bounds after-context ->
+              let clauses = case expect-word-t after-context "where" of POk _ c -> c; PBad -> after-context in
+              case expect-punct-t clauses "{" of
                 PBad -> PBad
                 POk opened body -> case parse-rewrite-clauses (list-length body + 1) body src fix [] of
                   PBad -> PBad
@@ -477,11 +574,11 @@ parse-data-family sp toks src = case parse-ctor-name toks of
 parse-data-instance: Span -> List LToken -> Bytes -> Ps Decl
 parse-data-instance sp toks src = case parse-path toks of
   POk fam rest1 -> case parse-type-atom-list rest1 src [] of
-    POk args rest2 -> case expect-word-t rest2 "where" of
-      POk _ rest3 -> case parse-fields rest3 src of
+    POk args rest2 ->
+      let rest3 = case expect-word-t rest2 "where" of POk _ after -> after; PBad -> rest2 in
+      case parse-fields rest3 src of
         POk fields rest4 -> POk (DDataInstance sp fam (type-arg-spine sp args) fields) rest4
         PBad -> PBad
-      PBad -> PBad
     PBad -> PBad
   PBad -> PBad
 
@@ -516,15 +613,15 @@ parse-record toks src = case toks of
   t : rest -> case parse-ctor-name rest of
     POk name rest1 -> case parse-params rest1 src [] of
       POk params rest2 -> case parse-deriving-clauses rest2 [] of
-        POk pre-derives rest2b -> case expect-word-t rest2b "where" of
-          POk _ rest3 -> case parse-fields-deriving True rest3 src of
+        POk pre-derives rest2b ->
+          let rest3 = case expect-word-t rest2b "where" of POk _ after -> after; PBad -> rest2b in
+          case parse-fields-deriving True rest3 src of
             POk (fields, in-derives) rest4 -> case parse-trailing-deriving rest4 of
               POk post-derives rest5 ->
                 let all-derives = pre-derives <> in-derives <> post-derives in
                 POk (wrap-derive-decl (sp-of t) all-derives (DRecord (sp-of t) name params fields)) rest5
               PBad -> PBad
             PBad -> PBad
-          PBad -> PBad
         PBad -> PBad
       PBad -> PBad
     PBad -> PBad
@@ -551,11 +648,11 @@ parse-field-declaration: Bool -> (Span -> String -> List TypeParam -> List (Stri
 parse-field-declaration evidence declaration toks src = case toks of
   t : rest -> case parse-ctor-name rest of
     POk name rest1 -> case parse-params rest1 src [] of
-      POk params rest2 -> case expect-word-t rest2 "where" of
-        POk _ rest3 -> case parse-fields-with-evidence evidence rest3 src of
+      POk params rest2 ->
+        let rest3 = case expect-word-t rest2 "where" of POk _ after -> after; PBad -> rest2 in
+        case parse-fields-with-evidence evidence rest3 src of
           POk fields rest4 -> POk (declaration (sp-of t) name params fields) rest4
           PBad -> PBad
-        PBad -> PBad
       PBad -> PBad
     PBad -> PBad
   [] -> PBad
@@ -566,11 +663,11 @@ parse-effect toks src fix = case toks of
     if is-word-t (lt-token t) "effect" then
       case parse-ctor-name rest of
         POk name rest1 -> case parse-params rest1 src [] of
-          POk params rest2 -> case expect-word-t rest2 "where" of
-            POk _ rest3 -> case parse-effect-fields rest3 src of
+          POk params rest2 ->
+            let rest3 = case expect-word-t rest2 "where" of POk _ after -> after; PBad -> rest2 in
+            case parse-effect-fields rest3 src of
               POk fields rest4 -> POk (DEffect (sp-of t) name params fields) rest4
               PBad -> PBad
-            PBad -> PBad
           PBad -> PBad
         PBad -> PBad
     else PBad
@@ -758,9 +855,9 @@ contract-for sp kind name toks src fix = case toks of
 contract-subject: Span -> String -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 contract-subject sp kind name toks src fix = case parse-value-name toks of
   PBad -> PBad
-  POk subject after-subject -> case expect-word-t after-subject "where" of
-    PBad -> PBad
-    POk _ after-where -> contract-block sp kind name subject after-where src fix
+  POk subject after-subject ->
+    let after-where = case expect-word-t after-subject "where" of POk _ after -> after; PBad -> after-subject in
+    contract-block sp kind name subject after-where src fix
 
 contract-block: Span -> String -> String -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 contract-block sp kind name subject toks src fix = case expect-punct-t toks "{" of
@@ -923,9 +1020,9 @@ parse-machine: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
 parse-machine toks src fix = case toks of
   Cons kw after-kw -> case parse-ctor-name after-kw of
     PBad -> PBad
-    POk name after-name -> case expect-word-t after-name "where" of
-      PBad -> PBad
-      POk _ after-where -> case expect-punct-t after-where "{" of
+    POk name after-name ->
+      let after-where = case expect-word-t after-name "where" of POk _ after -> after; PBad -> after-name in
+      case expect-punct-t after-where "{" of
         PBad -> PBad
         POk _ opened -> case parse-machine-clauses (list-length opened + 1) opened src fix empty-machine-draft of
           PBad -> PBad
@@ -1006,9 +1103,9 @@ parse-refines toks src fix = case toks of
     PBad -> PBad
     POk concrete after-concrete -> case parse-ctor-name after-concrete of
       PBad -> PBad
-      POk abstract after-abstract -> case expect-word-t after-abstract "where" of
-        PBad -> PBad
-        POk _ after-where -> case expect-punct-t after-where "{" of
+      POk abstract after-abstract ->
+        let after-where = case expect-word-t after-abstract "where" of POk _ after -> after; PBad -> after-abstract in
+        case expect-punct-t after-where "{" of
           PBad -> PBad
           POk _ opened -> case parse-refines-clauses (list-length opened + 1) opened src fix None None of
             PBad -> PBad
@@ -1053,9 +1150,9 @@ parse-upgrade toks src fix = case toks of
       PBad -> PBad
       POk _ after-to -> case parse-ctor-name after-to of
         PBad -> PBad
-        POk new-name after-new -> case expect-word-t after-new "where" of
-          PBad -> PBad
-          POk _ after-where -> case expect-punct-t after-where "{" of
+        POk new-name after-new ->
+          let after-where = case expect-word-t after-new "where" of POk _ after -> after; PBad -> after-new in
+          case expect-punct-t after-where "{" of
             PBad -> PBad
             POk _ opened -> case parse-upgrade-clauses (list-length opened + 1) opened src fix None None None None of
               PBad -> PBad

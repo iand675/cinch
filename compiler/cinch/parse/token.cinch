@@ -277,18 +277,31 @@ external-fixes: String -> List (String, Fix)
 external-fixes name =
   case name of
   "Algebra.Semigroup" -> named-fixes ["<>"] (Fix "right" 6)
+  "algebra/semigroup" -> named-fixes ["<>"] (Fix "right" 6)
   "Category.Functor" -> named-fixes ["<$>"] (Fix "left" 4)
+  "category/functor" -> named-fixes ["<$>"] (Fix "left" 4)
   "Category.Applicative" -> named-fixes ["<*>"] (Fix "left" 4)
+  "category/applicative" -> named-fixes ["<*>"] (Fix "left" 4)
   "Category.Alternative" -> named-fixes ["<|>"] (Fix "left" 3)
+  "category/alternative" -> named-fixes ["<|>"] (Fix "left" 3)
   "Category.Monad" -> named-fixes [">>="] (Fix "left" 1) <> named-fixes [">=>", "<=<"] (Fix "right" 1)
+  "category/monad" -> named-fixes [">>="] (Fix "left" 1) <> named-fixes [">=>", "<=<"] (Fix "right" 1)
   "Prelude" -> prelude-fixes
+  "prelude" -> prelude-fixes
   "Algebra.Arithmetic" -> named-fixes ["*", "/", "%"] (Fix "left" 9) <> named-fixes ["+", "-"] (Fix "left" 8)
+  "algebra/arithmetic" -> named-fixes ["*", "/", "%"] (Fix "left" 9) <> named-fixes ["+", "-"] (Fix "left" 8)
   "Relation.Eq" -> named-fixes ["==", "/="] (Fix "none" 3)
+  "relation/eq" -> named-fixes ["==", "/="] (Fix "none" 3)
   "Relation.Ord" -> named-fixes ["<", "<=", ">", ">="] (Fix "none" 3)
+  "relation/ord" -> named-fixes ["<", "<=", ">", ">="] (Fix "none" 3)
   "Data.Bool" -> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1)
+  "data/bool" -> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1)
   "Data.List" -> named-fixes [":"] (Fix "right" 5)
+  "data/list" -> named-fixes [":"] (Fix "right" 5)
   "Algebra.Bits" -> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6) <> named-fixes ["^"] (Fix "left" 5) <> named-fixes ["|"] (Fix "left" 4)
+  "algebra/bits" -> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6) <> named-fixes ["^"] (Fix "left" 5) <> named-fixes ["|"] (Fix "left" 4)
   "Function.Combinators" -> named-fixes ["|>"] (Fix "left" 1)
+  "function/combinators" -> named-fixes ["|>"] (Fix "left" 1)
   _ -> []
 
 prelude-fixes: List (String, Fix)

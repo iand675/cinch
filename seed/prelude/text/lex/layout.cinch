@@ -324,6 +324,11 @@ is-punct-sp k sp = case k of
   TPunct s -> string-compare s sp == 0
   _ -> False
 
+is-var-sp: Token -> String -> Bool
+is-var-sp k sp = case k of
+  TVar s -> string-compare s sp == 0
+  _ -> False
+
 is-word-sp: Token -> String -> Bool
 is-word-sp k sp = case k of
   TWord s -> string-compare s sp == 0
@@ -551,9 +556,8 @@ drop-n toks n = case toks of
 -- handler block (`{` holding `->` clauses and no `;`/`=`) or by an
 -- indented clause line deeper than the enclosing block, starting with
 -- `return` or a `pat ->`.
-is-inline-handle-with: List LToken -> U64 -> Bool
-is-inline-handle-with withs handle-col =
-  let with-line = case tok-at withs 1 of None -> 0; Some t -> span-line (lt-span t) in
+is-inline-handle-with: List LToken -> U64 -> U64 -> Bool
+is-inline-handle-with withs with-line handle-col =
   let after-path = skip-effect-path withs in
   let after-arg = skip-effect-argument after-path with-line in
   case head-kind after-arg of
@@ -563,7 +567,7 @@ is-inline-handle-with withs handle-col =
       if is-punct-sp next ("{") then explicit-handler-block after-arg
       else if lt-u64 with-line (span-line sp) && lt-u64 handle-col (span-col sp) then
         if is-word-sp next "return" then True
-        else if is-var-kind (Some next) then clause-line-follows after-arg
+        else if is-var-kind (Some next) || is-punct-sp next ("(") then clause-line-follows after-arg
         else False
       else False
 
@@ -681,7 +685,7 @@ is-quote-block kind field-keyword = case kind of
   other -> False
 
 is-opener: Token -> Bool
-is-opener kind = is-word-sp kind "where" || is-word-sp kind "of"
+is-opener kind = is-word-sp kind "where" || is-word-sp kind "of" || is-word-sp kind "let"
 
 virtual-tok: Span -> Token -> LToken
 virtual-tok sp t = mk-ltoken sp True t
@@ -704,17 +708,22 @@ layout-step toks rest tok l =
   let kind = lt-token tok in
   if lay-at-root l then
     if is-inner-attr-tok kind then
-      layout-run rest (note-tok (push-tok tok l) tok)
+      layout-run rest (push-tok tok l)
     else root-start toks rest tok (set-at-root l False)
-  else if is-eof-tok kind then
-    LexedTokens (reverse (lay-out (push-tok tok (close-all-implicit (clear-pend l) sp))))
   else
     case lay-header l of
       Some hp -> header-step toks rest tok l hp
-      None ->
-        case lay-pend l of
-          Some (kw-span, is-let) -> pending-step toks rest tok l kw-span is-let
-          None -> normal-step toks rest tok l
+      None -> after-header-step toks rest tok l
+
+after-header-step: List LToken -> List LToken -> LToken -> Lay -> Lexed
+after-header-step toks rest tok l =
+  let kind = lt-token tok in
+  let with-group-open = lay-with l && is-punct-sp kind ("(") in
+  let explicit-in = lay-explicit-in l in
+  let cleared = set-with (set-explicit-in l False) False in
+  case lay-pend cleared of
+    Some (kw-span, is-let) -> pending-step toks rest tok cleared kw-span is-let with-group-open explicit-in
+    None -> normal-step True with-group-open explicit-in toks rest tok cleared
 
 -- The root: an explicit `{` is the file's `{ ; }` block; anything else
 -- opens an implicit block at its column; end of input is an empty file.
@@ -731,7 +740,7 @@ root-start toks rest tok l =
   else
     let opened = push-tok (virtual-tok sp (TPunct ("{")))
           (push-frame l (FImplicit (span-col sp) False)) in
-    normal-step toks rest tok (set-prev-tok opened tok)
+    normal-step False False False toks rest tok opened
 
 set-prev-tok: Lay -> LToken -> Lay
 set-prev-tok l tok = case l of
@@ -741,31 +750,32 @@ set-prev-tok l tok = case l of
 -- A pending block opener: an explicit `{` is the block; otherwise an
 -- implicit one opens at this token's column, which must indent farther
 -- than the enclosing implicit block.
-pending-step: List LToken -> List LToken -> LToken -> Lay -> Span -> Bool -> Lexed
-pending-step toks rest tok l kw-span is-let =
+pending-step: List LToken -> List LToken -> LToken -> Lay -> Span -> Bool -> Bool -> Bool -> Lexed
+pending-step toks rest tok l kw-span is-let with-group-open explicit-in =
   let sp = lt-span tok in
   let kind = lt-token tok in
   if is-eof-tok kind then
     let opened = push-tok (virtual-tok sp (TPunct ("{"))) (clear-pend l) in
     let closed = push-tok (virtual-tok sp (TPunct ("}"))) opened in
-    LexedTokens (reverse (lay-out (push-tok tok closed)))
+    normal-step True with-group-open explicit-in toks rest tok closed
   else if is-punct-sp kind ("{") then
     layout-run rest
       (note-tok (push-frame (push-tok tok (clear-pend l)) (FDelim DBrace (if is-let then 3 else 0))) tok)
-  else
+  else if not (eq-u64 (span-line sp) (span-line kw-span)) || lt-u64 (span-col sp) (span-col kw-span) then
     case lay-stack l of
       Cons f fs ->
         if is-implicit f && le-u64 (span-col sp) (frame-col f) then
           LexedFail sp (LayoutTooShallow (frame-col f))
-        else implicit-block toks rest tok l is-let
-      Nil -> implicit-block toks rest tok l is-let
+        else implicit-block with-group-open explicit-in toks rest tok l is-let
+      Nil -> implicit-block with-group-open explicit-in toks rest tok l is-let
+  else implicit-block with-group-open explicit-in toks rest tok l is-let
 
-implicit-block: List LToken -> List LToken -> LToken -> Lay -> Bool -> Lexed
-implicit-block toks rest tok l is-let =
+implicit-block: Bool -> Bool -> List LToken -> List LToken -> LToken -> Lay -> Bool -> Lexed
+implicit-block with-group-open explicit-in toks rest tok l is-let =
   let sp = lt-span tok in
   let opened = push-tok (virtual-tok sp (TPunct ("{")))
         (push-frame (clear-pend l) (FImplicit (span-col sp) is-let)) in
-  normal-step toks rest tok (set-prev-tok opened tok)
+  normal-step False with-group-open explicit-in toks rest tok opened
 
 -- A header-triggered block: the body opens at this token if it indents
 -- past the header; otherwise the header's block is empty.
@@ -774,19 +784,19 @@ header-step toks rest tok l hp =
   let sp = lt-span tok in
   let kind = lt-token tok in
   if not (eq-u64 (frame-count (lay-stack l)) (hp-depth hp)) then
-    layout-run rest (note-tok (push-tok tok (set-header l (Some hp))) tok)
+    after-header-step toks rest tok (set-header l (Some hp))
   else if is-word-sp kind "where" then
     LexedFail sp (HeaderWhere (hp-col hp))
   else if is-punct-sp kind ("{") then
     if hp-module hp || not (is-implicit-binder-brace toks (hp-col hp)) then
       layout-run rest (note-tok (push-frame (push-tok tok (set-header l None)) (FDelim DBrace 0)) tok)
     else
-      layout-run rest (note-tok (push-tok tok (set-header l (Some hp))) tok)
+      after-header-step toks rest tok (set-header l (Some hp))
   else if is-eof-tok kind || is-punct-sp kind (")") || is-punct-sp kind ("]")
       || is-punct-sp kind ("}") || is-punct-sp kind (";") then
     let opened = push-tok (virtual-tok sp (TPunct ("{"))) (set-header l None) in
     let closed = push-tok (virtual-tok sp (TPunct ("}"))) opened in
-    layout-run rest (note-tok (push-tok tok closed) tok)
+    after-header-step toks rest tok closed
   else
     let prev-line = case lay-prev l of None -> 0; Some p -> span-line p in
     let after-continuation = case lay-prev-kind l of
@@ -796,14 +806,14 @@ header-step toks rest tok l hp =
     if not (eq-u64 (span-line sp) prev-line) && not after-continuation then
       if lt-u64 (hp-col hp) (span-col sp) then
         if is-punct-sp kind ("(") && is-header-param-paren toks then
-          layout-run rest (note-tok (push-tok tok (set-header l (Some hp))) tok)
+          after-header-step toks rest tok (set-header l (Some hp))
         else header-body toks rest tok l
       else
         let opened = push-tok (virtual-tok sp (TPunct ("{"))) (set-header l None) in
         let closed = push-tok (virtual-tok sp (TPunct ("}"))) opened in
-        normal-step toks rest tok closed
+        after-header-step toks rest tok closed
     else
-      layout-run rest (note-tok (push-tok tok (set-header l (Some hp))) tok)
+      after-header-step toks rest tok (set-header l (Some hp))
 
 header-body: List LToken -> List LToken -> LToken -> Lay -> Lexed
 header-body toks rest tok l =
@@ -820,17 +830,23 @@ header-implicit toks rest tok l =
   let sp = lt-span tok in
   let opened = push-tok (virtual-tok sp (TPunct ("{")))
         (push-frame (set-header l None) (FImplicit (span-col sp) False)) in
-  normal-step toks rest tok (set-prev-tok opened tok)
+  let kind = lt-token tok in
+  let with-group-open = lay-with l && is-punct-sp kind ("(") in
+  let explicit-in = lay-explicit-in l in
+  let cleared = set-with (set-explicit-in opened False) False in
+  normal-step False with-group-open explicit-in toks rest tok cleared
 
--- The ordinary token: closers, `in`, `handle`/`with`, supply marks, the
--- line-start logic, and the opener bookkeeping.
-normal-step: List LToken -> List LToken -> LToken -> Lay -> Lexed
-normal-step toks rest tok l =
+-- The ordinary token: EOF, closers, `in`, `handle`/`with`, supply marks,
+-- the line-start logic, and the opener bookkeeping.
+normal-step: Bool -> Bool -> Bool -> List LToken -> List LToken -> LToken -> Lay -> Lexed
+normal-step check with-group-open explicit-in toks rest tok l =
   let sp = lt-span tok in
   let kind = lt-token tok in
   let next-kind = second-kind toks in
   let field-keyword = is-qual-or-dot (lay-prev-kind l) || is-field-punct-next next-kind in
-  case closer-of kind of
+  if is-eof-tok kind then
+    LexedTokens (reverse (lay-out (push-tok tok (close-all-implicit l sp))))
+  else case closer-of kind of
     Some want ->
       let closed = close-all-implicit l sp in
       case top-frame (lay-stack closed) of
@@ -851,29 +867,33 @@ normal-step toks rest tok l =
         None -> LexedFail sp MismatchedDelimiter
     None ->
       if is-word-sp kind "in" && not field-keyword then
-        if lay-explicit-in l then
-          layout-run rest (note-tok (push-tok tok (set-explicit-in l False)) tok)
+        if explicit-in then
+          layout-run rest (note-tok (push-tok tok l) tok)
         else
           (case find-let-frame (lay-stack l) of
             None -> LexedFail sp (if has-delim (lay-stack l) then InCrossesDelimiter else InWithoutLet)
             Some let-at ->
               layout-run rest (note-tok (push-tok tok (pop-to-let l let-at sp)) tok))
       else
-        let marked = mark-tok l kind field-keyword in
-        let handled = handle-tokens toks marked kind field-keyword in
-        let lined = line-start handled sp in
+        let handled = handle-tokens check toks l kind sp field-keyword in
+        let marked = mark-supply-tok handled kind field-keyword in
+        let lined = if check then line-start marked sp else marked in
+        let is-do = is-word-sp kind "do" && not (is-qual-or-dot (lay-prev-kind lined)) in
+        let opens-layout = (is-opener kind && not field-keyword) || is-quote-block kind field-keyword in
+        let header-opt = if not opens-layout && not is-do then header-open-info toks lined kind sp field-keyword else None in
         let pushed = note-tok (push-tok tok lined) tok in
-        if is-opener kind && not field-keyword then
-          layout-run rest (set-pend pushed sp (is-word-sp kind "let"))
-        else if is-word-sp kind "do" && not field-keyword then
-          do-open toks rest tok pushed sp
-        else if is-quote-block kind field-keyword then
-          layout-run rest (set-pend pushed sp False)
-        else if is-open-delim-tok kind then
-          layout-run rest
-            (push-frame pushed (FDelim (delim-of kind) (if lay-with marked then 1 else 0)))
-        else
-          layout-run rest (header-open toks pushed kind sp field-keyword)
+        case header-opt of
+          Some hp -> layout-run rest (set-header pushed (Some hp))
+          None ->
+            if is-do then
+              do-open toks rest pushed sp
+            else if opens-layout then
+              layout-run rest (set-pend pushed sp (is-word-sp kind "let"))
+            else if is-open-delim-tok kind then
+              layout-run rest
+                (push-frame pushed (FDelim (delim-of kind) (if with-group-open then 1 else 0)))
+            else
+              layout-run rest pushed
 
 -- Is the stream `at` the same position as `rest`? The `do`-provider rule
 -- remembers the token stream at the provider's closing `)`.
@@ -894,24 +914,22 @@ eq-span a b = case a of
 
 -- `do` opens a block at the next token, unless a same-line `(Provider)`
 -- names its provider first: then the block opens after that `)`.
-do-open: List LToken -> List LToken -> LToken -> Lay -> Span -> Lexed
-do-open toks rest tok l sp =
+do-open: List LToken -> List LToken -> Lay -> Span -> Lexed
+do-open toks rest l sp =
   let same-line-provider = case tok-at toks 1 of
         None -> False
         Some t -> is-punct-sp (lt-token t) ("(") && eq-u64 (span-line (lt-span t)) (span-line sp) in
   if same-line-provider then
     case find-matching-rparen toks of
-      Some close -> layout-run rest (set-do-end (push-tok tok l) (Some (drop-n toks close, sp)))
-      None -> layout-run rest (set-pend (push-tok tok l) sp False)
-  else layout-run rest (set-pend (push-tok tok l) sp False)
+      Some close -> layout-run rest (set-do-end l (Some (drop-n toks (wrapping-add-u64 close 1), sp)))
+      None -> layout-run rest (set-pend l sp False)
+  else layout-run rest (set-pend l sp False)
 
--- `with` arms a supply paren; `=` and `via` at a supply group's top
--- level confirm the group.
-mark-tok: Lay -> Token -> Bool -> Lay
-mark-tok l kind field-keyword =
-  if is-word-sp kind "with" && not field-keyword then set-with l True
-  else if is-punct-sp kind ("=") then mark-supply-bind l
-  else if is-via-tok kind then mark-supply-bind l
+-- `=` and `via` at a supply group's top level confirm the group.
+mark-supply-tok: Lay -> Token -> Bool -> Lay
+mark-supply-tok l kind field-keyword =
+  if is-punct-sp kind ("=") && not field-keyword then mark-supply-bind l
+  else if is-via-tok kind && not field-keyword then mark-supply-bind l
   else l
 
 is-via-tok: Token -> Bool
@@ -923,23 +941,25 @@ is-via-tok k = case k of
 -- enclosing block's column the inline-handler test needs; a `with` at
 -- that depth either opens an inline handler's block or arms a supply
 -- group.
-handle-tokens: List LToken -> Lay -> Token -> Bool -> Lay
-handle-tokens toks l kind field-keyword =
+handle-tokens: Bool -> List LToken -> Lay -> Token -> Span -> Bool -> Lay
+handle-tokens check toks l kind sp field-keyword =
   if is-word-sp kind "handle" && not field-keyword then
-    let lined = if eq-u64 (span-line (head-span toks)) (prev-line-of l) then l
-          else close-outdented l (head-span toks) in
+    let lined = if not check || eq-u64 (span-line sp) (prev-line-of l) then l
+          else close-outdented l sp in
     set-handles lined (Cons (frame-count (lay-stack lined), enclosing-col lined) (lay-handles lined))
   else if is-word-sp kind "with" && not field-keyword then
-    case lay-handles l of
+    let lined = if not check || eq-u64 (span-line sp) (prev-line-of l) then l
+          else close-outdented l sp in
+    case lay-handles lined of
       Cons entry rest ->
-        if eq-u64 (entry-depth entry) (frame-count (lay-stack l)) then
-          let closed-handle = set-handles l rest in
-          if is-inline-handle-with (drop-n toks 1) (entry-col entry) then
+        if eq-u64 (entry-depth entry) (frame-count (lay-stack lined)) then
+          let closed-handle = set-handles lined rest in
+          if is-inline-handle-with (drop-n toks 1) (span-line sp) (entry-col entry) then
             set-header closed-handle
               (Some (HPend (entry-col entry) (frame-count (lay-stack closed-handle)) False))
           else closed-handle
-        else l
-      Nil -> l
+        else set-with lined True
+      Nil -> set-with lined True
   else l
 
 head-span: List LToken -> Span
@@ -954,8 +974,8 @@ prev-line-of l = case lay-prev l of
 
 -- The header-triggered constructs: `module`, `signature`, `instance`,
 -- `effect`, `prim`, `machine`, `handler`.
-header-open: List LToken -> Lay -> Token -> Span -> Bool -> Lay
-header-open toks l kind sp field-keyword =
+header-open-info: List LToken -> Lay -> Token -> Span -> Bool -> Option HeaderPending
+header-open-info toks l kind sp field-keyword =
   let prev-kind = lay-prev-kind l in
   let at-boundary = (case lay-out l of
         Cons last rest -> is-punct-sp (lt-token last) ("{") || is-punct-sp (lt-token last) (";")
@@ -965,21 +985,21 @@ header-open toks l kind sp field-keyword =
   let after-export = (case prev-kind of Some pk -> is-word-sp pk "export"; None -> False) in
   if is-word-sp kind "module" && at-boundary && not after-export
       && not (is-field-punct-next next) && not (is-punct-next-lparen next) then
-    set-header l (Some (HPend (span-col sp) (frame-count (lay-stack l)) True))
+    Some (HPend (span-col sp) (frame-count (lay-stack l)) True)
   else if is-word-sp kind "signature" && not field-keyword then
-    set-header l (Some (HPend (span-col sp) (frame-count (lay-stack l)) False))
+    Some (HPend (span-col sp) (frame-count (lay-stack l)) False)
   else if is-word-sp kind "instance" && not field-keyword && not (prev-is-type prev-kind) then
-    set-header l (Some (HPend (named-column l sp) (frame-count (lay-stack l)) False))
+    Some (HPend (named-column l sp) (frame-count (lay-stack l)) False)
   else if is-word-sp kind "effect" && not field-keyword then
-    set-header l (Some (HPend (span-col sp) (frame-count (lay-stack l)) False))
+    Some (HPend (span-col sp) (frame-count (lay-stack l)) False)
   else if is-word-sp kind "prim" && not field-keyword then
-    set-header l (Some (HPend (unsafe-column l sp) (frame-count (lay-stack l)) False))
-  else if is-word-sp kind "machine" && at-boundary && is-con-kind next then
-    set-header l (Some (HPend (span-col sp) (frame-count (lay-stack l)) False))
-  else if is-word-sp kind "handler" && not (is-qual-or-dot prev-kind)
+    Some (HPend (unsafe-column l sp) (frame-count (lay-stack l)) False)
+  else if is-var-sp kind "machine" && at-boundary && is-con-kind next then
+    Some (HPend (span-col sp) (frame-count (lay-stack l)) False)
+  else if is-var-sp kind "handler" && not (is-qual-or-dot prev-kind)
       && is-effect-path-at (drop-n toks 1) then
-    set-header l (Some (HPend (enclosing-col l) (frame-count (lay-stack l)) False))
-  else l
+    Some (HPend (enclosing-col l) (frame-count (lay-stack l)) False)
+  else None
 
 is-punct-next-lparen: Option Token -> Bool
 is-punct-next-lparen next = case next of
