@@ -669,7 +669,7 @@ parse-decl fuel toks src fix =
         else if s == "unsafe" then
         (case rest of keyword : more -> if is-word-t (lt-token keyword) "prim" then parse-prim True rest src fix else parse-sig-or-eq toks src fix; [] -> PBad)
         else if s == "named" then
-        (case rest of keyword : _ -> if is-word-t (lt-token keyword) "instance" then parse-instance (fuel - 1) rest src fix True else parse-sig-or-eq toks src fix; [] -> parse-sig-or-eq toks src fix)
+        (case rest of keyword : _ -> if is-word-t (lt-token keyword) "instance" then parse-instance (fuel - 1) rest src fix False else parse-sig-or-eq toks src fix; [] -> parse-sig-or-eq toks src fix)
         else if s == "prop" then
         (case parse-prop-decl (sp-of t) rest src of
           POk decl tail -> POk decl tail
@@ -723,7 +723,7 @@ decl-by-word fuel w toks src fix =
   else if w == "effect" then parse-effect toks src fix
   else if w == "foreign" then parse-foreign toks src
   else if w == "prim" then parse-prim False toks src fix
-  else if w == "instance" then parse-instance (fuel - 1) toks src fix False
+  else if w == "instance" then parse-instance (fuel - 1) toks src fix True
   else if w == "stage" then parse-compile-time-declaration (fuel - 1) True toks src fix
   else if w == "macro" then parse-compile-time-declaration (fuel - 1) False toks src fix
   else if w == "proof" then parse-marked-decl DProof toks src fix
@@ -1107,7 +1107,7 @@ instance-head fuel sp toks src fix is-impl =
   else case toks of
     first : rest -> case lt-token first of
       TVar w ->
-        if w == "named" then instance-named (fuel - 1) sp True rest src fix
+        if w == "named" then instance-named (fuel - 1) sp False rest src fix
         else if has-explicit-instance-colon 0 toks then instance-named (fuel - 1) sp is-impl toks src fix
         else instance-class (fuel - 1) sp "" [] toks src fix is-impl
       TCon w ->

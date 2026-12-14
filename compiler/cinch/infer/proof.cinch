@@ -1232,8 +1232,11 @@ foreign-opaque-kinds sp owner rows kinds st = case rows of
 kernel-canonical-type: TypeExpr -> TypeExpr
 kernel-canonical-type syntax = case syntax of
   TName sp name -> if name == "List" || name == "Option" || name == "Result" then TName sp (interface-global (string-concat "data/core." name))
+    else if name == "data/core.List" || name == "data/core.Option" || name == "data/core.Result" || name == "data/bytes.bytes-len" then TName sp (interface-global name)
     else if name == "bytes-len" then TName sp (interface-global "data/bytes.bytes-len")
     else syntax
+  TIndexLambda sp name body -> TIndexLambda sp name (kernel-canonical-type body)
+  TExists sp name dom body -> TExists sp name (kernel-canonical-type dom) (kernel-canonical-type body)
   TForall sp qs body -> TForall sp qs (kernel-canonical-type body)
   TUsing sp bounds body -> TUsing sp (kernel-canonical-type bounds) (kernel-canonical-type body)
   TBound sp name ty rest -> TBound sp name (kernel-canonical-type ty) (kernel-canonical-type rest)

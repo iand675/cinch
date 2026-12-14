@@ -1180,6 +1180,7 @@ qualify-foreign-type: List Decl -> TypeContext -> TypeExpr -> TypeExpr
 qualify-foreign-type declarations kinds syntax = case syntax of
   TNegate sp value -> TNegate sp (qualify-foreign-type declarations kinds value)
   TIndexLambda sp name body -> TIndexLambda sp name (qualify-foreign-type declarations kinds body)
+  TExists sp name dom body -> TExists sp name (qualify-foreign-type declarations kinds dom) (qualify-foreign-type declarations kinds body)
   TRefined sp predicate carrier -> TRefined sp (qualify-foreign-type declarations kinds predicate) (qualify-foreign-type declarations kinds carrier)
   TTuple sp fields -> TTuple sp (qualify-foreign-type declarations kinds fields)
   TList sp item -> TList sp (qualify-foreign-type declarations kinds item)

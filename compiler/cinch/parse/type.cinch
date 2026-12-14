@@ -261,6 +261,7 @@ parse-type-using-f toks src fuel =
       TPunct p ->
         if p == "(" then
           if parens-followed-by-darrow toks then constraint-prefix-f (sp-of t) rest src (fuel - 1)
+          else if darrow-at-depth-zero toks 0 then single-constraint-prefix-f (sp-of t) toks src (fuel - 1)
           else parse-arrow-f toks src (fuel - 1)
         else if p == "[" then case computation-type-f (sp-of t) toks src (fuel - 1) of
           POk ty tail -> POk ty tail
