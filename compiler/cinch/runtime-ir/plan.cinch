@@ -543,7 +543,7 @@ value-word-class context raw-ty =
             -- Structural Copy/Kernel/Boxed witnesses travel as Unit, even in a polymorphic closure.
             UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") -> Some 0
             UApp (UCon name (KFun KType KType)) carrier | (name == "Kernel") -> Some 0
-            UApp (UCon name (KFun KType KType)) carrier | (name == "Boxed") -> Some 0
+            UApp (UCon name (KFun KType KType)) carrier | (name == "Boxed" || name == "Nonempty" || name == "Share") -> Some 0
             UBound id name KType -> representation id bounds
             URigid id name level KType -> (case representation id rigids of
               Some code -> Some code

@@ -23,7 +23,7 @@ import cinch/structural hiding (SAtom)
 import cinch/bytes-content
 import cinch/bit-vector-proof
 import cinch/target (TargetProfile)
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, collect-type-metas, contract-equal, core-effects, core-term-children, core-type, handler-opening-metas, handler-strip-ops, local-id, map-evidence, map-evidences, map-givens, map-handler-openings, map-types, mutable-borrow, recursive-functions, scope-callback-parts, scope-kind, scope-parameters, term-children)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CENonempty, CEShare, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, collect-type-metas, contract-equal, core-effects, core-term-children, core-type, handler-opening-metas, handler-strip-ops, local-id, map-evidence, map-evidences, map-givens, map-handler-openings, map-types, mutable-borrow, recursive-functions, scope-callback-parts, scope-kind, scope-parameters, term-children)
 
 export CBBoolean, CBBuffer, CBCallable, CBClosure, CBComparison, CBCondition, CBConstruct, CBEquality, CBFrame, CBLAllocation, CBLEvent, CBLInput, CBLNumber, CBLRead, CBLWord, CBNumber, CBPromotedWord, CBWord, CBWorld, CoreByteEquality, CoreBytesLeaf, CoreBytesValue, CoreBytesWorld, CoreClause, CoreDefinition, CoreObservationFrame, CoreTypeMapPath, ProofScope, TotalCoreIndex, TotalCoreSources, abstract-term, alternative-covers-using, body-call-key, body-key-binding, bool-type, borrowed-carrier, byte-length-function, call-operand-writes, child-writes, clauses-metas, copy-out-type, core-builtin-constructor-value, core-byte-zero-index, core-bytes-remove-local, core-definition-has-proof-todo, core-mutable-writes, core-observations-without, core-proof-acyclic, core-proof-definition-scope, core-proof-runtime-arity, core-term-has-proof-todo, core-type-map-id, core-type-map-parent, core-type-map-reversed-path, core-type-map-slot, core-type-spine-values, decision-constant, float-bin-prop, float-expand-all, float-finite-from-bounds, float-flatten-conj, float-goal-derived, float-pred-prop, float-prop-present, freeze-type, given-metas, goals-body-facts, guard-fallthrough-writes, handler-strip-evidence, is-refinement, label-is-multishot-effect, list-has-float-prop, map-pattern-types, map-scheme, map-term-types, map-term-types-with-origin, memo-demand-type, nat-type, normalize-pattern-types, normalize-term-types, normalized-fallthrough-writes, number-sort, numeric-carrier-view, opening-value-types, ownership-type-kinds, prove-goals, recursive-value-writes, rewrite-evidences-equal, rewrite-term-equal, row-has-multishot-effect, row-has-unhandled-abort-effect, row-has-uninhabited-effect, row-has-user-effect, scheme-concludes-prop, scheme-is-uninhabited-op, scope-bodies, scope-entry, scope-index-valid, scope-local, scope-region-closed, scope-remove, scope-type, scope-value, scoped-branch-writes, seal-patterns, stable-index-source, string-length-function, structural-core-actual-pairs, subst-arithmetic-checked, subst-proposition-checked, task-join-result, task-kind, task-parts, task-result-type, task-type, term-aborts-uninhabited, thunk-function-parts, total-core-has, unique, with-proof-effects, write-branch-literal
 
@@ -269,6 +269,8 @@ rewrite-evidence-equal first second = case first of
   CECopy sp carrier -> case second of CECopy at other -> same-shape carrier other; other -> False
   CEKernel sp carrier -> case second of CEKernel at other -> same-shape carrier other; other -> False
   CEBoxed sp carrier -> case second of CEBoxed at other -> same-shape carrier other; other -> False
+  CENonempty sp carrier -> case second of CENonempty at other -> same-shape carrier other; other -> False
+  CEShare sp carrier -> case second of CEShare at other -> same-shape carrier other; other -> False
   CEGiven sp ty name -> case second of CEGiven at other symbol -> name == symbol && rewrite-type-equal ty other; other -> False
   CEInstance sp ty name types arguments -> case second of
     CEInstance at other symbol actuals supplied ->
@@ -633,6 +635,8 @@ normalize-evidence st evidence = case evidence of
   CECopy s carrier -> CECopy s (normalize st carrier)
   CEKernel s carrier -> CEKernel s (normalize st carrier)
   CEBoxed s carrier -> CEBoxed s (normalize st carrier)
+  CENonempty s carrier -> CENonempty s (normalize st carrier)
+  CEShare s carrier -> CEShare s (normalize st carrier)
   CEInstance s ty name actuals args -> CEInstance s (normalize st ty) name (normalize-types st actuals) (normalize-evidence st args)
   CEArgument s arg rest -> CEArgument s (normalize-evidence st arg) (normalize-evidence st rest)
   CEArgumentsEnd s -> evidence
@@ -817,6 +821,8 @@ collect-evidence-metas st evidence tail = case evidence of
   CECopy s carrier -> collect-norm-type-metas st carrier tail
   CEKernel s carrier -> collect-norm-type-metas st carrier tail
   CEBoxed s carrier -> collect-norm-type-metas st carrier tail
+  CENonempty s carrier -> collect-norm-type-metas st carrier tail
+  CEShare s carrier -> collect-norm-type-metas st carrier tail
   CEInstance s ty name actuals args -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidence-metas st args tail))
   CEArgument s arg rest -> collect-evidence-metas st arg (collect-evidence-metas st rest tail)
   CEArgumentsEnd s -> tail

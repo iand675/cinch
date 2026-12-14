@@ -975,7 +975,7 @@ prepare-source-declarations-with authority imports initial prior-classes unkinde
   let (nominal-kinds, nominal-store) = collect-nominal-kinds nominals plans base instance-kinds instance-store in
   let (runtime-kinds, runtime-store) = if initial then imported-runtime-class-kinds ordered-classes nominal-kinds nominal-store else (nominal-kinds, nominal-store) in
   let (family-kinds, family-store) = collect-family-metadata base runtime-kinds runtime-store in
-  let imported-classes = if initial then ("b.Io", KFun KRegion KType) : ("Copy", KFun KType KType) : ("Kernel", KFun KType KType) : ("Boxed", KFun KType KType) : ("Share", KFun KType KType) : class-kinds ordered-classes family-kinds hash-map-empty [] else prior-classes in
+  let imported-classes = if initial then ("b.Io", KFun KRegion KType) : ("Copy", KFun KType KType) : ("Kernel", KFun KType KType) : ("Boxed", KFun KType KType) : ("Share", KFun KType KType) : ("Nonempty", KFun KType KType) : class-kinds ordered-classes family-kinds hash-map-empty [] else prior-classes in
   let classes = source-class-kinds ds family-kinds imported-classes in
   let aliases-checked = validate-refinements family-kinds base family-store in
   let (class-kinds, class-store) = collect-source-classes base classes family-kinds aliases-checked in

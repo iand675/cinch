@@ -187,12 +187,12 @@ short-name text = pack (short-chars (unpack text) [])
 short-chars: List Char -> List Char -> List Char
 short-chars chars acc = case chars of
   [] -> reverse acc
-  c : rest -> if char-code c == 46 then short-chars rest [] else short-chars rest (c : acc)
+  c : rest -> if char-code c == 46 || char-code c == 47 then short-chars rest [] else short-chars rest (c : acc)
 
 qualify: String -> List Binding -> List Binding
 qualify prefix entries = case entries of
   [] -> []
-  (Binding name owner symbol) : rest -> (Binding (cat [prefix, ".", name]) owner symbol) : (qualify prefix rest)
+  (Binding name owner symbol) : rest -> (Binding (cat [prefix, "/", name]) owner symbol) : (qualify prefix rest)
 
 -- A module's signature and equations name the same binding. Duplicate
 -- declarations stay in the body for the checker to diagnose.
@@ -450,7 +450,8 @@ merge-imports sp incoming acc indexed = case incoming of
 qualified-imports: List View -> List Binding
 qualified-imports views = case views of
   [] -> []
-  (View s path qualifier only selected) : rest -> qualify qualifier selected <> qualified-imports rest
+  (View s path qualifier only selected) : rest ->
+    (if path == qualifier then qualify qualifier selected else qualify qualifier selected <> qualify path selected) <> qualified-imports rest
 
 qualified-duplicates: Span -> List Binding -> HashMap String Binding -> List Diagnostic
 qualified-duplicates sp incoming seen = case incoming of
@@ -483,7 +484,7 @@ join-parts: List String -> String
 join-parts parts = case parts of
   [] -> ""
   [first] -> first
-  first : rest -> cat [first, ".", join-parts rest]
+  first : rest -> cat [first, "/", join-parts rest]
 
 last-part: List String -> String
 last-part parts = case parts of
@@ -750,7 +751,7 @@ patterns-names ps = case ps of
 qualifier-tail: List Char -> List Char
 qualifier-tail chars = case chars of
   [] -> []
-  c : rest -> if char-code c == 46 then rest else qualifier-tail rest
+  c : rest -> if char-code c == 46 || char-code c == 47 then rest else qualifier-tail rest
 
 name-qualifier: String -> String
 name-qualifier name = pack (reverse (qualifier-tail (reverse (unpack name))))

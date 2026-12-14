@@ -174,7 +174,7 @@ normal-comparison positive op a b = case op of
   Greater -> if positive then PCompare Less b a else PCompare AtMost a b
   Equal -> if positive then PBoth (PCompare AtMost a b) (PCompare AtMost b a)
     else PEither (PCompare Less a b) (PCompare Less b a)
-  Unequal -> if not positive then PBoth (PCompare AtMost a b) (PCompare AtMost b a)
+  Unequal -> if not positive then PBoth (PCompare AtMost b a) (PCompare AtMost a b)
     else PEither (PCompare Less a b) (PCompare Less b a)
 conjuncts: Proposition -> List Proposition
 conjuncts p = case p of PBoth a b -> conjuncts a <> conjuncts b; other -> [p]

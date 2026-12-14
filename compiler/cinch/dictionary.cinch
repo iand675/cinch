@@ -4,8 +4,8 @@
 import cinch/type/syntax (KFun, KRegion, KType, Kind, Quant, Store, UApp, UArg, UCon, UError, UFun, UFunEff, UMeta, UProofFun, USigma, UTuple, UType, add-error, store-error-count, type-text)
 import cinch/type/pretty (enter-level, restore-level)
 import cinch/type/subst (free-metas, kind-equal, normalize, type-kind, unify, unify-kind, valid-type)
-import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, default-numbers-for, finish-numbers, kernel-marker-carrier, map-kind-types, map-requirements, mono, open-qualified, scheme-body, scheme-params, scheme-requirements, substitute-bound)
-import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CMethod, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CWith, CoreEvidence, CoreGiven, CoreTerm, core-type, evidence-type)
+import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, default-numbers-for, finish-numbers, kernel-marker-carrier, map-kind-types, map-requirements, mono, nonempty-marker-carrier, open-qualified, scheme-body, scheme-params, scheme-requirements, share-marker-carrier, substitute-bound)
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CENonempty, CEShare, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CMethod, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CWith, CoreEvidence, CoreGiven, CoreTerm, core-type, evidence-type)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/instance (scheme-equivalent)
 import cinch/export-type (diagnostic-member-name, export-global)
@@ -118,6 +118,16 @@ choose-given context allowed sp wanted candidates st = case candidates of
           UMeta id KType -> let defaulted = default-numbers-for carrier st in
             checked-boxed-marker sp (normalize defaulted carrier) defaulted
           other -> checked-boxed-marker sp carrier st)
+      UApp (UCon name (KFun KType KType)) carrier | (name == "Nonempty") ->
+        (case carrier of
+          UMeta id KType -> let defaulted = default-numbers-for carrier st in
+            checked-nonempty-marker sp (normalize defaulted carrier) defaulted
+          other -> checked-nonempty-marker sp carrier st)
+      UApp (UCon name (KFun KType KType)) carrier | (name == "Share") ->
+        (case carrier of
+          UMeta id KType -> let defaulted = default-numbers-for carrier st in
+            checked-share-marker sp (normalize defaulted carrier) defaulted
+          other -> checked-share-marker sp carrier st)
       other -> choose-instance context allowed sp wanted st)
   candidate : rest -> case find-given (candidate.symbol) allowed of
     None -> fail-evidence sp wanted "dictionary evidence refers to an out-of-scope binder" st
@@ -138,6 +148,14 @@ checked-boxed-marker: Span -> UType -> Store -> (CoreEvidence, Store)
 checked-boxed-marker sp carrier st = if boxed-marker-carrier carrier then (CEBoxed sp carrier, st)
   else fail-evidence sp (UApp (UCon "Boxed" (KFun KType KType)) carrier)
     (string-concat-all ["no Boxed evidence for ", type-text carrier, " (wrap in Box)"]) st
+checked-nonempty-marker: Span -> UType -> Store -> (CoreEvidence, Store)
+checked-nonempty-marker sp carrier st = if nonempty-marker-carrier carrier then (CENonempty sp carrier, st)
+  else fail-evidence sp (UApp (UCon "Nonempty" (KFun KType KType)) carrier)
+    (string-concat "no Nonempty evidence for " (type-text carrier)) st
+checked-share-marker: Span -> UType -> Store -> (CoreEvidence, Store)
+checked-share-marker sp carrier st = if share-marker-carrier carrier then (CEShare sp carrier, st)
+  else fail-evidence sp (UApp (UCon "Share" (KFun KType KType)) carrier)
+    (string-concat "no Share evidence for " (type-text carrier)) st
 #[diverges]
 resolve-evidence: Resolution -> List CoreGiven -> CoreEvidence -> Store -> (CoreEvidence, Store)
 resolve-evidence context allowed evidence st = case evidence of
@@ -154,6 +172,8 @@ resolve-evidence context allowed evidence st = case evidence of
   CECopy sp carrier -> checked-copy-marker sp (normalize st carrier) st
   CEKernel sp carrier -> checked-kernel-marker sp (normalize st carrier) st
   CEBoxed sp carrier -> checked-boxed-marker sp (normalize st carrier) st
+  CENonempty sp carrier -> checked-nonempty-marker sp (normalize st carrier) st
+  CEShare sp carrier -> checked-share-marker sp (normalize st carrier) st
   CEInstance sp ty name actuals args -> check-instance context allowed sp ty name actuals args st
   other -> fail-evidence (Span 0 0 1 1) UError "dictionary argument spine is not an evidence value" st
 resolve-evidences: Resolution -> List CoreGiven -> List CoreEvidence -> Store -> (List CoreEvidence, Store)

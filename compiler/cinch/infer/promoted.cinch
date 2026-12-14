@@ -371,8 +371,8 @@ convert-nested-bounds kinds locals bounds seen st = case bounds of
     if predicate-syntax app then ([], add-error s "a higher-rank using clause cannot carry proof predicates" st)
     else case convert False kinds locals app st of
       (ty, sc) ->
-        let checked = if has name seen then add-error s "duplicate dictionary binder" sc else sc in
-        case convert-nested-bounds kinds locals rest (name : seen) checked of
+        let checked = if name /= "" && has name seen then add-error s "duplicate dictionary binder" sc else sc in
+        case convert-nested-bounds kinds locals rest (if name == "" then seen else name : seen) checked of
           (more, done) -> ((Requirement name ty) : more, done)
   other -> ([], add-error (type-expr-span bounds) "malformed higher-rank using clause" st)
 -- A nested quantifier (design/rank-n-polymorphism.md section 8): its
@@ -1023,9 +1023,9 @@ convert-requirements classes kinds locals bounds seen st = case bounds of
   TBoundsEnd s -> ([], st)
   TBound s name app rest -> if predicate-syntax-in kinds app then convert-requirements classes kinds locals rest seen st else case convert False kinds locals app st of
     (ty, sc) ->
-      let checked = if has name seen then add-error s "duplicate dictionary binder" sc
+      let checked = if name /= "" && has name seen then add-error s "duplicate dictionary binder" sc
             else if checked-class-type classes ty then sc else add-error s "using constraint needs a saturated checked signature type" sc in
-      case convert-requirements classes kinds locals rest (name : seen) checked of
+      case convert-requirements classes kinds locals rest (if name == "" then seen else name : seen) checked of
         (more, done) -> ((Requirement name ty) : more, done)
   other -> ([], add-error (type-expr-span bounds) "using predicate needs dependent proof elaboration" st)
 #[diverges]

@@ -4,12 +4,12 @@
 import cinch/type/syntax (KProp, KType, Quant, TypeFamilyRuleSet, UApp, UArg, UBound, UCon, UEnd, UError, UFun, UFunEff, UIndex, UPi, UProofFun, URefine, URequire, URigid, URow, UTuple, UType)
 import cinch/type/pretty (empty-store)
 import cinch/type/subst (kind-equal, refinement-view, store-errors, type-kind, unify, valid-app-arg-kind, valid-type)
-import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, map-kind-types, map-requirements, mono, reduce-types, scheme-body, scheme-params, scheme-requirements, substitute-bound, with-families-and-promoted, without-index-levels)
+import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, map-kind-types, map-requirements, mono, nonempty-marker-carrier, reduce-types, scheme-body, scheme-params, scheme-requirements, share-marker-carrier, substitute-bound, with-families-and-promoted, without-index-levels)
 import cinch/promote (PromotedFn)
 import cinch/index
 import cinch/body-contract
 import cinch/guarded
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type, evidence-type, scheme-closed)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENonempty, CEShare, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type, evidence-type, scheme-closed)
 import cinch/core/ops (CoreClause, CoreDefinition, TotalCoreSources, core-definition-has-proof-todo, opening-value-types, scheme-concludes-prop, unique)
 import cinch/core/total (make-proof-scope, with-checked-body-bindings)
 import cinch/core/grind/simplex (core-definition-identical, indexed-source-definition, structural-core-definition-authorized, with-guarded-bindings, with-proof-core-sources)
@@ -336,6 +336,8 @@ evidence-valid fams proms globals givens evidence = case evidence of
   CECopy sp carrier -> copy-marker-carrier carrier
   CEKernel sp carrier -> kernel-marker-carrier carrier
   CEBoxed sp carrier -> boxed-marker-carrier carrier
+  CENonempty sp carrier -> nonempty-marker-carrier carrier
+  CEShare sp carrier -> share-marker-carrier carrier
   CEGiven sp ty name -> case lookup-given name givens of Some expected -> equal-type-in fams proms ty expected; None -> False
   CEInstance sp ty name actuals arguments -> case lookup-base-global name globals of
     Some (GlobalValue symbol role sc) -> instance-role role && (case instantiate-contract sc actuals of

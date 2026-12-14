@@ -19,7 +19,7 @@ import cinch/type/syntax (Cell, ErrorLog, IntrinsicOrigin, KEffect, KFun, KProp,
 import cinch/type/pretty (apply-app-spine, empty-store, fresh-id, lookup-type-family, patterns-apart, reserve-type-ids, split-args-at, thunk-kind, unwrap-app-spine)
 import cinch/type/subst (borrow-type-parts, carrier-equal, free-metas, instantiate-params, kind-equal, kind-metas, make-index-math, normalize, normalize-kind, normalized-free-metas, quant-metas, read-carrier-tree, refinement-view, same-shape, structural-actuals, structural-call-valid, structural-function-valid, structural-specialize, substitute, substitute-rigid-types, transform-kind, transform-type, transform-type-nonempty, try-family-rules, type-kind, typed-index-admissible, typed-index-carrier, unify, unify-kind, valid-type, validate-type-indices)
 
-export Eq_Kind, MkQualifiedScheme, MkScheme, Monoid_ErrorLog, Requirement, Scheme, Semigroup_ErrorLog, Show_Kind, Show_UType, abstract-metas, add-diagnostics, add-promoted-fn, append-intrinsic-origins, append-proof-goals, arrow-shape, borrow-region-conflict, borrow-regions, boxed-marker-carrier, checked-structural-function, clocked-later-kind, clocked-later-parts, clocked-later-type, copy-marker-carrier, default-numbers-for, deferral-parts, erased-value-arrow, finish-numbers, float-string-bits, float-string-error, float-string-valid, fresh-for-types, generalize, generalize-application-with, generalize-with, index-value-bounds, instantiate, kernel-marker-carrier, kind-text, later-parts, later-type, lazy-kind, lazy-parts, lazy-type, make-same-type, make-sing-type, map-kind-types, map-quant-kinds, map-requirements, map-scheme-types, map-type-immediate, mono, normalize-structural-call, number-literal-carrier, number-literal-error, open-pi, open-qualified, open-refinement, open-scheme, open-sigma, pattern-constructor-type, pending-comparison, pending-float, pending-number, pi-dependent, qualified, record-closed-quote-origin, record-intrinsic-origin, record-proof-goal, reduce-structural-type, reduce-type-families, reduce-types, refinement-formals, same-type-parts, scheme-arity, scheme-body, scheme-metas, scheme-params, scheme-requirements, scheme-runtime-arity, shared-pattern-carrier, sing-type-parts, skolemize, store-clear-errors, store-collect-goals, store-current-decl, store-intrinsic-origins, store-proof-goals, store-raw-goals, store-with-goals, strip-via, structural-arithmetic-result, structural-scheme-matches, substitute-bound, thunk-parts, thunk-type, type-family-patterns-overlap, types-apart, uquals-list, uquals-of, via-inst, with-active-reprs, with-current-decl, with-families-and-promoted, with-goal-collection, with-law-scope, with-let-depth, with-promoted, with-type-families, without-index-levels
+export Eq_Kind, MkQualifiedScheme, MkScheme, Monoid_ErrorLog, Requirement, Scheme, Semigroup_ErrorLog, Show_Kind, Show_UType, abstract-metas, add-diagnostics, add-promoted-fn, append-intrinsic-origins, append-proof-goals, arrow-shape, borrow-region-conflict, borrow-regions, boxed-marker-carrier, checked-structural-function, clocked-later-kind, clocked-later-parts, clocked-later-type, copy-marker-carrier, default-numbers-for, deferral-parts, erased-value-arrow, finish-numbers, float-string-bits, float-string-error, float-string-valid, fresh-for-types, generalize, generalize-application-with, generalize-with, index-value-bounds, instantiate, kernel-marker-carrier, kind-text, later-parts, later-type, lazy-kind, lazy-parts, lazy-type, make-same-type, make-sing-type, map-kind-types, map-quant-kinds, map-requirements, map-scheme-types, map-type-immediate, mono, nonempty-marker-carrier, normalize-structural-call, number-literal-carrier, number-literal-error, open-pi, open-qualified, open-refinement, open-scheme, open-sigma, pattern-constructor-type, pending-comparison, pending-float, pending-number, pi-dependent, qualified, record-closed-quote-origin, record-intrinsic-origin, record-proof-goal, reduce-structural-type, reduce-type-families, reduce-types, refinement-formals, same-type-parts, scheme-arity, scheme-body, scheme-metas, scheme-params, scheme-requirements, scheme-runtime-arity, share-marker-carrier, shared-pattern-carrier, sing-type-parts, skolemize, store-clear-errors, store-collect-goals, store-current-decl, store-intrinsic-origins, store-proof-goals, store-raw-goals, store-with-goals, strip-via, structural-arithmetic-result, structural-scheme-matches, substitute-bound, thunk-parts, thunk-type, type-family-patterns-overlap, types-apart, uquals-list, uquals-of, via-inst, with-active-reprs, with-current-decl, with-families-and-promoted, with-goal-collection, with-law-scope, with-let-depth, with-promoted, with-type-families, without-index-levels
 
 instance Eq_Kind: Eq Kind
   (==) a b = kind-equal a b
@@ -495,6 +495,49 @@ boxed-marker-carrier ty = case ty of
   URequire p body -> boxed-marker-carrier body
   URefine id name carrier pred -> boxed-marker-carrier carrier
   UIndex carrier idx -> boxed-marker-carrier carrier
+  other -> False
+nonempty-marker-carrier: UType -> Bool
+nonempty-marker-carrier ty = case ty of
+  UCon _ _ -> True
+  UApp _ _ -> True
+  UTuple _ -> True
+  USigma _ _ _ _ -> True
+  UFun _ _ -> True
+  UFunEff _ _ _ -> True
+  UProofFun _ _ _ -> True
+  UPi _ _ _ _ _ -> True
+  UUsageArrow _ inner -> nonempty-marker-carrier inner
+  UForall _ _ -> True
+  UQual _ body -> nonempty-marker-carrier body
+  URequire _ body -> nonempty-marker-carrier body
+  URefine _ _ carrier _ -> nonempty-marker-carrier carrier
+  UIndex carrier _ -> nonempty-marker-carrier carrier
+  UVia inner _ -> nonempty-marker-carrier inner
+  other -> False
+share-marker-carrier: UType -> Bool
+share-marker-carrier ty = case ty of
+  UCon _ _ -> True
+  UApp (UApp (UCon name _) _) _ | same-tag name "Mut" -> False
+  UApp (UCon name _) _ | same-tag name "Var" -> False
+  UApp _ _ -> True
+  UTuple fields -> share-marker-fields fields
+  USigma _ _ d b -> share-marker-carrier d && share-marker-carrier b
+  UFun _ _ -> True
+  UFunEff _ _ _ -> True
+  UProofFun _ _ _ -> True
+  UPi _ _ _ _ _ -> True
+  UUsageArrow _ inner -> share-marker-carrier inner
+  UForall _ _ -> True
+  UQual _ body -> share-marker-carrier body
+  URequire _ body -> share-marker-carrier body
+  URefine _ _ carrier _ -> share-marker-carrier carrier
+  UIndex carrier _ -> share-marker-carrier carrier
+  UVia inner _ -> share-marker-carrier inner
+  other -> False
+share-marker-fields: UType -> Bool
+share-marker-fields fields = case fields of
+  UEnd -> True
+  UArg first rest -> share-marker-carrier first && share-marker-fields rest
   other -> False
 index-value-bounds: UType -> Option (Int, Int)
 index-value-bounds carrier = case carrier of

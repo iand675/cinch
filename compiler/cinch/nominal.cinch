@@ -429,7 +429,7 @@ global-stage-reified-type = "m.$23stage$2dquotation.ReifiedType"
 stage-private-owner: String -> Bool
 stage-private-owner name = string-starts-with "m.$23stage$2dquotation." name
 kernel-type-name: String -> Bool
-kernel-type-name name = array-type-name name || cell-type-name name || has name ["Copy", "Kernel", "Boxed", "Int", "Nat", "Fin", "Bool", "Unit", "()", "(->)", "Bytes", "Symbol", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64", "Ref", "Mut", "Thunk", "Lazy", "Later", "RawPtr", "Borrowed", "MaybeNull", "FixedArray", "SizeOf", "AlignOf", "OffsetOf"]
+kernel-type-name name = array-type-name name || cell-type-name name || has name ["Copy", "Kernel", "Boxed", "Share", "Nonempty", "Int", "Nat", "Fin", "Bool", "Unit", "()", "(->)", "Bytes", "Symbol", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64", "Ref", "Mut", "Thunk", "Lazy", "Later", "RawPtr", "Borrowed", "MaybeNull", "FixedArray", "SizeOf", "AlignOf", "OffsetOf"]
 nonempty: Json -> Bool
 nonempty doc = case doc of JStr value -> string-length value > 0; other -> False
 indexed-name: String -> HashMap String () -> Bool
@@ -596,7 +596,7 @@ qualify-quantifiers refs locals qs = case qs of
   TQuantifiersEnd s -> (qs, [])
   other -> fail (type-expr-span qs) "invalid resolved quantifier kinds or scope"
 signature-reference: String -> Json -> Bool
-signature-reference name refs = name == "Io" || name == "Copy" || name == "Kernel" || name == "Boxed" || name == "Represent" || signature-in-rows name refs
+signature-reference name refs = name == "Io" || name == "IO" || name == "Copy" || name == "Kernel" || name == "Boxed" || name == "Share" || name == "Nonempty" || name == "Represent" || signature-in-rows name refs
 signature-in-rows: String -> Json -> Bool
 signature-in-rows name refs = case refs of
   JArr row rest -> (name == text (field "identity" row) && (text (field "kind" row) == "signature" || text (field "kind" row) == "data")) || signature-in-rows name rest
@@ -611,9 +611,9 @@ qualify-bounds refs locals seen bounds = case bounds of
       (if name /= "" then fail s "resolved named proof binding needs erased proof elaboration"
        else case (qualify-predicate refs locals class-app, qualify-bounds refs locals seen rest) of
          ((predicate, errors), (more, others)) -> (TBound s name predicate more, errors <> others))
-    else if string-length name == 0 || has name seen then fail s "invalid resolved dictionary binder scope"
+    else if name /= "" && has name seen then fail s "invalid resolved dictionary binder scope"
     else if not (signature-reference (constraint-head class-app) refs) then fail s "resolved context needs a defining signature contract"
-    else case (qualify refs locals class-app, qualify-bounds refs locals (name : seen) rest) of
+    else case (qualify refs locals class-app, qualify-bounds refs locals (if name == "" then seen else name : seen) rest) of
       ((app, errors), (more, others)) -> (TBound s name app more, errors <> others)
   other -> fail (type-expr-span bounds) "resolved context needs dictionary or proposition elaboration"
 qualify: Json -> List String -> TypeExpr -> (TypeExpr, List Diagnostic)

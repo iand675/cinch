@@ -213,7 +213,7 @@ is-type-family-in name fams = case fams of
   fs : rest -> name == fs.identity || is-type-family-in name rest
 is-promoted-data-type: TypeContext -> String -> Bool
 is-promoted-data-type kinds name =
-  if is-scalar-carrier-name name || has name ["Type", "Prop", "Region", "Effect", "Row", "Ref", "Mut", "Thunk", "Lazy", "Later", "Copy", "Kernel", "Boxed", "Share", "Array", "Sing", "Same", "b.Io", "b.Scope", "b.Task", "b.Dec", "(->)"]
+  if is-scalar-carrier-name name || has name ["Type", "Prop", "Region", "Effect", "Row", "Ref", "Mut", "Thunk", "Lazy", "Later", "Copy", "Kernel", "Boxed", "Share", "Nonempty", "Array", "Sing", "Same", "b.Io", "b.Scope", "b.Task", "b.Dec", "(->)"]
   then False
   else case find-refinement name kinds of
     Some _ -> False

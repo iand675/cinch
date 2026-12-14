@@ -14,7 +14,7 @@ import data/nat (nat-to-int)
 import text/show (int-to-string)
 import text/scan (string-starts-with, string-split-on, string-drop)
 import data/string (string-slice)
-import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CEArgument, CEBoxed, CEInstance, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPrimitive, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CScope, CString, CTuple, CUnit, CUse, CoreData, CoreEvidence, CorePattern, CoreTerm, MkCoreData, NicheData, PolyNicheData, TransparentData, UnboxedData, ValueData, ValueField, WithLayout, core-data-constructors, core-data-layout, core-type, recursive-member-use, term-children)
+import cinch/core/syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CEArgument, CEBoxed, CEInstance, CENonempty, CEShare, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPrimitive, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CScope, CString, CTuple, CUnit, CUse, CoreData, CoreEvidence, CorePattern, CoreTerm, MkCoreData, NicheData, PolyNicheData, TransparentData, UnboxedData, ValueData, ValueField, WithLayout, core-data-constructors, core-data-layout, core-type, recursive-member-use, term-children)
 import cinch/core/ops (CoreClause, CoreDefinition, normalize-term-types, unique)
 import cinch/core/total (make-proof-scope, with-checked-body-bindings)
 import cinch/core/grind/simplex (with-guarded-bindings)
@@ -294,6 +294,8 @@ check-boxed-evidence datas ev st = case ev of
     if is-unboxed-value-type datas carrier then
       add-error sp (string-concat-all ["no Boxed evidence for ", type-text carrier, ": unboxed value type (wrap in Box)"]) st
     else st
+  CENonempty sp carrier -> st
+  CEShare sp carrier -> st
   CEInstance sp ty name actuals args -> check-boxed-evidence datas args st
   CEArgument sp first rest -> check-boxed-evidence datas rest (check-boxed-evidence datas first st)
   other -> st

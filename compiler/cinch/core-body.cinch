@@ -25,12 +25,12 @@
 -- table, which is the counterfactual a size measurement compares against;
 -- the reader accepts only the dense form.
 
-import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm)
+import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CENonempty, CEShare, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm)
 import cinch/core/ops (CoreClause, CoreDefinition)
 import cinch/index
 import cinch/type/syntax (BufferLength, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, WordToNat, arrow-usage-text, carrier-tree, kind-tree, quants-length, uquals-length)
 import cinch/type/subst (read-carrier-tree, read-kind-tree, same-shape)
-import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, qualified, scheme-body, scheme-params, scheme-requirements)
+import cinch/type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, nonempty-marker-carrier, qualified, scheme-body, scheme-params, scheme-requirements, share-marker-carrier)
 import cinch/proof
 import cinch/total (total-identity)
 import cinch/structural (structural-identity)
@@ -293,6 +293,8 @@ dense-evidence dense evidence table = case evidence of
   CECopy s carrier -> let (doc, next) = dense-type-doc dense carrier table in (dense-node "evidence-copy" [doc], next)
   CEKernel s carrier -> let (doc, next) = dense-type-doc dense carrier table in (dense-node "evidence-kernel" [doc], next)
   CEBoxed s carrier -> let (doc, next) = dense-type-doc dense carrier table in (dense-node "evidence-boxed" [doc], next)
+  CENonempty s carrier -> let (doc, next) = dense-type-doc dense carrier table in (dense-node "evidence-nonempty" [doc], next)
+  CEShare s carrier -> let (doc, next) = dense-type-doc dense carrier table in (dense-node "evidence-share" [doc], next)
   CEGiven s ty name -> let (doc, t1) = dense-type-doc dense ty table in (dense-node "evidence-given" [doc, JStr name], t1)
   CEInstance s ty name actuals arguments ->
     let (doc, t1) = dense-type-doc dense ty table in
@@ -917,6 +919,16 @@ dense-evidence-of types doc = case doc of
     else if dense-same tag "evidence-boxed" then (case rest of
       JArr carrierDoc JArrEnd -> (case dense-type-of types carrierDoc of
         Some carrier -> if boxed-marker-carrier carrier then Some (CEBoxed dense-zero carrier) else None
+        None -> None)
+      other -> None)
+    else if dense-same tag "evidence-nonempty" then (case rest of
+      JArr carrierDoc JArrEnd -> (case dense-type-of types carrierDoc of
+        Some carrier -> if nonempty-marker-carrier carrier then Some (CENonempty dense-zero carrier) else None
+        None -> None)
+      other -> None)
+    else if dense-same tag "evidence-share" then (case rest of
+      JArr carrierDoc JArrEnd -> (case dense-type-of types carrierDoc of
+        Some carrier -> if share-marker-carrier carrier then Some (CEShare dense-zero carrier) else None
         None -> None)
       other -> None)
     else if dense-same tag "evidence-given" then (case rest of
