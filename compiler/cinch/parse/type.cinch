@@ -377,7 +377,7 @@ computation-type-f sp toks src fuel =
         POk row rest2 -> case rest2 of
           close : rest3 | is-punct-t (lt-token close) "]" ->
             (case parse-arrow-f rest3 src (fuel - 1) of
-              POk body tail -> POk (TFunEff sp (TName sp "()") row body) tail
+              POk body tail -> POk (TApp (span-join sp (type-expr-span body)) (TName sp "Thunk") (TArg sp row (TArg sp body (TArgsEnd sp)))) tail
               PBad -> PBad)
           other -> PBad
         PBad -> PBad)

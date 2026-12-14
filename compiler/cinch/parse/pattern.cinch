@@ -1,7 +1,7 @@
 
 import cinch/ast
 import cinch/report
-import text/lex (Span, span-line, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPunct, TAttr, TEOF, LToken, mk-ltoken, lt-virtual, lt-token)
+import text/lex (Span, span-line, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPunct, TQualSlash, TAttr, TEOF, LToken, mk-ltoken, lt-virtual, lt-token)
 import text/scan (string-index-of, string-take, string-drop, string-strip, string-starts-with, string-ends-with)
 import data/array
 import data/bool

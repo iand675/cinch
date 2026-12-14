@@ -3,7 +3,7 @@ import cinch/ast
 import cinch/type/syntax (KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, Store, UApp, UArg, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexMath, UMeta, UPi, UProofFun, UQCons, UQEnd, UQual, UQuals, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, add-error, cell, index-of-type, mapped, promoted-cons-name, promoted-ctor-name, promoted-nil-name, promoted-str-name, quants-list, store-error-count, strip-ctor-prefix, type-text)
 import cinch/type/pretty (display-type-text, fresh-id, strip-str-prefix, unwrap-app-spine)
 import cinch/type/subst (free-metas, fresh-meta, include-effects, kind-equal, length-carrier, normalize, refinement-view, same-shape, type-kind, unify, union-effects, valid-type)
-import cinch/type (MkScheme, Requirement, Scheme, arrow-shape, fresh-for-types, mono, open-pi, open-scheme, pi-dependent, record-proof-goal, reduce-types, scheme-body, sing-type-parts, store-collect-goals, store-current-decl, substitute-bound, uquals-list, with-families-and-promoted, with-let-depth)
+import cinch/type (MkScheme, Requirement, Scheme, arrow-shape, fresh-for-types, mono, open-pi, open-scheme, pi-dependent, record-proof-goal, reduce-types, scheme-body, sing-type-parts, store-collect-goals, store-current-decl, substitute-bound, thunk-parts, uquals-list, with-families-and-promoted, with-let-depth)
 import cinch/promote
 import cinch/index
 import cinch/total
@@ -52,7 +52,7 @@ import cinch/infer/imports (LocalStep, MemoLocal, arrow-parts, bind-pattern, che
 import cinch/infer/singleton (MatrixComplete, MatrixIncomplete, MixedFieldBinders, applied-core, contains-meta, coverage-refusal, decision-syntax-head, disproved-predicate, matrix-coverage, memo-demand-term, mixed-field-error, obligation-text, stale-evidence-message, stale-proof-message)
 import cinch/infer/record (apply-checked-runtime, elaborate-plan-steps, env-proof-lemmas, is-extended-tactic-step, is-synthetic-local-name, lookup-value, matched-proof-citation, par-syntax-name, plan-automatic-simp, plan-cites-lemma, plan-has-reference, plan-simp-cites-lemma, project-comparison, projection-syntax-head, proof-utype-hyps, proof-with-citation, reduce-bisim-utype, render-prop, simp-proof-citation)
 
-export PELater, PEObsFun, PEProp, ProofElim, RecordUpdateHooks, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, bisim-reflexive-eq, body-covers, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, edges-from, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, guarded-field-names, has-nat-id, has-projection-head, infer-record-update-with, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, lambda-arity, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, ownership-syntax-names, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, reaches-recursive-member, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-callable, recursive-definition-value, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-syntax-name, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region
+export CheckThunkHooks, PELater, PEObsFun, PEProp, ProofElim, RecordUpdateHooks, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, auto-force-thunk, auto-force-thunk-for, bisim-reflexive-eq, body-covers, check-auto-thunk, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, edges-from, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, guarded-field-names, has-nat-id, has-projection-head, infer-record-update-with, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, lambda-arity, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, ownership-syntax-names, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, reaches-recursive-member, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-callable, recursive-definition-value, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-syntax-name, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region
 
 core-value-binding: String -> List CheckedBinding -> Bool
 core-value-binding name env = core-value-identity name && (case lookup-binding name env of Some binding -> checked-role binding == "compiler-core-value"; None -> False)
@@ -1496,3 +1496,68 @@ infer-record-update-with hooks classes kinds families env locals sp owner declar
                 let base-local = CLocal sp base-ty base-id base-name [] in
                 case apply-update-tree hooks classes kinds families env locals sp base-local base-ty tree s5 of
                   (body, s6) -> (CLet sp (core-type body) base-id base-name base-sc base-core body, s6)
+
+data CheckThunkHooks = {
+  ct-infer-raw: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (CoreTerm, Store),
+  ct-check: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store),
+}
+
+is-explicit-delay: List CheckedBinding -> Expr -> Bool
+is-explicit-delay env expr = case expr of
+  EApp _ f _ -> case thunk-syntax-operation env f of Some op -> op == "b.delay"; None -> False
+  other -> False
+
+is-thunk-forward-candidate: Expr -> Bool
+is-thunk-forward-candidate expr = case expr of
+  EVar _ _ -> True
+  EApp _ _ _ -> True
+  EProject _ _ _ -> True
+  other -> False
+
+auto-force-thunk: Span -> List CheckedBinding -> Expr -> CoreTerm -> Store -> (CoreTerm, Store)
+auto-force-thunk sp env expr term st =
+  if is-explicit-delay env expr then (term, st)
+  else case thunk-parts (normalize st (core-type term)) of
+    Some (row, inner) -> (CPrimitive sp inner "thunk-force" (CArgument sp term (CArgumentsEnd sp)), st)
+    None -> (term, st)
+
+auto-force-thunk-for: Span -> List CheckedBinding -> Expr -> UType -> CoreTerm -> Store -> (CoreTerm, Store)
+auto-force-thunk-for sp env expr expected term st = case normalize st expected of
+  UMeta _ _ -> (term, st)
+  norm -> case thunk-parts norm of
+    Some _ -> (term, st)
+    None -> auto-force-thunk sp env expr term st
+
+auto-thunk-wrap: CheckThunkHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> UType -> UType -> Store -> (CoreTerm, Store)
+auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st =
+  case (hooks.ct-check) classes kinds families env locals expr inner st of
+    (body, sb) ->
+      let se = inferred-lambda-effects None sp (core-effects body) row sb in
+      let unit = primitive-type "Unit" in
+      let lam = CLambda sp (UFunEff unit row inner) (CPWild sp unit) body in
+      (CPrimitive sp expected "thunk-delay" (CArgument sp lam (CArgumentsEnd sp)), se)
+
+check-auto-thunk: CheckThunkHooks -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> UType -> UType -> Store -> (CoreTerm, Store)
+check-auto-thunk hooks classes kinds families env locals expr expected row inner st =
+  let sp = expr-span expr in
+  if is-explicit-delay env expr then
+    case (hooks.ct-infer-raw) classes kinds families env locals expr st of
+      (term, s1) -> subsume-term sp term expected s1
+  else if is-thunk-forward-candidate expr then
+    case (hooks.ct-infer-raw) classes kinds families env locals expr st of
+      (raw, s1) -> case poly-elim-all sp env raw s1 of
+        (inst, s2) ->
+          let base-errs = store-error-count st in
+          if store-error-count s2 == base-errs then
+            case thunk-parts (normalize s2 (core-type inst)) of
+              Some _ ->
+                let s3 = include-effects sp (core-effects inst) (URow UEnd) s2 in
+                if store-error-count s3 == base-errs then
+                  case subsume-term sp inst expected s3 of
+                    (sub, s4) ->
+                      if store-error-count s4 == base-errs then (sub, s4)
+                      else auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st
+                else auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st
+              None -> auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st
+          else auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st
+  else auto-thunk-wrap hooks classes kinds families env locals sp expr expected row inner st

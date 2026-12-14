@@ -1176,6 +1176,55 @@ assumed-normal-refutation references wanted goal = case references of
 
 already-split: Proposition -> List Proposition -> Bool
 already-split p seen = case seen of [] -> False; q : rest -> proposition-equal p q || already-split p rest
+has-atom: String -> List String -> Bool
+has-atom x xs = case xs of [] -> False; y : rest -> x == y || has-atom x rest
+add-atom: String -> List String -> List String
+add-atom x xs = if has-atom x xs then xs else x : xs
+arithmetic-atoms: Arithmetic -> List String -> List String
+arithmetic-atoms a acc = case a of
+  AVariable name -> add-atom name acc
+  APlus x y -> arithmetic-atoms y (arithmetic-atoms x acc)
+  AMinus x y -> arithmetic-atoms y (arithmetic-atoms x acc)
+  ATimes x y -> arithmetic-atoms y (arithmetic-atoms x acc)
+  ACall name args -> arithmetic-atoms args (add-atom name acc)
+  AArgument x rest -> arithmetic-atoms rest (arithmetic-atoms x acc)
+  other -> acc
+proposition-atoms: Proposition -> List String -> List String
+proposition-atoms p acc = case p of
+  PCompare _ a b -> arithmetic-atoms b (arithmetic-atoms a acc)
+  PBoth a b -> proposition-atoms b (proposition-atoms a acc)
+  PEither a b -> proposition-atoms b (proposition-atoms a acc)
+  PNegate a -> proposition-atoms a acc
+  other -> acc
+proposition-mentions-any: List String -> Proposition -> Bool
+proposition-mentions-any atoms p = any-atom-in atoms (proposition-atoms p [])
+any-atom-in: List String -> List String -> Bool
+any-atom-in atoms xs = case xs of [] -> False; x : rest -> has-atom x atoms || any-atom-in atoms rest
+expand-atoms-once: List (Citation, Proposition) -> List String -> List String
+expand-atoms-once references atoms = case references of
+  [] -> atoms
+  (_, p) : rest -> case p of
+    PCompare _ _ _ ->
+      let next = if proposition-mentions-any atoms p then proposition-atoms p atoms else atoms in
+      expand-atoms-once rest next
+    other -> expand-atoms-once rest atoms
+relevant-atoms: List (Citation, Proposition) -> Proposition -> List String
+relevant-atoms references goal =
+  expand-atoms-once references (expand-atoms-once references (proposition-atoms goal []))
+find-matching-split: List String -> List (Citation, Proposition) -> List Proposition -> Option (Citation, Proposition, Proposition)
+find-matching-split atoms references seen = case references of
+  [] -> None
+  (reference, PEither a b) : rest ->
+    if not (already-split (PEither a b) seen) && proposition-mentions-any atoms (PEither a b) then
+      Some (reference, a, b)
+    else find-matching-split atoms rest seen
+  pair : rest -> find-matching-split atoms rest seen
+find-relevant-split: List String -> List (Citation, Proposition) -> List Proposition -> Option (Citation, Proposition, Proposition)
+find-relevant-split atoms references seen = case find-goal-split references seen of
+  Some found -> Some found
+  None -> case find-matching-split atoms references seen of
+    Some found -> Some found
+    None -> find-split references seen
 find-split: List (Citation, Proposition) -> List Proposition -> Option (Citation, Proposition, Proposition)
 find-split references seen = case references of
   [] -> None
@@ -1185,7 +1234,7 @@ refute: Nat -> List Proposition -> Proposition -> List Proposition -> List Propo
 refute fuel hypotheses goal alternatives seen = let references = all-references hypotheses goal alternatives in
   case fourier 64 256 (rows-from references) of
     Some certificate -> Some certificate
-    None -> if fuel == 0 then None else case find-split references seen of
+    None -> if fuel == 0 then None else case find-relevant-split (relevant-atoms references goal) references seen of
       None -> None
       Some (reference, a, b) -> let selected = (PEither a b) : seen in
         case refute (fuel - 1) hypotheses goal (a : alternatives) selected of
@@ -1290,7 +1339,7 @@ omega-cut-loop cut-fuel prop-fuel int-fuel hypotheses goal alternatives seen ref
 omega-branch: Nat -> Nat -> List Proposition -> Proposition -> List Proposition -> List Proposition -> List (Citation, Proposition) -> List SearchRow -> List SearchRow -> Nat -> List (List (Int, Citation), Int) -> Option (List (Arithmetic, Int), Int, Int) -> Option Certificate
 omega-branch prop-fuel int-fuel hypotheses goal alternatives seen references cur-rows derived-rows derived-len pending best-split =
   if prop-fuel > 0 then
-    (case omega-find-split references seen of
+    (case find-relevant-split (relevant-atoms references goal) references seen of
       Some (reference, a, b) ->
         let selected = (PEither a b) : seen in
         (case omega-refute (prop-fuel - 1) int-fuel hypotheses goal (a : alternatives) selected derived-rows derived-len of

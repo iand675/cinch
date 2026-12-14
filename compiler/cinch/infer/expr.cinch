@@ -3,7 +3,7 @@ import cinch/ast
 import cinch/type/syntax (KFun, KProp, KRegion, KRow, KType, KValue, Kind, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URequire, URigid, URow, USigma, UTuple, UType, UVia, add-error, borrow-constructor-kind, cell, core-list-type, escapes, index-of-type, mapped, quants-list, quants-of, store-error-count, type-all-ids, type-text, value-kind)
 import cinch/type/pretty (apply-app-spine, display-type-text, enter-level, fresh-id, promoted-fn-kind, repr-type-key, restore-level, store-active-reprs)
 import cinch/type/subst (ascii-carrier, borrow-type-parts, float-carrier, fresh-meta, include-effects, instantiate-params, kind-equal, length-carrier, make-index-math, normalize, ordered-carrier, refinement-view, same-shape, store-errors, substitute-rigid-types, type-kind, typed-index-carrier, unify, union-effects)
-import cinch/type (MkScheme, Requirement, Scheme, arrow-shape, clocked-later-parts, clocked-later-type, erased-value-arrow, finish-numbers, generalize-application-with, later-parts, later-type, lazy-parts, lazy-type, make-same-type, make-sing-type, mono, open-pi, open-qualified, open-scheme, open-sigma, pending-comparison, record-closed-quote-origin, scheme-body, scheme-requirements, scheme-runtime-arity, sing-type-parts, store-collect-goals, store-current-decl, store-intrinsic-origins, store-raw-goals, store-with-goals, substitute-bound, thunk-type, uquals-list, with-active-reprs)
+import cinch/type (MkScheme, Requirement, Scheme, arrow-shape, clocked-later-parts, clocked-later-type, erased-value-arrow, finish-numbers, generalize-application-with, later-parts, later-type, lazy-parts, lazy-type, make-same-type, make-sing-type, mono, open-pi, open-qualified, open-scheme, open-sigma, pending-comparison, record-closed-quote-origin, scheme-body, scheme-requirements, scheme-runtime-arity, sing-type-parts, store-collect-goals, store-current-decl, store-intrinsic-origins, store-raw-goals, store-with-goals, substitute-bound, thunk-parts, thunk-type, uquals-list, with-active-reprs)
 import cinch/promote
 import cinch/index
 import cinch/total
@@ -51,7 +51,7 @@ import cinch/infer/promoted (convert, convert-effect, parameters)
 import cinch/infer/imports (LocalStep, MemoLocal, StrictValueStep, actual-types, annotation-substitution, arrow-parts, bind-arrow-pattern, bind-pattern, bind-pattern-refined, bind-qual-givens, bind-sing-pattern, check-borrow-binding, check-do-steps, checked-literal, checked-local-signature, comparison-refinement, duplicate-names, env-givens, env-inventory, expected-constructor, gadt-refine-match, group-signature, group-signatures, handler-patterns-simple, handling-context, indexed, introduce-facts, normalized-intrinsic-origins, open-memo-locals, opened-locals, pair-types, pattern-names, prepend-sing-rebinds, proof-branch, proof-facts, provider-owners, refine-env-locals, reify-argument, rigid-ids, select-provider, sing-ctor-promoted-kind, source-handler-clause, source-handler-shape, source-operation-names, substitute-rigids, synthesizes-qual, term-annotation-parameters, term-error, tuple-type, types-coverage-apart, unbound-annotation-regions, value-locals, wrap-sing-rebinds)
 import cinch/infer/singleton (application-spine, arrow-row-of, bind-group-values, bind-local-term, check-contextual-float-literal, check-contextual-literal, check-discard, checked-float-literal, decision-syntax-head, discharge-call, disproved-predicate, emit-sing-eq-bool, ensure-coverage, env-metas, erased-argument-domain, expr-at, fresh-tuple-elements, has-kernel-evidence, hint-application-result, law-domain-text, let-binding, let-chain-mentions, let-result-escapes, local-step-terms, memo-allocation-terms, memo-demand-term, memo-links, method-arrow-at, obligation-text, par-method-head, par-spelling-of, parallel-callback-literal, parallel-callback-refusal, parallel-safe-row, prepend-proof-facts, proof-abort-narrowing, proof-case-env, proof-case-rest-env, proof-env-after-term, proof-env-after-writes, proof-let-env, reify-bisim-argument, relocate-local-index, schedule-memo-steps, stale-evidence-message, strict-syntactic-value, strict-value-pure, strict-value-scheme, par-method-head?)
 import cinch/infer/record (apply-argument-lets, apply-runtime-argument, bisim-delay-body, codata-observations-of, collect-case-alt-pats, collection-list, core-pat-to-index, decision-boolean, decision-call-name, decision-carrier, decision-copy-out, decision-failure, decision-index, decision-local, decision-math-operator, decision-operand-timeout, decision-operator, introduce-refinement, lookup-value, lookup-written-field, matched-proof-citation, negate-float-text, obs-field-names, project-comparison, projection-syntax-head, proof-citation-direction, proof-spine-list, proof-with-citation, record-expression-fields, record-expression-labels, record-field-error, reduce-bisim-utype, refine-inferred, simp-citation-plan, simp-proof-citation, subst-index-in-utype, unwind-proof-app)
-import cinch/infer/pattern (PELater, PEObsFun, PEProp, ProofElim, RecordUpdateHooks, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, bisim-reflexive-eq, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, has-nat-id, has-projection-head, infer-record-update-with, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region)
+import cinch/infer/pattern (CheckThunkHooks, PELater, PEObsFun, PEProp, ProofElim, RecordUpdateHooks, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, auto-force-thunk, auto-force-thunk-for, bisim-reflexive-eq, check-auto-thunk, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, has-nat-id, has-projection-head, infer-record-update-with, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region)
 import cinch/infer/bisim (align-handler-row, checked-quotation-origin-present, checked-recursive-closures, comparable, comparable-names, conjuncts, forget-predicates, handled-do-error, handler-answer-type, handler-opening-scope, hint-record-receiver, inferred-if-result, is-capability-target, later-combinator-call, maybe-upgrade-finite-float-app, ownership-syntax-call, par-syntax-head, proof-combinator-symbol, record-projection-pattern, recursive-dependency-graph, recursive-function-exports, recursive-group-bindings, recursive-knot-name, recursive-use-graph, recursive-value-spine, remaining-conjunction, source-effect, source-handler-lambda-type, synthesizes-polytype, take-supply, task-syntax-head)
 
 import cinch/infer/decision (DecisionHooks, decision-unary, infer-decision-with, infer-decision-expected-with)
@@ -513,7 +513,8 @@ quote-splice-walk classes kinds families env locals expression found st = case e
 
 infer: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (CoreTerm, Store)
 infer classes kinds families env locals expr st = case infer-raw classes kinds families env locals expr st of
-  (term, checked) -> poly-elim-all (expr-span expr) env term checked
+  (term, checked) -> case poly-elim-all (expr-span expr) env term checked of
+    (inst, ready) -> auto-force-thunk (expr-span expr) env expr inst ready
 check-qual-intro: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-qual-intro classes kinds families env locals expr expected st = case expected of
   UQual qs inner ->
@@ -552,7 +553,8 @@ infer-callee: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List 
 infer-callee classes kinds families env locals expr st = case expr of
   EVar sp name -> (case lookup-expression-value sp kinds name env st of
     (term, opened) -> case discharge-call classes sp env term opened of
-      (callee, checked) -> poly-elim-all sp env callee checked)
+      (callee, checked) -> case poly-elim-all sp env callee checked of
+        (inst, ready) -> auto-force-thunk sp env expr inst ready)
   other -> infer classes kinds families env locals expr st
 
 -- =========================================================================
@@ -820,18 +822,20 @@ check-monotype: List (String, Kind) -> TypeContext -> ConstructorFamilies -> Lis
 check-monotype classes kinds families env locals expr expected st = case expr of
   ELetScope sp body -> scoped-let sp (check classes kinds families env locals body expected) st
   ELetRec sp bindings body -> scoped-let sp (infer-recursive-group classes kinds families env locals sp bindings body (Some expected)) st
-  other -> (case refinement-view (normalize st expected) of
-    URefine id name carrier predicate -> check-refined classes kinds families env locals expr expected carrier st
-    other -> case type-kind other of
-      -- A goal in proposition position takes a proof term, not a value:
-      -- `same value = case value of True -> refl; False -> refl` returns
-      -- `refl` from each branch of a proof former, and the seed elaborates
-      -- that body as evidence. A value expression is still checked the
-      -- ordinary way so a genuine type error keeps its own message.
-      KProp -> case proof-goal classes kinds families env locals expr other st of
-        Some elaborated -> elaborated
-        None -> check-unrefined classes kinds families env locals expr expected st
-      kind -> check-unrefined classes kinds families env locals expr expected st)
+  other -> case thunk-parts (normalize st expected) of
+    Some (row, inner) -> check-auto-thunk (CheckThunkHooks infer-raw check) classes kinds families env locals expr expected row inner st
+    None -> (case refinement-view (normalize st expected) of
+      URefine id name carrier predicate -> check-refined classes kinds families env locals expr expected carrier st
+      other -> case type-kind other of
+        -- A goal in proposition position takes a proof term, not a value:
+        -- `same value = case value of True -> refl; False -> refl` returns
+        -- `refl` from each branch of a proof former, and the seed elaborates
+        -- that body as evidence. A value expression is still checked the
+        -- ordinary way so a genuine type error keeps its own message.
+        KProp -> case proof-goal classes kinds families env locals expr other st of
+          Some elaborated -> elaborated
+          None -> check-unrefined classes kinds families env locals expr expected st
+        kind -> check-unrefined classes kinds families env locals expr expected st)
 check-unrefined: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-unrefined classes kinds families env locals expr expected st = case expr of
   EVar s fn-name | (fn-name == "_") ->
@@ -893,7 +897,8 @@ check-tuple-elements classes kinds families env locals sp fields types st = case
   other -> term-error sp "tuple literal arity disagrees with its expected type" st
 check-inferred: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> UType -> Store -> (CoreTerm, Store)
 check-inferred classes kinds families env locals expr expected st = case infer-expected classes kinds families env locals expr expected st of
-  (term, ss) -> subsume-term (expr-span expr) term expected ss
+  (term, ss) -> case auto-force-thunk-for (expr-span expr) env expr expected term ss of
+    (forced, ready) -> subsume-term (expr-span expr) forced expected ready
 -- Constrain a known application result before its arguments are checked.
 -- This is ordinary bidirectional type information, not proof evidence.
 -- A dependent arrow still waits for its actual argument witness.
@@ -971,7 +976,8 @@ check-refined classes kinds families env locals expr expected carrier st = case 
   -- expected type before checking a call's arguments; comparison facts
   -- still infer at the container and re-enter by checked evidence.
   other -> case infer-expected classes kinds families env locals expr (if comparison-refinement (normalize st expected) then carrier else expected) st of
-    (term, checked) -> refine-inferred env (expr-span expr) expected carrier term checked
+    (term, checked) -> case auto-force-thunk-for (expr-span expr) env expr carrier term checked of
+      (forced, ready) -> refine-inferred env (expr-span expr) expected carrier forced ready
 -- Check the requested result inside materialized witness scopes, then
 -- close each CLet with that requested type. No local index escapes in
 -- an outer annotation, and every RHS remains evaluated exactly once.
