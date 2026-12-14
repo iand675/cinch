@@ -22,6 +22,88 @@ pub const ARTIFACT_ENTRY: &[u8] = concat!(
 )
 .as_bytes();
 
+fn root_modules_set(roots: &Json) -> BTreeSet<String> {
+    let mut mods = BTreeSet::new();
+    for section in ["units", "dictionaries"] {
+        if let Some(arr) = roots.get(section).and_then(Json::as_array) {
+            for row in arr {
+                if let Some((m, _)) = row.get_str("symbol").and_then(|s| s.split_once('.')) {
+                    mods.insert(m.to_string());
+                }
+            }
+        }
+    }
+    if let Some(arr) = roots.get("methods").and_then(Json::as_array) {
+        for row in arr {
+            if let Some((m, _)) = row.get_str("class").and_then(|s| s.split_once('.')) {
+                mods.insert(m.to_string());
+            }
+        }
+    }
+    mods
+}
+
+pub fn artifact_entry_for_roots(
+    roots: &Json,
+    base_modules: &BTreeSet<String>,
+    extra_sources: &BTreeMap<String, Vec<u8>>,
+) -> Vec<u8> {
+    let mut mods: BTreeSet<String> = root_modules_set(roots)
+        .into_iter()
+        .filter(|m| base_modules.contains(m))
+        .collect();
+    for m in ["data/string"] {
+        if base_modules.contains(m) {
+            mods.insert(m.to_string());
+        }
+    }
+    for src in extra_sources.values() {
+        for imp in crate::stdlib_closure::imported_modules(src) {
+            if base_modules.contains(&imp) {
+                mods.insert(imp);
+            }
+        }
+    }
+    let mut text = String::new();
+    for (idx, m) in mods.iter().enumerate() {
+        text.push_str(&format!("import {m} as BaseM{idx}\n"));
+    }
+    if !mods.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(std::str::from_utf8(ARTIFACT_ENTRY).unwrap());
+    text.into_bytes()
+}
+
+fn valid_artifact_entry_bytes(entry_bytes: &[u8], allowed: &BTreeSet<&str>) -> bool {
+    if entry_bytes == ARTIFACT_ENTRY {
+        return true;
+    }
+    let Ok(text) = std::str::from_utf8(entry_bytes) else {
+        return false;
+    };
+    let tail = std::str::from_utf8(ARTIFACT_ENTRY).unwrap();
+    let Some(prefix) = text.strip_suffix(tail) else {
+        return false;
+    };
+    for line in prefix.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("import ") else {
+            return false;
+        };
+        let Some((mod_name, alias)) = rest.split_once(" as ") else {
+            return false;
+        };
+        if !allowed.contains(mod_name.trim()) || !alias.trim().starts_with("BaseM") {
+            return false;
+        }
+    }
+    true
+}
+
 pub fn canonical(value: &Json) -> Vec<u8> {
     value.to_canonical().into_bytes()
 }
@@ -291,6 +373,7 @@ pub fn admitted_interface_identities(
         }
     }
     allowed.insert("Prelude.Generated".into());
+    allowed.insert("prelude/generated".into());
     if allowed
         .iter()
         .any(|name| name == "cinch" || name.starts_with("cinch/")
@@ -654,23 +737,24 @@ fn admit_artifact(
                 return refuse(&format!("base module differs from current sources: {name}"));
             }
         }
-        let retained_bytes = fs::read(directory.join(&relative))
-            .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
-        if documents
-            .get(name)
-            .and_then(|d| d.get_str("source_hash"))
-            != Some(&content_hash(&retained_bytes))
-        {
-            return refuse(&format!("interface source hash mismatch: {name}"));
+        if let Some(doc) = documents.get(name) {
+            let retained_bytes = fs::read(directory.join(&relative))
+                .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
+            if doc.get_str("source_hash") != Some(&content_hash(&retained_bytes)) {
+                return refuse(&format!("interface source hash mismatch: {name}"));
+            }
         }
+    }
+    if !documents.contains_key("data/string") && !documents.contains_key("Data.String") {
+        return refuse("base package interface set is missing string module");
     }
     let entry_bytes = fs::read(directory.join("library/CinchBaseObject.cinch"))
         .map_err(|e| format!("explicit library artifact: invalid receipt or checked metadata: {e}"))?;
-    if entry_bytes != ARTIFACT_ENTRY
+    if !valid_artifact_entry_bytes(&entry_bytes, &mod_names)
         || documents
             .get("CinchBaseObject")
             .and_then(|d| d.get_str("source_hash"))
-            != Some(&content_hash(ARTIFACT_ENTRY))
+            != Some(&content_hash(&entry_bytes))
     {
         return refuse("artifact root source differs from its checked interface");
     }

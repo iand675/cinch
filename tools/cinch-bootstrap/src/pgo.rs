@@ -12,13 +12,12 @@ use crate::sys;
 
 pub const SCHEMA: i64 = 2;
 pub const TOOLKIT: &[&str] = &[
-    "Text.Lex",
-    "Text.Scan",
-    "Text.Parse",
-    "Text.Json",
-    "Text.Builder",
-    "Text.StringBuilder",
-    "Data.Bytes.Word",
+    "text/lex",
+    "text/scan",
+    "text/parse",
+    "text/builder",
+    "text/string-builder",
+    "data/bytes/word",
 ];
 pub const GENERATE: &str = "-fprofile-generate";
 pub const USE_FLAGS: &[&str] = &[
@@ -37,32 +36,14 @@ pub fn file_digest(path: &Path) -> Result<String, String> {
 }
 
 pub fn workload_source(root: &Path) -> Result<Vec<u8>, String> {
-    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut out = String::from("# cinch-pgo-paths\n");
     for &name in TOOLKIT {
-        let rel = format!("seed/prelude/{name}.cinch");
-        let p = root.join(&rel);
+        let p = root.join(format!("seed/prelude/{name}.cinch"));
         let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
-        files.insert(format!("{name}.cinch"), data);
+        let digest = sha256::digest(&data);
+        out.push_str(&format!("{}\t{}\n", p.display(), digest));
     }
-    let mut main_src = String::new();
-    for &name in TOOLKIT {
-        main_src.push_str(&format!("import {name}\n"));
-    }
-    main_src.push_str("\nmain: Int\nmain = 0\n");
-    files.insert("Main.cinch".into(), main_src.into_bytes());
-
-    let mut out = Vec::new();
-    for (i, (name, data)) in files.iter().enumerate() {
-        if i > 0 {
-            out.extend_from_slice(b"\n\n");
-        }
-        out.extend_from_slice(b"-- source: ");
-        out.extend_from_slice(name.as_bytes());
-        out.push(b'\n');
-        out.extend_from_slice(data);
-    }
-    out.push(b'\n');
-    Ok(out)
+    Ok(out.into_bytes())
 }
 
 pub fn workload_modules() -> Vec<String> {
@@ -240,22 +221,55 @@ pub fn train_measured(
         raw.join("%p-%m.profraw").to_string_lossy().into_owned(),
     );
 
-    let mut cmd = Command::new(compiler);
-    cmd.args([
-        "--check",
-        "--interfaces",
-        &package.to_string_lossy(),
-        &workload.to_string_lossy(),
-        &diagnostics.to_string_lossy(),
-    ])
-    .current_dir(work)
-    .env_clear()
-    .envs(&process_env);
-    let (train_usage, mut combined, err_buf) = sys::run_command_output_measured(&mut cmd)
-        .map_err(|e| format!("run trainer {}: {e}", compiler.display()))?;
+    let workload_text = fs::read_to_string(workload).unwrap_or_default();
+    let targets: Vec<PathBuf> = if let Some(rest) = workload_text.strip_prefix("# cinch-pgo-paths\n") {
+        rest.lines()
+            .filter_map(|line| line.split('\t').next())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .collect()
+    } else {
+        vec![workload.to_path_buf()]
+    };
+
+    let mut train_usage = sys::ProcUsage::default();
+    let mut last_code = 0i32;
+    let mut combined = Vec::new();
+    for target in &targets {
+        let _ = fs::remove_file(&diagnostics);
+        let mut cmd = Command::new(compiler);
+        cmd.args([
+            "--check",
+            "--interfaces",
+            &package.to_string_lossy(),
+            &target.to_string_lossy(),
+            &diagnostics.to_string_lossy(),
+        ])
+        .current_dir(work)
+        .env_clear()
+        .envs(&process_env);
+        let (usage, mut out_buf, err_buf) = sys::run_command_output_measured(&mut cmd)
+            .map_err(|e| format!("run trainer {}: {e}", compiler.display()))?;
+        train_usage.wall_ms = train_usage.wall_ms.saturating_add(usage.wall_ms);
+        train_usage.user_cpu_ms = train_usage.user_cpu_ms.saturating_add(usage.user_cpu_ms);
+        train_usage.sys_cpu_ms = train_usage.sys_cpu_ms.saturating_add(usage.sys_cpu_ms);
+        train_usage.max_rss_bytes = train_usage.max_rss_bytes.max(usage.max_rss_bytes);
+        last_code = usage.exit_code;
+        combined.extend_from_slice(&out_buf);
+        combined.extend_from_slice(&err_buf);
+        out_buf.clear();
+        if last_code != 0 {
+            break;
+        }
+        if diagnostics.is_file() && fs::metadata(&diagnostics).map(|m| m.len() > 0).unwrap_or(false) {
+            return Err(format!(
+                "the training workload produced diagnostics: {}",
+                diagnostics.display()
+            ));
+        }
+    }
     let seconds = train_usage.wall_ms as f64 / 1000.0;
-    let code = train_usage.exit_code;
-    combined.extend_from_slice(&err_buf);
+    let code = last_code;
     let output_text = String::from_utf8_lossy(&combined);
 
     if let Some(parent) = log.parent() {
@@ -276,12 +290,6 @@ pub fn train_measured(
         };
         return Err(format!(
             "the instrumented compiler failed the training workload (exit {code}): {tail}"
-        ));
-    }
-    if diagnostics.is_file() && fs::metadata(&diagnostics).map(|m| m.len() > 0).unwrap_or(false) {
-        return Err(format!(
-            "the training workload produced diagnostics: {}",
-            diagnostics.display()
         ));
     }
     let mut raws: Vec<PathBuf> = fs::read_dir(&raw)

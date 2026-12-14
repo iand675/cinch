@@ -882,7 +882,11 @@ impl BootstrapContext {
             None => host_source(&self.host)?,
         };
         files.insert("cinch/host.cinch".into(), host_cinch);
+        let base_mods = stdlib_closure::base_package_modules(&self.root)?;
         for &module in TOOLKIT.iter().chain(COMPILER_PRELUDE) {
+            if base_mods.contains(module) {
+                continue;
+            }
             let p = self.root.join(format!("seed/prelude/{module}.cinch"));
             let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
             files.insert(format!("{module}.cinch"), data);
@@ -1952,7 +1956,15 @@ impl BootstrapContext {
             }
         }
         let base = crate::module_build::Base::from_provider(provider, directory, &clang)?;
-        let graph = crate::module_build::module_graph(files.clone())?;
+        let filtered_files: BTreeMap<String, Vec<u8>> = files
+            .iter()
+            .filter(|(rel, _)| {
+                rel.strip_suffix(".cinch")
+                    .map_or(true, |m| !base.rows.contains_key(m))
+            })
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let graph = crate::module_build::module_graph(filtered_files)?;
         let obj_cache_dir = env::var("CINCH_SHARD_CACHE")
             .ok()
             .filter(|s| !s.is_empty() && !matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "none"))
@@ -2458,8 +2470,8 @@ impl BootstrapContext {
         let candidate = self.runtime_provider()?;
         let selected = crate::base_artifact::selected_provider(self, &candidate.configuration, &candidate.identity)?;
         let mut files = self.compiler_sources(selected.runtime_artifact())?;
-        let marker = b"  rung = \"bootstrap.check\"";
-        let changed_marker = b"  rung = \"bootstrap.check.changed-source\"";
+        let marker = b"rung = \"bootstrap.check\"";
+        let changed_marker = b"rung = \"bootstrap.check.changed-source\"";
         let name = "cinch/check.cinch";
         let check_bytes = files
             .get(name)

@@ -265,15 +265,18 @@ fn run_stdlib_closure(args: &[String]) -> ExitCode {
                 files.insert(name, fs::read(&path).map_err(|e| format!("read {}: {e}", path.display()))?);
             }
         }
-        for m in ["Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder", "Fnv"] {
-            let p = root.join(format!("seed/prelude/Text/{m}.cinch"));
-            files.insert(
-                format!("Text.{m}.cinch"),
-                fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?,
-            );
-        }
-        for m in ["Data.Array", "Data.Bytes.Word"] {
-            let p = root.join(format!("seed/prelude/{}.cinch", m.replace('.', "/")));
+        for m in [
+            "text/lex",
+            "text/scan",
+            "text/parse",
+            "text/json",
+            "text/builder",
+            "text/string-builder",
+            "text/fnv",
+            "data/array",
+            "data/bytes/word",
+        ] {
+            let p = root.join(format!("seed/prelude/{m}.cinch"));
             files.insert(
                 format!("{m}.cinch"),
                 fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?,
@@ -283,6 +286,10 @@ fn run_stdlib_closure(args: &[String]) -> ExitCode {
         for (name, data) in resolved {
             let out = dest.join(&name);
             if !out.exists() {
+                if let Some(parent) = out.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("create {}: {e}", parent.display()))?;
+                }
                 fs::write(&out, data).map_err(|e| format!("write {}: {e}", out.display()))?;
             }
         }

@@ -55,29 +55,30 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
     copy.insert("compiler".into(), Json::Str(String::new()));
     copy.insert("source_hash".into(), Json::Str(String::new()));
     copy.insert("units".into(), Json::Array(Vec::new()));
-    // The seed's contract projection (design/interface-checking.md section
+    // The seed's schema-12 contract projection (design/interface-checking.md section
     // 6.1): provenance is representation, and a native table's function
     // bodies, their schemes, its unsupported list and source hash are its
-    // implementation, covered by the body hash instead.
-    copy.remove("provenance");
+    // implementation, covered by the body hash instead. Schema 10 blanks only
+    // `compiler`, `source_hash` and `units`.
     let schema12 = matches!(copy.get("schema"), Some(Json::Int(12)));
     if schema12 {
+        copy.remove("provenance");
         if let Some(Json::Object(summary)) = copy.get_mut("call_summary") {
             summary.retain(|key, _| key == "summary_digest");
         }
-    }
-    if let Some(Json::Object(exports)) = copy.get_mut("exports") {
-        exports.remove("typed_templates");
-        exports.remove("prim_evidence");
-        if let Some(Json::Object(layout)) = exports.get_mut("family_layout") {
-            layout.remove("units");
-        }
-        if let Some(Json::Object(table)) = exports.get_mut("native_module") {
-            for key in ["source_hash", "bindings", "unsupported"] {
-                table.remove(key);
+        if let Some(Json::Object(exports)) = copy.get_mut("exports") {
+            exports.remove("typed_templates");
+            exports.remove("prim_evidence");
+            if let Some(Json::Object(layout)) = exports.get_mut("family_layout") {
+                layout.remove("units");
             }
-            if let Some(Json::Array(rows)) = table.get_mut("declarations") {
-                rows.retain_mut(|row| contract_row(row, schema12));
+            if let Some(Json::Object(table)) = exports.get_mut("native_module") {
+                for key in ["source_hash", "bindings", "unsupported"] {
+                    table.remove(key);
+                }
+                if let Some(Json::Array(rows)) = table.get_mut("declarations") {
+                    rows.retain_mut(|row| contract_row(row, schema12));
+                }
             }
         }
     }
@@ -291,17 +292,35 @@ pub fn validate_contract(doc: &Json, runtime_abi: i64) -> Result<(), String> {
         "assertions",
         "contracts",
         "laws",
-        "must_use",
-        "upgrades",
         "units",
     ]
     .into_iter()
     .collect();
-    let optional: BTreeSet<&str> = ["prim_proofs"].into_iter().collect();
+    let optional: BTreeSet<&str> = [
+        "must_use",
+        "upgrades",
+        "prim_proofs",
+        "dispatch",
+        "meta_schemas",
+        "meta_facts",
+        "meta_rules",
+        "open_variants",
+        "call_summary",
+        "sealed",
+        "scc_hash",
+        "provenance",
+    ]
+    .into_iter()
+    .collect();
     for req in &required {
         if !map.contains_key(*req) {
             return Err("incomplete or unknown interface fields".into());
         }
+    }
+    if map.get("schema").and_then(|v| v.as_i64()) == Some(10)
+        && (!map.contains_key("must_use") || !map.contains_key("upgrades"))
+    {
+        return Err("incomplete or unknown interface fields".into());
     }
     for key in map.keys() {
         if !required.contains(key.as_str()) && !optional.contains(key.as_str()) {
@@ -341,11 +360,14 @@ pub fn validate_contract(doc: &Json, runtime_abi: i64) -> Result<(), String> {
         "assertions",
         "contracts",
         "laws",
-        "must_use",
         "units",
-        "upgrades",
     ] {
         require_list(map.get(key))?;
+    }
+    for key in ["must_use", "upgrades"] {
+        if let Some(val) = map.get(key) {
+            require_list(Some(val))?;
+        }
     }
     let assumptions = map["assumptions"]
         .as_object()

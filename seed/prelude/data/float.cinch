@@ -735,6 +735,7 @@ pow-general x y yi0 yf0 =
 
 -- | One squaring step: the accumulated fraction and exponent, the squared base and its exponent, and the
 -- remaining integer power.
+#[diverges]
 pow-loop: F64 -> I64 -> F64 -> I64 -> U64 -> F64 -> F64
 pow-loop a1 ae x1 xe i y =
   if eq-u64 i 0 then pow-end a1 ae y
@@ -1632,6 +1633,7 @@ down-next a b i x = sub-f64 (div-f64 (mul-f64 b (i64-to-f64 (wrapping-add-i64 i 
 
 -- | The backward recurrence rescaling by the latest value whenever it passes 10^100; the final value and the
 -- rescaled start.
+#[diverges]
 down-scaled: F64 -> F64 -> I64 -> F64 -> F64 -> (F64, F64)
 down-scaled a b i x t = if gt-i64 i 0 then down-rescale b (down-next a b i x) i x t else (b, t)
 
