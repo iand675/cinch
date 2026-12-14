@@ -1266,13 +1266,14 @@ impl BootstrapContext {
         let mut compile_lls = Vec::new();
         let mut compile_objs = Vec::new();
         for (mod_name, ll_path) in module_lls {
+            let file_stem = shard_ir::module_file_stem(mod_name);
             let size = fs::metadata(ll_path).map(|m| m.len()).unwrap_or(0);
             let sub_count = size.div_ceil(crate::module_build::SHARD_BYTES).max(1) as usize;
             if sub_count == 1 {
                 compile_lls.push(ll_path.clone());
-                compile_objs.push(obj_dir.join(format!("{mod_name}.o")));
+                compile_objs.push(obj_dir.join(format!("{file_stem}.o")));
             } else {
-                let sub_dir = ir_modules_dir.join(format!("{mod_name}.shards"));
+                let sub_dir = ir_modules_dir.join(format!("{file_stem}.shards"));
                 fs::create_dir_all(&sub_dir)
                     .map_err(|e| format!("create {}: {e}", sub_dir.display()))?;
                 let tag = format!("s1{}", &sha256::digest(mod_name.as_bytes())[..10]);
@@ -1280,13 +1281,13 @@ impl BootstrapContext {
                     ll_path,
                     &sub_dir,
                     sub_count + 1,
-                    mod_name,
+                    &file_stem,
                     true,
                     Some(&tag),
                 )?;
                 for (i, shard) in shards.into_iter().enumerate() {
                     compile_lls.push(shard);
-                    compile_objs.push(obj_dir.join(format!("{mod_name}.shard{i}.o")));
+                    compile_objs.push(obj_dir.join(format!("{file_stem}.shard{i}.o")));
                 }
             }
         }
@@ -1622,7 +1623,12 @@ impl BootstrapContext {
         }
         fs::create_dir_all(&sources).map_err(|e| format!("create {}: {e}", sources.display()))?;
         for (name, data) in &files {
-            fs::write(sources.join(name), data)
+            let dest = sources.join(name);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("create {}: {e}", parent.display()))?;
+            }
+            fs::write(&dest, data)
                 .map_err(|e| format!("write {name}: {e}"))?;
         }
 

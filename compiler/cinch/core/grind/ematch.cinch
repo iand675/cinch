@@ -343,6 +343,7 @@ em-iapply-head-key head = case head of
   IGlobal gname -> if string-byte-length gname > 0 then Some ("#tf:" <> gname) else None
   _ -> None
 
+#[diverges]
 em-index-term-arith: ProofScope -> IndexTerm -> Option Arithmetic
 em-index-term-arith gamma idx = case idx of
   IInteger n -> Some (AInteger n)
@@ -367,6 +368,7 @@ em-index-term-arith gamma idx = case idx of
       _ -> None)
   _ -> None
 
+#[diverges]
 em-index-args-arith: ProofScope -> List IndexTerm -> Option Arithmetic
 em-index-args-arith gamma xs = case xs of
   [] -> Some AArgumentsEnd
@@ -388,6 +390,7 @@ em-uapp-head-key head = case head of
   UIndex _ idx -> em-iapply-head-key idx
   _ -> None
 
+#[diverges]
 em-indexes-to-pats: (UType -> Option Arithmetic) -> List (String, Nat) -> List IndexTerm -> Option (List EMPat)
 em-indexes-to-pats to-arith bvars args = case args of
   [] -> Some []
@@ -395,6 +398,7 @@ em-indexes-to-pats to-arith bvars args = case args of
     (Some p, Some ps) -> Some (p : ps)
     _ -> None
 
+#[diverges]
 em-index-to-pat: (UType -> Option Arithmetic) -> List (String, Nat) -> IndexTerm -> Option EMPat
 em-index-to-pat to-arith bvars idx = case idx of
   IInteger n -> Some (EMPConst n)
@@ -1053,6 +1057,7 @@ em-saturate-loop hooks gamma ut-map rounds ut-hyps facts rules gg goal-p goal-u 
 -- Peel leading `UPropImplies` and `UPropForall` from a goal `UType`,
 -- instantiating `UPropForall` binders with fresh `IRigid` locals in `ProofScope`
 -- so `index-arithmetic` and `omega` treat them identically to parameters.
+#[diverges]
 em-peel-goal-utype: ProofScope -> UType -> List UType -> Nat -> (ProofScope, UType, List UType)
 em-peel-goal-utype gamma goal hyps fresh-id = case goal of
   UPropImplies p q -> em-peel-goal-utype gamma q (p : hyps) fresh-id
