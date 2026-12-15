@@ -277,10 +277,10 @@ fn drift_corpus() -> Vec<(&'static str, String)> {
         "dashes-and-minus",
         "x-y x-1 1-2 -42 f -42 f ()-1 x.y-1 nat-div x' foo'bar\n".to_string(),
     );
-    // Number forms: canonical decimal, hex folds, floats, signs.
+    // Number forms: canonical decimal, hex/binary/octal folds, floats, signs.
     push(
         "numbers",
-        "007 0x1f 0x_1_F 1_000 1.5 1.5e10 1.5E+3 -3.25 0 0.5\n".to_string(),
+        "007 0x1f 0x1_F 0b1010_0101 0B11 0o755 0O1_7 -0xFF -0b101 -0o77 1_000 1_000.5_0 1.5e1_0 1.5E+3 -3.25 0 0.5\n".to_string(),
     );
     // Reserved punctuation longest first, symbol runs, `$`
     // continuation, multiplicities.
@@ -293,6 +293,19 @@ fn drift_corpus() -> Vec<(&'static str, String)> {
     push(
         "strings-and-chars",
         "\"a\\n\\u{41}\\\"\\\\\" 'x' '\\n' '\\u{1F600}' a'b\n".to_string(),
+    );
+    // Dedented triple-quoted strings and Ruby squiggly heredocs (escaped and raw).
+    push(
+        "multiline-strings",
+        concat!(
+            "a = \"\"\"inline\"\"\"\n",
+            "b = \"\"\"\n  hello\n    world\n  \"\"\"\n",
+            "c = <<~EOF\n  line1\\n\n    line2\n  EOF\n",
+            "d = <<~'RAW'\n  keep\\n\\t\\\\\n  RAW\n",
+            "e = (<<~A, <<~B)\n  first\n  A\n    second\n    B\n",
+            "f = a <<~ b\n",
+        )
+        .to_string(),
     );
     // Comments take priority over symbol identifiers; nested block
     // comments; a comment never opens a symbol run.

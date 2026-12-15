@@ -327,28 +327,35 @@ data ResultScan
   | SROk: Scan -> ResultScan
   | SRErr: Span -> LexErrorKind -> ResultScan
 
+data ResultBlank
+  | BROk: Scan -> Option Scan -> ResultBlank
+  | BRErr: Span -> LexErrorKind -> ResultBlank
+
 #[diverges]
-skip-blank: Scan -> ResultScan
-skip-blank s = case peek-char s of
-  None -> SROk s
+skip-blank: Option Scan -> Scan -> ResultBlank
+skip-blank hresume s = case peek-char s of
+  None -> BROk s hresume
   Some c ->
-    if eq-char c ' ' then skip-blank (skip-char s)
+    if eq-char c ' ' then skip-blank hresume (skip-char s)
     else if eq-char c '\t' then
-      if scan-leading s then SRErr (scan-span s) TabInIndentation
-      else skip-blank (skip-char s)
-    else if eq-char c '\n' || eq-char c '\r' then skip-blank (skip-char s)
+      if scan-leading s then BRErr (scan-span s) TabInIndentation
+      else skip-blank hresume (skip-char s)
+    else if eq-char c '\n' || eq-char c '\r' then
+      case hresume of
+        Some jump -> skip-blank None jump
+        None -> skip-blank None (skip-char s)
     else if eq-char c '-' then
       case peek-at s 1 of
-        Some d | eq-char d '-' -> skip-blank (skip-line-comment (skip-char (skip-char s)))
-        _ -> SROk s
+        Some d | eq-char d '-' -> skip-blank hresume (skip-line-comment (skip-char (skip-char s)))
+        _ -> BROk s hresume
     else if eq-char c '{' then
       case peek-at s 1 of
         Some d | eq-char d '-' ->
           case skip-block-comment (skip-char (skip-char s)) 1 of
-            SRErr sp k -> SRErr sp k
-            SROk s2 -> skip-blank s2
-        _ -> SROk s
-    else SROk s
+            SRErr sp k -> BRErr sp k
+            SROk s2 -> skip-blank hresume s2
+        _ -> BROk s hresume
+    else BROk s hresume
 
 #[diverges]
 skip-line-comment: Scan -> Scan
@@ -382,15 +389,18 @@ skip-block-comment s depth = case peek-char s of
 data PairScan
   | Pair: Scan -> List Char -> PairScan
 
-data NumScan
-  | NumScan: Scan -> Nat -> List Char -> NumScan
+data DecPartScan
+  | DecOk: Scan -> Nat -> List Char -> DecPartScan
+  | DecErr: DecPartScan
 
-data HexScan
-  | HS: Scan -> Nat -> Bool -> HexScan
+data RadixScan
+  | RadixOk: Scan -> Nat -> RadixScan
+  | RadixErr: RadixScan
 
 data TokenStep
   | Tok1: Scan -> Token -> TokenStep
   | Tok2: Scan -> Token -> Token -> TokenStep
+  | Tok1Heredoc: Scan -> Token -> Scan -> TokenStep
   | ErrAt: Span -> LexErrorKind -> TokenStep
 
 -- The identifier spelling at the cursor (`lex_word`'s shape: ident
@@ -620,100 +630,147 @@ lex-multiplicity s =
 skip-n-chars: Scan -> U64 -> Scan
 skip-n-chars s n = if eq-u64 n 0 then s else skip-n-chars (skip-char s) (wrapping-sub-u64 n 1)
 
--- Integer and float literals (`lex_number`): hexadecimal folds to
--- the canonical decimal digit string; a float needs `.` immediately
--- followed by a digit; underscores are dropped from the scanned
--- text, and the float text keeps its scanned digits (no
--- canonicalization).
+-- Integer and float literals (`lex_number`): hexadecimal (`0x`), binary
+-- (`0b`), and octal (`0o`) fold to canonical decimal digit strings;
+-- underscores are only permitted between two valid digits of the same part;
+-- a float needs `.` immediately followed by a digit or an exponent `e`/`E`.
 lex-number: Scan -> TokenStep
 lex-number s =
-  if is-zero-x s then
-    case scan-hex-digits (skip-char (skip-char s)) 0 False of
-      HS s3 digits any ->
-        if any then Tok1 s3 (TInt (nat-to-string digits))
-        else ErrAt (scan-span s) MalformedNumber
-  else case scan-dec-digits s 0 Nil of
-    NumScan s2 n rev ->
-      case scan-float-frac s2 rev of
-        None -> Tok1 s2 (TInt (nat-to-string n))
-        Some p -> case p of
-          Pair s3 cs -> Tok1 s3 (TFloat (case string-from-bytes (chars-bytes cs) of Some s -> s; None -> empty-string))
+  let sp0 = scan-span s in
+  case radix-prefix s of
+    Some radix ->
+      case scan-radix-digits (skip-char (skip-char s)) radix 0 False False of
+        RadixOk s3 digits -> Tok1 s3 (TInt (nat-to-string digits))
+        RadixErr -> ErrAt sp0 MalformedNumber
+    None ->
+      case scan-dec-part s 0 Nil False False of
+        DecErr -> ErrAt sp0 MalformedNumber
+        DecOk s2 n rev ->
+          if is-bad-dot-underscore s2 then ErrAt sp0 MalformedNumber
+          else case scan-float-frac sp0 s2 rev of
+            FTNone -> Tok1 s2 (TInt (nat-to-string n))
+            FTErr sp k -> ErrAt sp k
+            FTOk s3 cs -> Tok1 s3 (TFloat (case string-from-bytes (chars-bytes cs) of Some t -> t; None -> empty-string))
 
-is-zero-x: Scan -> Bool
-is-zero-x s = case peek-char s of
+radix-prefix: Scan -> Option Nat
+radix-prefix s = case peek-char s of
   Some c | eq-char c '0' ->
     case peek-at s 1 of
-      Some d | eq-char d 'x' -> True
-      Some d | eq-char d 'X' -> True
-      _ -> False
-  _ -> False
-
--- Hex digits with underscores skipped; the value folds into a Nat.
-#[diverges]
-scan-hex-digits: Scan -> Nat -> Bool -> HexScan
-scan-hex-digits s acc any = case peek-char s of
-  None -> HS s acc any
-  Some c ->
-    case hex-digit-value c of
-      Some n -> scan-hex-digits (skip-char s) (acc * 16 + n) True
-      None ->
-        if eq-char c '_' then scan-hex-digits (skip-char s) acc any
-        else HS s acc any
-
--- Decimal digits with underscores skipped: the value folds into a
--- Nat and the digit text accumulates reversed (underscores dropped).
-#[diverges]
-scan-dec-digits: Scan -> Nat -> List Char -> NumScan
-scan-dec-digits s acc rev = case peek-char s of
-  None -> NumScan s acc rev
-  Some c ->
-    case digit-value c of
-      Some n -> scan-dec-digits (skip-char s) (acc * 10 + n) (Cons c rev)
-      None ->
-        if eq-char c '_' then scan-dec-digits (skip-char s) acc rev
-        else NumScan s acc rev
-
--- The float fraction and/or exponent when present: `.` immediately
--- followed by a digit, OR `e`/`E` followed by optional `+`/`-` and a digit.
--- The scanned text keeps the digits, the dot and the exponent spelled out
--- (underscores dropped).
-scan-float-exp: Scan -> List Char -> Option PairScan
-scan-float-exp s rev = case peek-char s of
-  Some e | eq-char e 'e' || eq-char e 'E' ->
-    case peek-at s 1 of
-      Some f | eq-char f '+' || eq-char f '-' ->
-        case peek-at s 2 of
-          Some d | is-ascii-digit d ->
-            case scan-decimals-rev (skip-char (skip-char s)) (Cons f (Cons e rev)) of
-              Pair s3 cs2 -> Some (Pair s3 (reverse cs2))
-          _ -> None
-      Some d | is-ascii-digit d ->
-        case scan-decimals-rev (skip-char s) (Cons e rev) of
-          Pair s3 cs2 -> Some (Pair s3 (reverse cs2))
+      Some d | eq-char d 'x' || eq-char d 'X' -> Some 16
+      Some d | eq-char d 'b' || eq-char d 'B' -> Some 2
+      Some d | eq-char d 'o' || eq-char d 'O' -> Some 8
       _ -> None
   _ -> None
 
-scan-float-frac: Scan -> List Char -> Option PairScan
-scan-float-frac s rev = case peek-char s of
+digit-val-radix: Nat -> Char -> Option Nat
+digit-val-radix radix c =
+  if radix == 16 then hex-digit-value c
+  else if radix == 8 then
+    case digit-value c of
+      Some n | n < 8 -> Some n
+      _ -> None
+  else if radix == 2 then
+    if eq-char c '0' then Some 0
+    else if eq-char c '1' then Some 1
+    else None
+  else digit-value c
+
+#[diverges]
+scan-radix-digits: Scan -> Nat -> Nat -> Bool -> Bool -> RadixScan
+scan-radix-digits s radix acc any prev-us = case peek-char s of
+  None -> if prev-us || not any then RadixErr else RadixOk s acc
+  Some c ->
+    case digit-val-radix radix c of
+      Some n -> scan-radix-digits (skip-char s) radix (acc * radix + n) True False
+      None ->
+        if eq-char c '_' then
+          if not any || prev-us then RadixErr
+          else scan-radix-digits (skip-char s) radix acc any True
+        else if prev-us || not any || is-alpha-char c || is-ascii-digit c then RadixErr
+        else RadixOk s acc
+
+#[diverges]
+scan-dec-part: Scan -> Nat -> List Char -> Bool -> Bool -> DecPartScan
+scan-dec-part s acc rev any prev-us = case peek-char s of
+  None -> if prev-us then DecErr else DecOk s acc rev
+  Some c ->
+    case digit-value c of
+      Some n -> scan-dec-part (skip-char s) (acc * 10 + n) (Cons c rev) True False
+      None ->
+        if eq-char c '_' then
+          if not any || prev-us then DecErr
+          else scan-dec-part (skip-char s) acc rev any True
+        else if prev-us then DecErr
+        else DecOk s acc rev
+
+is-bad-dot-underscore: Scan -> Bool
+is-bad-dot-underscore s = case peek-char s of
+  Some c | eq-char c '.' ->
+    case peek-at s 1 of
+      Some d | eq-char d '_' ->
+        case peek-at s 2 of
+          Some e | is-ascii-digit e -> True
+          _ -> False
+      _ -> False
+  _ -> False
+
+is-bad-exp-underscore: Scan -> Bool
+is-bad-exp-underscore s = case peek-char s of
+  Some e | eq-char e 'e' || eq-char e 'E' ->
+    case peek-at s 1 of
+      Some u | eq-char u '_' ->
+        case peek-at s 2 of
+          Some d | is-ascii-digit d -> True
+          _ -> False
+      Some sg | eq-char sg '+' || eq-char sg '-' ->
+        case peek-at s 2 of
+          Some u | eq-char u '_' ->
+            case peek-at s 3 of
+              Some d | is-ascii-digit d -> True
+              _ -> False
+          _ -> False
+      _ -> False
+  _ -> False
+
+data FloatTail
+  | FTNone: FloatTail
+  | FTOk: Scan -> List Char -> FloatTail
+  | FTErr: Span -> LexErrorKind -> FloatTail
+
+scan-float-exp: Span -> Scan -> List Char -> FloatTail
+scan-float-exp sp0 s rev =
+  if is-bad-exp-underscore s then FTErr sp0 MalformedNumber
+  else case peek-char s of
+    Some e | eq-char e 'e' || eq-char e 'E' ->
+      case peek-at s 1 of
+        Some f | eq-char f '+' || eq-char f '-' ->
+          case peek-at s 2 of
+            Some d | is-ascii-digit d ->
+              case scan-dec-part (skip-char (skip-char s)) 0 (Cons f (Cons e rev)) False False of
+                DecErr -> FTErr sp0 MalformedNumber
+                DecOk s3 _ cs2 -> FTOk s3 (reverse cs2)
+            _ -> FTNone
+        Some d | is-ascii-digit d ->
+          case scan-dec-part (skip-char s) 0 (Cons e rev) False False of
+            DecErr -> FTErr sp0 MalformedNumber
+            DecOk s3 _ cs2 -> FTOk s3 (reverse cs2)
+        _ -> FTNone
+    _ -> FTNone
+
+scan-float-frac: Span -> Scan -> List Char -> FloatTail
+scan-float-frac sp0 s rev = case peek-char s of
   Some c | eq-char c '.' ->
     case peek-at s 1 of
       Some d | is-ascii-digit d ->
-        case scan-decimals-rev (skip-char s) (Cons '.' rev) of
-          Pair s2 cs ->
-            case scan-float-exp s2 cs of
-              Some p -> Some p
-              None -> Some (Pair s2 (reverse cs))
-      _ -> None
-  _ -> scan-float-exp s rev
-
-#[diverges]
-scan-decimals-rev: Scan -> List Char -> PairScan
-scan-decimals-rev s acc = case peek-char s of
-  None -> Pair s acc
-  Some c ->
-    if is-ascii-digit c then scan-decimals-rev (skip-char s) (Cons c acc)
-    else if eq-char c '_' then scan-decimals-rev (skip-char s) acc
-    else Pair s acc
+        case scan-dec-part (skip-char s) 0 (Cons '.' rev) False False of
+          DecErr -> FTErr sp0 MalformedNumber
+          DecOk s2 _ cs ->
+            case scan-float-exp sp0 s2 cs of
+              FTOk s3 cs2 -> FTOk s3 cs2
+              FTErr sp k -> FTErr sp k
+              FTNone -> FTOk s2 (reverse cs)
+      _ -> FTNone
+  _ -> scan-float-exp sp0 s rev
 
 -- Escape sequences in strings and chars: `\\`, `\"`, `\'`, `\n`,
 -- `\r`, `\t`, `\u{HEX}` with a valid scalar.
@@ -762,15 +819,284 @@ lex-escape-hex s acc = case peek-char s of
       Some n -> if le-u32 acc 268435455 then lex-escape-hex (skip-char s) (wrapping-add-u32 (wrapping-mul-u32 acc 16) n) else CRErr (scan-span s) MalformedUnicodeEscape
       None -> CRErr (scan-span s) MalformedUnicodeEscape
 
--- String literals: decoded UTF-8 content, no raw newline inside.
+-- String literals: single-line `"..."`, dedented triple-quoted `"""..."""`,
+-- and Ruby squiggly heredocs `<<~DELIM` / `<<~'DELIM'`.
 data ResultStr
   | OkS: Scan -> List Char -> ResultStr
   | ErrS: Span -> LexErrorKind -> ResultStr
 
+data ResultUnesc
+  | UnescOk: List Char -> ResultUnesc
+  | UnescErr: Span -> LexErrorKind -> ResultUnesc
+
 lex-string: Scan -> TokenStep
-lex-string s = case lex-string-acc (skip-char s) Nil of
-  ErrS sp k -> ErrAt sp k
-  OkS s2 cs -> Tok1 s2 (TStr (chars-bytes cs))
+lex-string s =
+  let sp0 = scan-span s in
+  let s1 = skip-char s in
+  if eq-opt-char (peek-char s1) '"' && eq-opt-char (peek-at s1 1) '"' then
+    lex-triple-string sp0 (skip-char (skip-char s1)) Nil
+  else case lex-string-acc s1 Nil of
+    ErrS sp k -> ErrAt sp k
+    OkS s2 cs -> Tok1 s2 (TStr (chars-bytes cs))
+
+eq-opt-char: Option Char -> Char -> Bool
+eq-opt-char opt target = case opt of
+  Some c -> eq-char c target
+  None -> False
+
+dedent-triple-raw: List Char -> List Char
+dedent-triple-raw raw =
+  if chars-contain-nl raw then
+    let
+      lines0 = split-char-lines raw Nil Nil
+      lines1 = drop-leading-blank-line lines0
+      lines2 = drop-trailing-blank-line lines1
+    in dedent-char-lines lines2 False
+  else raw
+
+#[diverges]
+lex-triple-string: Span -> Scan -> List Char -> TokenStep
+lex-triple-string sp0 s acc = case peek-char s of
+  None -> ErrAt sp0 UnterminatedString
+  Some c ->
+    if eq-char c '"' && eq-opt-char (peek-at s 1) '"' && eq-opt-char (peek-at s 2) '"' then
+      let
+        s-end = skip-char (skip-char (skip-char s))
+        dedented = dedent-triple-raw (reverse acc)
+      in case unescape-chars sp0 dedented Nil of
+        UnescErr sp k -> ErrAt sp k
+        UnescOk cs -> Tok1 s-end (TStr (chars-bytes cs))
+    else if eq-char c '\\' then
+      let s1 = skip-char s in
+      case peek-char s1 of
+        None -> lex-triple-string sp0 s1 (Cons '\\' acc)
+        Some next ->
+          if eq-char next '\r' then
+            let s2 = skip-char s1 in
+            let s3 = if eq-opt-char (peek-char s2) '\n' then skip-char s2 else s2 in
+            lex-triple-string sp0 s3 (Cons '\n' (Cons '\\' acc))
+          else lex-triple-string sp0 (skip-char s1) (Cons next (Cons '\\' acc))
+    else if eq-char c '\r' then
+      let s1 = skip-char s in
+      let s2 = if eq-opt-char (peek-char s1) '\n' then skip-char s1 else s1 in
+      lex-triple-string sp0 s2 (Cons '\n' acc)
+    else lex-triple-string sp0 (skip-char s) (Cons c acc)
+
+chars-contain-nl: List Char -> Bool
+chars-contain-nl cs = case cs of
+  Nil -> False
+  Cons c rest -> if eq-char c '\n' then True else chars-contain-nl rest
+
+split-char-lines: List Char -> List Char -> List (List Char) -> List (List Char)
+split-char-lines cs cur acc = case cs of
+  Nil -> reverse (Cons (reverse cur) acc)
+  Cons c rest ->
+    if eq-char c '\n' then split-char-lines rest Nil (Cons (reverse cur) acc)
+    else split-char-lines rest (Cons c cur) acc
+
+is-horiz-ws: Char -> Bool
+is-horiz-ws c = eq-char c ' ' || eq-char c '\t'
+
+is-blank-char-line: List Char -> Bool
+is-blank-char-line cs = case cs of
+  Nil -> True
+  Cons c rest -> if is-horiz-ws c then is-blank-char-line rest else False
+
+drop-leading-blank-line: List (List Char) -> List (List Char)
+drop-leading-blank-line ls = case ls of
+  Nil -> Nil
+  Cons first rest -> if is-blank-char-line first then rest else ls
+
+drop-trailing-blank-line: List (List Char) -> List (List Char)
+drop-trailing-blank-line ls = case reverse ls of
+  Nil -> Nil
+  Cons last rest -> if is-blank-char-line last then reverse rest else ls
+
+line-indent-count: List Char -> Nat -> Nat
+line-indent-count cs acc = case cs of
+  Nil -> acc
+  Cons c rest -> if is-horiz-ws c then line-indent-count rest (acc + 1) else acc
+
+min-indent-lines: List (List Char) -> Option Nat -> Option Nat
+min-indent-lines ls cur = case ls of
+  Nil -> cur
+  Cons l rest ->
+    if is-blank-char-line l then min-indent-lines rest cur
+    else
+      let
+        ind = line-indent-count l 0
+        next = case cur of
+          None -> Some ind
+          Some m -> if ind < m then Some ind else Some m
+      in min-indent-lines rest next
+
+strip-n-horiz: Nat -> List Char -> List Char
+strip-n-horiz n cs =
+  if n == 0 then cs
+  else case cs of
+    Nil -> Nil
+    Cons c rest -> if is-horiz-ws c then strip-n-horiz (n - 1) rest else cs
+
+join-dedented: Nat -> List (List Char) -> Bool -> List Char -> List Char
+join-dedented ind ls first acc = case ls of
+  Nil -> reverse acc
+  Cons l rest ->
+    let acc1 = if first then acc else Cons '\n' acc in
+    let acc2 = push-rev-chars (strip-n-horiz ind l) acc1 in
+    join-dedented ind rest False acc2
+
+push-rev-chars: List Char -> List Char -> List Char
+push-rev-chars cs acc = case cs of
+  Nil -> acc
+  Cons c rest -> push-rev-chars rest (Cons c acc)
+
+dedent-char-lines: List (List Char) -> Bool -> List Char
+dedent-char-lines ls trailing-nl = case ls of
+  Nil -> Nil
+  _ ->
+    let ind = case min-indent-lines ls None of Some m -> m; None -> 0 in
+    let body = join-dedented ind ls True Nil in
+    if trailing-nl then reverse (Cons '\n' (reverse body)) else body
+
+unescape-chars: Span -> List Char -> List Char -> ResultUnesc
+unescape-chars sp0 cs acc = case cs of
+  Nil -> UnescOk (reverse acc)
+  Cons c rest ->
+    if not (eq-char c '\\') then unescape-chars sp0 rest (Cons c acc)
+    else case rest of
+      Nil -> UnescErr sp0 BadEscape
+      Cons esc tail ->
+        if eq-char esc '\\' then unescape-chars sp0 tail (Cons '\\' acc)
+        else if eq-char esc '"' then unescape-chars sp0 tail (Cons '"' acc)
+        else if eq-char esc '\'' then unescape-chars sp0 tail (Cons '\'' acc)
+        else if eq-char esc 'n' then unescape-chars sp0 tail (Cons '\n' acc)
+        else if eq-char esc 'r' then unescape-chars sp0 tail (Cons '\r' acc)
+        else if eq-char esc 't' then unescape-chars sp0 tail (Cons '\t' acc)
+        else if eq-char esc 'u' then
+          case tail of
+            Cons brace tail2 | eq-char brace '{' ->
+              case tail2 of
+                Cons first tail3 ->
+                  case hex-digit-u32 first of
+                    Some v -> unescape-hex sp0 tail3 v acc
+                    None -> UnescErr sp0 MalformedUnicodeEscape
+                Nil -> UnescErr sp0 MalformedUnicodeEscape
+            _ -> UnescErr sp0 BadEscape
+        else UnescErr sp0 BadEscape
+
+unescape-hex: Span -> List Char -> U32 -> List Char -> ResultUnesc
+unescape-hex sp0 cs acc-val out = case cs of
+  Nil -> UnescErr sp0 MalformedUnicodeEscape
+  Cons c rest ->
+    if eq-char c '}' then
+      case u32-to-char acc-val of
+        None -> UnescErr sp0 NonScalarEscape
+        Some ch -> unescape-chars sp0 rest (Cons ch out)
+    else case hex-digit-u32 c of
+      Some n ->
+        if le-u32 acc-val 268435455 then
+          unescape-hex sp0 rest (wrapping-add-u32 (wrapping-mul-u32 acc-val 16) n) out
+        else UnescErr sp0 MalformedUnicodeEscape
+      None -> UnescErr sp0 MalformedUnicodeEscape
+
+is-heredoc-delim-start: Char -> Bool
+is-heredoc-delim-start c = is-alpha-char c || eq-char c '_'
+
+is-heredoc-delim-char: Char -> Bool
+is-heredoc-delim-char c = is-alpha-char c || is-ascii-digit c || eq-char c '_'
+
+#[diverges]
+scan-heredoc-delim: Scan -> List Char -> PairScan
+scan-heredoc-delim s acc = case peek-char s of
+  None -> Pair s (reverse acc)
+  Some c ->
+    if is-heredoc-delim-char c then scan-heredoc-delim (skip-char s) (Cons c acc)
+    else Pair s (reverse acc)
+
+#[diverges]
+advance-past-eol: Scan -> Option Scan
+advance-past-eol s = case peek-char s of
+  None -> None
+  Some c ->
+    if eq-char c '\n' then Some (skip-char s)
+    else if eq-char c '\r' then
+      let s1 = skip-char s in
+      Some (if eq-opt-char (peek-char s1) '\n' then skip-char s1 else s1)
+    else advance-past-eol (skip-char s)
+
+#[diverges]
+scan-one-line: Scan -> List Char -> PairScan
+scan-one-line s acc = case peek-char s of
+  None -> Pair s (reverse acc)
+  Some c ->
+    if eq-char c '\n' then Pair (skip-char s) (reverse acc)
+    else if eq-char c '\r' then
+      let s1 = skip-char s in
+      let s2 = if eq-opt-char (peek-char s1) '\n' then skip-char s1 else s1 in
+      Pair s2 (reverse acc)
+    else scan-one-line (skip-char s) (Cons c acc)
+
+drop-horiz-ws: List Char -> List Char
+drop-horiz-ws cs = case cs of
+  Nil -> Nil
+  Cons c rest -> if is-horiz-ws c then drop-horiz-ws rest else cs
+
+eq-char-list: List Char -> List Char -> Bool
+eq-char-list a b = case (a, b) of
+  (Nil, Nil) -> True
+  (Cons x xs, Cons y ys) -> if eq-char x y then eq-char-list xs ys else False
+  _ -> False
+
+data HeredocScan
+  | HDOk: List (List Char) -> Scan -> HeredocScan
+  | HDErr: HeredocScan
+
+#[diverges]
+scan-heredoc-body: Scan -> List Char -> List (List Char) -> HeredocScan
+scan-heredoc-body s delim acc = case peek-char s of
+  None -> HDErr
+  Some _ ->
+    case scan-one-line s Nil of
+      Pair s2 line ->
+        if eq-char-list (drop-horiz-ws line) delim then HDOk (reverse acc) s2
+        else scan-heredoc-body s2 delim (Cons line acc)
+
+finish-heredoc: Span -> Option Scan -> Scan -> List Char -> Bool -> TokenStep
+finish-heredoc sp0 hresume s-after delim raw =
+  let
+    body-start = case hresume of
+      Some pos -> Some pos
+      None -> advance-past-eol s-after
+  in case body-start of
+    None -> ErrAt sp0 UnterminatedString
+    Some bs ->
+      case scan-heredoc-body bs delim Nil of
+        HDErr -> ErrAt sp0 UnterminatedString
+        HDOk lines s-resume ->
+          let dedented = dedent-char-lines lines True in
+          if raw then Tok1Heredoc s-after (TStr (chars-bytes dedented)) s-resume
+          else case unescape-chars sp0 dedented Nil of
+            UnescErr sp k -> ErrAt sp k
+            UnescOk cs -> Tok1Heredoc s-after (TStr (chars-bytes cs)) s-resume
+
+lex-heredoc-or-symbol: Span -> Option Scan -> Scan -> TokenStep
+lex-heredoc-or-symbol sp0 hresume s =
+  let s3 = skip-char (skip-char (skip-char s)) in
+  case peek-char s3 of
+    Some q | eq-char q '\'' ->
+      let s4 = skip-char s3 in
+      case peek-char s4 of
+        Some c | is-heredoc-delim-start c ->
+          case scan-heredoc-delim s4 Nil of
+            Pair s5 delim ->
+              if eq-opt-char (peek-char s5) '\'' then
+                finish-heredoc sp0 hresume (skip-char s5) delim True
+              else ErrAt sp0 UnterminatedString
+        _ -> lex-symbol s
+    Some c | is-heredoc-delim-start c ->
+      case scan-heredoc-delim s3 Nil of
+        Pair s5 delim -> finish-heredoc sp0 hresume s5 delim False
+    _ -> lex-symbol s
 
 #[diverges]
 lex-string-acc: Scan -> List Char -> ResultStr
@@ -1067,30 +1393,36 @@ pst-brackets p = case p of PState c sc ib pd bd -> bd
 -- tightness discipline reads: whether the previous emitted token was a
 -- var or con identifier (so `1/n` and `(a + b)/c` divide), and whether
 -- it was a qualification slash (so a keyword spelling after it is a
--- path segment rather than a keyword).
+-- path segment rather than a keyword), plus optional heredoc resume cursor.
 data LexCtx
-  | LexCtx: Option PrimState -> Option String -> Option U64 -> Bool -> Bool -> LexCtx
+  | LexCtx: Option PrimState -> Option String -> Option U64 -> Bool -> Bool -> Option Scan -> LexCtx
 
 lex-ctx-prim: LexCtx -> Option PrimState
-lex-ctx-prim c = case c of LexCtx p l u i q -> p
+lex-ctx-prim c = case c of LexCtx p l u i q h -> p
 
 lex-ctx-last: LexCtx -> Option String
-lex-ctx-last c = case c of LexCtx p l u i q -> l
+lex-ctx-last c = case c of LexCtx p l u i q h -> l
 
 lex-ctx-unsafe-column: LexCtx -> Option U64
-lex-ctx-unsafe-column c = case c of LexCtx p l u i q -> u
+lex-ctx-unsafe-column c = case c of LexCtx p l u i q h -> u
 
 lex-ctx-last-ident: LexCtx -> Bool
-lex-ctx-last-ident c = case c of LexCtx p l u i q -> i
+lex-ctx-last-ident c = case c of LexCtx p l u i q h -> i
 
 lex-ctx-after-qual: LexCtx -> Bool
-lex-ctx-after-qual c = case c of LexCtx p l u i q -> q
+lex-ctx-after-qual c = case c of LexCtx p l u i q h -> q
+
+lex-ctx-heredoc: LexCtx -> Option Scan
+lex-ctx-heredoc c = case c of LexCtx p l u i q h -> h
 
 set-lex-prim: LexCtx -> Option PrimState -> LexCtx
-set-lex-prim c p = LexCtx p (lex-ctx-last c) (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c)
+set-lex-prim c p = LexCtx p (lex-ctx-last c) (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c) (lex-ctx-heredoc c)
 
 set-lex-last: LexCtx -> Option String -> LexCtx
-set-lex-last c l = LexCtx (lex-ctx-prim c) l (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c)
+set-lex-last c l = LexCtx (lex-ctx-prim c) l (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c) (lex-ctx-heredoc c)
+
+set-lex-heredoc: LexCtx -> Option Scan -> LexCtx
+set-lex-heredoc c h = LexCtx (lex-ctx-prim c) (lex-ctx-last c) (lex-ctx-unsafe-column c) (lex-ctx-last-ident c) (lex-ctx-after-qual c) h
 
 -- The registered target-IR family names a `prim` body may open.
 is-family-word: Option String -> Bool
@@ -1156,7 +1488,7 @@ note-token at-line-start col t c =
   let noted = note-last t c in
   let was-ident = is-ident-tok t in
   let unsafe-here = if is-unsafe-word t then Some col else None in
-  let c1 = LexCtx (lex-ctx-prim noted) (lex-ctx-last noted) unsafe-here was-ident (is-qual-slash-tok t) in
+  let c1 = LexCtx (lex-ctx-prim noted) (lex-ctx-last noted) unsafe-here was-ident (is-qual-slash-tok t) (lex-ctx-heredoc noted) in
   if is-prim-word t then
     let opening = case lex-ctx-unsafe-column c of
           Some before -> if at-line-start then col else before
@@ -1222,39 +1554,43 @@ span-end-at sp s = case sp of
   Span a b l c -> Span a (scan-off s) l c
 
 lex-tokens: Bytes -> Lexed
-lex-tokens b = scan-all (LexCtx None None None False False) (Scan b 0 1 1 True None) Nil
+lex-tokens b = scan-all (LexCtx None None None False False None) (Scan b 0 1 1 True None) Nil
 
 #[diverges]
 scan-all: LexCtx -> Scan -> List LToken -> Lexed
-scan-all ctx s acc = case skip-blank s of
-  SRErr sp k -> LexedFail sp k
-  SROk s2 ->
+scan-all ctx s acc = case skip-blank (lex-ctx-heredoc ctx) s of
+  BRErr sp k -> LexedFail sp k
+  BROk s2 hresume2 ->
+    let ctx0 = set-lex-heredoc ctx hresume2 in
     let sp0 = scan-span s2 in
     let at-line-start = scan-leading s2 in
     case peek-char s2 of
       None -> LexedTokens (reverse (Cons (mk-ltoken sp0 False TEOF) acc))
       Some c ->
-        if eq-char c '{' && at-prim-fragment ctx then
+        if eq-char c '{' && at-prim-fragment ctx0 then
           case lex-fragment s2 of
             FragErr sp k -> LexedFail sp k
             FragOk text close s3 ->
-              scan-all (set-lex-last ctx None) s3
+              scan-all (set-lex-last ctx0 None) s3
                 (Cons (mk-ltoken close False (TPunct ("}")))
                   (Cons (mk-ltoken sp0 False (TPrimFrag text))
                     (Cons (mk-ltoken sp0 False (TPunct ("{"))) acc)))
         else if eq-char c '$' && is-dollar-paren s2 then
           let s3 = skip-char (skip-char s2) in
           let sp1 = span-end-at sp0 s3 in
-          let ctx1 = note-token at-line-start (span-col sp0) (TPunct ("$")) ctx in
+          let ctx1 = note-token at-line-start (span-col sp0) (TPunct ("$")) ctx0 in
           scan-all ctx1 s3 (Cons (mk-ltoken sp1 False (TPunct ("(")))
             (Cons (mk-ltoken sp1 False (TPunct ("$"))) acc))
-        else case scan-token (lex-ctx-after-qual ctx) (lex-ctx-last-ident ctx) s2 sp0 of
+        else case scan-token (lex-ctx-after-qual ctx0) (lex-ctx-last-ident ctx0) hresume2 s2 sp0 of
           ErrAt sp k -> LexedFail sp k
           Tok1 s3 t ->
-            let ctx1 = note-token at-line-start (span-col sp0) t ctx in
+            let ctx1 = note-token at-line-start (span-col sp0) t ctx0 in
+            scan-all ctx1 s3 (Cons (mk-ltoken (span-end-at sp0 s3) False t) acc)
+          Tok1Heredoc s3 t next-resume ->
+            let ctx1 = set-lex-heredoc (note-token at-line-start (span-col sp0) t ctx0) (Some next-resume) in
             scan-all ctx1 s3 (Cons (mk-ltoken (span-end-at sp0 s3) False t) acc)
           Tok2 s3 t1 t2 ->
-            let ctx1 = note-token at-line-start (span-col sp0) t1 ctx in
+            let ctx1 = note-token at-line-start (span-col sp0) t1 ctx0 in
             let sp1 = span-end-at sp0 s3 in
             scan-all ctx1 s3 (Cons (mk-ltoken sp1 False t2) (Cons (mk-ltoken sp1 False t1) acc))
 
@@ -1263,8 +1599,8 @@ scan-all ctx s acc = case skip-blank s of
 -- qualification slash (a keyword spelling after one is a path segment)
 -- and whether it was a var or con identifier (a `/` after one, tight on
 -- its right, qualifies rather than divides).
-scan-token: Bool -> Bool -> Scan -> Span -> TokenStep
-scan-token after-qual last-ident s sp0 =
+scan-token: Bool -> Bool -> Option Scan -> Scan -> Span -> TokenStep
+scan-token after-qual last-ident hresume s sp0 =
   case peek-char s of
     None -> Tok1 s TEOF
     Some c ->
@@ -1300,6 +1636,8 @@ scan-token after-qual last-ident s sp0 =
           None -> lex-symbol s
       else if eq-char c '$' then Tok1 (skip-char s) (TPunct ("$"))
       else if eq-char c '\\' then Tok1 (skip-char s) (TPunct ("\\"))
+      else if eq-char c '<' && eq-opt-char (peek-at s 1) '<' && eq-opt-char (peek-at s 2) '~' then
+        lex-heredoc-or-symbol sp0 hresume s
       else if eq-char c '-' then lex-minus s
       else if eq-char c '"' then lex-string s
       else if eq-char c '\'' then lex-tick s

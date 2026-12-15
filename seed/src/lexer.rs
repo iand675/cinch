@@ -474,6 +474,129 @@ fn canon_dec(s: &str) -> String {
     }
 }
 
+/// Check whether `chars[pos..]` starts a Ruby squiggly heredoc opener
+/// (`<<~DELIM` or `<<~'DELIM'`). Returns `Some((delim, raw, consumed_chars))`
+/// when a well-formed opener is present, or `None` when `<<~` should be
+/// treated as an ordinary operator (or when a malformed `'DELIM` needs a
+/// diagnostic in the main lexer).
+fn parse_heredoc_opener_at(chars: &[char], pos: usize) -> Option<(String, bool, usize)> {
+    if chars.get(pos) != Some(&'<')
+        || chars.get(pos + 1) != Some(&'<')
+        || chars.get(pos + 2) != Some(&'~')
+    {
+        return None;
+    }
+    let mut k = pos + 3;
+    let raw = if chars.get(k) == Some(&'\'') {
+        k += 1;
+        true
+    } else {
+        false
+    };
+    let Some(&first) = chars.get(k) else {
+        return None;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return None;
+    }
+    let start = k;
+    while let Some(&c) = chars.get(k) {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            k += 1;
+        } else {
+            break;
+        }
+    }
+    let delim: String = chars[start..k].iter().collect();
+    if raw {
+        if chars.get(k) != Some(&'\'') {
+            return None;
+        }
+        k += 1;
+    }
+    Some((delim, raw, k - pos))
+}
+
+/// Ruby `<<~`-style dedent: find the minimum number of leading `' '` / `'\t'`
+/// characters across all non-blank lines, strip up to that many leading
+/// whitespace characters from every line, and join with `'\n'`. When
+/// `trailing_newline` is true and `lines` is non-empty, appends a final `'\n'`.
+fn dedent_lines(lines: &[String], trailing_newline: bool) -> String {
+    if lines.is_empty() {
+        return String::new();
+    }
+    let min_indent = lines
+        .iter()
+        .filter(|l| l.chars().any(|c| c != ' ' && c != '\t'))
+        .map(|l| l.chars().take_while(|c| *c == ' ' || *c == '\t').count())
+        .min()
+        .unwrap_or(0);
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let mut to_skip = min_indent;
+        for c in line.chars() {
+            if to_skip > 0 && (c == ' ' || c == '\t') {
+                to_skip -= 1;
+            } else {
+                out.push(c);
+            }
+        }
+    }
+    if trailing_newline {
+        out.push('\n');
+    }
+    out
+}
+
+/// Decode Cinch string escape sequences (`\\`, `\"`, `\'`, `\n`, `\r`, `\t`,
+/// `\u{HEX}`) from a raw string slice.
+fn unescape_string(raw: &str, span: Span) -> Result<String> {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let Some(esc) = chars.next() else {
+            return Err(Error::at(span, "unterminated escape sequence"));
+        };
+        let decoded = match esc {
+            '\\' => '\\',
+            '"' => '"',
+            '\'' => '\'',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'u' => {
+                if chars.next() != Some('{') {
+                    return Err(Error::at(span, "expected `{` after \\u escape"));
+                }
+                let mut hex = String::new();
+                loop {
+                    match chars.next() {
+                        Some('}') => break,
+                        Some(h) if h.is_ascii_hexdigit() => hex.push(h),
+                        _ => return Err(Error::at(span, "malformed \\u escape")),
+                    }
+                }
+                let v = u32::from_str_radix(&hex, 16)
+                    .map_err(|_| Error::at(span, "malformed \\u escape"))?;
+                match char::from_u32(v) {
+                    Some(ch) => ch,
+                    None => return Err(Error::at(span, "\\u escape is not a Unicode scalar value")),
+                }
+            }
+            _ => return Err(Error::at(span, "unknown escape sequence")),
+        };
+        out.push(decoded);
+    }
+    Ok(out)
+}
+
 /// Normalize optional Unicode math/logic aliases to their canonical pure-ASCII
 /// tokens outside of string literals, character literals, and comments.
 /// Pure-ASCII files take an O(n) zero-allocation fast path.
@@ -488,15 +611,20 @@ fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
     let mut block_depth: usize = 0;
     let mut in_line_comment = false;
     let mut in_string = false;
+    let mut in_triple_string = false;
     let mut in_char = false;
+    let mut pending_heredocs: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     while i < n {
         let c = chars[i];
         if in_line_comment {
             out.push(c);
+            i += 1;
             if c == '\n' {
                 in_line_comment = false;
+                if !pending_heredocs.is_empty() {
+                    consume_heredoc_bodies_verbatim(&chars, &mut i, &mut out, &mut pending_heredocs);
+                }
             }
-            i += 1;
             continue;
         }
         if block_depth > 0 {
@@ -512,6 +640,25 @@ fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
                 out.push('-');
                 out.push('}');
                 i += 2;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if in_triple_string {
+            if c == '\\' && i + 1 < n {
+                out.push(c);
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == '"' && i + 2 < n && chars[i + 1] == '"' && chars[i + 2] == '"' {
+                out.push('"');
+                out.push('"');
+                out.push('"');
+                in_triple_string = false;
+                i += 3;
                 continue;
             }
             out.push(c);
@@ -544,6 +691,12 @@ fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
             i += 1;
             continue;
         }
+        if c == '\n' && !pending_heredocs.is_empty() {
+            out.push(c);
+            i += 1;
+            consume_heredoc_bodies_verbatim(&chars, &mut i, &mut out, &mut pending_heredocs);
+            continue;
+        }
         if c == '-' && i + 1 < n && chars[i + 1] == '-' {
             in_line_comment = true;
             out.push('-');
@@ -556,6 +709,24 @@ fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
             out.push('{');
             out.push('-');
             i += 2;
+            continue;
+        }
+        if c == '<' {
+            if let Some((delim, _, len)) = parse_heredoc_opener_at(&chars, i) {
+                for &ch in &chars[i..i + len] {
+                    out.push(ch);
+                }
+                pending_heredocs.push_back(delim);
+                i += len;
+                continue;
+            }
+        }
+        if c == '"' && i + 2 < n && chars[i + 1] == '"' && chars[i + 2] == '"' {
+            in_triple_string = true;
+            out.push('"');
+            out.push('"');
+            out.push('"');
+            i += 3;
             continue;
         }
         if c == '"' {
@@ -590,6 +761,46 @@ fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
         i += 1;
     }
     std::borrow::Cow::Owned(out)
+}
+
+/// Copy queued heredoc bodies verbatim into `out` so Unicode math characters
+/// inside heredoc bodies are never rewritten by `normalize_unicode_math`.
+fn consume_heredoc_bodies_verbatim(
+    chars: &[char],
+    i: &mut usize,
+    out: &mut String,
+    pending: &mut std::collections::VecDeque<String>,
+) {
+    let n = chars.len();
+    while let Some(delim) = pending.pop_front() {
+        while *i < n {
+            let line_start = *i;
+            while *i < n && chars[*i] != '\n' && chars[*i] != '\r' {
+                out.push(chars[*i]);
+                *i += 1;
+            }
+            let line_end = *i;
+            if *i < n && chars[*i] == '\r' {
+                out.push('\r');
+                *i += 1;
+                if *i < n && chars[*i] == '\n' {
+                    out.push('\n');
+                    *i += 1;
+                }
+            } else if *i < n && chars[*i] == '\n' {
+                out.push('\n');
+                *i += 1;
+            }
+            let mut k = line_start;
+            while k < line_end && (chars[k] == ' ' || chars[k] == '\t') {
+                k += 1;
+            }
+            let rest: String = chars[k..line_end].iter().collect();
+            if rest == delim {
+                break;
+            }
+        }
+    }
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>> {
@@ -637,6 +848,11 @@ struct Lexer {
     /// True immediately after emitting `Tok::QualSlash`, so trailing keyword
     /// path segments like `cinch/type` or `crypto/tls/spec` lex as `VarId`.
     after_qual_slash: bool,
+    /// When one or more Ruby squiggly heredocs (`<<~DELIM`) were opened on the
+    /// current line, holds the scanner position `(i, line, col, leading)` right
+    /// after the last heredoc's closing delimiter line so `skip_blank` jumps
+    /// over the already-consumed body lines at the end of the opening line.
+    heredoc_resume: Option<(usize, u32, u32, bool)>,
 }
 
 impl Lexer {
@@ -653,6 +869,7 @@ impl Lexer {
             last_word_col: 0,
             last_was_ident: false,
             after_qual_slash: false,
+            heredoc_resume: None,
         }
     }
 
@@ -962,8 +1179,18 @@ impl Lexer {
                 Some('\t') if self.leading => {
                     return Err(Error::at(self.span(), "tabs are rejected in indentation"));
                 }
-                Some('\t') | Some('\n') | Some('\r') => {
+                Some('\t') => {
                     self.bump();
+                }
+                Some('\n') | Some('\r') => {
+                    if let Some((hi, hline, hcol, hleading)) = self.heredoc_resume.take() {
+                        self.i = hi;
+                        self.line = hline;
+                        self.col = hcol;
+                        self.leading = hleading;
+                    } else {
+                        self.bump();
+                    }
                 }
                 Some('-') if self.peek_at(1) == Some('-') => {
                     while let Some(c) = self.peek() {
@@ -1094,6 +1321,9 @@ impl Lexer {
             '\\' => {
                 self.bump();
                 Ok(Tok::Backslash)
+            }
+            '<' if self.peek_at(1) == Some('<') && self.peek_at(2) == Some('~') => {
+                self.lex_heredoc_or_symbol(span)
             }
             '-' => self.lex_minus(),
             '"' => self.lex_string(),
@@ -1363,92 +1593,280 @@ impl Lexer {
         }
     }
 
-    fn lex_number(&mut self, span: Span) -> Result<Tok> {
-        let mut raw = String::new();
-        if self.peek() == Some('0') && matches!(self.peek_at(1), Some('x') | Some('X')) {
-            raw.push(self.bump().unwrap());
-            raw.push(self.bump().unwrap());
-            let mut digits = String::new();
-            while let Some(c) = self.peek() {
-                if c.is_ascii_hexdigit() {
-                    digits.push(c);
-                    self.bump();
-                } else if c == '_' {
-                    self.bump();
+    /// Advance a detached cursor `(i, line, col, leading)` by one character,
+    /// mirroring `Lexer::bump`.
+    fn advance_cursor(&self, cur: &mut (usize, u32, u32, bool)) -> Option<char> {
+        let c = self.cs.get(cur.0).copied()?;
+        cur.0 += 1;
+        match c {
+            '\n' => {
+                cur.1 += 1;
+                cur.2 = 1;
+                cur.3 = true;
+            }
+            '\r' => {
+                if self.cs.get(cur.0).copied() != Some('\n') {
+                    cur.1 += 1;
+                    cur.2 = 1;
+                    cur.3 = true;
+                }
+            }
+            _ => {
+                cur.2 += 1;
+                if !c.is_whitespace() {
+                    cur.3 = false;
+                }
+            }
+        }
+        Some(c)
+    }
+
+    /// Ruby squiggly heredoc (`<<~DELIM` or raw `<<~'DELIM'`). Falls back to
+    /// `lex_symbol` when `<<~` is not immediately followed by a valid delimiter.
+    fn lex_heredoc_or_symbol(&mut self, span: Span) -> Result<Tok> {
+        // Check for malformed `<<~'DELIM` (unclosed single quote on delimiter).
+        if self.peek_at(3) == Some('\'')
+            && self
+                .peek_at(4)
+                .map(|c| c.is_ascii_alphabetic() || c == '_')
+                .unwrap_or(false)
+        {
+            let mut k = 4usize;
+            while let Some(c) = self.peek_at(k) {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    k += 1;
                 } else {
                     break;
                 }
             }
-            if digits.is_empty() {
-                return Err(Error::at(span, "malformed hexadecimal literal"));
+            if self.peek_at(k) != Some('\'') {
+                return Err(Error::at(span, "unterminated heredoc delimiter"));
             }
-            // Hexadecimal literals are unbounded like decimal ones: fold
-            // the digits into a decimal digit string one nybble at a time.
-            let mut dec = String::from("0");
-            for c in digits.chars() {
-                let d = c.to_digit(16).unwrap();
-                dec_mul_add(&mut dec, 16, d);
-            }
-            return Ok(Tok::Int(canon_dec(&dec)));
         }
+        let Some((delim, raw, consumed)) = parse_heredoc_opener_at(&self.cs, self.i) else {
+            return Ok(self.lex_symbol());
+        };
+        for _ in 0..consumed {
+            self.bump();
+        }
+        // Locate the start of this heredoc's body: immediately after the
+        // previous heredoc's closing line if one was already opened on this
+        // line, or immediately after the newline ending the current line.
+        let mut cur = match self.heredoc_resume {
+            Some(pos) => pos,
+            None => {
+                let mut pos = (self.i, self.line, self.col, self.leading);
+                let mut found_nl = false;
+                while let Some(c) = self.advance_cursor(&mut pos) {
+                    if c == '\n' {
+                        found_nl = true;
+                        break;
+                    }
+                    if c == '\r' {
+                        if self.cs.get(pos.0).copied() == Some('\n') {
+                            self.advance_cursor(&mut pos);
+                        }
+                        found_nl = true;
+                        break;
+                    }
+                }
+                if !found_nl {
+                    return Err(Error::at(span, "unterminated heredoc literal"));
+                }
+                pos
+            }
+        };
+        let mut lines: Vec<String> = Vec::new();
+        loop {
+            if cur.0 >= self.cs.len() {
+                return Err(Error::at(span, "unterminated heredoc literal"));
+            }
+            let mut line = String::new();
+            while let Some(c) = self.advance_cursor(&mut cur) {
+                if c == '\n' {
+                    break;
+                }
+                if c == '\r' {
+                    if self.cs.get(cur.0).copied() == Some('\n') {
+                        self.advance_cursor(&mut cur);
+                    }
+                    break;
+                }
+                line.push(c);
+            }
+            let trimmed_leading = line.trim_start_matches(|c| c == ' ' || c == '\t');
+            if trimmed_leading == delim {
+                self.heredoc_resume = Some((cur.0, cur.1, cur.2, true));
+                let dedented = dedent_lines(&lines, true);
+                let value = if raw {
+                    dedented
+                } else {
+                    unescape_string(&dedented, span)?
+                };
+                return Ok(Tok::StrLit(value));
+            }
+            lines.push(line);
+        }
+    }
+
+    fn scan_radix_int(
+        &mut self,
+        span: Span,
+        radix: u32,
+        name: &str,
+        is_digit: fn(char) -> bool,
+    ) -> Result<Tok> {
+        self.bump(); // '0'
+        self.bump(); // 'x'/'b'/'o'
+        let mut digits = String::new();
+        let mut prev_underscore = false;
         while let Some(c) = self.peek() {
-            if c.is_ascii_digit() {
-                raw.push(c);
+            if is_digit(c) {
+                digits.push(c);
+                prev_underscore = false;
                 self.bump();
             } else if c == '_' {
+                if digits.is_empty() || prev_underscore {
+                    return Err(Error::at(span, format!("invalid underscore in {name} literal")));
+                }
+                prev_underscore = true;
                 self.bump();
             } else {
                 break;
             }
+        }
+        if prev_underscore {
+            return Err(Error::at(span, format!("invalid underscore in {name} literal")));
+        }
+        if digits.is_empty() {
+            return Err(Error::at(span, format!("malformed {name} literal")));
+        }
+        if self.peek().map(|c| c.is_ascii_alphanumeric()).unwrap_or(false) {
+            return Err(Error::at(span, format!("malformed {name} literal")));
+        }
+        let mut dec = String::from("0");
+        for c in digits.chars() {
+            let d = c.to_digit(radix).unwrap();
+            dec_mul_add(&mut dec, radix, d);
+        }
+        Ok(Tok::Int(canon_dec(&dec)))
+    }
+
+    fn scan_dec_part(&mut self, span: Span, out: &mut String, name: &str) -> Result<()> {
+        let mut any = false;
+        let mut prev_underscore = false;
+        while let Some(c) = self.peek() {
+            if c.is_ascii_digit() {
+                out.push(c);
+                any = true;
+                prev_underscore = false;
+                self.bump();
+            } else if c == '_' {
+                if !any || prev_underscore {
+                    return Err(Error::at(span, format!("invalid underscore in {name} literal")));
+                }
+                prev_underscore = true;
+                self.bump();
+            } else {
+                break;
+            }
+        }
+        if prev_underscore {
+            return Err(Error::at(span, format!("invalid underscore in {name} literal")));
+        }
+        Ok(())
+    }
+
+    fn lex_number(&mut self, span: Span) -> Result<Tok> {
+        if self.peek() == Some('0') {
+            match self.peek_at(1) {
+                Some('x') | Some('X') => {
+                    return self.scan_radix_int(span, 16, "hexadecimal", |c| c.is_ascii_hexdigit());
+                }
+                Some('b') | Some('B') => {
+                    return self.scan_radix_int(span, 2, "binary", |c| c == '0' || c == '1');
+                }
+                Some('o') | Some('O') => {
+                    return self.scan_radix_int(span, 8, "octal", |c| ('0'..='7').contains(&c));
+                }
+                _ => {}
+            }
+        }
+        let mut raw = String::new();
+        self.scan_dec_part(span, &mut raw, "numeric")?;
+        // Reject `1._5` (underscore directly after decimal point before digits).
+        if self.peek() == Some('.')
+            && self.peek_at(1) == Some('_')
+            && self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false)
+        {
+            return Err(Error::at(span, "invalid underscore in float literal"));
         }
         // A float has `.` followed by a digit (`. ` otherwise starts
         // qualification or projection) OR an exponent `e`/`E` followed by an
         // optional sign and at least one digit (`1e-4`, `1e50`).
         let has_frac = self.peek() == Some('.')
             && self.peek_at(1).map(|c| c.is_ascii_digit()).unwrap_or(false);
-        let has_exp = matches!(self.peek(), Some('e') | Some('E'))
-            && match self.peek_at(1) {
-                Some(c) if c.is_ascii_digit() => true,
-                Some('+') | Some('-') => self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false),
-                _ => false,
-            };
+        let has_exp = if !has_frac {
+            // Reject `1e_5`, `1e+_5`, `1e-_5`.
+            if matches!(self.peek(), Some('e') | Some('E')) {
+                let bad_exp_us = match self.peek_at(1) {
+                    Some('_') => self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false),
+                    Some('+') | Some('-') => {
+                        self.peek_at(2) == Some('_')
+                            && self.peek_at(3).map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                if bad_exp_us {
+                    return Err(Error::at(span, "invalid underscore in float literal"));
+                }
+            }
+            matches!(self.peek(), Some('e') | Some('E'))
+                && match self.peek_at(1) {
+                    Some(c) if c.is_ascii_digit() => true,
+                    Some('+') | Some('-') => {
+                        self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    }
+                    _ => false,
+                }
+        } else {
+            false
+        };
         if has_frac || has_exp {
             if has_frac {
                 raw.push(self.bump().unwrap());
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
-                        raw.push(c);
-                        self.bump();
-                    } else if c == '_' {
-                        self.bump();
-                    } else {
-                        break;
-                    }
-                }
+                self.scan_dec_part(span, &mut raw, "float")?;
             }
             if matches!(self.peek(), Some('e') | Some('E')) {
-                raw.push(self.bump().unwrap());
-                if matches!(self.peek(), Some('+') | Some('-')) {
-                    raw.push(self.bump().unwrap());
-                }
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
-                        raw.push(c);
-                        self.bump();
-                    } else if c == '_' {
-                        self.bump();
-                    } else {
-                        break;
+                let bad_exp_us = match self.peek_at(1) {
+                    Some('_') => self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false),
+                    Some('+') | Some('-') => {
+                        self.peek_at(2) == Some('_')
+                            && self.peek_at(3).map(|c| c.is_ascii_digit()).unwrap_or(false)
                     }
+                    _ => false,
+                };
+                if bad_exp_us {
+                    return Err(Error::at(span, "invalid underscore in float literal"));
+                }
+                let valid_exp = match self.peek_at(1) {
+                    Some(c) if c.is_ascii_digit() => true,
+                    Some('+') | Some('-') => {
+                        self.peek_at(2).map(|c| c.is_ascii_digit()).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                if valid_exp {
+                    raw.push(self.bump().unwrap());
+                    if matches!(self.peek(), Some('+') | Some('-')) {
+                        raw.push(self.bump().unwrap());
+                    }
+                    self.scan_dec_part(span, &mut raw, "float")?;
                 }
             }
             return Ok(Tok::FloatLit(raw));
         }
-        let cleaned: String = {
-            let src: String = raw.chars().filter(|c| *c != '_').collect();
-            src
-        };
-        Ok(Tok::Int(canon_dec(&cleaned)))
+        Ok(Tok::Int(canon_dec(&raw)))
     }
 
     fn lex_string(&mut self) -> Result<Tok> {
@@ -1457,7 +1875,7 @@ impl Lexer {
         if self.peek() == Some('"') && self.peek_at(1) == Some('"') {
             self.bump();
             self.bump();
-            let mut s = String::new();
+            let mut raw = String::new();
             loop {
                 match self.peek() {
                     None => {
@@ -1467,19 +1885,54 @@ impl Lexer {
                         self.bump();
                         self.bump();
                         self.bump();
-                        return Ok(Tok::StrLit(s));
+                        break;
                     }
                     Some('\\') => {
+                        raw.push(self.bump().unwrap());
+                        if let Some(next) = self.bump() {
+                            if next == '\r' && self.peek() == Some('\n') {
+                                self.bump();
+                                raw.push('\n');
+                            } else if next == '\r' {
+                                raw.push('\n');
+                            } else {
+                                raw.push(next);
+                            }
+                        }
+                    }
+                    Some('\r') => {
                         self.bump();
-                        let c = self.lex_escape(span)?;
-                        s.push(c);
+                        if self.peek() == Some('\n') {
+                            self.bump();
+                        }
+                        raw.push('\n');
                     }
                     Some(c) => {
                         self.bump();
-                        s.push(c);
+                        raw.push(c);
                     }
                 }
             }
+            let dedented = if raw.contains('\n') {
+                let mut lines: Vec<String> = raw.split('\n').map(|s| s.to_string()).collect();
+                if lines
+                    .first()
+                    .is_some_and(|l| l.chars().all(|c| c == ' ' || c == '\t'))
+                {
+                    lines.remove(0);
+                }
+                if lines
+                    .last()
+                    .is_some_and(|l| l.chars().all(|c| c == ' ' || c == '\t'))
+                {
+                    lines.pop();
+                }
+                dedent_lines(&lines, false)
+            } else {
+                raw
+            };
+            let decoded = unescape_string(&dedented, span)?;
+            return Ok(Tok::StrLit(decoded));
         }
         let mut s = String::new();
         loop {
@@ -1963,30 +2416,210 @@ mod tests {
     #[test]
     fn numbers() {
         assert_eq!(
-            kinds("10 0x1F 1_000"),
+            kinds("10 0x1F 1_000 0b1010_0101 0B11 0o755 0O1_7"),
             vec![
                 Tok::Int("10".into()),
                 Tok::Int("31".into()),
                 Tok::Int("1000".into()),
+                Tok::Int("165".into()),
+                Tok::Int("3".into()),
+                Tok::Int("493".into()),
+                Tok::Int("15".into()),
                 Tok::Eof
             ]
         );
         assert_eq!(
-            kinds("0x00 007 18446744073709551616"),
+            kinds("-0xFF -0b1010 -0o77 -1_000"),
+            vec![
+                Tok::Int("-255".into()),
+                Tok::Int("-10".into()),
+                Tok::Int("-63".into()),
+                Tok::Int("-1000".into()),
+                Tok::Eof
+            ]
+        );
+        assert_eq!(
+            kinds("0x00 0b0 0o0 007 18446744073709551616 0b1_00000000_00000000_00000000_00000000_00000000_00000000_00000000_00000000"),
             vec![
                 Tok::Int("0".into()),
+                Tok::Int("0".into()),
+                Tok::Int("0".into()),
                 Tok::Int("7".into()),
+                Tok::Int("18446744073709551616".into()),
                 Tok::Int("18446744073709551616".into()),
                 Tok::Eof
             ]
         );
-        assert!(matches!(kinds("1.5").as_slice(), [Tok::FloatLit(_), Tok::Eof]));
+        assert_eq!(
+            kinds("1.5 1_000.25_5e+1_0 -3_0.5_0"),
+            vec![
+                Tok::FloatLit("1.5".into()),
+                Tok::FloatLit("1000.255e+10".into()),
+                Tok::FloatLit("-30.50".into()),
+                Tok::Eof
+            ]
+        );
+    }
+
+    #[test]
+    fn malformed_numbers_and_underscores_rejected() {
+        for bad in [
+            "0x",
+            "0b",
+            "0o",
+            "0x_1",
+            "0b_1",
+            "0o_7",
+            "0x1__f",
+            "0b1__0",
+            "0o7__7",
+            "0x1_",
+            "0b1_",
+            "0o7_",
+            "0b102",
+            "0o78",
+            "0x1g",
+            "1__000",
+            "100_",
+            "1_.5",
+            "1._5",
+            "1_e2",
+            "1e_2",
+            "1e+_2",
+            "1e-_2",
+            "1.5_",
+            "1.5__0",
+            "1e10_",
+            "1e1__0",
+        ] {
+            assert!(lex(bad).is_err(), "expected lexical error for `{bad}`");
+        }
     }
 
     #[test]
     fn strings_and_chars() {
         assert_eq!(kinds(r#""a\n\u{41}""#), vec![Tok::StrLit("a\nA".into()), Tok::Eof]);
         assert_eq!(kinds("'x'"), vec![Tok::CharLit("x".into()), Tok::Eof]);
+    }
+
+    #[test]
+    fn triple_quoted_multiline_strings() {
+        assert_eq!(kinds(r#""""hello""""#), vec![Tok::StrLit("hello".into()), Tok::Eof]);
+        assert_eq!(kinds(r#""""""""#), vec![Tok::StrLit("".into()), Tok::Eof]);
+        assert_eq!(
+            kinds("\"\"\"\n  hello\n    world\n  \"\"\""),
+            vec![Tok::StrLit("hello\n  world".into()), Tok::Eof]
+        );
+        assert_eq!(
+            kinds("\"\"\"\n    hello\n\n    world\n  \"\"\""),
+            vec![Tok::StrLit("hello\n\nworld".into()), Tok::Eof]
+        );
+        assert_eq!(
+            kinds("\"\"\"\n  \\thello\n  world\n  \"\"\""),
+            vec![Tok::StrLit("\thello\nworld".into()), Tok::Eof]
+        );
+        assert_eq!(
+            kinds("\"\"\"\n  say \"hi\" and \\\"\\\"\\\"\n  \"\"\""),
+            vec![Tok::StrLit("say \"hi\" and \"\"\"".into()), Tok::Eof]
+        );
+        assert_eq!(
+            kinds("\"\"\"\n  a → b\n  \"\"\""),
+            vec![Tok::StrLit("a → b".into()), Tok::Eof]
+        );
+        assert!(lex("\"\"\"unterminated").is_err());
+    }
+
+    #[test]
+    fn ruby_squiggly_heredocs() {
+        let src = "x = <<~EOF\n  hello\n    world\n  EOF\ny = 2\n";
+        let toks = lex(src).unwrap();
+        assert_eq!(
+            toks.iter().map(|t| &t.tok).collect::<Vec<_>>(),
+            vec![
+                &Tok::VarId("x".into()),
+                &Tok::Equals,
+                &Tok::StrLit("hello\n  world\n".into()),
+                &Tok::VarId("y".into()),
+                &Tok::Equals,
+                &Tok::Int("2".into()),
+                &Tok::Eof,
+            ]
+        );
+        assert_eq!(toks[3].span.line(), 5);
+        assert_eq!(toks[3].span.col(), 1);
+
+        // Raw squiggly heredoc preserves backslashes verbatim.
+        let raw = "x = <<~'RAW'\n  line\\n\\t\\\\\n  RAW\n";
+        assert_eq!(
+            kinds(raw),
+            vec![
+                Tok::VarId("x".into()),
+                Tok::Equals,
+                Tok::StrLit("line\\n\\t\\\\\n".into()),
+                Tok::Eof,
+            ]
+        );
+
+        // Escaped squiggly heredoc decodes escapes after dedent.
+        let esc = "x = <<~ESC\n  \\thello\n  \\u{41}\n  ESC\n";
+        assert_eq!(
+            kinds(esc),
+            vec![
+                Tok::VarId("x".into()),
+                Tok::Equals,
+                Tok::StrLit("\thello\nA\n".into()),
+                Tok::Eof,
+            ]
+        );
+
+        // Empty heredoc produces "".
+        assert_eq!(
+            kinds("<<~EOF\n  EOF\n"),
+            vec![Tok::StrLit("".into()), Tok::Eof]
+        );
+
+        // Expression continuing on opening line + multiple heredocs on one line.
+        let multi = "p = (<<~A, <<~B) -- two heredocs\n  first\n  A\n    second\n    B\nz = 1\n";
+        let mtoks = lex(multi).unwrap();
+        assert_eq!(
+            mtoks.iter().map(|t| &t.tok).collect::<Vec<_>>(),
+            vec![
+                &Tok::VarId("p".into()),
+                &Tok::Equals,
+                &Tok::LParen,
+                &Tok::StrLit("first\n".into()),
+                &Tok::Comma,
+                &Tok::StrLit("second\n".into()),
+                &Tok::RParen,
+                &Tok::VarId("z".into()),
+                &Tok::Equals,
+                &Tok::Int("1".into()),
+                &Tok::Eof,
+            ]
+        );
+        assert_eq!(mtoks[7].span.line(), 6);
+
+        // Unicode math inside heredoc body is not rewritten.
+        assert_eq!(
+            kinds("<<~DOC\n  a → b\n  DOC\n"),
+            vec![Tok::StrLit("a → b\n".into()), Tok::Eof]
+        );
+
+        // Spaced `<<~` remains an ordinary operator.
+        assert_eq!(
+            kinds("a <<~ b"),
+            vec![
+                Tok::VarId("a".into()),
+                Tok::Op("<<~".into()),
+                Tok::VarId("b".into()),
+                Tok::Eof,
+            ]
+        );
+
+        // Unterminated heredocs and delimiters are rejected.
+        assert!(lex("<<~EOF").is_err());
+        assert!(lex("<<~EOF\n  hello\n").is_err());
+        assert!(lex("<<~'EOF\n  hello\n  EOF\n").is_err());
     }
 
     #[test]

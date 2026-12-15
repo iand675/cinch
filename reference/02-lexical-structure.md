@@ -142,12 +142,18 @@ main = 0
 
 # Numeric literals
 
-Integer literals are decimal digit sequences or `0x`-prefixed hexadecimal sequences. Single `_` characters may separate digits and are stripped during lexing, and leading zeros normalize (`007` is `7`, `0x1F` is `31`). Literals keep arbitrary precision through lexing and are range-checked against their expected type during typechecking (see [numbers and primitives](05-numbers-and-primitives.md)).
+Integer literals may be written in decimal, hexadecimal (`0x` / `0X`), binary (`0b` / `0B`), or octal (`0o` / `0O`). Single `_` separators may appear between digits in any integer or floating-point literal and are stripped during lexing (leading, trailing, consecutive, or prefix/dot/exponent-adjacent underscores such as `0x_1`, `1__000`, `100_`, `1_.5`, or `1._5` are rejected). Leading zeros normalize (`007` is `7`, `0x1F` is `31`, `0b1010` is `10`, `0o755` is `493`). Literals keep arbitrary precision through lexing and are range-checked against their expected type during typechecking (see [numbers and primitives](05-numbers-and-primitives.md)).
 
 <!-- cinch:run exit=0 -->
 ```cinch
 hex: Int
 hex = 0x1F
+
+bin: Int
+bin = 0b1010_0101
+
+oct: Int
+oct = 0o755
 
 under: Int
 under = 1_000
@@ -156,7 +162,7 @@ padded: Int
 padded = 007
 
 main: Int
-main = if hex + under + padded == 1038 then 0 else 1
+main = if hex + bin + oct + under + padded == 1696 then 0 else 1
 ```
 
 Digits on both sides of `.` (such as `1.5` or `42.0`) lex as a floating-point literal, which checks at `F32`, `F64`, or float refinement types (and is rejected at integer types):
@@ -174,7 +180,12 @@ Because fractional recognition requires digits on both sides of `.`, module path
 
 # Strings, characters, and symbols
 
-Double-quoted string literals produce `String` values (immutable UTF-8) and disallow raw newlines. Supported escapes are newline (`\n`), tab (`\t`), backslash (`\\`), double quote (`\"`), and hexadecimal Unicode scalar values (`\u{...}`):
+Double-quoted string literals produce `String` values (immutable UTF-8) and disallow raw newlines. Supported escapes are newline (`\n`), carriage return (`\r`), tab (`\t`), backslash (`\\`), double quote (`\"`), single quote (`\'`), and hexadecimal Unicode scalar values (`\u{...}`).
+
+For multiline text, Cinch provides two Ruby-inspired forms that automatically strip common leading indentation (computed across all non-blank lines):
+
+- **Squiggly heredocs (`<<~DELIM` and raw `<<~'DELIM'`):** The body starts on the line after the opening line and runs until a line containing only optional indentation and `DELIM`. Common leading whitespace is stripped and each non-empty body preserves its trailing newline. `<<~DELIM` processes escape sequences after dedenting; `<<~'DELIM'` is verbatim (no escape processing). Expressions may continue on the opening line (such as `(<<~A, <<~B)` or `<<~EOF <> "!"`).
+- **Dedented triple-quoted strings (`"""..."""`):** A single-line `"""..."""` decodes directly; a multiline `"""..."""` strips the opening newline and closing indentation line, strips common leading indentation across non-blank content lines, and processes escape sequences without adding an extra trailing newline.
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -196,12 +207,32 @@ quoted = "say \"hi\""
 slashed: String
 slashed = "a\\b"
 
+heredoc: String
+heredoc = <<~TEXT
+  hello
+    world
+  TEXT
+
+raw-doc: String
+raw-doc = <<~'RAW'
+  a\nb
+  RAW
+
+triple: String
+triple = """
+  hello
+    world
+  """
+
 main: Int
 main =
   if upper == plain
     && string-length tabbed == 3
     && string-length quoted == 8
     && string-length slashed == 3
+    && heredoc == "hello\n  world\n"
+    && raw-doc == "a\\nb\n"
+    && triple == "hello\n  world"
   then 0
   else 1
 ```
