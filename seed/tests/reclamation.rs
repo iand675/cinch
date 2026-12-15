@@ -66,7 +66,11 @@ fn expect_leaked_project(tag: &str, src: &str, extra: &[(&str, &str)], code: i32
     let main = src.replace("__DIR__", &dir.display().to_string());
     std::fs::write(dir.join("Main.cinch"), main).expect("write source");
     for (file, text) in extra {
-        std::fs::write(dir.join(file), text).expect("write module");
+        let path = dir.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create module directory");
+        }
+        std::fs::write(path, text).expect("write module");
     }
     for debug in [false, true] {
         let exe = build(&dir, debug);
@@ -105,8 +109,8 @@ fn large_constructor_reclaims_fields_in_multiple_mask_words() {
 const LISTS: &str = r#"
 import data/list
 
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Nat -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons (nat-to-int n) acc)
 
 sumL: List Int -> Int -> Int
 sumL xs acc = case xs of
@@ -262,8 +266,8 @@ total t = case t of
   Leaf -> 0
   Node l v r -> total l + v + total r
 
-fill: Int -> Tree -> Tree
-fill n t = if n == 0 then t else fill (n - 1) (insert ((n * 37) - (n / 7) * 7) t)
+fill: Nat -> Tree -> Tree
+fill n t = if n == 0 then t else fill (n - 1) (insert (let i = nat-to-int n in (i * 37) - (i / 7) * 7) t)
 
 main: Int
 main = if total (fill 200 Leaf) > 0 then 0 else 1
@@ -277,8 +281,8 @@ fn trees_rebuilt_by_insertion_are_freed() {
 const CLOSURES: &str = r#"
 import data/list
 
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Nat -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons (nat-to-int n) acc)
 
 add3: Int -> Int -> Int -> Int
 add3 a b c = a + b + c
@@ -327,7 +331,7 @@ fn dictionaries_are_freed() {
 }
 
 const BIGNUMS: &str = r#"
-grow: Int -> Int -> Int
+grow: Nat -> Int -> Int
 grow n acc = if n == 0 then acc else grow (n - 1) (acc * 3)
 
 main: Int
@@ -360,10 +364,10 @@ fn loop_program(n: usize, rounds: usize) -> String {
         r#"
 import data/list
 
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Nat -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons (nat-to-int n) acc)
 
-rounds: Int -> Int -> Int
+rounds: Nat -> Int -> Int
 rounds k acc = if k == 0 then acc else rounds (k - 1) (acc + length (build {n} Nil))
 
 main: Int
@@ -403,8 +407,6 @@ fn a_million_cell_list_drops_without_stack_growth() {
 // Coverage programs: each `main` checks its own results and exits with one
 // bit per failed check, so a nonzero exit names the check and a leak or a
 // debug trap is a reclamation fault rather than a wrong answer.
-
-const BUILDER: &str = include_str!("../prelude/text/builder.cinch");
 
 const STRINGS: &str = r#"
 import text/builder
@@ -466,7 +468,7 @@ main = check-run 5 + check-size 5 + check-concat 5 + check-slice 5 + check-bytes
 
 #[test]
 fn strings_builders_and_bytes_are_freed() {
-    expect_leaked_project("strings", STRINGS, &[("text/builder.cinch", BUILDER)], 0, 0);
+    expect_leaked("strings", STRINGS, 0, 0);
 }
 
 const EFFECTS: &str = r#"
@@ -485,18 +487,20 @@ same a b = string-compare a b == 0
 -- Every clause resumes, with the argument string's length.
 check-resumed: Nat -> Int
 check-resumed n =
-  let r = handle tally (string-concat "ab" (nat-to-string n)) + tally "xyz" with (handler Tally
-    return x -> x * 10
-    tally s resume k -> k (string-length s))
+  let r = handle tally (string-concat "ab" (nat-to-string n)) + tally "xyz" with (handler Tally {
+    return x -> x * 10;
+    tally s resume k -> k (string-length s)
+  })
   in if r == 60 then 0 else 1
 
 -- The clause drops its continuation, which holds the list.
 check-dropped: Nat -> Int
 check-dropped n =
   let xs = build n Nil in
-  let r = handle list-length xs + tally "q" with (handler Tally
-    return x -> x
-    tally s resume k -> 7)
+  let r = handle list-length xs + tally "q" with (handler Tally {
+    return x -> x;
+    tally s resume k -> 7
+  })
   in if r == 7 then 0 else 2
 
 check-fs: forall r. Path -> [IO r] Int
@@ -806,8 +810,8 @@ fn functor_and_traversable_methods_over_heap_elements_are_freed() {
 }
 
 const POLY: &str = r#"
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Nat -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons (nat-to-int n) acc)
 
 same: String -> String -> Bool
 same a b = string-compare a b == 0
@@ -828,9 +832,9 @@ check-i64 n =
       (v, vs) -> if eq-i64 v (nat-to-i64 (n + 1)) && list-length vs == 3 then 0 else 2
   else 2
 
-check-list: Int -> Int
+check-list: Nat -> Int
 check-list n = case spread (build n Nil) (build (n + 1) Nil) of
-  (v, vs) -> if length v == n + 1 && length vs == 3 then 0 else 4
+  (v, vs) -> if length v == nat-to-int n + 1 && length vs == 3 then 0 else 4
 
 check-string: Nat -> Int
 check-string n = case spread (nat-to-string n) "y" of
@@ -857,8 +861,8 @@ fn one_polymorphic_function_at_raw_obj_and_tobj_types_is_freed() {
 }
 
 const LET_POLY: &str = r#"
-build: Int -> List Int -> List Int
-build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Nat -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons (nat-to-int n) acc)
 
 append-l: forall a. List a -> List a -> List a
 append-l xs ys = case xs of
@@ -876,20 +880,22 @@ snd: forall a. (a, a) -> a
 snd p = case p of
   (a, b) -> b
 
-check-twice: Int -> Int
+check-twice: Nat -> Int
 check-twice n =
+  let ni = nat-to-int n in
   let twice = \k x -> k x x in
   let xs = twice (\a b -> append-l a b) (build n Nil) in
-  let m = twice (\a b -> a + b) n in
+  let m = twice (\a b -> a + b) ni in
   let s = twice (\a b -> string-concat a b) "ab" in
-  if length xs == 2 * n && sum-list 0 xs == n * (n + 1) && m == 2 * n && same s "abab" then 0 else 1
+  if length xs == 2 * ni && sum-list 0 xs == ni * (ni + 1) && m == 2 * ni && same s "abab" then 0 else 1
 
-check-pair: Int -> Int
+check-pair: Nat -> Int
 check-pair n =
+  let ni = nat-to-int n in
   let dup = \y -> (y, y) in
-  let p = dup (n * 1000000000000000000000) in
+  let p = dup (ni * 1000000000000000000000) in
   let q = dup (build n Nil) in
-  if fst p == snd p && length (append-l (fst q) (snd q)) == 2 * n then 0 else 2
+  if fst p == snd p && length (append-l (fst q) (snd q)) == 2 * ni then 0 else 2
 
 main: Int
 main = check-twice 30 + check-pair 30
@@ -938,12 +944,14 @@ check-nested n =
 
 check-letrec: Nat -> Int
 check-letrec n =
-  letrec ev = \k x -> if k == 0 then Nil else Cons x (od (k - 1) x); od = \k x -> if k == 0 then Nil else ev (k - 1) x
+  letrec
+    ev = \xs -> case xs of Nil -> Nil; Cons x rest -> Cons x (od rest)
+    od = \xs -> case xs of Nil -> Nil; Cons _ rest -> ev rest
   in
-  letrec rep = \k x -> if k == 0 then Nil else Cons (pair-with n x) (rep (k - 1) x)
+  letrec rep = \xs -> case xs of Nil -> Nil; Cons x rest -> Cons (pair-with n x) (rep rest)
   in
-  let a = if length (ev 3 True) == 2 && length (od 4 (nat-to-string n)) == 2 then 0 else 4 in
-  let b = if length (rep 3 'q') == 3 && length (rep 2 (Cons n Nil)) == 2 then 0 else 4 in
+  let a = if length (ev [True, False, True]) == 2 && length (od ["a", "b", "c", nat-to-string n]) == 2 then 0 else 4 in
+  let b = if length (rep ['q', 'r', 's']) == 3 && length (rep [Cons n Nil, Nil]) == 2 then 0 else 4 in
   a + b
 
 pair-with: forall a. Nat -> a -> (Nat, a)

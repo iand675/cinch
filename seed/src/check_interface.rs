@@ -4,7 +4,6 @@
 // Display spellings must never be used to guess a nominal's definition.
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct DefinitionScheme {
     text: String,
     display: Option<String>,
@@ -16,7 +15,6 @@ struct DefinitionScheme {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct DefinitionInstanceHeader {
     class: String,
     target: String,

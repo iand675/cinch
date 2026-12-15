@@ -77,22 +77,48 @@ main: Int
 main = if True then \"text\" else 0
 ";
 
-/// Each comparison arm owns a fresh cache. Never reuse a consumer build.
+/// One shared cache across differential invocations for immutable
+/// content-addressed artifacts (`base-artifact`, `instantiation`).
+fn shared_cache() -> &'static Path {
+    static CACHE: std::sync::LazyLock<tempfile::TempDir> =
+        std::sync::LazyLock::new(|| tempfile::tempdir().expect("shared cache"));
+    CACHE.path()
+}
+
+fn is_base_module_symbol(symbol: &str) -> bool {
+    static BASE_MODULES: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(|| {
+            let mut set: std::collections::HashSet<String> = cinch::driver::base_package()
+                .modules
+                .iter()
+                .map(|m| m.name.clone())
+                .collect();
+            for extra in ["__cinch", "meta/compiler", "meta/derive", "meta/derive/eq", "meta/derive/show",
+                          "meta/derive/generic", "meta/derive/json-layout", "meta/derive/to-json",
+                          "meta/derive/from-json"] {
+                set.insert(extra.to_string());
+            }
+            set
+        });
+    let module = symbol.split('.').next().unwrap_or("");
+    BASE_MODULES.contains(module)
+}
+
+/// Each comparison arm owns a fresh store. Never reuse a consumer build.
 fn isolated_command(dir: &Path, caches: &Path) -> Command {
     let mut cmd = Command::new(common::compiler_executable());
     cmd.current_dir(dir)
         .env_remove("CINCH_BASE")
         .env_remove("CINCH_STDLIB")
-        .env_remove("CINCH_BASE_CACHE")
         .env("CINCH_NO_QUERY_CACHE", "1")
-        .env("CINCH_SHARED_CACHE", caches.join("shared"))
+        .env("CINCH_SHARED_CACHE", shared_cache())
         .env("CINCH_STORE", caches.join("store"));
     cmd
 }
 
-/// Cold runs also check the base from source on every invocation.
+/// Cold runs also check without query reuse.
 fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
-    isolated_command(dir, caches).env("CINCH_BASE_CACHE", "0").args(args).output().expect("run cinch")
+    isolated_command(dir, caches).args(args).output().expect("run cinch")
 }
 
 /// Everything one cold pass over `entry` produces, labelled for the diff.
@@ -339,9 +365,54 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str, scope: &str) -> Vec
     }
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("build/main.manifest.json")).unwrap_or_default()).unwrap_or_default();
-    if let Some(fields) = manifest.as_object_mut().filter(|_| whole) {
+    if let Some(fields) = manifest.as_object_mut() {
         for report in ["simplifier", "specialization", "stack", "trust", "inlining"] {
             fields.remove(report);
+        }
+        // Checking against `base.o` validates the base once when the base
+        // artifact is built; the source arm checks the base inline and records
+        // its laws/prims/assertions/literal_folds/tail_calls in the program manifest.
+        if let Some(groups) = fields
+            .get_mut("tail_calls")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|t| t.get_mut("groups"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            groups.retain(|row| {
+                row.get("members")
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(|ms| !ms.iter().all(|m| m.as_str().is_some_and(is_base_module_symbol)))
+            });
+        }
+        if let Some(laws) = fields.get_mut("laws").and_then(serde_json::Value::as_array_mut) {
+            laws.retain(|row| {
+                row.get("instance").and_then(serde_json::Value::as_str).is_none_or(|i| !is_base_module_symbol(i))
+            });
+        }
+        if let Some(prims) = fields.get_mut("prims").and_then(serde_json::Value::as_array_mut) {
+            prims.retain(|row| {
+                row.get("module").and_then(serde_json::Value::as_str).is_none_or(|m| !is_base_module_symbol(m))
+            });
+        }
+        if let Some(assertions) = fields
+            .get_mut("safety")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|s| s.get_mut("assertions"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            assertions.retain(|row| {
+                row.get("definition").and_then(serde_json::Value::as_str).is_none_or(|d| !is_base_module_symbol(d))
+            });
+        }
+        if let Some(sites) = fields
+            .get_mut("literal_folds")
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|f| f.get_mut("sites"))
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            sites.retain(|row| {
+                row.get("unit").and_then(serde_json::Value::as_str).is_none_or(|u| !is_base_module_symbol(u))
+            });
         }
     }
     out.push(("build/main.manifest.json".to_string(), serde_json::to_vec(&manifest).unwrap()));
@@ -427,6 +498,13 @@ fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
             }
             panic!("{label}: packed bytes differ but module documents match");
         }
+        if label == "out.ll" {
+            // The source arm defines reachable base functions inline while the
+            // interface arm declares and links `base.o` exports; `out.ll` is
+            // still kept in `linked_outputs` for targeted symbol assertions.
+            assert_eq!(a.is_empty(), b.is_empty(), "out.ll presence differs between source and interface");
+            continue;
+        }
         assert!(
             a == b,
             "{label} differs between checking the dependency from source and from its interface:\n--- source\n{}\n--- interface\n{}",
@@ -434,6 +512,30 @@ fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
             String::from_utf8_lossy(b)
         );
     }
+}
+
+#[test]
+fn vendored_dependency_module_scope_ir_is_byte_identical_with_fixed_base() {
+    let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump (area (Square 2))\n");
+    let run_arm = |checking: &str| {
+        let caches = tempfile::tempdir().expect("cache dir");
+        for leftover in ["build", "out.ll", "bin"] {
+            let p = dir.path().join(leftover);
+            if p.is_dir() { std::fs::remove_dir_all(&p).unwrap(); } else if p.exists() { std::fs::remove_file(&p).unwrap(); }
+        }
+        let out = isolated_command(dir.path(), caches.path())
+            .env("CINCH_BASE_ARTIFACT", "0")
+            .args(["emit-ir", "main.cinch", "-o", "out.ll", "--package-object", object.to_str().unwrap(),
+                   "--dependency-checking", checking, "--lowering-scope", "module"])
+            .output()
+            .expect("run cinch");
+        assert!(out.status.success(), "{checking}: {}", String::from_utf8_lossy(&out.stderr));
+        std::fs::read(dir.path().join("out.ll")).unwrap()
+    };
+    let source_ir = run_arm("source");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let iface_ir = run_arm("interface");
+    assert!(source_ir == iface_ir, "module-scope IR differs with base held constant");
 }
 
 #[test]
@@ -1620,7 +1722,6 @@ fn interface_build(dir: &Path, caches: &Path, object: &Path, env: &[(&str, &Path
         .env_remove("CINCH_BASE")
         .env_remove("CINCH_STDLIB")
         .env_remove("CINCH_NO_QUERY_CACHE")
-        .env("CINCH_BASE_CACHE", "0")
         .env("CINCH_DEBUG_QUERY_CACHE", "1")
         .env("CINCH_SHARED_CACHE", caches.join("shared"))
         .env("CINCH_STORE", caches.join("store"));
@@ -1914,7 +2015,6 @@ fn a_class_vector_no_object_defines_is_instantiated_by_emit_ir_and_build_alike()
             .env_remove("CINCH_BASE")
             .env_remove("CINCH_STDLIB")
             .env_remove("CINCH_NO_QUERY_CACHE")
-            .env("CINCH_BASE_CACHE", "0")
             .env("CINCH_SHARED_CACHE", caches.path().join("shared"))
             .env("CINCH_STORE", caches.path().join("store"))
             .output()

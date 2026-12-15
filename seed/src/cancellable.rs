@@ -24,7 +24,6 @@ use crate::{Error, Result};
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub(crate) enum ConcKind {
     Spawn,
     WithBackground,
@@ -63,7 +62,6 @@ impl ConcKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub(crate) struct CFn {
     pub arity: u16,
     pub suspended: bool,
@@ -72,7 +70,6 @@ pub(crate) struct CFn {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub(crate) struct CLocalFn {
     pub arity: u16,
     pub suspended: bool,
@@ -90,7 +87,6 @@ pub(crate) enum CtorFlowRepr {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub(crate) enum CExpr {
     Triv,
     Var(u32),

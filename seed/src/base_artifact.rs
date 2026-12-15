@@ -63,9 +63,8 @@ pub const ENTRY_SOURCE: &str = concat!(
 /// them out. Every other `CINCH_*` variable is part of the key: one this
 /// list does not name costs a separate artifact, never a wrong one.
 ///
-/// - `CINCH_SHARED_CACHE`, `CINCH_BASE_CACHE`, `CINCH_DEBUG_BASE_CACHE`,
-///   `CINCH_DEBUG_BASE_ARTIFACT`, `CINCH_BASE_ARTIFACT`: cache locations,
-///   switches and logs.
+/// - `CINCH_SHARED_CACHE`, `CINCH_DEBUG_BASE_ARTIFACT`,
+///   `CINCH_BASE_ARTIFACT`: cache locations, switches and logs.
 /// - `CINCH_BASE`, `CINCH_STDLIB`: where the base is found; its bytes are
 ///   hashed instead, so two copies of one base share an artifact.
 /// - `CINCH_TRACE_DRIVER_PHASES`, `CINCH_MEM_PROFILE`,
@@ -80,8 +79,6 @@ pub const ENTRY_SOURCE: &str = concat!(
 /// `CINCH_CLANG` stays in the key: it assembles the object.
 pub(crate) const KEY_FREE_VARIABLES: &[&str] = &[
     "CINCH_SHARED_CACHE",
-    "CINCH_BASE_CACHE",
-    "CINCH_DEBUG_BASE_CACHE",
     "CINCH_DEBUG_BASE_ARTIFACT",
     "CINCH_BASE_ARTIFACT",
     "CINCH_BASE",
@@ -366,7 +363,11 @@ pub fn build(dir: &Path, profile: &crate::core::TargetProfile) -> Result<BaseArt
     std::fs::write(&entry, ENTRY_SOURCE)
         .map_err(|e| Error::plain(format!("{}: {e}", entry.display())))?;
     let object = dir.join("base.o");
-    let options = DriverOptions { emit_modules: base_module_names(), ..DriverOptions::default() };
+    let options = DriverOptions {
+        emit_modules: base_module_names(),
+        dependency_checking: crate::driver::DependencyChecking::Source,
+        ..DriverOptions::default()
+    };
     crate::driver::driver_with_profile_opts(
         Mode::EmitObject,
         crate::driver::stage_mode_from_env(),
@@ -493,7 +494,11 @@ mod tests {
         std::fs::create_dir(&program).expect("program dir");
         let main = program.join("Main.cinch");
         std::fs::write(&main, "main: Int\nmain = 0\n").expect("program");
-        let options = DriverOptions { no_query_cache: true, ..DriverOptions::default() };
+        let options = DriverOptions {
+            no_query_cache: true,
+            dependency_checking: crate::driver::DependencyChecking::Source,
+            ..DriverOptions::default()
+        };
         crate::driver::driver_with_profile_opts(
             Mode::EmitIr,
             crate::driver::stage_mode_from_env(),

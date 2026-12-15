@@ -20594,7 +20594,6 @@ const COND_FACT: &str = "%cond";
 /// path invalidate it, D192), and the locals its names denoted there (a
 /// scope where a name denotes another value does not receive it).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct Fact {
     comparisons: Vec<ComparisonCertificate>,
     prop: PTerm,
@@ -20606,14 +20605,12 @@ pub(crate) struct Fact {
 /// its decision tree binds the fact its test establishes. `end` is the
 /// write-log position once the scrutinee has been evaluated.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct Reading {
     kind: ReadingKind,
     end: usize,
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 enum ReadingKind {
     /// A `Bool` read as a predicate: the facts of its two outcomes.
     Bool { pos: Vec<Fact>, neg: Vec<Fact> },

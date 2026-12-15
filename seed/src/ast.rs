@@ -7,7 +7,6 @@ use crate::{Error, Result};
 use std::sync::{Arc, OnceLock};
 
 #[derive(crate::StackClone, Debug, Default)]
-#[derive(crate::Snap)]
 struct NameExtra {
     local: Option<LocalBinding>,
     scoped: Option<Arc<ScopedReference>>,
@@ -21,7 +20,6 @@ struct NameExtra {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Name {
     pub text: String,
     pub span: Span,
@@ -32,7 +30,6 @@ pub struct Name {
 }
 
 /// Opaque identity of one lexical name occurrence, preserved by syntax clones.
-#[derive(crate::Snap)]
 pub(crate) struct SyntaxNode(Arc<OnceLock<Box<ResolvedName>>>);
 
 impl SyntaxNode {
@@ -44,7 +41,6 @@ impl SyntaxNode {
 /// An opaque lexical binder, independent of its current printed spelling.
 /// Cloning syntax preserves this handle; a new binder gets a distinct handle.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub struct LocalBinding(Arc<()>);
 
 impl LocalBinding {
@@ -200,7 +196,6 @@ impl Name {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct ResolvedName {
     kind: RefKind,
     module: String,
@@ -210,7 +205,6 @@ pub struct ResolvedName {
 /// A source reference's frozen visibility, including an empty candidate set.
 /// Constructors retain alternatives until their expected type is available.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct ScopedReference {
     origin: String,
     spelling: String,
@@ -244,7 +238,6 @@ impl ScopedReference {
 /// Compiler-created source visibility. A descriptive module string cannot
 /// create this capability through the public syntax-object API.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub(crate) struct GlobalScope {
     module: String,
     names: Arc<std::collections::BTreeMap<(u8, Vec<String>), Vec<ResolvedName>>>,
@@ -292,7 +285,6 @@ impl ResolvedName {
 
 /// `seg { "/" seg }`: a slash-separated module path (`data/list`, `Crypto/Tls`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ModPath {
     pub segments: Vec<Name>,
 }
@@ -310,7 +302,6 @@ impl ModPath {
 
 /// `{ mod_seg "/" } con_id`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ConPath {
     pub segments: Vec<Name>,
 }
@@ -328,7 +319,6 @@ impl ConPath {
 
 /// `{ mod_seg "/" } var_id`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct VarPath {
     pub quals: Vec<Name>,
     pub name: Name,
@@ -345,7 +335,6 @@ impl VarPath {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct EffectRow {
     /// Effect labels: a constructor path with at most one region or type argument.
     pub labels: Vec<(ConPath, Vec<Name>)>,
@@ -356,14 +345,12 @@ pub struct EffectRow {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum Specificity {
     Specified,
     Inferred,
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TypeBinder {
     pub name: Name,
     /// Optional kind or domain annotation, as in `(a: Type)` or `{k: Type}`.
@@ -379,7 +366,6 @@ impl TypeBinder {
 
 /// `Cls t` or `(r: Cls t)` in a `=>` constraint prefix.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Constraint {
     pub name: Option<Name>,
     pub class: ConPath,
@@ -391,7 +377,6 @@ pub struct Constraint {
 /// `r: Cls t`), a refinement obligation (`Ordered xs`, `length xs > 1`),
 /// or a preservation obligation (`Preserves (<>) p`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Oblig {
     Class(Constraint),
     Pred(Type),
@@ -411,7 +396,6 @@ impl Oblig {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Type {
     /// A native macro's instantiated `Code` result expectation.
     Elaborated(Box<crate::types::Scheme>, Span),
@@ -508,7 +492,6 @@ impl Type {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Pat {
     Var(Name, Span),
     Wild(Span),
@@ -546,7 +529,6 @@ pub enum Pat {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum PatRecordField {
     Field(Name, Option<Pat>),
     /// `$(#fields fs)` inside a record pattern quotation.
@@ -594,7 +576,6 @@ pub fn negate_float_literal(raw: &str) -> String {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct AltArm {
     /// `#[...]` attributes before the pattern.
     pub attrs: Vec<Attribute>,
@@ -607,7 +588,6 @@ pub struct AltArm {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Alt {
     Arm(AltArm),
     /// `$(#alts e)` inside a `case` quotation.
@@ -638,7 +618,6 @@ impl Alt {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum LocalDecl {
     /// `name: ty`.
     Sig { name: Name, ty: Type, span: Span },
@@ -655,7 +634,6 @@ pub enum LocalDecl {
 /// run from the opening delimiter through its matching close; the tree is
 /// macro input and only becomes terms or declarations at expansion.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TokenTree {
     pub tokens: Vec<crate::lexer::Token>,
     pub span: Span,
@@ -731,7 +709,6 @@ impl TokenTree {
 
 /// One `#[name(args)]` or `#![name(args)]` attribute.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Attribute {
     /// The dotted attribute name (`repr`, `meta`, ...).
     pub path: Vec<Name>,
@@ -753,7 +730,6 @@ impl Attribute {
 /// One statement of a `do` block: `pat <- term`, `pat <-? term`, `let`
 /// bindings, `$(#stmts e)`, or a bare `term`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum DoStmt {
     Bind { pat: Pat, term: Term, fallible: bool, span: Span },
     /// `let` with a whole local block.
@@ -766,7 +742,6 @@ pub enum DoStmt {
 /// The sequencing-provider method a `do` block desugars through
 /// (`design/effects-capabilities-sequencing.md` section 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum SeqKind {
     Pure,
     Bind,
@@ -774,7 +749,6 @@ pub enum SeqKind {
 
 /// One `op pats ... [resume k] -> body` clause of a handler expression.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct OpClause {
     pub op: Name,
     pub pats: Vec<Pat>,
@@ -788,7 +762,6 @@ pub struct OpClause {
 /// `handler Effect [r] { [return p -> e;] op ... -> e }` or inline
 /// `handle body with Effect [r] ...`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct HandlerExpr {
     pub effect: ConPath,
     /// The region argument of a label like `Async r`.
@@ -803,7 +776,6 @@ pub struct HandlerExpr {
 /// One segment of a native optic literal (`.field`, `.Ctor`, `.[]`, `.[k]`,
 /// or incomplete `.` for IDE completion) or a deep record-update path.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum OpticSeg {
     Field(Name),
     Ctor(Name),
@@ -823,7 +795,6 @@ impl OpticSeg {
 
 /// One entry in a record construction or deep record update (`x`, `x = e`, `a.b = e`, or `$(#fields fs)`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum RecordFieldInit {
     Field {
         path: Vec<OpticSeg>,
@@ -845,7 +816,6 @@ impl RecordFieldInit {
 
 /// An explicit type application argument (`@T`, `@_`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum TypeArg {
     Ty(Type),
     Wild(Span),
@@ -865,7 +835,6 @@ impl TypeArg {
 /// term, a type/row/region expression, or both when syntactically ambiguous
 /// (e.g. `Int`, `List Int`, `r`, `4`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum CapSupplyVal {
     Term(Term),
     Type(Type),
@@ -904,7 +873,6 @@ impl CapSupplyVal {
 
 /// The kind of block quotation (`quote-decls`, `quote-type`, `quote-instance`, `quote-value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum QuoteKind {
     Decls,
     Type,
@@ -913,7 +881,6 @@ pub enum QuoteKind {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum QuoteBody {
     Decls(Vec<Decl>),
     Type(Box<Type>),
@@ -923,7 +890,6 @@ pub enum QuoteBody {
 
 /// The slot kind of a structural splice `$(...)` or `$(#kind ...)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum SpliceKind {
     Term,
     Constraints,
@@ -937,7 +903,6 @@ pub enum SpliceKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum TableScope {
     Local,
     Package,
@@ -945,7 +910,6 @@ pub enum TableScope {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TableRef {
     pub scope: Option<TableScope>,
     pub path: ConPath,
@@ -953,14 +917,12 @@ pub struct TableRef {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum TableQueryKind {
     Keyed(Vec<RecordFieldInit>),
     LatticeIndex(Vec<Term>),
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Term {
     Var(VarPath),
     Con(ConPath),
@@ -1580,7 +1542,6 @@ impl Decl {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum Assoc {
     Left,
     Right,
@@ -1588,7 +1549,6 @@ pub enum Assoc {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct FixityDecl {
     pub assoc: Assoc,
     pub prec: u8,
@@ -1602,7 +1562,6 @@ pub struct FixityDecl {
 /// distinct compilation unit with a computed identity rather than a
 /// runtime functor application.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum ModuleArg {
     /// A bare or qualified name: an `instance` (a signature dictionary) or
     /// a top-level value. `quals` is empty for a bare name.
@@ -1622,7 +1581,6 @@ impl ModuleArg {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Import {
     pub path: ModPath,
     pub alias: Option<Name>,
@@ -1634,7 +1592,6 @@ pub struct Import {
 
 /// One selected member of `import x (a as b, c)`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ImportMember {
     pub name: Name,
     pub as_name: Option<Name>,
@@ -1642,7 +1599,6 @@ pub struct ImportMember {
 
 /// One `export` item.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum ExportItem {
     Name(Name),
     /// `mod/name`: qualified member export.
@@ -1652,7 +1608,6 @@ pub enum ExportItem {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ExportDecl {
     pub items: Vec<ExportItem>,
     pub span: Span,
@@ -1660,7 +1615,6 @@ pub struct ExportDecl {
 
 /// One typed module parameter (`module (x: T, ...)`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ParamDecl {
     pub name: Name,
     pub ty: Type,
@@ -1668,7 +1622,6 @@ pub struct ParamDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct SigDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1681,7 +1634,6 @@ pub struct SigDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Equation {
     pub attrs: Vec<Attribute>,
     pub name: Name,
@@ -1693,7 +1645,6 @@ pub struct Equation {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ReprBuilder {
     pub ctor: Name,
     pub pats: Vec<Pat>,
@@ -1702,14 +1653,12 @@ pub struct ReprBuilder {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum ReprJustifyTarget {
     Ctor(Name),
     View,
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ReprJustify {
     pub target: ReprJustifyTarget,
     pub pats: Vec<Pat>,
@@ -1718,7 +1667,6 @@ pub struct ReprJustify {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ReprSpecialize {
     pub target: VarPath,
     pub pats: Vec<Pat>,
@@ -1728,7 +1676,6 @@ pub struct ReprSpecialize {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct InstDecl {
     pub named: bool,
     pub name: Option<Name>,
@@ -1745,7 +1692,6 @@ pub struct InstDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct CtorDecl {
     /// `#[...]` attributes on the constructor declaration (attribute
     /// annotations specification section 1.1).
@@ -1760,7 +1706,6 @@ pub struct CtorDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct DerivingItem {
     pub class: ConPath,
     pub strategy: Option<Term>,
@@ -1768,7 +1713,6 @@ pub struct DerivingItem {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum DataBody {
     /// Algebraic / GADT constructor list (`| Nil ...`), or empty (`data Void`).
     Ctors(Vec<CtorDecl>),
@@ -1780,7 +1724,6 @@ pub enum DataBody {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct DataDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1830,7 +1773,6 @@ impl DataDecl {
 
 /// `prop Name (x: T) ... = P`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct PropDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1840,7 +1782,6 @@ pub struct PropDecl {
 
 /// One `field: T` entry of a record `data`, `codata`, or `meta table`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct FieldItem {
     pub attrs: Vec<Attribute>,
     pub name: Name,
@@ -1850,7 +1791,6 @@ pub struct FieldItem {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum FieldDecl {
     Field(FieldItem),
     /// `$(#fields fs)` inside a record quotation.
@@ -1882,7 +1822,6 @@ impl FieldDecl {
 
 /// `codata C params = { obs: T, ... }`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct CodataDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1893,7 +1832,6 @@ pub struct CodataDecl {
 
 /// `type Alias params [: Kind] = Type`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TypeAliasDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -1903,7 +1841,6 @@ pub struct TypeAliasDecl {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum OpenScope {
     Local,
     Package,
@@ -1912,7 +1849,6 @@ pub enum OpenScope {
 
 /// `open data Con [(scope = package | world)] params [: Kind] [deriving ...] [| ctors ...]`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct OpenDataDecl {
     pub name: Name,
     pub scope: Option<OpenScope>,
@@ -1925,7 +1861,6 @@ pub struct OpenDataDecl {
 
 /// `extend Target | ctors ...`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ExtendDecl {
     pub target: ConPath,
     pub ctors: Vec<CtorDecl>,
@@ -1933,7 +1868,6 @@ pub struct ExtendDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum FactPayload {
     Row(Vec<RecordFieldInit>),
     LatticeCell { keys: Vec<Term>, value: Term },
@@ -1941,7 +1875,6 @@ pub enum FactPayload {
 
 /// Relational metaprogramming declarations (`meta ...`, `fact ...`, `use meta ...`, `snapshot ...`).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum MetaDecl {
     Table {
         name: Name,
@@ -2027,7 +1960,6 @@ impl MetaDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct ForeignDecl {
     pub is_import: bool,
     /// `"ccall"` or `"component"`.
@@ -2043,7 +1975,6 @@ pub struct ForeignDecl {
 /// for a symbol the inline fragment may reference, recorded like a
 /// foreign import.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct PrimUse {
     pub name: Name,
     pub ty: Type,
@@ -2058,7 +1989,6 @@ pub struct PrimUse {
 /// indices (from 0) the body requires as compile-time immediates
 /// (`llvm-contract-attributes.md`: shift amounts, SIMD lane indices).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct PrimBody {
     /// The target-IR family: `llvm`, `wasm`, `asm`, `clr`, `jvm`, or a
     /// user family name (rejected when unregistered).
@@ -2094,7 +2024,6 @@ pub struct PrimBody {
 /// operation with inline target-IR bodies. A `prim` name is a
 /// module-level value like any other.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct PrimDecl {
     pub name: Name,
     pub ty: Type,
@@ -2110,7 +2039,6 @@ pub struct PrimDecl {
 /// type arise only from foreign calls; there are no constructors and no
 /// layout projection.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct OpaqueTypeDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -2122,7 +2050,6 @@ pub struct OpaqueTypeDecl {
 
 /// One equation of a closed type family: `Family pat1 ... patN = rhs`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TypeFamilyEq {
     pub head: Name,
     pub lhs_args: Vec<Type>,
@@ -2135,7 +2062,6 @@ pub struct TypeFamilyEq {
 /// apartness checks; when false, the family is open and extended by
 /// `type instance` declarations.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TypeFamilyDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
@@ -2148,7 +2074,6 @@ pub struct TypeFamilyDecl {
 /// `type instance Family pat1 ... patN = rhs`: one equation for an open
 /// type family.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct TypeInstanceDecl {
     pub family: ConPath,
     pub lhs_args: Vec<Type>,
@@ -2162,7 +2087,6 @@ pub struct TypeInstanceDecl {
 /// operations are ordinary functions performing the label (design section
 /// 2). `params` holds the effect's region parameter, if any.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct EffectDecl {
     pub name: Name,
     pub params: Vec<Name>,
@@ -2176,7 +2100,6 @@ pub struct EffectDecl {
 
 /// `machine Name { state = StateTy; init = initExpr; actions = [a1, ...]; ... }`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct MachineDecl {
     pub name: Name,
     pub state: Type,
@@ -2199,7 +2122,6 @@ pub struct MachineDecl {
 
 /// `#[static_mut]` / `#[thread_local]` `static name: Type`.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct StaticDecl {
     pub name: Name,
     pub ty: Type,
@@ -2207,7 +2129,6 @@ pub struct StaticDecl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub enum Decl {
     Import(Import),
     Export(ExportDecl),
@@ -2243,7 +2164,6 @@ pub enum Decl {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Module {
     /// `#![...]` file/module-level inner attributes.
     pub inner_attrs: Vec<Attribute>,
@@ -2266,7 +2186,6 @@ pub struct Module {
 /// The namespace a top-level name resolves in: values (including
 /// constructors and operators), or types.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum RefKind {
     Value,
     Type,

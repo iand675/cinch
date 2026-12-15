@@ -285,14 +285,14 @@ impl Template {
     }
 }
 
-#[derive(Default, Clone, crate::Snap)]
+#[derive(Default, Clone)]
 pub(super) struct Tables {
     dependent: BTreeSet<String>,
     bodies: BTreeMap<String, J>,
 }
 
 impl Tables {
-    pub(super) fn collect(c: &Checker, cached: &BTreeMap<String, BaseNativeTable>) -> Result<HashMap<String, Self>> {
+    pub(super) fn collect(c: &Checker) -> Result<HashMap<String, Self>> {
         let mut modules = HashMap::<String, Self>::new();
         // A method which reaches its own dictionary can become dependent
         // after a later method is checked. Only family_method_defs retains
@@ -303,7 +303,7 @@ impl Tables {
         for (id, def) in c.ev_poly_defs.iter().chain(late_methods) {
             if c.source_captures.get(id).is_some_and(|s| s.is_proof_only()) { continue; }
             let owner = c.unit_owner(&id.0).ok_or_else(|| Error::plain(format!("specialized unit {} has no defining module", id.0)))?;
-            if c.imported_modules.contains(owner) || cached.contains_key(owner) { continue; }
+            if c.imported_modules.contains(owner) { continue; }
             let table = modules.entry(owner.to_string()).or_default();
             if c.family_layout_defs.contains_key(id) { table.dependent.insert(id.0.to_string()); }
             let encoded = match Template::encode(def, &c.uni) {

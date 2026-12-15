@@ -194,7 +194,6 @@ impl fmt::Display for Span {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq)]
-#[derive(crate::Snap)]
 pub enum Tok {
     // Names.
     VarId(String),
@@ -340,7 +339,6 @@ pub enum Tok {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct Token {
     pub tok: Tok,
     pub span: Span,

@@ -407,6 +407,18 @@ impl Tables {
                 .instances
                 .insert(inst.id.0.to_string(), (inst.subdict_count, inst.methods.clone()));
         }
+        for (sym, u) in &program.imported_units {
+            tables.arity.entry(sym.clone()).or_insert(u.params.len());
+            tables
+                .params
+                .entry(sym.clone())
+                .or_insert_with(|| u.params.clone());
+        }
+        for dict in program.imported_dictionaries.values() {
+            for (method, arity) in &dict.methods {
+                tables.arity.entry(method.clone()).or_insert(*arity);
+            }
+        }
         tables
     }
 

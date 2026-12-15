@@ -11,14 +11,12 @@ use std::fmt;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 pub enum Sort { Nat, Int, Bool, Bytes, I64 }
 
 /// Every admitted operation has a fixed total runtime-ABI meaning. In
 /// particular there is no wrapping arithmetic, partial Nat subtraction,
 /// division, buffer-content read, allocation, foreign call or arbitrary prim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 pub enum Op {
     NatAdd, NatMul, NatCmp,
     IntAdd, IntSub, IntMul, IntNeg, IntCmp, IntFromNat, IntFromI64,
@@ -46,7 +44,6 @@ impl Op {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 pub enum Expr {
     /// A lexical slot: parameters first, then strict-let binders in scope.
     Local(usize),
@@ -59,7 +56,6 @@ pub enum Expr {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 pub struct Definition {
     pub identity: String,
     pub parameters: Vec<Sort>,
@@ -73,7 +69,6 @@ pub struct Invalid(pub String);
 /// The constructor is private. A valid graph is closed, well typed and
 /// acyclic; recursively calling a pure-typed function cannot manufacture it.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub struct CheckedGraph {
     storage: BodyStorage,
 }
@@ -81,7 +76,6 @@ pub struct CheckedGraph {
 type Definitions = Arc<BTreeMap<Arc<str>, Arc<CheckedDefinition>>>;
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 enum BodyStorage {
     // A clone shares its membership index. Distinct closures also share
     // checked definitions and their direct edges.
@@ -124,7 +118,6 @@ impl Ord for CheckedGraph {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 struct CheckedDefinition {
     definition: Definition,
     calls: Vec<Box<str>>,
@@ -499,7 +492,6 @@ fn dependencies<'a>(expression: &'a Expr, out: &mut BTreeSet<&'a str>) {
 /// Extraction inputs are retained after Native has checked types and filled
 /// dictionary/literal holes, before source scope and local types disappear.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct PendingDefinition {
     pub identity: String,
     pub parameters: Vec<Sort>,
@@ -507,7 +499,6 @@ pub(crate) struct PendingDefinition {
     pub body: PendingExpr,
 }
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) enum PendingExpr {
     Local(usize), Number(Sort, String), Bool(bool),
     Primitive(Op, Vec<PendingExpr>),

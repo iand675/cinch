@@ -45,7 +45,6 @@ pub(crate) fn literal_wide(s: Scalar, digits: &str, span: ast::Span) -> Result<u
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) enum ECore {
     /// A raw `i64` word constant (machine scalar values).
     Int(i64),
@@ -225,7 +224,6 @@ pub(crate) enum ECore {
 }
 
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 enum DictExpr<B = LocalId> {
     Binder(B),
     /// An instance dictionary: the instance, its sub-dictionaries, and
@@ -254,7 +252,6 @@ enum SolveOutcome<B = LocalId> {
 /// A dictionary binder in an index telescope. Header parameters are bound
 /// by their Scheme context; runtime binders come only from actual LocalIds.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct IndexDictionaryBinding(ITerm);
 
 impl From<LocalId> for IndexDictionaryBinding {
@@ -293,7 +290,6 @@ impl<B> DictExpr<B> {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct IndexLambdaBinder {
     name: ast::Name,
     variable: String,
@@ -339,7 +335,6 @@ impl Drop for UniRollbackGuard<'_> {
     }
 }
 
-#[derive(crate::Snap)]
 struct CheckerUnifier(RefCell<Unifier>);
 
 impl Default for CheckerUnifier {
@@ -863,7 +858,6 @@ pub(crate) fn poly_instance_id(method: &GlobalId) -> GlobalId {
 
 /// A lambda hoisted to a top level function; finalized by [`finalize_fn`].
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct HoistedFn {
     id: GlobalId,
     /// `env ++ lambda parameters`, in ABI order.
@@ -2866,7 +2860,6 @@ fn max_local_in_ecore(e: &ECore, acc: &mut usize) {
 
 /// Niche-optimized domain of a single-word payload type.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) enum NicheDomain {
     SignedRange { lo: i128, hi: i128, excluded: Vec<i128> },
     UnsignedRange { lo: u128, hi: u128, excluded: Vec<u128> },
@@ -2879,7 +2872,6 @@ pub(crate) enum NicheDomain {
 
 /// One field's bit-packed slice inside a single 64-bit word.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct PackedField {
     pub(crate) shift: u32,
     pub(crate) bits: u32,
@@ -2889,7 +2881,7 @@ pub(crate) struct PackedField {
 
 /// Per-constructor lowering plan inside a niche-fused sum or bit-packed product.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
+#[allow(dead_code)]
 pub(crate) enum NicheCtorPlan {
     Nullary { sentinel: i64 },
     Payload {
@@ -2928,7 +2920,6 @@ pub(crate) enum NicheCtorPlan {
 
 /// Validated layout plan for a `#[repr(niche)]` `data` type.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct NichePlan {
     pub(crate) carrier: Class,
     pub(crate) by_tag: Vec<(usize, String, NicheCtorPlan)>,
@@ -5137,7 +5128,6 @@ pub(crate) fn intrinsic_type_spelling(name: &str) -> bool {
 /// type (`n :: Nat`), a runtime identity (`r :: Region`), a proposition parameter (`p :: Prop`), or a type
 /// constructor parameter of kind `Type -> ... -> Type` (`f :: Type -> Type`).
 #[derive(Clone, Debug, PartialEq)]
-#[derive(crate::Snap)]
 pub enum ParamKind {
     Type,
     /// A scoped runtime identity, erased from value and representation arguments.
@@ -5179,7 +5169,6 @@ struct PromotedCtorInfo {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 enum ValueKind {
     TopFn,
     Prim(PrimOp),
@@ -5192,7 +5181,7 @@ enum ValueKind {
     /// A real `foreign import ccall` binding: its synthesized marshalling
     /// wrapper unit and parameter count (foreign function interface
     /// specification section 2).
-    Foreign { unit: String, arity: usize },
+    Foreign { unit: String, #[allow(dead_code)] arity: usize },
     /// Class method at position `idx` of its signature.
     Method { idx: usize },
     /// A `law` declaration on a `signature` (primitive operations and
@@ -5254,7 +5243,6 @@ enum ValueKind {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct ValueInfo {
     module: String,
     name: String,
@@ -5263,7 +5251,6 @@ struct ValueInfo {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct PropDefInfo {
     module: String,
     name: String,
@@ -5272,7 +5259,6 @@ struct PropDefInfo {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct RefineInfo {
     /// The container type with the refinement's parameters as `Ty::Param`
     /// placeholders (substituted per application).
@@ -5321,7 +5307,6 @@ pub(crate) enum ConvOblig {
 /// obligation (its per-argument predicates and the generic transfer's
 /// `Preserves` validity condition).
 #[derive(Clone, PartialEq)]
-#[derive(crate::Snap)]
 pub(crate) enum InstCtx {
     Dict(String, ClassApp),
     Oblig(PropOblig),
@@ -5366,7 +5351,6 @@ struct MatchCand {
 /// at the call, recorded for the discharge after instance resolution
 /// (the `Dec` evidence path; D192 staleness applies).
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct PropCall {
     /// The method call's dictionary want.
     want: usize,
@@ -5395,7 +5379,6 @@ struct PropCall {
 /// locals, stated of the local (they hold of every value of the type,
 /// so they never go stale).
 #[derive(crate::StackClone, Debug, Default)]
-#[derive(crate::Snap)]
 pub(crate) struct Evidence {
     /// Strict evaluation point, retained even for obligations discharged
     /// after dictionary/region solving.
@@ -5428,7 +5411,6 @@ const EV_PROP_UNFOLDS: usize = 16;
 /// owes the point's preservation check (the closure `post p p = p`) and
 /// its preservation and postcondition rows in the law layer's honest
 /// tier.
-#[derive(crate::Snap)]
 struct TransferOblig {
     /// The row identity: the rep-identity dictionary's owner when the
     /// transfer is the generic rule (its same-class sub-dictionary
@@ -5460,7 +5442,6 @@ struct TransferOblig {
 /// Compiler-owned evidence for a sealed primitive's finite positive payload.
 /// This is neither subtyping variance nor an interface-provided annotation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 enum StrictPositivePayload {
     /// A finite array owns its elements in initialized payload slots.
     FiniteOwnedArray,
@@ -5476,7 +5457,6 @@ impl StrictPositivePayload {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct TypeKind {
     /// Installed only with the actual sealed primitive; source/import headers have no authority to grant it.
     strict_positive_payload: Option<StrictPositivePayload>,
@@ -5763,7 +5743,6 @@ fn nominal_identity(module: &str, name: &ast::Name) -> String {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct SigInfo {
     module: String,
     name: String,
@@ -5783,7 +5762,6 @@ struct SigInfo {
 }
 
 #[derive(Clone, PartialEq)]
-#[derive(crate::Snap)]
 struct InstanceInfo {
     module: String,
     name: String,
@@ -5828,7 +5806,6 @@ struct ResolvedInstanceHeader {
     args: Vec<Ty>,
 }
 
-#[derive(crate::Snap)]
 struct DeclarationInstanceSeed {
     instances: Vec<InstanceInfo>,
     classes: HashMap<String, Vec<usize>>,
@@ -5876,7 +5853,6 @@ impl InstanceInfo {
 /// binding (`class` is its class application); any other type is an
 /// ordinary value binding.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub(crate) struct ModParam {
     pub name: String,
     pub ty: Ty,
@@ -5891,7 +5867,6 @@ pub(crate) struct ModParam {
 /// module's functions with the static arguments applied (instantiation is
 /// representation; the target's contract is unchanged).
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub(crate) struct UnitRec {
     pub owner: String,
     pub name: String,
@@ -5912,12 +5887,10 @@ pub(crate) struct UnitRec {
 /// One instance published by an instantiation unit: the target module's
 /// declared instance, constructed at the unit's static arguments.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub(crate) struct UnitInst {
     pub inst_name: String,
 }
 
-#[derive(crate::Snap)]
 struct RuntimeIndexReading {
     name: ast::Name,
     locals: Vec<LocalId>,
@@ -5929,7 +5902,6 @@ struct RuntimeIndexReading {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct Want {
     id: usize,
     class: ClassApp,
@@ -5951,7 +5923,6 @@ struct Want {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 enum LitKind {
     Int,
     Float,
@@ -5963,7 +5934,6 @@ enum LitKind {
 /// by [`Checker::resolved_literals`] once the definition is complete.
 /// Unconstrained integer literals default to `Int`, and unconstrained float
 /// literals default to `F64` (Haskell-style `default (Int, F64)`).
-#[derive(crate::Snap)]
 struct PendLit {
     /// The literal's type metavariable (or refinement over one).
     ty: Ty,
@@ -5979,7 +5949,6 @@ struct PendLit {
 /// The splice fills `slot` in the template; once the definition's
 /// unification is complete, [`Checker::check_pending_splices`] checks
 /// `ty` as a splice and joins the type it fills with `slot`.
-#[derive(crate::Snap)]
 struct PendingSplice {
     ty: Ty,
     slot: Ty,
@@ -5991,7 +5960,6 @@ struct PendingSplice {
 /// untyped syntax (`ExprAst`, ...) or typed code (`Code t`), and
 /// [`Checker::check_pending_splices`] checks it as typed code unless
 /// they made it syntax.
-#[derive(crate::Snap)]
 struct PendingQuote {
     /// The `deferred` marker of the [`ECore::Quote`] node this decision
     /// fills, so the decided body lands in exactly that node.
@@ -6008,7 +5976,6 @@ struct PendingQuote {
 /// unification is complete (core specification section 3: witnesses
 /// execution needs are retained).
 #[derive(Clone, Default)]
-#[derive(crate::Snap)]
 struct IndexRuntimeScope {
     values: HashMap<String, LocalId>,
     locals: HashSet<LocalId>,
@@ -6029,7 +5996,6 @@ impl std::ops::DerefMut for LawFrame {
     fn deref_mut(&mut self) -> &mut Self::Target { &mut self.values }
 }
 
-#[derive(crate::Snap)]
 struct IdxPend {
     /// The instantiated index metavariable.
     iterm: ITerm,
@@ -6050,7 +6016,6 @@ struct IdxPend {
 /// so a self-recursive call can discharge its step by the inductive
 /// hypothesis.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct EvWrite {
     pub loc: Option<String>,
     pub span: ast::Span,
@@ -6058,11 +6023,11 @@ pub(crate) struct EvWrite {
     pub value: Option<ITerm>,
     /// The callee's identity and its index arguments at a call's
     /// potential write.
+    #[allow(dead_code)]
     pub call: Option<(GlobalId, Vec<Option<ITerm>>)>,
 }
 
 #[derive(crate::StackClone, Default)]
-#[derive(crate::Snap)]
 struct Env {
     locals: Vec<(String, LocalId, Scheme)>,
     dicts: Vec<(LocalId, ClassApp)>,
@@ -6122,7 +6087,6 @@ struct MemoGroup {
 
 /// A user-declared effect (`effect L r where op :: ...`): its label and
 /// its operations (design/effects-capabilities-sequencing.md section 2).
-#[derive(crate::Snap)]
 struct EffectInfo {
     module: String,
     name: String,
@@ -6144,7 +6108,6 @@ struct EffectInfo {
 /// type-parameterized effect on one of its own `forall` type parameters
 /// (e.g. `Effect.Throw.catch`, `ensure :: forall e. ... ->{Throw e} ...`).
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct EvPolyDef {
     tparams: Vec<String>,
     param_ids: Vec<LocalId>,
@@ -6164,7 +6127,6 @@ struct EvPolyDef {
 /// semantics, which handler resumptions must promise (see
 /// [`Checker::note_use`]).
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 enum ContKind {
     /// Ordinary control continuations and direct-provider `do` binds.
     Once,
@@ -6178,7 +6140,6 @@ enum ContKind {
 }
 
 /// A continuation closure currently being elaborated.
-#[derive(crate::Snap)]
 struct ContFrame {
     kind: ContKind,
     /// The continuation's build-site subterm contains an operation call:
@@ -6195,7 +6156,6 @@ struct ContFrame {
 /// type `ty`. Continuation-passing elaboration flows every computed value
 /// into it.
 #[derive(crate::StackClone)]
-#[derive(crate::Snap)]
 struct Cont {
     kv: LocalId,
     ty: Ty,
@@ -6205,7 +6165,6 @@ struct Cont {
 
 /// The handler extent of one `handle e with h` elaboration: operation
 /// calls for the handled label dispatch through the handler record.
-#[derive(crate::Snap)]
 struct HandlerExtent {
     /// The handled label.
     label: crate::types::EffLabel,
@@ -6235,7 +6194,6 @@ const SEQ_CLASSES: [&str; 4] = [
 
 /// Resolved sequencing mode for a `do` block (`surface-syntax-v2-proposal.md` §7.8).
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 enum DoMode {
     Plain,
     FlatResult,
@@ -6356,7 +6314,6 @@ const INF: u32 = u32::MAX;
 /// A use count over evaluation paths: at least `min` and at most `max`
 /// uses on any one path (ownership and usage design, section 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[derive(crate::Snap)]
 struct Count {
     min: u32,
     max: u32,
@@ -6411,7 +6368,6 @@ impl Count {
 /// repeated or nested places are separate consumptions (ownership and
 /// usage design, section 2).
 #[derive(crate::StackClone, Debug, Default)]
-#[derive(crate::Snap)]
 struct UseNode {
     occ: Count,
     kids: Vec<(String, UseNode)>,
@@ -6493,7 +6449,6 @@ impl UseNode {
 }
 
 /// A binder's usage obligation (ownership and usage design, section 2).
-#[derive(crate::Snap)]
 pub(crate) struct Obligation {
     name: String,
     /// The declared multiplicity; `None` means the type-directed default
@@ -6533,7 +6488,6 @@ impl<'a> CheckedLocalBinding<'a> {
 /// specification section 2). The body runs exactly once per spawn or
 /// scope execution, so a use directly in it is a one-shot use of its
 /// captures, not an unbounded closure capture.
-#[derive(crate::Snap)]
 struct OneshotFrame {
     /// The lambda depth inside the body (its uses have this depth).
     lam: usize,
@@ -6554,7 +6508,6 @@ struct OneshotFrame {
 }
 
 /// A structured scope whose body is being checked.
-#[derive(crate::Snap)]
 struct ScopeFrame {
     /// The scope's region identity (`Task s x a` and `Scope r s` mention
     /// it; it may not leave the scope).
@@ -6567,7 +6520,6 @@ struct ScopeFrame {
 /// A capture of a definition-level binder into a task body, validated at
 /// the definition's end when unification has resolved the binder's type
 /// (concurrency specification, section 3).
-#[derive(crate::Snap)]
 struct TaskCapture {
     binder: LocalId,
     name: String,
@@ -6593,7 +6545,6 @@ struct TaskCapture {
 /// must be `Share`, except that a `%1`/`%aff` value may move into exactly
 /// one `parBoth` branch; the many-shot forms run their callback once per
 /// index, so nothing may move into them.
-#[derive(crate::Snap)]
 struct ParCapture {
     binder: LocalId,
     name: String,
@@ -6669,7 +6620,7 @@ fn concurrent_positions(scheme: &Scheme) -> Vec<usize> {
 }
 
 /// How one use of a `%1` computation parameter appears in checked Core.
-#[derive(Clone, Debug, crate::Snap)]
+#[derive(Clone, Debug)]
 pub(crate) enum CoreParamUse {
     /// The scrutinee of a `case`: a direct force, exactly once.
     Force,
@@ -7225,7 +7176,6 @@ pub(crate) fn conc_result_ty(e: &Ty, v: &Ty) -> Ty {
 /// macro operands. Kept outside interfaces/runtime ABI and requested only by
 /// editor analysis; source spelling is never re-resolved in an insertion scope.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct CheckedReference {
     pub module: String,
     pub owner: String,
@@ -7238,7 +7188,6 @@ pub(crate) struct CheckedReference {
 /// annotations specification section 2: the branch weight reports are
 /// reported and the weights dropped, never a hard failure).
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct Diagnostic {
     /// The report's code: `incomplete-branch-weights` or
     /// `incoherent-weights`.
@@ -7256,7 +7205,6 @@ pub struct Diagnostic {
 /// 4). Recorded while declarations are collected and computed into ABI
 /// layout facts once every type name is known.
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub(crate) struct LayoutRecipe {
     pub module: String,
     pub name: String,
@@ -7277,7 +7225,6 @@ pub(crate) struct LayoutRecipe {
 /// equation. The checker evaluates the equation at sample values of the
 /// law's binders where the machinery can decide it, and reports the
 /// honest boundary where it cannot.
-#[derive(crate::Snap)]
 struct LawObligation {
     /// The instance's name (its declaration name).
     instance: String,
@@ -7305,7 +7252,6 @@ struct LawObligation {
 /// P18 law layer). A method whose result is the refined carrier must map
 /// refined samples to refined values; the honest boundary reports `not
 /// checked` where the machinery cannot decide it.
-#[derive(crate::Snap)]
 struct PresObligation {
     /// The instance's name and home (the manifest row's scope).
     instance: String,
@@ -7315,6 +7261,7 @@ struct PresObligation {
     /// `{refine}.preserve-{method}`).
     method: String,
     /// The method's unit.
+    #[allow(dead_code)]
     method_gid: crate::core::GlobalId,
     /// The refinement whose predicate the method must preserve.
     refine: String,
@@ -7343,7 +7290,6 @@ struct PresObligation {
 /// relation is never assumed, so a helper that rebuilds, permutes, drops or
 /// duplicates its arguments is read as it actually behaves.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct ParamDispatch {
     pub binder: LocalId,
     /// The binder's index in the definition's signature parameter order
@@ -7359,7 +7305,6 @@ pub(crate) struct ParamDispatch {
 /// One dictionary a call passes at a parameterized position: a concrete
 /// instance, or a binder the caller forwards from its own parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub(crate) enum DictActual {
     Instance(crate::core::GlobalId, Vec<DictActual>),
     /// A dictionary forwarded from the caller's own parameter local.
@@ -7392,7 +7337,6 @@ impl DictActual {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 struct LogicalCallSite {
     callee: (String, String),
     /// For each argument in the flattened `App` spine:
@@ -7416,7 +7360,6 @@ struct LogicalCallSite {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 struct TypeAliasInfo {
     module: String,
     name: String,
@@ -7429,17 +7372,16 @@ struct TypeAliasInfo {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct OpticSegmentFact {
     pub seg_text: String,
     pub span: ast::Span,
+    #[allow(dead_code)]
     pub prev_kind: &'static str,
     pub new_kind: &'static str,
     pub reason: String,
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct OpticTypeChangeFact {
     pub seg_text: String,
     pub record_or_adt: String,
@@ -7448,8 +7390,8 @@ pub(crate) struct OpticTypeChangeFact {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 struct PendingOptic {
+    #[allow(dead_code)]
     id: usize,
     synth_name: String,
     segs: Vec<ast::OpticSeg>,
@@ -7467,7 +7409,6 @@ struct PendingOptic {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 struct PendingOpticCombinator {
     synth_name: String,
     op_name: String,
@@ -7486,7 +7427,6 @@ struct PendingOpticCombinator {
 /// function's body is the predicate itself (the surface retired the redundant
 /// `from = ...` spelling), so the record carries the function's name and the
 /// attribute's own arguments.
-#[derive(crate::Snap)]
 struct PendingTemporalAttr {
     module: String,
     /// The annotated function (the predicate, or the refinement view).
@@ -7498,7 +7438,6 @@ struct PendingTemporalAttr {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 enum TemporalAttrKind {
     /// `#[invariant(M)]`.
     Invariant,
@@ -7568,7 +7507,6 @@ impl TemporalAttrKind {
 /// own body, read over `f`'s parameters (positionally); `f`'s cycles must
 /// re-establish it. Prepared where `f`'s parameter scope exists and checked in
 /// `finish_fn`, against the resolved per-step write log.
-#[derive(crate::Snap)]
 struct DefinitionRecurrenceClaim {
     /// The annotated predicate function.
     predicate: String,
@@ -7588,7 +7526,6 @@ struct DefinitionRecurrenceClaim {
     def_span: ast::Span,
 }
 
-#[derive(crate::Snap)]
 struct Checker {
     uni: CheckerUnifier,
     values: HashMap<String, Vec<ValueInfo>>,
@@ -7658,6 +7595,7 @@ struct Checker {
     /// Defining module for each `data instance` constructor `(family_identity, ctor_name) -> defining_module`.
     data_family_ctor_modules: HashMap<(String, String), String>,
     /// Registered `data instance` LHS patterns per data family identity (for non-overlap checks).
+    #[allow(dead_code)]
     data_instance_patterns: HashMap<String, Vec<(Vec<String>, Vec<Ty>)>>,
     /// Constructors defined by `data instance` per defining module: `module -> Vec<(family_identity, ctor_name, tag)>`.
     data_instance_ctors: HashMap<String, Vec<(String, String, usize)>>,
@@ -8059,10 +7997,6 @@ struct Checker {
     /// Canonical keys of lexical capability types (`#[capability]` data/record
     /// declarations, in addition to the builtin `Io` capability).
     capability_types: HashSet<String>,
-    /// Where the elaboration created each binder (debug builds only), so
-    /// a binder lowering finds untyped names its source. Not part of a
-    /// base snapshot: a source location is an address in this binary.
-    #[snap(skip)]
     local_origin: HashMap<LocalId, &'static std::panic::Location<'static>>,
     /// The rigid names of the type parameters of the definition being
     /// checked, in class-vector order (its hoisted lambdas and `letrec`
@@ -8232,14 +8166,6 @@ struct Checker {
     /// dependency that has to invalidate when a matching instance is
     /// added, and it is the only place that fact exists.
     instance_searches: RefCell<Vec<(String, String, String)>>,
-    /// While a base is checked on its own for the base cache: the heads of
-    /// every class's instance buckets its bodies searched (`*` for an
-    /// undetermined head). A program instance landing in one of these
-    /// buckets could have changed a base body's resolution had it existed
-    /// first, so only such an instance sends the check back to the
-    /// combined order. `None` outside a base check.
-    base_instance_buckets: Option<std::sync::Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>>,
-    /// The declaration whose check is running, for the rows above.
     current_declaration: String,
     /// Active function symbol (`Module.fn`) during `check_equations`, used when `record_call_spans_demand` is true.
     current_check_fn: String,
@@ -8295,6 +8221,7 @@ struct Checker {
     checking_definitions: Vec<GlobalId>,
     /// Staging: the captured inputs of the build (file and subprocess
     /// reads), recorded for the artifact manifest's build identity.
+    #[allow(dead_code)]
     stage_inputs: Vec<StageInput>,
     /// Staging: declarations emitted by executed generators, keyed by the
     /// module they belong to.
@@ -8547,8 +8474,6 @@ struct Checker {
     pattern_scope_reads: RefCell<Vec<bool>>,
     /// Reuse the driver's opt-in clock for declaration-level attribution;
     /// disabled checking does not read the environment per declaration.
-    /// A clock is this process's; a restored checker starts without one.
-    #[snap(skip)]
     declaration_trace: Option<std::time::Instant>,
     /// A branch fact's in-condition window: the write-log range between
     /// its test and the end of the condition that holds it (`p || g m`
@@ -8602,6 +8527,7 @@ struct Checker {
     /// M1.2c: `#[decreases(expr, ...)]` attributes attached per `Module.name`.
     decreases_attrs: HashMap<String, (Vec<ast::Term>, ast::Span)>,
     /// M1.2c: modules carrying `#![profile "jpl"]`.
+    #[allow(dead_code)]
     profile_jpl_modules: HashSet<String>,
     /// M1.2c: per-body `Cancel r` checkpoint tracking along current control-flow path.
     branch_has_cancel_checkpoint: bool,
@@ -8628,6 +8554,7 @@ struct Checker {
     /// M1.2c: recorded calls inside the current body `(callee_id, call_args, call_span)` for `#[decreases]`.
     cur_decreases_calls: Vec<(String, Vec<ast::Term>, ast::Span)>,
     /// M1.2c: parameter `(name, local_id, ty)` of the current equation (for `#[decreases]`).
+    #[allow(dead_code)]
     cur_eq_param_names: Vec<(String, LocalId, Ty)>,
     /// M1.2c: runtime call graph & SCT call sites for mutual recursion totality checking.
     runtime_refs: HashMap<(String, String), Vec<(String, String)>>,
@@ -8685,8 +8612,11 @@ struct Checker {
     meta_exported_rules: HashMap<String, Vec<crate::interface::MetaRuleExport>>,
     meta_open_variants: HashMap<String, Vec<crate::interface::OpenVariantExport>>,
     meta_call_summaries: HashMap<String, crate::interface::CallSummaryExport>,
+    #[allow(dead_code)]
     meta_opt_hints_pending: Vec<crate::meta_driver::AppliedOptHint>,
+    #[allow(dead_code)]
     lemma_records: HashMap<String, Vec<(String, String, bool, bool, String, ast::Span)>>,
+    #[allow(dead_code)]
     proof_records: HashMap<String, Vec<(String, String, bool, String, ast::Span)>>,
     /// M1.3c Area 1: demand-driven Step 3 extraction & elab-info recording.
     elab_info_enabled: bool,
@@ -8698,6 +8628,7 @@ struct Checker {
     open_type_scopes: HashMap<String, crate::ast::OpenScope>,
     static_open_ctors: HashSet<(String, String)>,
     in_world_root_scope: bool,
+    #[allow(dead_code)]
     used_world_meta_in_sig: bool,
     allow_world_root_scope: bool,
     open_world_ctors_meta: std::collections::BTreeMap<String, crate::core::OpenWorldCtorMeta>,
@@ -8715,7 +8646,6 @@ struct Checker {
 }
 
 /// A `generate do` block collected for compile-time execution (staging).
-#[derive(crate::Snap)]
 struct GenBlock {
     module: String,
     stmts: Vec<crate::ast::DoStmt>,
@@ -8724,7 +8654,7 @@ struct GenBlock {
 
 /// A `macro` definition's compile-time metadata (staging).
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
+#[allow(dead_code)]
 struct MacroInfo {
     /// Parameter count: the token-tree groups a call must supply.
     arity: usize,
@@ -8741,7 +8671,6 @@ struct MacroInfo {
 /// the conversion, not the file bytes; the manifest records hashes, never
 /// contents.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct DataImport {
     pub module: String,
     pub name: String,
@@ -8753,7 +8682,6 @@ pub struct DataImport {
 /// One import as the importing module sees it (surface grammar local
 /// amendments section 11).
 #[derive(Clone, Debug, PartialEq)]
-#[derive(crate::Snap)]
 struct ImportView {
     /// The imported module's real name.
     target: String,
@@ -8805,7 +8733,6 @@ impl ImportView {
 /// 11): the definition a surface name names. A re-export names another
 /// module's definition under the exporting module's surface name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 struct SurfaceName {
     module: String,
     name: String,
@@ -8817,7 +8744,6 @@ struct SurfaceName {
 /// calls. The list is the compiler report item; the artifact manifest
 /// records it beside the staging identity.
 #[derive(crate::StackClone, Debug)]
-#[derive(crate::Snap)]
 pub struct LitFold {
     /// The code generation unit the literal lives in (the enclosing
     /// definition, filled when the fold runs).
@@ -8834,7 +8760,6 @@ pub struct LitFold {
 
 /// How a build treats compile-time I/O (modules specification section 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum StageMode {
     /// Execute external reads and record replayable input snapshots.
     Refresh,
@@ -8848,7 +8773,6 @@ pub enum StageMode {
 /// build identity includes declared input hashes). A secret records its
 /// name only: values never enter snapshots.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct StageInput {
     /// Snapshot name (`Stage.snapshot`'s label).
     pub snapshot: String,
@@ -9266,7 +9190,6 @@ impl Checker {
             record_instance_searches: false,
             staged_body_reads: HashSet::new(),
             instance_searches: RefCell::new(Vec::new()),
-            base_instance_buckets: None,
             current_declaration: String::new(),
             current_check_fn: String::new(),
             record_call_spans_demand: false,
@@ -14123,22 +14046,6 @@ impl Checker {
             }
             _ => out.push(CLeaf { offset, size, float: false }),
         }
-    }
-
-    /// File a base-check search at a determined head.
-    pub(crate) fn note_base_bucket(&self, class: &str, head: &str) {
-        if let Some(buckets) = &self.base_instance_buckets {
-            note_base_bucket(buckets, class, head);
-        }
-    }
-
-    /// A base-check search at an undetermined head, filed when it ends: as
-    /// `*` (any new instance of the class could change its outcome) unless
-    /// it ended ambiguous among several plain candidates, which only an
-    /// instance with a head condition or a generic head can change (`*+`).
-    pub(crate) fn base_star_search(&self, class: &str) -> Option<BaseStarSearch> {
-        let buckets = self.base_instance_buckets.as_ref()?;
-        Some(BaseStarSearch { buckets: buckets.clone(), class: class.to_string(), only_conditional: false })
     }
 
     /// Record that the current declaration's check consulted the instance
@@ -25962,49 +25869,5 @@ mod elaborated_join_tests {
         checker.record_ev_use(LocalId(0), &proposition, &Env::default(), span);
         assert_eq!(*checker.pattern_scope_reads.borrow(), vec![true, true]);
         assert!(checker.ev_uses.borrow().is_empty());
-    }
-}
-
-fn note_base_bucket(buckets: &std::sync::Mutex<HashMap<String, HashSet<String>>>, class: &str, head: &str) {
-    let mut buckets = buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match buckets.get_mut(class) {
-        Some(heads) => {
-            if !heads.contains(head) {
-                heads.insert(head.to_string());
-            }
-        }
-        None => {
-            buckets.insert(class.to_string(), HashSet::from([head.to_string()]));
-        }
-    }
-}
-
-/// The head a base-check instance bucket is filed under: `*` for an
-/// undetermined (metavariable) type, the arity for a tuple, `->` for a
-/// function, `(param)` for a rigid type variable, otherwise the
-/// type's head symbol. A program instance's first target argument is
-/// filed the same way, so the two meet in one bucket.
-pub(crate) fn base_bucket_head(ty: &Ty) -> String {
-    match ty {
-        Ty::Meta(_) => "*".to_string(),
-        Ty::Tuple(fields) => format!("({})", fields.len()),
-        Ty::Fun(..) => "->".to_string(),
-        // Only an instance whose target is itself a parameter matches a
-        // rigid type variable, and such an instance meets every bucket.
-        Ty::Param(_) => "(param)".to_string(),
-        _ => crate::driver::query::head_symbol(&ty.to_string()).unwrap_or_else(|| "*".to_string()),
-    }
-}
-
-/// See [`Checker::base_star_search`].
-pub(crate) struct BaseStarSearch {
-    buckets: std::sync::Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
-    class: String,
-    pub(crate) only_conditional: bool,
-}
-
-impl Drop for BaseStarSearch {
-    fn drop(&mut self) {
-        note_base_bucket(&self.buckets, &self.class, if self.only_conditional { "*+" } else { "*" });
     }
 }

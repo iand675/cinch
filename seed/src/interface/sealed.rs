@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const SCHEMA: u64 = 1;
 const LOGIC: &str = "cinch-logic-1";
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, crate::Snap, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealReceipt {
     pub tier: String,
@@ -17,7 +17,7 @@ pub struct SealReceipt {
     pub evidence_hash: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, crate::Snap, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SealedFact {
     pub name: String,

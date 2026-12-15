@@ -8305,7 +8305,7 @@ fn base_artifact_eligible(
         matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "no" | "off" | "false")
     });
     if switched_off
-        || !matches!(mode, Mode::Build | Mode::Run)
+        || !matches!(mode, Mode::Check | Mode::EmitIr | Mode::Build | Mode::Run)
         || proof_attachment
         || opts.shared
         || !opts.emit_modules.is_empty()
@@ -8377,15 +8377,25 @@ fn statically_named_units(
     foreign: &impl Fn(&str) -> bool,
     private: &[String],
 ) -> Vec<String> {
+    let defined: HashSet<&str> = program.fns.iter().map(|f| f.id.0.as_str()).collect();
     let mut quoted = Vec::new();
     for f in &program.fns {
         crate::simplify::units_quoted(&f.body, &mut quoted);
     }
-    let mut out: Vec<String> = quoted.into_iter().filter(|unit| foreign(unit)).collect();
+    let mut out: Vec<String> = quoted
+        .into_iter()
+        .filter(|unit| foreign(unit) && defined.contains(unit.as_str()))
+        .collect();
     let copied: HashSet<&str> = private.iter().chain(out.iter()).map(String::as_str).collect();
     let mut methods = Vec::new();
     for instance in &program.instances {
-        if !foreign(&instance.id.0) || crate::core::symbol_in_modules(&instance.id.0, &copied) {
+        let local_copy = !foreign(&instance.id.0) || crate::core::symbol_in_modules(&instance.id.0, &copied);
+        if local_copy
+            && instance
+                .methods
+                .iter()
+                .all(|m| !foreign(&m.0) || defined.contains(m.0.as_str()))
+        {
             methods.extend(
                 instance
                     .methods
@@ -9259,7 +9269,14 @@ fn driver_with_profile_opts_impl(
     } else {
         None
     };
-    let prelude = match installed {
+    let artifact_base = match (installed, &base_artifact, opts.dependency_checking) {
+        (None, Some(artifact), DependencyChecking::Interface) => {
+            Some(installed_base::from_artifact(artifact)?)
+        }
+        _ => None,
+    };
+    let active_base = installed.or(artifact_base.as_ref());
+    let prelude = match active_base {
         Some(base) => base.import(&mut imported, profile)?,
         None => parse_prelude(&adapters)?,
     };
@@ -9376,7 +9393,7 @@ fn driver_with_profile_opts_impl(
     drop(source_hashes);
     // A source module beside the entry can shadow a source family copy.
     // Installed modules already carry the producer's source witnesses.
-    if let Some(base) = installed {
+    if let Some(base) = active_base {
         for module in &base.package.modules {
             let name = &module.name;
             hashes.insert(name.clone(), imported.ifaces[name].source_hash.clone());
@@ -9435,7 +9452,7 @@ fn driver_with_profile_opts_impl(
     let opts = match &base_artifact {
         Some(artifact) => {
             let mut with_base = opts.clone();
-            if installed.is_some() {
+            if active_base.is_some() {
                 with_base.package_objects.push(artifact.object.clone());
                 with_base.lowering_scope = Some(effective_lowering_scope(opts)?);
             } else {
@@ -9517,22 +9534,16 @@ fn driver_with_profile_opts_impl(
         })
     } else {
         let prelude_modules = prelude.modules;
-        // The checked base comes from the base library cache when it can
-        // (`crate::base_cache`); the proof attachment path above checks the
-        // base itself, since it retains every source table it read.
-        let cache = if installed.is_some() { None } else { crate::base_cache::Store::for_driver() };
-        check::with_base_cache(cache, || {
-            check::with_compact_native_tables(|| {
-                check::check_program_with_interface_hashes_owned(
-                    prelude_modules,
-                    modules,
-                    &hashes,
-                    &scx,
-                    &adapters,
-                    profile,
-                    &project.module_preludes,
-                )
-            })
+        check::with_compact_native_tables(|| {
+            check::check_program_with_interface_hashes_owned(
+                prelude_modules,
+                modules,
+                &hashes,
+                &scx,
+                &adapters,
+                profile,
+                &project.module_preludes,
+            )
         })
         .map(|(program, ifaces, hashes, report)| (program, ifaces, hashes, report, None))
     };
@@ -9965,7 +9976,7 @@ fn driver_with_profile_opts_impl(
     // link whose packages demand some.
     let instantiator = (!package_templates.is_empty()
         && mode != Mode::Check
-        && (installed.is_some() || opts.dependency_checking == DependencyChecking::Interface
+        && (active_base.is_some() || opts.dependency_checking == DependencyChecking::Interface
             || lowering_scope != crate::interface::LoweringScope::Whole
             || !package_demands.is_empty()))
     .then(|| -> Result<crate::instantiate::Instantiator> {
@@ -10771,7 +10782,7 @@ fn driver_with_profile_opts_impl(
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
             objects.extend(object_paths(&instantiations));
-            if installed.is_none() {
+            if active_base.is_none() {
                 objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             }
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
@@ -10822,7 +10833,7 @@ fn driver_with_profile_opts_impl(
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
             objects.extend(object_paths(&instantiations));
-            if installed.is_none() {
+            if active_base.is_none() {
                 objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             }
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
@@ -11682,6 +11693,7 @@ pub fn jit_file(path: &Path) -> Result<i32> {
     // optimal hardware implementations inline directly with zero dispatch.
     let mut opts = DriverOptions::default();
     opts.target_cpu_native = true;
+    opts.dependency_checking = DependencyChecking::Source;
     driver_opts(
         Mode::EmitIr,
         path,

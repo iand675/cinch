@@ -738,6 +738,13 @@ fn emit_module_cow(
     // the call. A whole-program module emits every constructor unit, so a use
     // there is the address.
     reg.partial_module = object || !emit_modules.is_empty();
+    if object {
+        // An object publishes non-escaping parameter summaries, so an external
+        // caller may pass `RC_FRAME` stack blocks into its units even when the
+        // object itself makes no stack allocations.
+        reg.frame_received = true;
+        reg.object = true;
+    }
     reg.lent = program.lent.clone();
     reg.modes = program.borrowed.clone();
     let reg = reg;
@@ -2340,6 +2347,9 @@ struct Registry {
     unique_releases: BTreeMap<String, BTreeSet<usize>>,
     /// External units imported from `.cpk` package objects without local definitions.
     external_units: HashSet<String>,
+    /// True when emitting a linkable object file whose callers live outside
+    /// this compilation unit.
+    object: bool,
 }
 
 impl Registry {
@@ -16446,7 +16456,7 @@ impl CoreEmitter<'_, '_> {
         }
         let is_param = block.0 < self.arity;
         let statically_unique = !self.reg.has_view_proxies
-            && !(is_param && self.reg.frame_receivers.contains(&self.unit))
+            && !(is_param && (self.reg.object || self.reg.frame_receivers.contains(&self.unit)))
             && self.unique_releases.is_some_and(|s| s.contains(&block.0));
         if statically_unique {
             for (r, c) in rest {
@@ -21566,6 +21576,8 @@ mod quote_op {
     pub const DUP: u64 = 21;
     /// `[slot, body]`: release the counted binder's reference.
     pub const DROP: u64 = 22;
+    /// `[idx]`: the captured external unit closure word at `hole[idx]`.
+    pub const UNIT_HOLE: u64 = 24;
 }
 
 /// One reified word: an immediate, or a relocated address (a unit's static
@@ -21576,16 +21588,57 @@ enum QWord {
     Addr(String),
 }
 
-fn q_imm(out: &mut Vec<QWord>, v: u64) {
-    out.push(QWord::Imm(v));
+struct ReifyBuf {
+    words: Vec<QWord>,
+    holes_base: usize,
+    unit_holes: Vec<String>,
+    unit_hole_indices: HashMap<String, usize>,
+}
+
+impl ReifyBuf {
+    fn new(holes_base: usize) -> Self {
+        Self {
+            words: Vec::new(),
+            holes_base,
+            unit_holes: Vec::new(),
+            unit_hole_indices: HashMap::new(),
+        }
+    }
+
+    fn push_unit_closure(&mut self, reg: &Registry, name: &str) {
+        let external = reg.external_units.contains(name)
+            || (!emitted_symbol(name, &reg.emit_modules)
+                && !reg.prims.iter().any(|op| op.symbol() == name));
+        if external {
+            let idx = match self.unit_hole_indices.get(name) {
+                Some(&i) => i,
+                None => {
+                    let i = self.holes_base + self.unit_holes.len();
+                    self.unit_holes.push(name.to_string());
+                    self.unit_hole_indices.insert(name.to_string(), i);
+                    i
+                }
+            };
+            self.words.push(QWord::Imm(quote_op::UNIT_HOLE));
+            self.words.push(QWord::Imm(idx as u64));
+        } else {
+            let clo = static_payload(&q_clo_name(name), reg.closure_desc(name));
+            self.words.push(QWord::Imm(quote_op::UNITREF));
+            self.words.push(QWord::Addr(clo));
+        }
+    }
+}
+
+fn q_imm(out: &mut ReifyBuf, v: u64) {
+    out.words.push(QWord::Imm(v));
 }
 
 /// A shaped block's description as the evaluator reads it: an inline
 /// layout field's description word, or its static descriptor's address
 /// (`block::inline_description`).
-fn q_desc(out: &mut Vec<QWord>, reg: &Registry, desc: u64) {
+fn q_desc(out: &mut ReifyBuf, reg: &Registry, desc: u64) {
     if desc_escaped(desc) {
-        out.push(QWord::Addr(desc_symbol_for(&reg.descs.borrow(), desc)));
+        out.words.push(QWord::Addr(desc_symbol_for(&reg.descs.borrow(), desc)));
     } else {
         q_imm(out, block::inline_description(desc as u32));
     }
@@ -21608,16 +21661,13 @@ fn q_clo_name(name: &str) -> String {
 /// A unit used as a value: its closure word, or for a zero-arity unit
 /// (a thunk) the result of applying it (mirroring
 /// [`CoreEmitter::unit_value`]).
-fn reify_unit_value(out: &mut Vec<QWord>, reg: &Registry, name: &str, arity: usize) {
-    let clo = static_payload(&q_clo_name(name), reg.closure_desc(name));
+fn reify_unit_value(out: &mut ReifyBuf, reg: &Registry, name: &str, arity: usize) {
     if arity == 0 {
         q_imm(out, quote_op::APP);
-        q_imm(out, quote_op::UNITREF);
-        out.push(QWord::Addr(clo));
+        out.push_unit_closure(reg, name);
         q_imm(out, 0);
     } else {
-        q_imm(out, quote_op::UNITREF);
-        out.push(QWord::Addr(clo));
+        out.push_unit_closure(reg, name);
     }
 }
 
@@ -21647,7 +21697,7 @@ fn immediate_word(pointer_bytes: usize, nat: bool, digits: &str) -> Option<i64> 
 /// (join introduction runs after staging, and a jump never crosses a
 /// quotation's retained body).
 #[crate::grows_stack]
-fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
+fn reify(out: &mut ReifyBuf, e: &Core, reg: &Registry) -> Result<()> {
     match e {
         Core::Join { .. } | Core::Jump { .. } => {
             return err("internal error: a join point reached a quotation's reified body")
@@ -21787,7 +21837,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
                 ));
             }
             q_imm(out, quote_op::LAM);
-            out.push(QWord::Addr(quote(&format!("{}.app", fn_id.0))));
+            out.words.push(QWord::Addr(quote(&format!("{}.app", fn_id.0))));
             q_desc(out, reg, reg.closure_desc(&fn_id.0));
             q_imm(out, arity as u64);
             q_imm(out, env.len() as u64);
@@ -21860,9 +21910,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
                 ));
             }
             q_imm(out, quote_op::APP);
-            q_imm(out, quote_op::UNITREF);
-            out.push(QWord::Addr(static_payload(&q_clo_name(&format!("{base}.mk")),
-                                              reg.closure_desc(&format!("{base}.mk")))));
+            out.push_unit_closure(reg, &format!("{base}.mk"));
             q_imm(out, subs.len() as u64);
             for s in subs {
                 reify(out, s, reg)?;
@@ -21979,7 +22027,7 @@ fn reify_unit_arity(e: &Core, reg: &Registry) -> Result<Option<usize>> {
 
 /// A value position: a unit used as a value, or a computed expression.
 #[crate::grows_stack]
-fn reify_value(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
+fn reify_value(out: &mut ReifyBuf, e: &Core, reg: &Registry) -> Result<()> {
     reify(out, e, reg)
 }
 
@@ -21991,10 +22039,11 @@ fn reify_value(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
 /// captured into the block.
 #[crate::grows_stack]
 fn emit_quote_block(e: &mut CoreEmitter, body: &Core, holes: &[Core]) -> Result<String> {
-    let mut words: Vec<QWord> = Vec::new();
-    reify(&mut words, body, e.reg)?;
+    let mut reified = ReifyBuf::new(holes.len());
+    reify(&mut reified, body, e.reg)?;
     let gname = e.b.dec_name(&format!("{}.quote", e.unit));
-    let items: Vec<String> = words
+    let items: Vec<String> = reified
+        .words
         .iter()
         .map(|w| match w {
             QWord::Imm(v) => format!("i64 {v}"),
@@ -22007,9 +22056,14 @@ fn emit_quote_block(e: &mut CoreEmitter, body: &Core, holes: &[Core]) -> Result<
         items.len(),
         items.join(", ")
     ));
-    let mut hv: Vec<String> = Vec::with_capacity(holes.len());
+    let mut hv: Vec<String> = Vec::with_capacity(holes.len() + reified.unit_holes.len());
     for h in holes {
         hv.push(e.emit_expr(h)?);
+    }
+    for unit in &reified.unit_holes {
+        let r = e.b.reg();
+        e.b.line(&format!("{r} = call i64 @{}()", quote(&format!("{unit}.object-closure"))));
+        hv.push(r);
     }
     let n = hv.len();
     let bytes = (4 + n) * 8;
@@ -23295,7 +23349,9 @@ main = case work () of
         ).unwrap();
         assert_eq!(status, 0);
         let ir = std::fs::read_to_string(&ll).unwrap();
-        let start = ir.find("define i64 @\"Main.bump-left\"").or_else(|| ir.find("Main$2ebump$2dleft"))
+        let start = ir.find("define i64 @\"Main.bump-left\"")
+            .or_else(|| ir.find("define i64 @\"Main.bump-left$lss"))
+            .or_else(|| ir.find("Main$2ebump$2dleft"))
             .expect("bump-left definition in emitted IR");
         let fn_slice = &ir[start..];
         let fn_end = fn_slice.find("\n}\n").expect("end of bump-left fn");

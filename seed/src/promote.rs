@@ -42,7 +42,6 @@ pub const MAX_PROMOTE_CALL_DEPTH: usize = 256;
 
 /// Built-in binary operators supported in promoted functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum PBinOp {
     Add,
     Sub,
@@ -63,7 +62,6 @@ pub enum PBinOp {
 
 /// Built-in unary operators supported in promoted functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum PUnaryOp {
     Neg,
     Not,
@@ -72,7 +70,6 @@ pub enum PUnaryOp {
 /// Native fast-path prelude functions available even when base modules are
 /// loaded from a precompiled `package.toml` without source ASTs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum NativeBuiltin {
     Not,
     Fst,
@@ -99,7 +96,6 @@ pub enum NativeBuiltin {
 
 /// Pattern in a promoted `case` expression.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum PPat {
     Wild,
     /// Binds the matched value into the next local stack slot.
@@ -120,7 +116,6 @@ pub enum PPat {
 
 /// One arm of a promoted `case` expression.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct PCaseArm {
     pub pat: PPat,
     pub guard: Option<PExpr>,
@@ -129,7 +124,6 @@ pub struct PCaseArm {
 
 /// Compact, slot-indexed compile-time expression IR.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum PExpr {
     /// Lexical slot index into the evaluation stack (`0..params`, then lets/patterns).
     Var(usize),
@@ -183,7 +177,6 @@ pub enum PExpr {
 /// Implementation backing a `PromotedFn`: either compiled from Cinch source
 /// equations or a native Rust fast-path for precompiled prelude functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum PromotedBody {
     Expr(Arc<PExpr>),
     Native(NativeBuiltin),
@@ -192,7 +185,6 @@ pub enum PromotedBody {
 /// A pure Cinch function promoted for native compile-time evaluation and
 /// zero-cost singleton lifting.
 #[derive(Clone, Debug, PartialEq)]
-#[derive(crate::Snap)]
 pub struct PromotedFn {
     /// Canonical identity: `"Module.name"`.
     pub identity: String,
@@ -244,6 +236,7 @@ pub enum PVal {
 
 impl PVal {
     /// Convert a promoted `Ty` into a `PVal` for evaluation.
+    #[crate::grows_stack]
     pub fn from_ty(ty: &Ty) -> Self {
         match ty {
             Ty::Unit => PVal::Unit,
@@ -360,6 +353,7 @@ impl PVal {
     }
 
     /// True if this value contains no `Neutral` subterms.
+    #[crate::grows_stack]
     pub fn is_concrete(&self) -> bool {
         match self {
             PVal::Nat(_) | PVal::Int(_) | PVal::Bool(_) | PVal::Str(_) | PVal::Unit => true,
@@ -421,7 +415,6 @@ impl PVal {
 
 /// Environment holding all registered promoted functions (cheap `Arc` clone).
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct PromotedEnv {
     fns: Arc<HashMap<String, PromotedFn>>,
 }
@@ -429,6 +422,38 @@ pub struct PromotedEnv {
 impl Default for PromotedEnv {
     fn default() -> Self {
         Self::with_builtins()
+    }
+}
+
+/// Step and depth budget for promoted compile-time evaluation.
+struct EvalBudget {
+    remaining: usize,
+    exhausted: bool,
+}
+
+impl EvalBudget {
+    fn new() -> Self {
+        Self {
+            remaining: PROMOTE_EVAL_FUEL,
+            exhausted: false,
+        }
+    }
+
+    fn step(&mut self, depth: usize) -> bool {
+        if self.remaining == 0 || depth >= MAX_PROMOTE_CALL_DEPTH {
+            self.exhausted = true;
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+
+    fn check_depth(&mut self, depth: usize) -> bool {
+        if depth >= MAX_PROMOTE_CALL_DEPTH {
+            self.exhausted = true;
+            return false;
+        }
+        true
     }
 }
 
@@ -677,8 +702,8 @@ impl PromotedEnv {
     /// Evaluate a promoted function call on already-constructed `PVal`s
     /// (allowing first-class type-level lambdas without mutating `PromotedEnv`).
     pub fn eval_pvals_to_ty(&self, fn_id: &str, pvals: Vec<PVal>) -> Option<Ty> {
-        let mut fuel = PROMOTE_EVAL_FUEL;
-        let res = self.apply_fn(fn_id, pvals, &mut fuel, 0)?;
+        let mut budget = EvalBudget::new();
+        let res = self.apply_fn(fn_id, pvals, &mut budget, 0)?;
         res.to_ty()
     }
 
@@ -702,13 +727,13 @@ impl PromotedEnv {
         {
             return None;
         }
-        let mut fuel = PROMOTE_EVAL_FUEL;
-        let res = self.apply_fn(fn_id, pvals, &mut fuel, 0)?;
+        let mut budget = EvalBudget::new();
+        let res = self.apply_fn(fn_id, pvals, &mut budget, 0)?;
         res.to_iterm()
     }
 
     #[crate::grows_stack]
-    fn apply_fn(&self, fn_id: &str, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
+    fn apply_fn(&self, fn_id: &str, args: Vec<PVal>, budget: &mut EvalBudget, depth: usize) -> Option<PVal> {
         let def = self.fns.get(fn_id)?;
         let arity = def.arity();
         if args.len() < arity {
@@ -717,10 +742,9 @@ impl PromotedEnv {
                 args,
             });
         }
-        if *fuel == 0 || depth >= MAX_PROMOTE_CALL_DEPTH {
+        if !budget.step(depth) {
             return None;
         }
-        *fuel -= 1;
 
         let (direct_args, extra_args) = if args.len() == arity {
             (args, Vec::new())
@@ -733,30 +757,30 @@ impl PromotedEnv {
         let result = match &def.body {
             PromotedBody::Expr(expr) => {
                 let mut stack = direct_args;
-                self.eval_expr(expr, &mut stack, fuel, depth + 1)?
+                self.eval_expr(expr, &mut stack, budget, depth + 1)?
             }
             PromotedBody::Native(builtin) => {
-                self.eval_native(*builtin, direct_args, fuel, depth + 1)?
+                self.eval_native(*builtin, direct_args, budget, depth + 1)?
             }
         };
 
         if extra_args.is_empty() {
             Some(result)
         } else {
-            self.apply_val(result, extra_args, fuel, depth + 1)
+            self.apply_val(result, extra_args, budget, depth + 1)
         }
     }
 
     #[crate::grows_stack]
-    fn apply_val(&self, func: PVal, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
+    fn apply_val(&self, func: PVal, args: Vec<PVal>, budget: &mut EvalBudget, depth: usize) -> Option<PVal> {
         if args.is_empty() {
             return Some(func);
         }
-        if depth >= MAX_PROMOTE_CALL_DEPTH {
+        if !budget.check_depth(depth) {
             return None;
         }
         match func {
-            PVal::FnRef(id) => self.apply_fn(&id, args, fuel, depth + 1),
+            PVal::FnRef(id) => self.apply_fn(&id, args, budget, depth + 1),
             PVal::Native(b) => {
                 let arity = native_arity(b);
                 if args.len() < arity {
@@ -767,17 +791,17 @@ impl PromotedEnv {
                 } else {
                     let mut a = args;
                     let rest = a.split_off(arity);
-                    let res = self.eval_native(b, a, fuel, depth + 1)?;
+                    let res = self.eval_native(b, a, budget, depth + 1)?;
                     if rest.is_empty() {
                         Some(res)
                     } else {
-                        self.apply_val(res, rest, fuel, depth + 1)
+                        self.apply_val(res, rest, budget, depth + 1)
                     }
                 }
             }
             PVal::Partial { func: inner, args: mut prev } => {
                 prev.extend(args);
-                self.apply_val(*inner, prev, fuel, depth + 1)
+                self.apply_val(*inner, prev, budget, depth + 1)
             }
             PVal::Closure { arity, mut env, body } => {
                 if args.len() < arity {
@@ -786,18 +810,17 @@ impl PromotedEnv {
                         args,
                     });
                 }
-                if *fuel == 0 {
+                if !budget.step(depth) {
                     return None;
                 }
-                *fuel -= 1;
                 let mut a = args;
                 let rest = a.split_off(arity);
                 env.extend(a);
-                let res = self.eval_expr(&body, &mut env, fuel, depth + 1)?;
+                let res = self.eval_expr(&body, &mut env, budget, depth + 1)?;
                 if rest.is_empty() {
                     Some(res)
                 } else {
-                    self.apply_val(res, rest, fuel, depth + 1)
+                    self.apply_val(res, rest, budget, depth + 1)
                 }
             }
             PVal::Neutral(_) => None,
@@ -806,11 +829,10 @@ impl PromotedEnv {
     }
 
     #[crate::grows_stack]
-    fn eval_expr(&self, expr: &PExpr, stack: &mut Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
-        if *fuel == 0 || depth >= MAX_PROMOTE_CALL_DEPTH {
+    fn eval_expr(&self, expr: &PExpr, stack: &mut Vec<PVal>, budget: &mut EvalBudget, depth: usize) -> Option<PVal> {
+        if !budget.step(depth) {
             return None;
         }
-        *fuel -= 1;
         match expr {
             PExpr::Var(slot) => stack.get(*slot).cloned(),
             PExpr::Nat(n) => Some(PVal::Nat(*n)),
@@ -828,7 +850,7 @@ impl PromotedEnv {
             PExpr::Ctor { identity, args } => {
                 let mut vals = Vec::with_capacity(args.len());
                 for a in args {
-                    vals.push(self.eval_expr(a, stack, fuel, depth)?);
+                    vals.push(self.eval_expr(a, stack, budget, depth)?);
                 }
                 Some(PVal::Ctor {
                     identity: identity.clone(),
@@ -838,18 +860,23 @@ impl PromotedEnv {
             PExpr::Tuple(items) => {
                 let mut vals = Vec::with_capacity(items.len());
                 for a in items {
-                    vals.push(self.eval_expr(a, stack, fuel, depth)?);
+                    vals.push(self.eval_expr(a, stack, budget, depth)?);
                 }
                 Some(PVal::Tuple(vals))
             }
             PExpr::App { func, args } => {
-                let fval = self.eval_expr(func, stack, fuel, depth)?;
+                let fval = self.eval_expr(func, stack, budget, depth)?;
                 let mut avals = Vec::with_capacity(args.len());
                 for a in args {
-                    avals.push(self.eval_expr(a, stack, fuel, depth)?);
+                    avals.push(self.eval_expr(a, stack, budget, depth)?);
                 }
-                if let Some(res) = self.apply_val(fval.clone(), avals.clone(), fuel, depth) {
+                if let Some(res) = self.apply_val(fval.clone(), avals.clone(), budget, depth) {
                     return Some(res);
+                }
+                // Exhausting call depth or step budget must abort cleanly so
+                // type checking does not materialize deep partial unfoldings.
+                if budget.exhausted {
+                    return None;
                 }
                 // Preserve stuck call as a symbolic neutral term so partial
                 // evaluation of outer constructors (`Cons h (append t ys)`) still completes!
@@ -873,18 +900,18 @@ impl PromotedEnv {
                 None
             }
             PExpr::BinOp { op, lhs, rhs } => {
-                let l = self.eval_expr(lhs, stack, fuel, depth)?;
+                let l = self.eval_expr(lhs, stack, budget, depth)?;
                 // Short-circuit booleans before evaluating rhs!
                 match (op, &l) {
                     (PBinOp::And, PVal::Bool(false)) => return Some(PVal::Bool(false)),
                     (PBinOp::Or, PVal::Bool(true)) => return Some(PVal::Bool(true)),
                     _ => {}
                 }
-                let r = self.eval_expr(rhs, stack, fuel, depth)?;
+                let r = self.eval_expr(rhs, stack, budget, depth)?;
                 eval_binop(*op, l, r)
             }
             PExpr::UnaryOp { op, arg } => {
-                let v = self.eval_expr(arg, stack, fuel, depth)?;
+                let v = self.eval_expr(arg, stack, budget, depth)?;
                 match (op, v) {
                     (PUnaryOp::Not, PVal::Bool(b)) => Some(PVal::Bool(!b)),
                     (PUnaryOp::Neg, PVal::Int(n)) => n.checked_neg().map(PVal::Int),
@@ -892,26 +919,26 @@ impl PromotedEnv {
                     _ => None,
                 }
             }
-            PExpr::If { cond, then_br, else_br } => match self.eval_expr(cond, stack, fuel, depth)? {
-                PVal::Bool(true) => self.eval_expr(then_br, stack, fuel, depth),
-                PVal::Bool(false) => self.eval_expr(else_br, stack, fuel, depth),
+            PExpr::If { cond, then_br, else_br } => match self.eval_expr(cond, stack, budget, depth)? {
+                PVal::Bool(true) => self.eval_expr(then_br, stack, budget, depth),
+                PVal::Bool(false) => self.eval_expr(else_br, stack, budget, depth),
                 _ => None,
             },
             PExpr::Let { value, body } => {
-                let v = self.eval_expr(value, stack, fuel, depth)?;
+                let v = self.eval_expr(value, stack, budget, depth)?;
                 stack.push(v);
-                let res = self.eval_expr(body, stack, fuel, depth);
+                let res = self.eval_expr(body, stack, budget, depth);
                 stack.pop();
                 res
             }
             PExpr::Case { scrut, arms } => {
-                let sv = self.eval_expr(scrut, stack, fuel, depth)?;
+                let sv = self.eval_expr(scrut, stack, budget, depth)?;
                 for arm in arms {
                     let saved = stack.len();
                     match match_pat(&arm.pat, &sv, stack) {
                         PatMatch::Matched => {
                             if let Some(g) = &arm.guard {
-                                match self.eval_expr(g, stack, fuel, depth) {
+                                match self.eval_expr(g, stack, budget, depth) {
                                     Some(PVal::Bool(true)) => {}
                                     Some(PVal::Bool(false)) => {
                                         stack.truncate(saved);
@@ -923,7 +950,7 @@ impl PromotedEnv {
                                     }
                                 }
                             }
-                            let res = self.eval_expr(&arm.body, stack, fuel, depth);
+                            let res = self.eval_expr(&arm.body, stack, budget, depth);
                             stack.truncate(saved);
                             return res;
                         }
@@ -942,7 +969,7 @@ impl PromotedEnv {
     }
 
     #[crate::grows_stack]
-    fn eval_native(&self, builtin: NativeBuiltin, args: Vec<PVal>, fuel: &mut usize, depth: usize) -> Option<PVal> {
+    fn eval_native(&self, builtin: NativeBuiltin, args: Vec<PVal>, budget: &mut EvalBudget, depth: usize) -> Option<PVal> {
         match builtin {
             NativeBuiltin::BinOp(op) => {
                 let [l, r]: [PVal; 2] = args.try_into().ok()?;
@@ -1019,7 +1046,7 @@ impl PromotedEnv {
                 }
                 let mut out = Vec::with_capacity(items.len());
                 for item in items {
-                    out.push(self.apply_val(f.clone(), vec![item], fuel, depth)?);
+                    out.push(self.apply_val(f.clone(), vec![item], budget, depth)?);
                 }
                 let out_tail = match tail {
                     None => None,
@@ -1037,7 +1064,7 @@ impl PromotedEnv {
                     return None;
                 }
                 for item in items {
-                    acc = self.apply_val(f.clone(), vec![acc, item], fuel, depth)?;
+                    acc = self.apply_val(f.clone(), vec![acc, item], budget, depth)?;
                 }
                 Some(acc)
             }
@@ -1048,7 +1075,7 @@ impl PromotedEnv {
                     return None;
                 }
                 for item in items.into_iter().rev() {
-                    acc = self.apply_val(f.clone(), vec![item, acc], fuel, depth)?;
+                    acc = self.apply_val(f.clone(), vec![item, acc], budget, depth)?;
                 }
                 Some(acc)
             }
@@ -1060,7 +1087,7 @@ impl PromotedEnv {
                 }
                 let mut out = Vec::new();
                 for item in items {
-                    match self.apply_val(pred.clone(), vec![item.clone()], fuel, depth)? {
+                    match self.apply_val(pred.clone(), vec![item.clone()], budget, depth)? {
                         PVal::Bool(true) => out.push(item),
                         PVal::Bool(false) => {}
                         _ => return None,
@@ -1077,7 +1104,7 @@ impl PromotedEnv {
                 }
                 let mut out = Vec::with_capacity(xs_items.len().min(ys_items.len()));
                 for (x, y) in xs_items.into_iter().zip(ys_items.into_iter()) {
-                    out.push(self.apply_val(f.clone(), vec![x, y], fuel, depth)?);
+                    out.push(self.apply_val(f.clone(), vec![x, y], budget, depth)?);
                 }
                 Some(PVal::from_list(out, None))
             }
@@ -1472,5 +1499,43 @@ mod tests {
             .to_ty()
             .unwrap();
         assert_eq!(mapped, expected);
+    }
+
+    #[test]
+    fn depth_exhausted_tail_recursion_aborts_without_partial_neutral() {
+        let mut env = PromotedEnv::with_builtins();
+        // `build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)`
+        env.register(PromotedFn {
+            identity: "Main.build".into(),
+            type_params: vec![],
+            param_tys: vec![Ty::Nat, Ty::Adt("List".into(), vec![Ty::Nat])],
+            ret_ty: Ty::Adt("List".into(), vec![Ty::Nat]),
+            returns_idx: false,
+            body: PromotedBody::Expr(Arc::new(PExpr::If {
+                cond: Box::new(PExpr::BinOp {
+                    op: PBinOp::Eq,
+                    lhs: Box::new(PExpr::Var(0)),
+                    rhs: Box::new(PExpr::Nat(0)),
+                }),
+                then_br: Box::new(PExpr::Var(1)),
+                else_br: Box::new(PExpr::App {
+                    func: Box::new(PExpr::FnRef("Main.build".into())),
+                    args: vec![
+                        PExpr::BinOp {
+                            op: PBinOp::Sub,
+                            lhs: Box::new(PExpr::Var(0)),
+                            rhs: Box::new(PExpr::Nat(1)),
+                        },
+                        PExpr::Ctor {
+                            identity: PROMOTED_CONS.into(),
+                            args: vec![PExpr::Var(0), PExpr::Var(1)],
+                        },
+                    ],
+                }),
+            })),
+        });
+        let nil = PVal::from_list(vec![], None).to_ty().unwrap();
+        let big = Ty::Idx(Box::new(ITerm::Num("10000".into())));
+        assert_eq!(env.eval_to_ty("Main.build", &[big, nil]), None);
     }
 }

@@ -8,7 +8,6 @@ use std::fmt;
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-#[derive(crate::Snap)]
 struct FlatLayout {
     strings: Range<usize>,
     string_rows: Range<usize>,
@@ -49,7 +48,6 @@ impl FlatLayout {
     }
 }
 
-#[derive(crate::Snap)]
 struct BodyRow {
     parameters: Box<[Sort]>,
     result: Sort,
@@ -58,7 +56,6 @@ struct BodyRow {
     edge_count: u32,
 }
 
-#[derive(crate::Snap)]
 pub(in crate::package_interfaces) struct CheckedTable {
     bytes: Arc<PackageBytes>,
     layout: FlatLayout,
@@ -66,13 +63,11 @@ pub(in crate::package_interfaces) struct CheckedTable {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 pub(crate) struct PackedClosure {
     table: Arc<CheckedTable>,
     projection: Arc<Projection>,
 }
 
-#[derive(crate::Snap)]
 struct Projection {
     definitions: Vec<u32>,
     owned: OnceLock<CheckedGraph>,

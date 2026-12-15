@@ -49,7 +49,6 @@ use crate::{Error, Result};
 
 /// The identities one compilation's `TypeExpr` texts refer to by handle.
 #[derive(Clone, Debug, Default)]
-#[derive(crate::Snap)]
 pub struct Handles {
     scopes: Vec<(String, ScopedReference)>,
 }

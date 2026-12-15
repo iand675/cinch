@@ -2,7 +2,6 @@
 // source syntax is only the final projection used by the ordinary recheck.
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct MutationSite {
     core: ECore,
     ty: Ty,
@@ -12,7 +11,6 @@ struct MutationSite {
 }
 
 #[derive(Clone)]
-#[derive(crate::Snap)]
 struct MutationLaw {
     identity: String,
     carrier: Ty,

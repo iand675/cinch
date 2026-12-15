@@ -52,6 +52,10 @@ pub(super) fn artifact(profile: &TargetProfile) -> Result<BaseArtifact> {
     }
 }
 
+pub(super) fn from_artifact(artifact: &BaseArtifact) -> Result<InstalledBase> {
+    InstalledBase::open(artifact.object.clone())
+}
+
 impl InstalledBase {
     fn open(object: PathBuf) -> Result<Self> {
         let cpk = package_execution_path(&object);

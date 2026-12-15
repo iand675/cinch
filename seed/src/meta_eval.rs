@@ -160,7 +160,6 @@ impl TwoTierInterner {
 /// 12-byte packed first-derivation witness entry (NEVER stored in CanonicalRows or FlatTable).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct DerivationEntry {
     pub rule_id: u32,
     pub iter: u16,
@@ -170,7 +169,6 @@ pub struct DerivationEntry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct FactRef {
     pub table: TableId,
     pub row_id: u32,
@@ -222,7 +220,6 @@ pub struct WitnessStep {
 }
 
 #[derive(Clone, Debug, Default)]
-#[derive(crate::Snap)]
 pub struct ProvenanceArena {
     pub by_table: HashMap<TableId, Vec<Option<DerivationEntry>>>,
     pub inputs: Vec<FactRef>,
