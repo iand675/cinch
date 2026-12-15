@@ -26,9 +26,9 @@ import cinch/contracts (declaration-references, ImportedClasses, imported-classe
 import cinch/load (InterfaceSet, interface-set-body, interface-set-has-body)
 import cinch/usage (UsageShape, usage-equal, read-share-usage-shape)
 import cinch/export-type (export-global)
-import cinch/typing/context (TypingContext, close-typing-context-with-indexes, closure-refusal, with-typing-promoted, with-typing-proof-lemmas, with-typing-type-families)
+import cinch/typing/context (TypingContext, append-typing-forwarders, close-typing-context-with-indexes, closure-refusal, with-typing-promoted, with-typing-proof-lemmas, with-typing-type-families)
 import cinch/typing (checked-definition-error)
-import cinch/task-capture (task-capture-module-error)
+import cinch/task-capture (task-capture-module-check)
 import cinch/dictionary (check-instance-coherence)
 import cinch/nominal (interface-global, resolved-text, resolved-nominals)
 import cinch/document
@@ -574,14 +574,16 @@ check-core-closed: TypingContext -> List CoreDefinition -> Store -> Store
 check-core-closed globals definitions st = check-core-closed-tuned default-tuning globals definitions st
 check-core-closed-tuned: CompileTuning -> TypingContext -> List CoreDefinition -> Store -> Store
 check-core-closed-tuned tuning globals definitions st =
-  let with-capture = case task-capture-module-error globals definitions of
+  let (capture-err, oneshot-keys) = task-capture-module-check globals definitions in
+  let with-capture = case capture-err of
         Some (sp, message) -> add-error sp message st
         None -> st in
+  let checked-globals = append-typing-forwarders ("#oneshot-checked" : oneshot-keys) globals in
   let total = list-length definitions in
-  if total <= 1 then apply-core-errors (check-core-batch globals definitions []) with-capture
+  if total <= 1 then apply-core-errors (check-core-batch checked-globals definitions []) with-capture
   else
     let chunks = chunk-list (tuning-chunk-size tuning total) definitions in
-    let batches = parMap (\batch -> check-core-batch globals batch []) chunks in
+    let batches = parMap (\batch -> check-core-batch checked-globals batch []) chunks in
     apply-core-errors (flatten-lists batches) with-capture
 check-field-globals: TypingContext -> List CoreDictionaryField -> Store -> Store
 check-field-globals globals fields st = case fields of [] -> st; field : rest -> check-field-globals globals rest (check-core-closed globals [field.field-definition] st)

@@ -23,6 +23,7 @@ import cinch/nominal (interface-global, global-data-core-option, global-data-str
 import cinch/builtin (array-type-name, cell-type-name)
 import text/lex (Span)
 import text/scan (string-starts-with)
+import text/show (nat-to-string)
 import data/hash-map (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 import algebra/semigroup
 
@@ -42,9 +43,9 @@ export task-actuals, task-base, task-forwarder-type, task-free, task-free-childr
 export task-id-present, task-pattern-ids, task-region-free-walk, task-seen-type, task-shareable
 export task-source-forwarder, task-transfer-safe, task-type-spine, task-types-property, tuple-fields
 export type-is, typing-definition-contracts-closed, typing-fixed-array-elem, typing-ptr-decays
-export typing-ptr-pointee, usage-detail, use-count, use-count-after, wf, with-copy-givens
+export typing-ptr-pointee, usage-detail, use-count, use-count-after, wf, with-copy-givens, with-share-givens, scoped-share
 export with-typing-core-sources, with-typing-promoted, with-typing-proof-lemmas, with-typing-type-families
-export data-is-structurally-share
+export data-is-structurally-share, append-typing-forwarders
 
 data TypingContext = {
   kinds: KindIndex,
@@ -86,6 +87,10 @@ with-typing-proof-lemmas: List (String, Bool, Scheme) -> TypingContext -> Typing
 with-typing-proof-lemmas lemmas context = case context of
   TypingContext kinds globals effects datas forwarders usage copies families promoted old dmap smap ->
     TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
+append-typing-forwarders: List String -> TypingContext -> TypingContext
+append-typing-forwarders extra context = case context of
+  TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
+    TypingContext kinds globals effects datas (extra <> forwarders) usage copies families promoted lemmas dmap smap
 context-declarations: TypingContext -> List CoreGlobal
 context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.declarations
 context-bodies: TypingContext -> List BodyBinding
@@ -118,6 +123,19 @@ with-copy-givens context givens = case givens of
 scoped-copy: TypingContext -> UType -> Bool
 scoped-copy context carrier = case context of
   TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> task-seen-type carrier copies
+with-share-givens: TypingContext -> List CoreGiven -> TypingContext
+with-share-givens context givens = case givens of
+  [] -> context
+  given : rest -> case given.ty of
+    UApp (UCon "Share" (KFun KType KType)) carrier ->
+      (case context of
+        TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
+          with-share-givens (TypingContext kinds globals effects datas forwarders usage ((UApp (UCon "#share-given" (KFun KType KType)) carrier) : copies) families promoted lemmas dmap smap) rest)
+    other -> with-share-givens context rest
+scoped-share: TypingContext -> UType -> Bool
+scoped-share context carrier = case context of
+  TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
+    task-seen-type (UApp (UCon "#share-given" (KFun KType KType)) carrier) copies
 poly-rigid-pairs: List Quant -> List Nat -> List (Nat, UType)
 poly-rigid-pairs qs ids = case (qs, ids) of
   (q : rest, id : more) -> (q.id, URigid id (q.name) 0 (q.kind)) : (poly-rigid-pairs rest more)
@@ -759,7 +777,7 @@ task-shareable context seen fuel ty = case task-shareable-walk context seen fuel
   None -> False
 #[diverges]
 task-shareable-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
-task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
+task-shareable-walk context seen fuel ty = if fuel == 0 then None else if scoped-share context (task-base ty) then Some seen else case task-base ty of
   UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "data/path.Path" then Some seen else task-data-walk context True seen fuel ty
   UTuple fields -> task-fields-walk context True seen fuel fields
   USigma id name domain body -> case task-property-walk context True seen fuel domain of
@@ -1101,6 +1119,59 @@ scheme-one-shot-arg-flags ty = case ty of
   UFunEff _ _ rest -> False : scheme-one-shot-arg-flags rest
   UPi _ _ _ _ rest -> False : scheme-one-shot-arg-flags rest
   other -> []
+is-known-prelude-oneshot: String -> Bool
+is-known-prelude-oneshot name =
+  name == interface-global "effect/concurrent.par-both-scope" || name == "effect/concurrent.par-both-scope" || name == "m.effect$2fconcurrent.par-both-scope"
+  || name == interface-global "effect/concurrent.par-map-scope" || name == "effect/concurrent.par-map-scope" || name == "m.effect$2fconcurrent.par-map-scope"
+  || name == interface-global "effect/concurrent.par-for-each" || name == "effect/concurrent.par-for-each" || name == "m.effect$2fconcurrent.par-for-each"
+  || name == interface-global "effect/clock.timeout" || name == "effect/clock.timeout" || name == "m.effect$2fclock.timeout"
+  || name == interface-global "effect/clock.run-timeout" || name == "effect/clock.run-timeout" || name == "m.effect$2fclock.run-timeout"
+  || name == interface-global "effect/clock.worker-body" || name == "effect/clock.worker-body" || name == "m.effect$2fclock.worker-body"
+is-external-concurrent-global: CoreGlobal -> Bool
+is-external-concurrent-global g = case g of
+  GlobalValue _ role _ -> role == "external"
+  GlobalBody inner _ -> is-external-concurrent-global inner
+  GlobalGuardedBody inner _ -> is-external-concurrent-global inner
+  other -> False
+#[diverges]
+verified-one-shot-arg-flags: String -> List String -> Nat -> UType -> List Bool
+verified-one-shot-arg-flags callee forwarders pos ty = case ty of
+  UProofFun _ _ rest -> verified-one-shot-arg-flags callee forwarders pos rest
+  UUsageArrow UsageZero (UFun _ rest) -> verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  UUsageArrow UsageZero (UFunEff _ _ rest) -> verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  UUsageArrow UsageZero (UPi _ _ _ _ rest) -> verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  UUsageArrow usage arrow ->
+    let is-one = (case usage of UsageOne -> True; other -> False) && has ("#oneshot:" <> callee <> "#" <> nat-to-string pos) forwarders in
+    (case arrow of
+      UFun _ rest -> is-one : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+      UFunEff _ _ rest -> is-one : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+      UPi _ _ _ _ rest -> is-one : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+      other -> [])
+  UFun _ rest -> False : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  UFunEff _ _ rest -> False : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  UPi _ _ _ _ rest -> False : verified-one-shot-arg-flags callee forwarders (pos + 1) rest
+  other -> []
+concurrent-call-oneshot-flags: TypingContext -> String -> CoreGlobal -> Scheme -> List Bool
+concurrent-call-oneshot-flags ctx callee g sc =
+  if is-known-prelude-oneshot callee then scheme-one-shot-arg-flags (scheme-body sc)
+  else if is-external-concurrent-global g then []
+  else if has "#oneshot-checked" (ctx.forwarders) then
+    verified-one-shot-arg-flags callee (ctx.forwarders) 0 (scheme-body sc)
+  else scheme-one-shot-arg-flags (scheme-body sc)
+#[diverges]
+use-count-call: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
+use-count-call interrupted id term =
+  let (head, args) = flatten-use-call term [] in
+  let callee-opt = case head of CUse _ _ n _ _ -> Some n; CQualifiedUse _ _ n _ _ _ -> Some n; other -> None in
+  case (callee-opt, context-of-interruptions interrupted) of
+    (Some callee, Some ctx) -> (case hash-map-lookup callee ((ctx.globals).index) of
+      Some g ->
+        let sc = global-scheme g in
+        if scheme-has-concurrent-req (scheme-requirements sc) then
+          use-count-concurrent-args interrupted id args (concurrent-call-oneshot-flags ctx callee g sc)
+        else use-count-list interrupted id (runtime-term-children term)
+      None -> use-count-list interrupted id (runtime-term-children term))
+    other -> use-count-list interrupted id (runtime-term-children term)
 #[diverges]
 use-count-concurrent-args: UseInterruptions -> Nat -> List CoreTerm -> List Bool -> Option (Nat, Nat)
 use-count-concurrent-args interrupted id args flags = case (args, flags) of
@@ -1140,30 +1211,8 @@ use-count-term interrupted id term = case term of
     use-count-after interrupted r (use-count interrupted id r) (use-count-after interrupted ms (use-count interrupted id ms) (use-count-once interrupted id body))
   CPrimitive sp ty op (CArgument _ r (CArgument _ a (CArgument _ b (CArgumentsEnd _)))) | (op == "conc-race" || op == "conc-with-background" || op == "conc-run-blocking-with-cancel") ->
     use-count-after interrupted r (use-count interrupted id r) (use-count-sequence (use-count-once interrupted id a) (use-count-once interrupted id b))
-  CApply _ _ _ _ ->
-    let (head, args) = flatten-use-call term [] in
-    let callee-opt = case head of CUse _ _ n _ _ -> Some n; CQualifiedUse _ _ n _ _ _ -> Some n; other -> None in
-    (case (callee-opt, context-of-interruptions interrupted) of
-      (Some callee, Some ctx) -> (case hash-map-lookup callee ((ctx.globals).index) of
-        Some g ->
-          let sc = global-scheme g in
-          if scheme-has-concurrent-req (scheme-requirements sc) then
-            use-count-concurrent-args interrupted id args (scheme-one-shot-arg-flags (scheme-body sc))
-          else use-count-list interrupted id (runtime-term-children term)
-        None -> use-count-list interrupted id (runtime-term-children term))
-      other -> use-count-list interrupted id (runtime-term-children term))
-  CApplyEff _ _ _ _ _ ->
-    let (head, args) = flatten-use-call term [] in
-    let callee-opt = case head of CUse _ _ n _ _ -> Some n; CQualifiedUse _ _ n _ _ _ -> Some n; other -> None in
-    (case (callee-opt, context-of-interruptions interrupted) of
-      (Some callee, Some ctx) -> (case hash-map-lookup callee ((ctx.globals).index) of
-        Some g ->
-          let sc = global-scheme g in
-          if scheme-has-concurrent-req (scheme-requirements sc) then
-            use-count-concurrent-args interrupted id args (scheme-one-shot-arg-flags (scheme-body sc))
-          else use-count-list interrupted id (runtime-term-children term)
-        None -> use-count-list interrupted id (runtime-term-children term))
-      other -> use-count-list interrupted id (runtime-term-children term))
+  CApply _ _ _ _ -> use-count-call interrupted id term
+  CApplyEff _ _ _ _ _ -> use-count-call interrupted id term
   -- A parallel callback runs inside its call and is dropped before the
   -- call returns, so its body is a one-shot frame: a `%1` capture used
   -- once there moves into it, and a second branch using the same value is

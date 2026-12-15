@@ -9,15 +9,16 @@ import data/hash-map (hash-map-lookup)
 import data/list (reverse)
 import text/lex (Span)
 import text/scan (string-starts-with)
-import cinch/type/syntax (KFun, KRegion, KRow, KType, UApp, UArg, UBound, UCon, UEnd, UError, UFun, UFunEff, UPi, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageOne)
+import text/show (nat-to-string)
+import cinch/type/syntax (KFun, KRegion, KRow, KType, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UPi, UQCons, UQEnd, UQual, UQuals, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageAffine, UsageOne)
 import cinch/type (Requirement, Scheme, scheme-body, scheme-requirements)
 import cinch/core/syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPDone, CPErasedValue, CPField, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CUse, CWith, CoreGiven, CorePattern, CoreTerm, core-type, runtime-term-children, scope-parameters)
 import cinch/core/ops (CoreClause, CoreDefinition, opening-value-types, task-parts)
 import cinch/global (CoreGlobal, CoreGlobals, GlobalBody, GlobalGuardedBody, GlobalMethod, GlobalValue, global-name, global-scheme)
-import cinch/typing/context (TypingContext, Uninterrupted, has, task-free, task-id-present, task-pattern-ids, task-shareable, tuple-fields, use-count)
+import cinch/typing/context (TypingContext, Uninterrupted, has, task-free, task-id-present, task-pattern-ids, task-shareable, tuple-fields, use-count, with-share-givens)
 import cinch/nominal (interface-global)
 
-export has-concurrent-requirement, task-capture-module-error
+export has-concurrent-requirement, task-capture-module-check, task-capture-module-error
 
 data ParamUse
   | UseForce: ParamUse
@@ -140,6 +141,12 @@ type-mentions-closure ty = case ty of
   other -> False
 
 #[diverges]
+type-contains-mut-quals: UQuals -> Bool
+type-contains-mut-quals qs = case qs of
+  UQCons _ ty rest -> type-contains-mut ty || type-contains-mut-quals rest
+  UQEnd -> False
+
+#[diverges]
 type-contains-mut: UType -> Bool
 type-contains-mut ty = case ty of
   UApp (UApp (UCon "Mut" _) _) _ -> True
@@ -148,9 +155,12 @@ type-contains-mut ty = case ty of
   UTuple fields -> type-contains-mut fields
   UFun dom cod -> type-contains-mut dom || type-contains-mut cod
   UFunEff dom _ cod -> type-contains-mut dom || type-contains-mut cod
+  UPi _ _ dom _ cod -> type-contains-mut dom || type-contains-mut cod
   UUsageArrow _ inner -> type-contains-mut inner
   UVia inner _ -> type-contains-mut inner
   USigma _ _ dom cod -> type-contains-mut dom || type-contains-mut cod
+  UForall _ inner -> type-contains-mut inner
+  UQual qs inner -> type-contains-mut-quals qs || type-contains-mut inner
   other -> False
 
 concurrent-positions-loop: List Nat -> UType -> Nat -> List (Nat, Bool) -> List (Nat, Bool)
@@ -499,7 +509,7 @@ build-param-infos: List Nat -> UType -> List CorePattern -> List ParamInfo
 build-param-infos rows ty patterns = case patterns of
   [] -> []
   p : rest ->
-    let is-lin = case ty of UUsageArrow UsageOne _ -> True; other -> False in
+    let is-lin = case ty of UUsageArrow UsageOne _ -> True; UUsageArrow UsageAffine _ -> True; other -> False in
     let tail-ty = case ty of UUsageArrow _ inner -> inner; other -> ty in
     let next-ty = case tail-ty of
           UFun _ cod -> cod
@@ -517,12 +527,27 @@ bind-case-pattern-aliases pat scrut aliases = case (pat, unwrap-wrappers scrut) 
   (CPVar _ _ id _, target) -> add-alias id target aliases
   (CPAs _ _ id _ inner, target) -> bind-case-pattern-aliases inner target (add-alias id target aliases)
   (CPTuple _ _ pfields, CTuple _ _ tfields) -> bind-field-aliases pfields tfields aliases
+  (CPConstructor _ _ cname _ _ pfields, target) ->
+    let (head, args) = unwrap-callee-and-args target [] in
+    let hname-opt = case head of
+          CUse _ _ n _ _ -> Some n
+          CQualifiedUse _ _ n _ _ _ -> Some n
+          other -> None in
+    (case hname-opt of
+      Some hname -> if hname == cname then bind-ctor-field-aliases pfields args aliases else aliases
+      None -> aliases)
   other -> aliases
 
 bind-field-aliases: CorePattern -> CoreTerm -> List LocalAlias -> List LocalAlias
 bind-field-aliases pfields tfields aliases = case (pfields, tfields) of
   (CPField _ p restp, CArgument _ t restt) ->
     bind-field-aliases restp restt (bind-case-pattern-aliases p t aliases)
+  other -> aliases
+
+bind-ctor-field-aliases: CorePattern -> List CoreTerm -> List LocalAlias -> List LocalAlias
+bind-ctor-field-aliases pfields args aliases = case (pfields, args) of
+  (CPField _ p restp, a : resta) ->
+    bind-ctor-field-aliases restp resta (bind-case-pattern-aliases p a aliases)
   other -> aliases
 
 collect-args-list: CoreTerm -> List CoreTerm
@@ -557,13 +582,41 @@ single-scope-arg args limit cur = case args of
           None -> Some rid)
       None -> single-scope-arg rest limit (cur + 1)
 
+region-escapes-scope: List Nat -> Option Nat -> UType -> Bool
+region-escapes-scope scopes dest-scope region = case region-id-of region of
+  Some r ->
+    let matches-dest = case dest-scope of Some ds -> r == ds; None -> False in
+    matches-dest || task-id-present r scopes
+  None -> False
+
+#[diverges]
+type-borrows-local-region-quals: List Nat -> Option Nat -> UQuals -> Bool
+type-borrows-local-region-quals scopes dest-scope qs = case qs of
+  UQCons _ ty rest -> type-borrows-local-region scopes dest-scope ty || type-borrows-local-region-quals scopes dest-scope rest
+  UQEnd -> False
+
+#[diverges]
+type-borrows-local-region: List Nat -> Option Nat -> UType -> Bool
+type-borrows-local-region scopes dest-scope ty = case ty of
+  UApp (UApp (UCon name _) region) inner | (name == "Ref" || name == "Mut") ->
+    region-escapes-scope scopes dest-scope region || type-borrows-local-region scopes dest-scope inner
+  UApp f x -> type-borrows-local-region scopes dest-scope f || type-borrows-local-region scopes dest-scope x
+  UArg x rest -> type-borrows-local-region scopes dest-scope x || type-borrows-local-region scopes dest-scope rest
+  UTuple fields -> type-borrows-local-region scopes dest-scope fields
+  UFun dom cod -> type-borrows-local-region scopes dest-scope dom || type-borrows-local-region scopes dest-scope cod
+  UFunEff dom _ cod -> type-borrows-local-region scopes dest-scope dom || type-borrows-local-region scopes dest-scope cod
+  UPi _ _ dom _ cod -> type-borrows-local-region scopes dest-scope dom || type-borrows-local-region scopes dest-scope cod
+  UUsageArrow _ inner -> type-borrows-local-region scopes dest-scope inner
+  UVia inner _ -> type-borrows-local-region scopes dest-scope inner
+  USigma _ _ dom cod -> type-borrows-local-region scopes dest-scope dom || type-borrows-local-region scopes dest-scope cod
+  UForall _ inner -> type-borrows-local-region scopes dest-scope inner
+  UQual qs inner -> type-borrows-local-region-quals scopes dest-scope qs || type-borrows-local-region scopes dest-scope inner
+  other -> False
+
 ref-borrows-shareable-outer: TypingContext -> List Nat -> Option Nat -> UType -> Bool
 ref-borrows-shareable-outer context scopes dest-scope ty = case ty of
   UApp (UApp (UCon "Ref" _) region) inner ->
-    let not-dest = case (dest-scope, region-id-of region) of
-          (Some ds, Some r) -> r /= ds && not (task-id-present r scopes)
-          other -> True in
-    not-dest && not (type-contains-mut inner) && task-shareable context [] 64 inner
+    not (region-escapes-scope scopes dest-scope region) && not (type-contains-mut inner) && task-shareable context [] 64 inner
   other -> False
 
 -- Validate one captured local `(lid, lty)` against task-boundary rules.
@@ -571,6 +624,8 @@ validate-captured-local: TypingContext -> CoreTerm -> List ParamInfo -> List Nat
 validate-captured-local context whole-body params scopes allow-transfer dest-scope sp lid lty =
   if type-contains-mut lty then
     Some (sp, "an exclusive `Mut` borrow cannot cross a task boundary")
+  else if type-borrows-local-region scopes dest-scope lty then
+    Some (sp, "region escape: borrowed value cannot cross a task boundary that may outlive its region")
   else if ref-borrows-shareable-outer context scopes dest-scope lty then
     None
   else if task-shareable context [] 64 lty then
@@ -813,7 +868,7 @@ check-def-crossings context defs ok d =
   let rows = concurrent-rows-of-def d in
   let arity = def-visible-arity d in
   let is-conc-res = concurrent-result-of (d.scheme) arity in
-  check-def-clauses context defs ok d rows is-conc-res (d.clauses)
+  check-def-clauses (with-share-givens context (d.givens)) defs ok d rows is-conc-res (d.clauses)
 
 check-def-clauses: TypingContext -> List CoreDefinition -> List (String, Nat) -> CoreDefinition -> List Nat -> Bool -> List CoreClause -> Option (Span, String)
 check-def-clauses context defs ok d rows is-conc-res clauses = case clauses of
@@ -829,8 +884,21 @@ check-all-defs-crossings context defs ok pending = case pending of
   [] -> None
   d : rest -> first-error (check-def-crossings context defs ok d) (check-all-defs-crossings context defs ok rest)
 
-task-capture-module-error: TypingContext -> List CoreDefinition -> Option (Span, String)
-task-capture-module-error context defs =
+oneshot-key: String -> Nat -> String
+oneshot-key name pos = "#oneshot:" <> name <> "#" <> nat-to-string pos
+
+oneshot-keys: List (String, Nat) -> List String
+oneshot-keys ok = case ok of
+  [] -> []
+  (name, pos) : rest -> (oneshot-key name pos) : oneshot-keys rest
+
+task-capture-module-check: TypingContext -> List CoreDefinition -> (Option (Span, String), List String)
+task-capture-module-check context defs =
   let facts = collect-all-param-facts defs defs in
   let ok = fixpoint-oneshot context defs facts [] in
-  check-all-defs-crossings context defs ok defs
+  (check-all-defs-crossings context defs ok defs, oneshot-keys ok)
+
+task-capture-module-error: TypingContext -> List CoreDefinition -> Option (Span, String)
+task-capture-module-error context defs =
+  let (err, _) = task-capture-module-check context defs in
+  err

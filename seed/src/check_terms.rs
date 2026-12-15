@@ -556,6 +556,8 @@ impl Checker {
                 let a = self.uni.fresh();
                 let bg_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(Ty::Unit) };
                 let fg_ty = Ty::Thunk { eff: ef.clone(), inner: Box::new(a.clone()) };
+                let (scope, outer) = self.joined_child_scope();
+                let fresh = self.argument_is_fresh_closure(env, &args[0], &bg_ty);
                 self.cancellable_scope_depth += 1;
                 let saved_bd = self.in_blocking_discharge;
                 let saved_cancel = self.branch_has_cancel_checkpoint;
@@ -566,7 +568,19 @@ impl Checker {
                 self.branch_has_cancel_checkpoint = false;
                 self.cur_def_saw_cancel_checkpoint = false;
                 self.cur_reaches_uncancellable_diverges = false;
+                if fresh {
+                    self.oneshot_frames.push(OneshotFrame {
+                        lam: self.lam_depth + 1,
+                        task: true,
+                        parallel: false,
+                        scope: scope.clone(),
+                        outer: outer.clone(),
+                    });
+                }
                 let bg_core = self.check(env, &args[0], &bg_ty);
+                if fresh {
+                    self.oneshot_frames.pop();
+                }
                 let bg_reaches = self.cur_reaches_uncancellable_diverges;
                 let bg_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                 self.in_blocking_discharge = saved_bd;
@@ -587,8 +601,9 @@ impl Checker {
                 // The background computation runs on a task of its own
                 // beside the foreground, which stays on the current task
                 // (concurrency specification, section 3).
-                let (scope, outer) = self.joined_child_scope();
-                self.note_spawned_closure(&bg_core, &scope, &outer, args[0].span(), &env.dicts)?;
+                if !(fresh && Self::fresh_task_closure(&bg_core)) {
+                    self.note_spawned_closure(&bg_core, &scope, &outer, args[0].span(), &env.dicts)?;
+                }
                 self.close_child_row_tail(&eb);
                 self.new_want(
                     ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
@@ -621,6 +636,8 @@ impl Checker {
                 let a = self.uni.fresh();
                 let ms_core = self.check(env, &args[0], &Ty::Nat)?;
                 let body_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(a.clone()) };
+                let (scope, outer) = self.joined_child_scope();
+                let fresh = self.argument_is_fresh_closure(env, &args[1], &body_ty);
                 self.cancellable_scope_depth += 1;
                 let saved_bd = self.in_blocking_discharge;
                 let saved_cancel = self.branch_has_cancel_checkpoint;
@@ -631,7 +648,19 @@ impl Checker {
                 self.branch_has_cancel_checkpoint = false;
                 self.cur_def_saw_cancel_checkpoint = false;
                 self.cur_reaches_uncancellable_diverges = false;
+                if fresh {
+                    self.oneshot_frames.push(OneshotFrame {
+                        lam: self.lam_depth + 1,
+                        task: true,
+                        parallel: false,
+                        scope: scope.clone(),
+                        outer: outer.clone(),
+                    });
+                }
                 let body_core = self.check(env, &args[1], &body_ty);
+                if fresh {
+                    self.oneshot_frames.pop();
+                }
                 let child_reaches = self.cur_reaches_uncancellable_diverges;
                 let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                 self.in_blocking_discharge = saved_bd;
@@ -648,8 +677,9 @@ impl Checker {
                 }
                 // The computation runs on a child task (concurrency
                 // specification, section 3).
-                let (scope, outer) = self.joined_child_scope();
-                self.note_spawned_closure(&body_core, &scope, &outer, args[1].span(), &env.dicts)?;
+                if !(fresh && Self::fresh_task_closure(&body_core)) {
+                    self.note_spawned_closure(&body_core, &scope, &outer, args[1].span(), &env.dicts)?;
+                }
                 self.close_child_row_tail(&eb);
                 self.new_want(
                     ClassApp { class: "Concurrent".into(), args: vec![Ty::Row(eb.clone())] },
@@ -683,6 +713,8 @@ impl Checker {
                 let branch_ty = Ty::Thunk { eff: eb.clone(), inner: Box::new(a.clone()) };
                 let mut branch_cores = Vec::with_capacity(2);
                 for arg in args {
+                    let (scope, outer) = self.joined_child_scope();
+                    let fresh = self.argument_is_fresh_closure(env, arg, &branch_ty);
                     self.cancellable_scope_depth += 1;
                     let saved_bd = self.in_blocking_discharge;
                     let saved_cancel = self.branch_has_cancel_checkpoint;
@@ -693,7 +725,19 @@ impl Checker {
                     self.branch_has_cancel_checkpoint = false;
                     self.cur_def_saw_cancel_checkpoint = false;
                     self.cur_reaches_uncancellable_diverges = false;
+                    if fresh {
+                        self.oneshot_frames.push(OneshotFrame {
+                            lam: self.lam_depth + 1,
+                            task: true,
+                            parallel: false,
+                            scope: scope.clone(),
+                            outer: outer.clone(),
+                        });
+                    }
                     let c = self.check(env, arg, &branch_ty);
+                    if fresh {
+                        self.oneshot_frames.pop();
+                    }
                     let child_reaches = self.cur_reaches_uncancellable_diverges;
                     let child_unguarded = std::mem::replace(&mut self.cur_unguarded_cancel_calls, saved_unguarded);
                     self.in_blocking_discharge = saved_bd;
@@ -710,8 +754,9 @@ impl Checker {
                     }
                     // Each branch runs on a child task (concurrency
                     // specification, section 3).
-                    let (scope, outer) = self.joined_child_scope();
-                    self.note_spawned_closure(&c, &scope, &outer, arg.span(), &env.dicts)?;
+                    if !(fresh && Self::fresh_task_closure(&c)) {
+                        self.note_spawned_closure(&c, &scope, &outer, arg.span(), &env.dicts)?;
+                    }
                     branch_cores.push(c);
                 }
                 self.close_child_row_tail(&eb);
@@ -842,34 +887,10 @@ impl Checker {
                 self.in_blocking_discharge = prev;
                 let work_core = work_core?;
                 // All captures of `work` must satisfy `Share` and must NOT capture `Ref`/`Mut` borrows
-                // (an abandoned background worker may outlive any borrowed scope).
-                let mut free = Vec::new();
-                free_locals(&work_core, &mut Vec::new(), &mut free);
-                for l in free {
-                    if let Some(lty) = self.local_tys.get(&l).cloned() {
-                        let lz = self.uni.zonk(&lty);
-                        let mut borrows = Vec::new();
-                        borrow_regions(&lz, &mut borrows);
-                        if !borrows.is_empty() {
-                            return Err(Error::at(
-                                args[0].span(),
-                                crate::diagnostic!(
-                                    "`run-blocking-or-abandon` cannot capture borrowed value `{}` (`Ref`/`Mut` cannot outlive cancellation)",
-                                    lz
-                                ),
-                            ));
-                        }
-                        if !self.share_safe(&lz, &env.dicts) {
-                            return Err(Error::at(
-                                args[0].span(),
-                                crate::diagnostic!(
-                                    "`run-blocking-or-abandon` requires every captured value to satisfy `Share`, got `{}`",
-                                    lz
-                                ),
-                            ));
-                        }
-                    }
-                }
+                // (an abandoned background worker may outlive any borrowed scope). Check via
+                // `note_spawned_closure` so captures are validated post-zonk across aliases,
+                // nested closures, and constructors.
+                self.note_spawned_closure(&work_core, "__abandoned__", &[], args[0].span(), &env.dicts)?;
                 self.new_want(
                     ClassApp { class: "Share".into(), args: vec![a.clone()] },
                     args[0].span(),
