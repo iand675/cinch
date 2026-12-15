@@ -1,0 +1,9 @@
+infix 4 ==
+(==) a b = True
+infixr 3 &&
+(&&) a b = a
+meta rule bad-order = do
+  f <- package/meta/functions
+  a <- package/meta/attrs { name = "route" }
+  guard (f.symbol == a.target && a.module == "web")
+  insert Route { method = a.name, path = "/", handler = f.symbol }

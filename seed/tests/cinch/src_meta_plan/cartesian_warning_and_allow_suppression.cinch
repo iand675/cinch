@@ -1,0 +1,9 @@
+meta rule unjoined = do
+  m <- package/meta/modules
+  f <- package/meta/functions
+  insert Out { a = m.path, b = f.symbol }
+#[allow(meta-cartesian)]
+meta rule allowed = do
+  m <- package/meta/modules
+  f <- package/meta/functions
+  insert Out { a = m.path, b = f.symbol }

@@ -1,0 +1,7 @@
+
+module Main
+  pick: Bool -> Bool -> Bool
+  pick True value = value
+  pick _ value = if value then False else True
+  main: Int
+  main = if pick True True && pick False False && (if pick False True then False else True) && (if pick True False then False else True) then 0 else 1

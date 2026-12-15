@@ -1,0 +1,29 @@
+#include <stdint.h>
+extern void install(void), cinch_dup(uint64_t), cinch_drop(uint64_t);
+extern uint64_t raw_choose(uint64_t), tagged_choose(uint64_t), int_dict(void), bool_dict(void);
+extern uint64_t __apply(uint64_t,uint64_t,uint64_t*), cinch_int_from_decimal(const char*,uint64_t);
+extern int64_t cinch_int_cmp(uint64_t,uint64_t), cinch_exit_check(int64_t);
+int main(void) {
+  install();
+  if (raw_choose(19) != 19) return 1;
+  uint64_t big = cinch_int_from_decimal("18446744073709551616",20);
+  cinch_dup(big);
+  uint64_t tagged = tagged_choose(big);
+  if (cinch_int_cmp(big,tagged)) return 2;
+  cinch_drop(tagged);
+  for (int which = 0; which < 2; ++which) {
+    uint64_t d = which ? bool_dict() : int_dict();
+    uint64_t raw = ((uint64_t*)d)[{{prefix}}], heap = ((uint64_t*)d)[{{next}}];
+    cinch_dup(raw); cinch_dup(heap); cinch_drop(d);
+    uint64_t raw_args[] = {which ? 1 : 3, 23, 0};
+    if (__apply(raw,3,raw_args) != 23) return 3;
+    cinch_dup(big);
+    uint64_t heap_args[] = {which ? 1 : 3, big};
+    uint64_t partial = __apply(heap,2,heap_args), unit = 0;
+    uint64_t result = __apply(partial,1,&unit);
+    if (cinch_int_cmp(result,big)) return 4;
+    cinch_drop(result);
+  }
+  cinch_drop(big);
+  return cinch_exit_check(0);
+}

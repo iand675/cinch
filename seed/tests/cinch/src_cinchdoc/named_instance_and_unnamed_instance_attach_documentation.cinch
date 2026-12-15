@@ -1,0 +1,12 @@
+-- | Mapper signature.
+signature Mapper f
+  smap: (a -> b) -> f a -> f b
+
+-- | Box type.
+data Box a
+  | MkBox a
+
+-- | Named instance.
+named instance box-mapper: Mapper Box
+  smap fn b = case b of
+    MkBox x -> MkBox (fn x)

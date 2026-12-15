@@ -11810,25 +11810,7 @@ mod m1_2a_module_tests {
         std::fs::create_dir_all(root.join("app")).unwrap();
         std::fs::write(
             root.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/m1-2a"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "data/list.cinch"
-
-[[modules]]
-path = "data/bytes.cinch"
-
-[[modules]]
-path = "app/main.cinch"
-
-[[meta_plugins]]
-module = "data/list"
-allow = ["diagnostics", "wrap-observe-pure"]
-"#,
+            crate::cinch_corpus::source("src_driver", "project_loader_derives_root_resolves_multi_segment_slash_and_nested_imports"),
         )
         .unwrap();
         // Omitted root `module` header derives `data/list` from file path.
@@ -11888,17 +11870,7 @@ main = le-val
         std::fs::create_dir_all(bad_root.join("parent")).unwrap();
         std::fs::write(
             bad_root.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/collision"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "entry.cinch" },
-  { path = "parent.cinch" },
-  { path = "parent/child.cinch" },
-]
-"#,
+            crate::cinch_corpus::source("src_driver", "sibling_file_and_nested_submodule_collision_fails_while_disjoint_sibling_succeeds"),
         )
         .unwrap();
         std::fs::write(
@@ -11934,17 +11906,7 @@ modules = [
         std::fs::create_dir_all(ok_root.join("parent")).unwrap();
         std::fs::write(
             ok_root.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/disjoint"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "entry.cinch" },
-  { path = "parent.cinch" },
-  { path = "parent/other.cinch" },
-]
-"#,
+            crate::cinch_corpus::source("src_driver", "sibling_file_and_nested_submodule_collision_fails_while_disjoint_sibling_succeeds_2"),
         )
         .unwrap();
         std::fs::write(
@@ -11973,20 +11935,7 @@ modules = [
     #[test]
     fn m1_2a_parse_prelude_handles_omitted_order_and_headerless_custom_facade() {
         let pkg = Package::parse(
-            r#"
-schema = 2
-name = "cinch/base"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "data/core.cinch"
-
-[[modules]]
-name = "prelude-alt"
-path = "prelude_alt.cinch"
-facade = true
-"#,
+            crate::cinch_corpus::source("src_driver", "m1_2a_parse_prelude_handles_omitted_order_and_headerless_custom_facade"),
         )
         .unwrap();
         assert_eq!(pkg.module_names(), vec!["data/core", "prelude-alt"]);
@@ -12021,16 +11970,7 @@ infixl 6 +
         let root = dir.path();
         std::fs::write(
             root.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/nested-only"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "parent.cinch" },
-  { path = "main.cinch" },
-]
-"#,
+            crate::cinch_corpus::source("src_driver", "m1_2a_export_comma_module_and_nested_only_manifest_file_resolve_cleanly"),
         )
         .unwrap();
         // Nested-only `parent.cinch` plus `export x, module word` inside a module.
@@ -12106,17 +12046,7 @@ module child
         std::fs::create_dir_all(root_a.join("parent")).unwrap();
         std::fs::write(
             root_a.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/rev-col-a"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "entry.cinch" },
-  { path = "parent.cinch" },
-  { path = "parent/child.cinch" },
-]
-"#,
+            crate::cinch_corpus::source("src_driver", "m1_2a_reverse_sibling_collision_catches_nested_child_and_multi_segment_ancestors"),
         )
         .unwrap();
         std::fs::write(
@@ -12152,17 +12082,7 @@ modules = [
         std::fs::create_dir_all(root_b.join("a/b")).unwrap();
         std::fs::write(
             root_b.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/rev-col-b"
-version = "0.1.0"
-prelude = "none"
-modules = [
-  { path = "entry.cinch" },
-  { path = "a.cinch" },
-  { path = "a/b/c.cinch" },
-]
-"#,
+            crate::cinch_corpus::source("src_driver", "m1_2a_reverse_sibling_collision_catches_nested_child_and_multi_segment_ancestors_2"),
         )
         .unwrap();
         std::fs::write(
@@ -12188,13 +12108,7 @@ modules = [
     #[test]
     fn m1_2a_package_parse_rejects_empty_allow_and_topo_rejects_cross_file_cycles_only() {
         let err = Package::parse(
-            r#"
-schema = 2
-name = "acme/meta-empty"
-version = "0.1.0"
-modules = [{ path = "main.cinch" }]
-meta_plugins = [{ module = "meta/plugin", allow = [] }]
-"#,
+            crate::cinch_corpus::source("src_driver", "m1_2a_package_parse_rejects_empty_allow_and_topo_rejects_cross_file_cycles_only"),
         )
         .unwrap_err();
         assert!(err.to_string().contains("must not be empty"), "{err}");
@@ -12297,25 +12211,12 @@ meta_plugins = [{ module = "meta/plugin", allow = [] }]
         std::fs::create_dir_all(root.join("packages/ignored")).unwrap();
         std::fs::write(
             root.join("packages.toml"),
-            r#"
-[workspace]
-members = ["packages/*"]
-exclude = ["packages/ignored"]
-"#,
+            crate::cinch_corpus::source("src_driver", "packages_toml_workspace_discovery_and_dependencies_shorthand"),
         )
         .unwrap();
         std::fs::write(
             root.join("packages/lib/package.toml"),
-            r#"
-schema = 2
-name = "acme/lib"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "util.cinch"
-exposed = true
-"#,
+            crate::cinch_corpus::source("src_driver", "packages_toml_workspace_discovery_and_dependencies_shorthand_2"),
         )
         .unwrap();
         std::fs::write(
@@ -12325,19 +12226,7 @@ exposed = true
         .unwrap();
         std::fs::write(
             root.join("packages/app/package.toml"),
-            r#"
-schema = 2
-name = "acme/app"
-version = "0.1.0"
-prelude = "none"
-
-[[modules]]
-path = "main.cinch"
-
-[dependencies]
-"acme/lib" = { path = "../lib" }
-"reg/extra" = "^1.0"
-"#,
+            crate::cinch_corpus::source("src_driver", "packages_toml_workspace_discovery_and_dependencies_shorthand_3"),
         )
         .unwrap();
         std::fs::write(
@@ -12371,18 +12260,7 @@ path = "main.cinch"
 
         // `[dependencies]` shorthand also parses cleanly through `Package::parse`.
         let pkg = Package::parse(
-            r#"
-schema = 2
-name = "acme/shorthand"
-version = "0.1.0"
-modules = [{ path = "main.cinch" }]
-
-[dependencies]
-"ns/one" = "^1.0"
-"ns/two" = { version = "^2.0" }
-"ns/local" = { path = "../local" }
-"ns/git" = { git = "https://example.com/repo.git", rev = "deadbeef" }
-"#,
+            crate::cinch_corpus::source("src_driver", "packages_toml_workspace_discovery_and_dependencies_shorthand_4"),
         )
         .unwrap();
         assert_eq!(pkg.name, "acme/shorthand");

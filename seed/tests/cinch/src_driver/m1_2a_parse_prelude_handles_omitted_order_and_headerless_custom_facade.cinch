@@ -1,0 +1,13 @@
+
+schema = 2
+name = "cinch/base"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "data/core.cinch"
+
+[[modules]]
+name = "prelude-alt"
+path = "prelude_alt.cinch"
+facade = true

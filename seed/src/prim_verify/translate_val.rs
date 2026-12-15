@@ -7443,64 +7443,11 @@ mod primitive_slot_tests {
 
     #[test]
     fn checked_pod_record_input_proof_constrains_scalar_field_domains() {
-        let ok_src = r#"
-#[repr(C, value)]
-data InnerPod = {
-  flag: Bool,
-  byte: U8,
-
-}
-
-#[repr(C, value)]
-data OuterPod = {
-  inner: InnerPod,
-  signed-tag: I16,
-  word: U32,
-
-}
-
-pod-flag: OuterPod -> Bool
-pod-flag p = p.inner.flag
-
-pod-byte: OuterPod -> U8
-pod-byte p = p.inner.byte
-
-pod-tag: OuterPod -> I16
-pod-tag p = p.signed-tag
-
-pod-word: OuterPod -> U32
-pod-word p = p.word
-
-proof pod-domain-holds: (p: OuterPod) ->
-  (Eq (pod-flag p) True || Eq (pod-flag p) False)
-  && Eq (le-u8 (pod-byte p) 255) True
-  && Eq (ge-i16 (pod-tag p) (-32768)) True
-  && Eq (le-u32 (pod-word p) 4294967295) True
-pod-domain-holds p = by bv_decide
-
-main: Int
-main = 0
-"#;
+        let ok_src = crate::cinch_corpus::source("src_prim_verify_translate_val", "checked_pod_record_input_proof_constrains_scalar_field_domains");
         crate::driver::check_sources(ok_src, "<pod-domain-ok>")
             .expect("checked POD input with Bool/U8/I16/U32 fields must verify via bv_decide");
 
-        let bad_src = r#"
-#[repr(C, value)]
-data SmallPod = {
-  signed-tag: I16,
-  word: U32,
-
-}
-
-small-tag: SmallPod -> I16
-small-tag p = p.signed-tag
-
-proof pod-false-bound: (p: SmallPod) -> Eq (ge-i16 (small-tag p) 0) True
-pod-false-bound p = by bv_decide
-
-main: Int
-main = 0
-"#;
+        let bad_src = crate::cinch_corpus::source("src_prim_verify_translate_val", "checked_pod_record_input_proof_constrains_scalar_field_domains_2");
         assert!(
             crate::driver::check_sources(bad_src, "<pod-domain-bad>").is_err(),
             "negative I16 value in POD record must disprove non-negative claim"

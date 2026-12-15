@@ -1,0 +1,10 @@
+
+module CacheTest
+  prim simd-bitselect: U128 -> U128 -> U128 -> U128
+    llvm {
+      %notm = xor i128 %0, -1
+      %a = and i128 %0, %1
+      %c = and i128 %notm, %2
+      %r = or i128 %a, %c
+      ret i128 %r
+    }

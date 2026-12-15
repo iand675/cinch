@@ -1,0 +1,8 @@
+meta rule base = do
+  e <- local/DagEdge
+  insert local/Transitive { src = e.u, dst = e.v }
+
+meta rule step = do
+  t <- local/Transitive
+  e <- local/DagEdge { u = t.dst }
+  insert local/Transitive { src = t.src, dst = e.v }

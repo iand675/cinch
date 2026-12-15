@@ -1,0 +1,12 @@
+
+module Main
+  data Payload a
+    | Payload: a -> Payload a
+  data Chain a
+    | End: Chain a
+    | Link: a -> Chain a -> Chain a
+  data Tree
+    | Leaf: Tree
+    | Branch: Payload (Chain Tree) -> Tree
+  main: Unit -> Int
+  main _ = 0

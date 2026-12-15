@@ -1,0 +1,12 @@
+
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+
+[[modules]]
+name = "app"
+path = "app.cinch"
+[dependencies]
+"reg/util" = "^1.0"
+"acme/local" = { path = "../libs/local" }
+"acme/gitlib" = { git = "{{repo_url}}", rev = "{{rev}}" }

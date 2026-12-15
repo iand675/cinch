@@ -19268,40 +19268,7 @@ mod tests {
             std::fs::write(dir.join("library.ll"), &object.ir).unwrap();
             std::fs::write(dir.join("library.abi.json"), &object.abi).unwrap();
             std::fs::write(dir.join("consumer.ll"), consumer).unwrap();
-            std::fs::write(dir.join("main.c"), format!(r#"#include <stdint.h>
-extern void install(void), cinch_dup(uint64_t), cinch_drop(uint64_t);
-extern uint64_t payload(uint64_t), packet(uint64_t,uint64_t,uint64_t), capture_closure(void), dictionary(void);
-extern uint64_t make_vec(uint64_t);
-extern uint64_t make_indexed(uint64_t);
-extern uint64_t __apply(uint64_t,uint64_t,uint64_t*), cinch_int_from_decimal(const char*,uint64_t);
-extern void *cinch_alloc_ctor(uint64_t,uint64_t);
-extern int64_t cinch_int_cmp(uint64_t,uint64_t), cinch_exit_check(int64_t);
-int main(void) {{
-  install();
-  uint64_t big = cinch_int_from_decimal("18446744073709551616",20);
-  cinch_dup(big);
-  uint64_t inner = payload(big), value = packet(1,inner,big);
-  if (((uint64_t*)value)[0] != 1) return 1;
-  uint64_t captured = __apply(capture_closure(),1,&value);
-  uint64_t unit = 0, restored = __apply(captured,1,&unit);
-  if (restored != value) return 2;
-  uint64_t d = dictionary(), method = ((uint64_t*)d)[{dict_prefix}];
-  cinch_dup(method); cinch_drop(d);
-  restored = __apply(method,1,&restored);
-  uint64_t *fields = (uint64_t*)restored;
-  if (cinch_int_cmp(((uint64_t*)fields[1])[0],fields[2]) != 0) return 3;
-  uint64_t *own = cinch_alloc_ctor(8,{consumer_field});
-  own[0] = restored;
-  cinch_drop((uint64_t)own);
-  uint64_t vector_big = cinch_int_from_decimal("18446744073709551616",20);
-  cinch_dup(vector_big);
-  uint64_t indexed = make_indexed(vector_big);
-  uint64_t vector = make_vec(vector_big);
-  cinch_drop(vector);
-  cinch_drop(indexed);
-  return cinch_exit_check(0);
-}}
-"#, dict_prefix = block::DICT_PREFIX_WORDS, consumer_field = block::shape_field(0, 1))).unwrap();
+            std::fs::write(dir.join("main.c"), crate::cinch_corpus::fill(&crate::cinch_corpus::source("src_codegen", "object_links_with_one_consumer_layout_table"), &[("dict_prefix", &(block::DICT_PREFIX_WORDS).to_string()), ("consumer_field", &(block::shape_field(0, 1)).to_string())])).unwrap();
             let clang = std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into());
             let compile = Command::new(&clang).arg("-c").arg(dir.join("library.ll")).arg("-o").arg(dir.join("library.o")).output().unwrap();
             assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
@@ -19444,36 +19411,7 @@ int main(void) {
                 consumer.push_str(&format!("declare i64 @\"{symbol}.mk\"()\ndefine i64 @{alias}() {{\n %r = call i64 @\"{symbol}.mk\"()\n ret i64 %r\n}}\n"));
             }
             std::fs::write(dir.join("consumer.ll"), consumer).unwrap();
-            std::fs::write(dir.join("main.c"), format!(r#"#include <stdint.h>
-extern void install(void), cinch_dup(uint64_t), cinch_drop(uint64_t);
-extern uint64_t raw_choose(uint64_t), tagged_choose(uint64_t), int_dict(void), bool_dict(void);
-extern uint64_t __apply(uint64_t,uint64_t,uint64_t*), cinch_int_from_decimal(const char*,uint64_t);
-extern int64_t cinch_int_cmp(uint64_t,uint64_t), cinch_exit_check(int64_t);
-int main(void) {{
-  install();
-  if (raw_choose(19) != 19) return 1;
-  uint64_t big = cinch_int_from_decimal("18446744073709551616",20);
-  cinch_dup(big);
-  uint64_t tagged = tagged_choose(big);
-  if (cinch_int_cmp(big,tagged)) return 2;
-  cinch_drop(tagged);
-  for (int which = 0; which < 2; ++which) {{
-    uint64_t d = which ? bool_dict() : int_dict();
-    uint64_t raw = ((uint64_t*)d)[{prefix}], heap = ((uint64_t*)d)[{next}];
-    cinch_dup(raw); cinch_dup(heap); cinch_drop(d);
-    uint64_t raw_args[] = {{which ? 1 : 3, 23, 0}};
-    if (__apply(raw,3,raw_args) != 23) return 3;
-    cinch_dup(big);
-    uint64_t heap_args[] = {{which ? 1 : 3, big}};
-    uint64_t partial = __apply(heap,2,heap_args), unit = 0;
-    uint64_t result = __apply(partial,1,&unit);
-    if (cinch_int_cmp(result,big)) return 4;
-    cinch_drop(result);
-  }}
-  cinch_drop(big);
-  return cinch_exit_check(0);
-}}
-"#, prefix=block::DICT_PREFIX_WORDS, next=block::DICT_PREFIX_WORDS+1)).unwrap();
+            std::fs::write(dir.join("main.c"), crate::cinch_corpus::fill(&crate::cinch_corpus::source("src_codegen", "object_explicit_roots_and_method_families_link"), &[("prefix", &(block::DICT_PREFIX_WORDS).to_string()), ("next", &(block::DICT_PREFIX_WORDS+1).to_string())])).unwrap();
             let clang = std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into());
             let link = Command::new(&clang).arg(dir.join("consumer.ll")).arg(dir.join("main.c")).arg(&out).arg(runtime_lib()).arg("-o").arg(dir.join("program")).output().unwrap();
             assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));
@@ -23250,20 +23188,7 @@ mod counted_primitive_occurrence_tests {
             let directory = tempfile::tempdir().unwrap();
             let input = directory.path().join("Main.cinch");
             let output = directory.path().join("Main.ll");
-            std::fs::write(&input, r#"module Main
-import data/core (Result, Err, Ok)
-
-work: forall r. Unit -> [Async r, IO r, Cancel r] Result Int (Nat, Bool)
-work u = withScope $ \scope -> do
-  first <- spawn scope (\() -> Ok 7)
-  second <- spawn scope (\() -> Ok True)
-  joinAllOrCancel scope first second
-
-main: [Async r, IO r, Cancel r] Int
-main = case work () of
-  Ok pair -> 0
-  Err problem -> 1
-"#).unwrap();
+            std::fs::write(&input, crate::cinch_corpus::source("src_codegen", "actual_checked_source_counted_builtin_emission_and_provenance_controls")).unwrap();
             let mut profile = crate::core::TargetProfile::native();
             profile.reclaim = true;
             profile.runtime_dispatch = false;
@@ -23285,28 +23210,7 @@ main = case work () of
         let dir = tempfile::tempdir().unwrap();
         let src = dir.path().join("Main.cinch");
         let ll = dir.path().join("Main.ll");
-        std::fs::write(&src, r#"module Main
-  export main, bump-left
-
-  data Tree a
-    | Leaf: Tree a
-    | Node: Tree a -> Int -> Tree a -> Tree a
-
-  bump-left: Int -> Tree Int -> Tree Int
-  bump-left d t = case t of
-    Leaf -> Leaf
-    Node l k r -> Node (bump-left d l) (k + d) r
-
-  build-tree: Int -> Tree Int
-  build-tree n =
-    if n <= 0 then Leaf
-    else Node (build-tree (n - 1)) n (build-tree (n - 1))
-
-  main: Unit -> Int
-  main () = case bump-left 1 (build-tree 3) of
-    Leaf -> 0
-    Node _ k _ -> k
-"#).unwrap();
+        std::fs::write(&src, crate::cinch_corpus::source("src_codegen", "same_constructor_reuse_elides_header_and_already_set_stores")).unwrap();
         let mut profile = crate::core::TargetProfile::native();
         profile.reclaim = true;
         let status = crate::driver::driver_with_profile_opts(

@@ -1,0 +1,11 @@
+
+schema = 2
+name = "acme/b"
+version = "0.2.0"
+
+[[modules]]
+name = "b"
+path = "b.cinch"
+
+[dependencies]
+"acme/shared" = { workspace = true }

@@ -1,0 +1,12 @@
+
+module Bad
+  prim unmasked-shl-i8: I8 -> I8 -> I8
+    llvm {
+      %r = shl i8 %0, %1
+      ret i8 %r
+    }
+  prim raw-sdiv-i8: I8 -> I8 -> I8
+    llvm {
+      %r = sdiv i8 %0, %1
+      ret i8 %r
+    }

@@ -11696,18 +11696,7 @@ mod join_copy_tests {
 
     #[test]
     fn actual_inliner_retains_unsupported_scoped_matrix_callees() {
-        let source = r#"
-module Main
-  choose: Bool -> Bool -> Bool -> Int
-  choose gate a b = case (a, b) of
-    (True, _) | gate -> 0
-    (_, True) | gate -> 1
-    _ -> 2
-  caller: Bool -> Bool -> Bool -> Int
-  caller gate a b = choose gate a b + choose gate b a
-  main: Int
-  main = caller True True False
-"#;
+        let source = crate::cinch_corpus::source("src_simplify", "actual_inliner_retains_unsupported_scoped_matrix_callees");
         let mut program = crate::driver::check_sources(source, "<join-copy-inliner>")
             .expect("actual source matrix checks before optimization");
         for function in &program.fns {

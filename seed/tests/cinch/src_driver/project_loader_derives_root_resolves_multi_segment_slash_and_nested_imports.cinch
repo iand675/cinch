@@ -1,0 +1,18 @@
+
+schema = 2
+name = "acme/m1-2a"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "data/list.cinch"
+
+[[modules]]
+path = "data/bytes.cinch"
+
+[[modules]]
+path = "app/main.cinch"
+
+[[meta_plugins]]
+module = "data/list"
+allow = ["diagnostics", "wrap-observe-pure"]

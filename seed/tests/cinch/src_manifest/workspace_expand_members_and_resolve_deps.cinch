@@ -1,0 +1,7 @@
+
+[workspace]
+members = ["packages/*"]
+exclude = ["packages/b"]
+
+[workspace.dependencies]
+"acme/shared" = { path = "libs/shared" }

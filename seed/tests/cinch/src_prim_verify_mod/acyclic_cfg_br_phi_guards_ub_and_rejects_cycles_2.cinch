@@ -1,0 +1,7 @@
+
+module Test
+  prim loop-u8: U8 -> U8
+    llvm {
+    head:
+      br label %head
+    }

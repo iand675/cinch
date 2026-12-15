@@ -1,0 +1,6 @@
+infixl 6 +
+(+) a b = a
+#[meta-limit(iterations = 16)]
+meta rule inf = do
+  x <- local/Nums
+  insert local/Nums { n = x.n + 1 }

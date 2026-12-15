@@ -6672,11 +6672,7 @@ mod tests {
                 span: None,
             });
 
-        let src = r#"meta rule joined-calls = do
-  f <- meta/functions
-  c <- meta/calls { caller = f.symbol }
-  insert local/FnCallCount { caller = f.symbol, callee = c.callee }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "bench_50k_row_hash_join_under_budget");
         let mut rules = parse_rules(src, &reg);
         assert_eq!(rules.len(), 1);
         let mut demand = IndexDemand::default();
@@ -6776,14 +6772,7 @@ mod tests {
                 span: None,
             });
 
-        let src = r#"meta rule tag-zebra = do
-  f <- meta/functions
-  join-cell local/Tag f.symbol "zebra"
-
-meta rule tag-alpha = do
-  f <- meta/functions
-  join-cell local/Tag f.symbol "alpha"
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "const_conflict_triggers_e_meta_conflict_with_explain_derivation");
         let rules = parse_rules(src, &reg);
         let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
         let sg = stratify_step(TableStep::Step2ResolveDerive, &reg, &summaries).unwrap();
@@ -6935,13 +6924,7 @@ meta rule tag-alpha = do
                 span: None,
             });
 
-        let src = r#"infixl 6 +
-(+) a b = a
-#[meta-limit(iterations = 16)]
-meta rule inf = do
-  x <- local/Nums
-  insert local/Nums { n = x.n + 1 }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "nonconvergent_cap_emits_e_meta_nonconvergent");
         let rules = parse_rules(src, &reg);
         let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
         let sg = stratify_step(TableStep::Step2ResolveDerive, &reg, &summaries).unwrap();
@@ -7113,12 +7096,7 @@ meta rule inf = do
                 span: None,
             });
 
-        let src = r#"infixr 9 +
-(+) a b = a
-meta rule seed-reach = do
-  (s, d) <- reach+ meta/calls (Some "Seed/a") None
-  insert local/ReachOut { src = s, dst = d }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "reach_plus_magic_set_targeted_reachability");
         let rules = parse_rules(src, &reg);
         let calls_id = reg.get_by_name("meta/calls").unwrap().id;
         let mut engine = MetaEngine::new(&reg, MetaLimits::default());
@@ -7211,11 +7189,7 @@ meta rule seed-reach = do
                 span: None,
             });
 
-        let src = r#"meta rule find-attr = do
-  f <- meta/functions
-  a <- meta/attrs { target = f.symbol, name = "route" }
-  insert local/Matches { sym = f.symbol, attr = a.name }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "bytecode_fast_path_matches_interpretive_plan");
         let mut rules = parse_rules(src, &reg);
         let mut demand = IndexDemand::default();
         optimize_plan(&mut rules[0], &TableStats::default(), &reg, &mut demand);
@@ -7365,15 +7339,7 @@ meta rule seed-reach = do
                 span: None,
             });
 
-        let src = r#"meta rule base = do
-  e <- local/DagEdge
-  insert local/Transitive { src = e.u, dst = e.v }
-
-meta rule step = do
-  t <- local/Transitive
-  e <- local/DagEdge { u = t.dst }
-  insert local/Transitive { src = t.src, dst = e.v }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "parallel_semi_naive_delta_determinism_and_cleanup");
         let mut rules = parse_rules(src, &reg);
         let mut demand = IndexDemand::default();
         for r in &mut rules {
@@ -7531,13 +7497,7 @@ meta rule step = do
             span: None,
         });
 
-        let src = r#"meta rule emit-many = do
-  m <- meta/modules
-  insert (OutA { k = m.path })
-  insert (OutA { k = "extra" })
-  insert (OutB { k = m.path })
-  join-cell local/LatOut m.path 42
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "m1_3a_reg_multi_insert_and_join_cell_in_one_rule");
         let rules = parse_rules(src, &reg);
         let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
         let sg = stratify_step(TableStep::Step2ResolveDerive, &reg, &summaries).unwrap();
@@ -7631,16 +7591,7 @@ meta rule step = do
             span: None,
         });
 
-        let src = r#"#[materialize]
-meta rule r1 = do
-  t <- meta/types
-  insert (SharedA { sym = t.symbol, name = t.name })
-
-meta rule r2 = do
-  t <- meta/types
-  m <- meta/modules { path = t.module }
-  insert (SharedB { sym = t.symbol, mod_name = m.path })
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "m1_3a_reg_cse_and_materialize_preserve_fields_and_joins");
         let mut rules = parse_rules(src, &reg);
         let mats = crate::meta_plan::deduplicate_subplans(&mut rules);
         let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
@@ -7712,11 +7663,7 @@ meta rule r2 = do
             span: None,
         });
 
-        let src = r#"meta rule match-mod-str = do
-  m <- meta/modules
-  f <- meta/functions { module = m.path, name = "run" }
-  insert (CrossTagMatch { p = f.name })
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "m1_3a_reg_hash_join_and_bytecode_string_module_path_eq");
         let mut rules = parse_rules(src, &reg);
         let mut stats = TableStats::default();
         let mods_id = reg.id_of("meta/modules").unwrap();
@@ -7994,11 +7941,7 @@ meta rule r2 = do
             exported_to_world: false,
             span: None,
         });
-        let src = r#"meta rule tc = do
-  a <- Path
-  b <- Path { u = a.v }
-  insert (Path { u = a.u, v = b.v })
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "m1_3a_reg_bytecode_right_delta_hash_join_no_panic");
         let mut rules = parse_rules(src, &reg);
         let mut stats = TableStats::default();
         stats.row_counts.insert(path_id, 5_000);
@@ -8086,11 +8029,7 @@ meta rule r2 = do
             span: None,
         });
 
-        let src = r#"meta rule keep-unblocked = do
-  r <- Cand
-  none? (Blocked { name = r.name })
-  insert (Kept { name = r.name })
-"#;
+        let src = crate::cinch_corpus::source("src_meta_eval", "m1_3a_reg_correlated_antijoin_none_propagates_seed_env");
         let rules = parse_rules(src, &reg);
         let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
         let sg = stratify_step(TableStep::Step2ResolveDerive, &reg, &summaries).unwrap();

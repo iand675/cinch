@@ -1,0 +1,9 @@
+#[materialize]
+meta rule r1 = do
+  t <- meta/types
+  insert (SharedA { sym = t.symbol, name = t.name })
+
+meta rule r2 = do
+  t <- meta/types
+  m <- meta/modules { path = t.module }
+  insert (SharedB { sym = t.symbol, mod_name = m.path })

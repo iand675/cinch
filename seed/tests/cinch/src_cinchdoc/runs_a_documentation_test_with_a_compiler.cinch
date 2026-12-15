@@ -1,0 +1,11 @@
+-- | A test.
+--
+-- ```cinch test name=ok
+-- --- input
+-- main = 0
+-- --- expect
+-- ok
+-- --- exit
+-- 0
+-- ```
+module Demo

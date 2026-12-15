@@ -1,0 +1,10 @@
+
+schema = 2
+name = "acme/collision"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "entry.cinch" },
+  { path = "parent.cinch" },
+  { path = "parent/child.cinch" },
+]

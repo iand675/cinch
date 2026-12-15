@@ -1,0 +1,11 @@
+
+module Main
+  choose: Bool -> Bool -> Bool -> Int
+  choose gate a b = case (a, b) of
+    (True, _) | gate -> 0
+    (_, True) | gate -> 1
+    _ -> 2
+  caller: Bool -> Bool -> Bool -> Int
+  caller gate a b = choose gate a b + choose gate b a
+  main: Int
+  main = caller True True False

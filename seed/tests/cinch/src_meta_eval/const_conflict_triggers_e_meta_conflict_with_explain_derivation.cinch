@@ -1,0 +1,7 @@
+meta rule tag-zebra = do
+  f <- meta/functions
+  join-cell local/Tag f.symbol "zebra"
+
+meta rule tag-alpha = do
+  f <- meta/functions
+  join-cell local/Tag f.symbol "alpha"

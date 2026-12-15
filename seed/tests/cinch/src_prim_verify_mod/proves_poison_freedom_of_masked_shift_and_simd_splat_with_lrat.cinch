@@ -1,0 +1,16 @@
+
+module Test
+  prim wrapping-shl-i8: I8 -> U32 -> I8
+    llvm {
+      %m = and i32 %1, 7
+      %s = trunc i32 %m to i8
+      %r = shl i8 %0, %s
+      ret i8 %r
+    }
+  prim simd-u8x16-splat: U8 -> U128
+    llvm {
+      %v0 = insertelement <16 x i8> poison, i8 %0, i64 0
+      %v = shufflevector <16 x i8> %v0, <16 x i8> poison, <16 x i32> zeroinitializer
+      %r = bitcast <16 x i8> %v to i128
+      ret i128 %r
+    }

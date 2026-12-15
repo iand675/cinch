@@ -1,0 +1,22 @@
+infixr 9 +
+(+) a b = a
+infix 4 ==
+(==) a b = True
+meta rule all-comb = do
+  c <- package/meta/calls
+  a <- package/meta/attrs { target = c.caller, name = "route" }
+  pii <- package/TouchesPii[c.callee]
+  edge <- reach+ package/meta/calls
+  (k, grp) <- group-by (.caller) package/meta/calls
+  sorted <- sort-by (.callee) package/meta/calls
+  all-rows <- to-list package/meta/calls
+  wit <- shortest-witness package/meta/calls c
+  guard (any? package/meta/calls)
+  guard (none? package/meta/source-instances)
+  let n = count package/meta/calls
+  guard (n == 0)
+  join-cell TouchesPii c.caller pii
+  insert Route { method = a.name, path = "/x", handler = k }
+meta lint my-lint = do
+  f <- package/meta/functions
+  warn-at f.span "check"

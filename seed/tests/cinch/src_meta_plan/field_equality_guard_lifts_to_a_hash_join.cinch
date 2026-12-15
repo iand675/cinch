@@ -1,0 +1,7 @@
+infix 4 ==
+(==) a b = True
+meta rule joined = do
+  f <- package/meta/functions
+  a <- package/meta/attrs
+  guard (f.symbol == a.target)
+  insert Route { method = a.name, path = "/", handler = f.symbol }

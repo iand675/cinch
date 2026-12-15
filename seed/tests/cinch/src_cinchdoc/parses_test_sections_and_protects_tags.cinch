@@ -1,0 +1,22 @@
+-- | A test case.
+--
+-- ```cinch test name=main
+-- --- input
+-- main
+-- --- args
+-- --verbose input.txt
+-- --- stdin
+-- hello
+-- --- expect
+-- hello
+-- --- exit
+-- 0
+-- ```
+--
+-- ```cinch test name=tag-text
+-- --- input
+-- value
+-- --- expect
+-- @since is example text
+-- ```
+module Demo where

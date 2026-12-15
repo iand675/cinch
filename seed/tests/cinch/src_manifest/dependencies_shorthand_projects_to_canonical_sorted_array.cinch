@@ -1,0 +1,13 @@
+
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+
+[[modules]]
+path = "app/main.cinch"
+
+[dependencies]
+"z/pkg" = "^1.0"
+"a/local" = { path = "../local" }
+"m/gitlib" = { git = "https://example.com/gitlib.git", rev = "abc123" }
+"b/exact" = { version = "0.2.0" }

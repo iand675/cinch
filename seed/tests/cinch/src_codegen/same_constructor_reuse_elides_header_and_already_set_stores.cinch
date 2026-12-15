@@ -1,0 +1,21 @@
+module Main
+  export main, bump-left
+
+  data Tree a
+    | Leaf: Tree a
+    | Node: Tree a -> Int -> Tree a -> Tree a
+
+  bump-left: Int -> Tree Int -> Tree Int
+  bump-left d t = case t of
+    Leaf -> Leaf
+    Node l k r -> Node (bump-left d l) (k + d) r
+
+  build-tree: Int -> Tree Int
+  build-tree n =
+    if n <= 0 then Leaf
+    else Node (build-tree (n - 1)) n (build-tree (n - 1))
+
+  main: Unit -> Int
+  main () = case bump-left 1 (build-tree 3) of
+    Leaf -> 0
+    Node _ k _ -> k

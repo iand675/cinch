@@ -1,0 +1,12 @@
+
+module Narrow
+  prim u64-to-usize: (x: U64) -> refined (r == x) Usize
+    llvm {
+      %r = trunc i64 %0 to i32
+      ret i32 %r
+    } when word-size 32
+  prim i8-to-isize: (x: I8) -> refined (InRange (-128) 127 r && r == x) Isize
+    llvm {
+      %r = sext i8 %0 to i32
+      ret i32 %r
+    } when word-size 32

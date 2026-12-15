@@ -1,0 +1,10 @@
+infix 4 ==
+(==) a b = True
+infixr 3 &&
+(&&) a b = a
+meta rule tri = do
+  r <- package/R
+  s <- package/S
+  t <- package/T
+  guard (r.y == s.y && s.z == t.z && t.x == r.x)
+  insert Out { a = r.x, b = s.z }

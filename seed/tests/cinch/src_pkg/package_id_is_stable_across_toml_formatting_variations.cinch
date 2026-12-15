@@ -1,0 +1,12 @@
+
+schema = 2
+name = "acme/stable"
+version = "0.1.0"
+
+[[modules]]
+name = "core"
+path = "core.cinch"
+
+[dependencies]
+"z/dep" = "^1.0"
+"a/local" = { path = "../local" }

@@ -1,0 +1,17 @@
+-- | Demo module.
+module Demo
+
+  -- | Shape type.
+  data Shape
+    -- | Circle.
+    | Circle Nat
+    -- | Rect.
+    | Rect Nat Nat
+
+  -- | FromMap instance.
+  instance (Hash k, Eq k) => FromMap (HashMap k v) k v
+    from-map _ = 0
+
+  -- | Forall Eq instance.
+  instance forall a. Eq a => Eq (Box a)
+    eq _ _ = True

@@ -1,0 +1,33 @@
+#include <stdint.h>
+extern void install(void), cinch_dup(uint64_t), cinch_drop(uint64_t);
+extern uint64_t payload(uint64_t), packet(uint64_t,uint64_t,uint64_t), capture_closure(void), dictionary(void);
+extern uint64_t make_vec(uint64_t);
+extern uint64_t make_indexed(uint64_t);
+extern uint64_t __apply(uint64_t,uint64_t,uint64_t*), cinch_int_from_decimal(const char*,uint64_t);
+extern void *cinch_alloc_ctor(uint64_t,uint64_t);
+extern int64_t cinch_int_cmp(uint64_t,uint64_t), cinch_exit_check(int64_t);
+int main(void) {
+  install();
+  uint64_t big = cinch_int_from_decimal("18446744073709551616",20);
+  cinch_dup(big);
+  uint64_t inner = payload(big), value = packet(1,inner,big);
+  if (((uint64_t*)value)[0] != 1) return 1;
+  uint64_t captured = __apply(capture_closure(),1,&value);
+  uint64_t unit = 0, restored = __apply(captured,1,&unit);
+  if (restored != value) return 2;
+  uint64_t d = dictionary(), method = ((uint64_t*)d)[{{dict_prefix}}];
+  cinch_dup(method); cinch_drop(d);
+  restored = __apply(method,1,&restored);
+  uint64_t *fields = (uint64_t*)restored;
+  if (cinch_int_cmp(((uint64_t*)fields[1])[0],fields[2]) != 0) return 3;
+  uint64_t *own = cinch_alloc_ctor(8,{{consumer_field}});
+  own[0] = restored;
+  cinch_drop((uint64_t)own);
+  uint64_t vector_big = cinch_int_from_decimal("18446744073709551616",20);
+  cinch_dup(vector_big);
+  uint64_t indexed = make_indexed(vector_big);
+  uint64_t vector = make_vec(vector_big);
+  cinch_drop(vector);
+  cinch_drop(indexed);
+  return cinch_exit_check(0);
+}

@@ -1,0 +1,4 @@
+meta rule tc = do
+  a <- Path
+  b <- Path { u = a.v }
+  insert (Path { u = a.u, v = b.v })

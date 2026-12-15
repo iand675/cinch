@@ -1,0 +1,13 @@
+module Main
+import data/core (Result, Err, Ok)
+
+work: forall r. Unit -> [Async r, IO r, Cancel r] Result Int (Nat, Bool)
+work u = withScope $ \scope -> do
+  first <- spawn scope (\() -> Ok 7)
+  second <- spawn scope (\() -> Ok True)
+  joinAllOrCancel scope first second
+
+main: [Async r, IO r, Cancel r] Int
+main = case work () of
+  Ok pair -> 0
+  Err problem -> 1

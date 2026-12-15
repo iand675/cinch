@@ -1,0 +1,6 @@
+meta rule emit-many = do
+  m <- meta/modules
+  insert (OutA { k = m.path })
+  insert (OutA { k = "extra" })
+  insert (OutB { k = m.path })
+  join-cell local/LatOut m.path 42

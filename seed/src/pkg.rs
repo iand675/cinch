@@ -4836,21 +4836,7 @@ mod tests {
         let repo_url = repo.to_str().expect("repo path");
         std::fs::write(
             project.join("package.toml"),
-            format!(
-                r#"
-schema = 2
-name = "acme/app"
-version = "0.1.0"
-
-[[modules]]
-name = "app"
-path = "app.cinch"
-[dependencies]
-"reg/util" = "^1.0"
-"acme/local" = {{ path = "../libs/local" }}
-"acme/gitlib" = {{ git = "{repo_url}", rev = "{rev}" }}
-"#
-            ),
+            crate::cinch_corpus::fill(&crate::cinch_corpus::source("src_pkg", "dependencies_table_shorthand_installs_registry_path_and_git_deps"), &[("repo_url", &(repo_url).to_string()), ("rev", &(rev).to_string())]),
         )
         .unwrap();
 
@@ -4889,29 +4875,12 @@ path = "app.cinch"
         std::fs::create_dir_all(&pkg_b).unwrap();
         std::fs::write(
             ws.join("packages.toml"),
-            r#"
-[workspace]
-members = ["packages/*"]
-
-[workspace.dependencies]
-"acme/shared" = { path = "../ext/shared" }
-"#,
+            crate::cinch_corpus::source("src_pkg", "packages_toml_workspace_install_and_info"),
         )
         .unwrap();
         std::fs::write(
             pkg_b.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/b"
-version = "0.2.0"
-
-[[modules]]
-name = "b"
-path = "b.cinch"
-
-[dependencies]
-"acme/shared" = { workspace = true }
-"#,
+            crate::cinch_corpus::source("src_pkg", "packages_toml_workspace_install_and_info_2"),
         )
         .unwrap();
         std::fs::write(
@@ -4921,18 +4890,7 @@ path = "b.cinch"
         .unwrap();
         std::fs::write(
             pkg_a.join("package.toml"),
-            r#"
-schema = 2
-name = "acme/a"
-version = "0.1.0"
-
-[[modules]]
-name = "a"
-path = "a.cinch"
-
-[dependencies]
-"acme/b" = "^0.2"
-"#,
+            crate::cinch_corpus::source("src_pkg", "packages_toml_workspace_install_and_info_3"),
         )
         .unwrap();
         std::fs::write(
@@ -4955,34 +4913,8 @@ path = "a.cinch"
 
     #[test]
     fn package_id_is_stable_across_toml_formatting_variations() {
-        let form_a = r#"
-schema = 2
-name = "acme/stable"
-version = "0.1.0"
-
-[[modules]]
-name = "core"
-path = "core.cinch"
-
-[dependencies]
-"z/dep" = "^1.0"
-"a/local" = { path = "../local" }
-"#;
-        let form_b = r#"
-version = "0.1.0"
-name = "acme/stable"
-schema = 2
-modules = [{ path = "core.cinch", name = "core" }]
-
-[[dependencies]]
-path = "../local"
-source = "path"
-name = "a/local"
-
-[[dependencies]]
-version = "^1.0"
-name = "z/dep"
-"#;
+        let form_a = crate::cinch_corpus::source("src_pkg", "package_id_is_stable_across_toml_formatting_variations");
+        let form_b = crate::cinch_corpus::source("src_pkg", "package_id_is_stable_across_toml_formatting_variations_2");
         let manifest_a = crate::manifest::parse_manifest_json(form_a).unwrap();
         let manifest_b = crate::manifest::parse_manifest_json(form_b).unwrap();
         let mut files = BTreeMap::new();

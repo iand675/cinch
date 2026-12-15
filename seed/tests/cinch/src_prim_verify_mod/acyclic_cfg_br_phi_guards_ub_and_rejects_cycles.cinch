@@ -1,0 +1,15 @@
+
+module Test
+  prim safe-div-u8: U8 -> U8 -> U8
+    llvm {
+      %z = icmp eq i8 %1, 0
+      br i1 %z, label %zero, label %nonzero
+    zero:
+      br label %done
+    nonzero:
+      %q = udiv i8 %0, %1
+      br label %done
+    done:
+      %r = phi i8 [ 0, %zero ], [ %q, %nonzero ]
+      ret i8 %r
+    }

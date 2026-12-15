@@ -1,0 +1,6 @@
+infix 4 ==
+(==) a b = True
+meta rule filtered = do
+  f <- package/meta/functions
+  guard (f.module == module-path "M")
+  insert Out { a = f.symbol, b = f.module }

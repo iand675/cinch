@@ -1,0 +1,15 @@
+
+module Test
+  prim fast-double: U32 -> U32
+    llvm {
+      %r = shl i32 %0, 1
+      ret i32 %r
+    } when arch x86_64
+    llvm {
+      %r = add i32 %0, %0
+      ret i32 %r
+    } when arch aarch64
+    llvm {
+      %r = mul i32 %0, 2
+      ret i32 %r
+    }

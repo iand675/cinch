@@ -737,47 +737,8 @@ mod tests {
 
     #[test]
     fn dependencies_shorthand_projects_to_canonical_sorted_array() {
-        let shorthand = r#"
-schema = 2
-name = "acme/app"
-version = "0.1.0"
-
-[[modules]]
-path = "app/main.cinch"
-
-[dependencies]
-"z/pkg" = "^1.0"
-"a/local" = { path = "../local" }
-"m/gitlib" = { git = "https://example.com/gitlib.git", rev = "abc123" }
-"b/exact" = { version = "0.2.0" }
-"#;
-        let explicit = r#"
-schema = 2
-name = "acme/app"
-version = "0.1.0"
-
-[[modules]]
-path = "app/main.cinch"
-
-[[dependencies]]
-name = "a/local"
-source = "path"
-path = "../local"
-
-[[dependencies]]
-name = "b/exact"
-version = "0.2.0"
-
-[[dependencies]]
-name = "m/gitlib"
-source = "git"
-url = "https://example.com/gitlib.git"
-rev = "abc123"
-
-[[dependencies]]
-name = "z/pkg"
-version = "^1.0"
-"#;
+        let shorthand = crate::cinch_corpus::source("src_manifest", "dependencies_shorthand_projects_to_canonical_sorted_array");
+        let explicit = crate::cinch_corpus::source("src_manifest", "dependencies_shorthand_projects_to_canonical_sorted_array_2");
         let a = parse_manifest_json(shorthand).expect("parse shorthand");
         let b = parse_manifest_json(explicit).expect("parse explicit");
         assert_eq!(a, b);
@@ -853,15 +814,7 @@ version = "^1.0"
     #[test]
     fn workspace_manifest_parses_table_top_level_inline_and_deps() {
         let ws = WorkspaceManifest::parse(
-            r#"
-[workspace]
-members = ["packages/*", "app"]
-exclude = ["packages/ignored"]
-
-[workspace.dependencies]
-"acme/shared" = { path = "libs/shared" }
-"reg/util" = "^1.0"
-"#,
+            crate::cinch_corpus::source("src_manifest", "workspace_manifest_parses_table_top_level_inline_and_deps"),
         )
         .expect("parse [workspace] form");
         assert_eq!(ws.members, vec!["packages/*", "app"]);
@@ -869,17 +822,7 @@ exclude = ["packages/ignored"]
         assert_eq!(ws.dependencies.len(), 2);
 
         let top = WorkspaceManifest::parse(
-            r#"
-members = ["a", "b"]
-exclude = ["b"]
-
-[[packages]]
-dir = "inline"
-schema = 2
-name = "acme/inline"
-version = "0.1.0"
-modules = [{ path = "lib.cinch" }]
-"#,
+            crate::cinch_corpus::source("src_manifest", "workspace_manifest_parses_table_top_level_inline_and_deps_2"),
         )
         .expect("parse top-level form");
         assert_eq!(top.members, vec!["a", "b"]);
@@ -916,28 +859,14 @@ modules = [{ path = "lib.cinch" }]
         .unwrap();
 
         let ws = WorkspaceManifest::parse(
-            r#"
-[workspace]
-members = ["packages/*"]
-exclude = ["packages/b"]
-
-[workspace.dependencies]
-"acme/shared" = { path = "libs/shared" }
-"#,
+            crate::cinch_corpus::source("src_manifest", "workspace_expand_members_and_resolve_deps"),
         )
         .unwrap();
         let expanded = ws.expand_members(root).unwrap();
         assert_eq!(expanded, vec![root.join("packages/a")]);
 
         let mut member = parse_manifest_json(
-            r#"
-name = "acme/a"
-version = "0.1.0"
-modules = [{ path = "a.cinch" }]
-
-[dependencies]
-"acme/shared" = { workspace = true }
-"#,
+            crate::cinch_corpus::source("src_manifest", "workspace_expand_members_and_resolve_deps_2"),
         )
         .unwrap();
         ws.resolve_member_dependencies(&root.join("packages/a"), root, &mut member)

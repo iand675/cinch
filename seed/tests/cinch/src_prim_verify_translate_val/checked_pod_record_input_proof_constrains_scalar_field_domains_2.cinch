@@ -1,0 +1,16 @@
+
+#[repr(C, value)]
+data SmallPod = {
+  signed-tag: I16,
+  word: U32,
+
+}
+
+small-tag: SmallPod -> I16
+small-tag p = p.signed-tag
+
+proof pod-false-bound: (p: SmallPod) -> Eq (ge-i16 (small-tag p) 0) True
+pod-false-bound p = by bv_decide
+
+main: Int
+main = 0

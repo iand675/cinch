@@ -2374,56 +2374,13 @@ pub fn cli(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
-    const CANONICAL: &str = r#"-- | The demo module.
---
--- See [the option](symbol:Demo.Option).
-module Demo
-
--- | The option type.
-data Option a
-  -- | No value.
-  | None: Option a
-  | Some: a -> Option a
-  -- ^ A present value.
-
--- | Map a function.
---
--- ```cinch
--- map f (Some 1)
--- ```
---
--- The bound is $O(1)$ and the identity is:
---
--- $$map id x = x$$
---
--- ```cinch test name=map-some
--- --- input
--- map (\x -> x + 1) (Some 1)
--- --- expect
--- Some 2
--- ```
---
--- @since 0.1.0
--- @see Demo.Option
--- @param f the transformation
--- @param o the option
--- @typeparam a the input element
--- @returns the mapped option
-map: forall a b. (f: a -> b) -> (o: Option a) -> Option b
-
--- | Add two numbers.
---
--- @param x the first number
--- @arg y the second number
-add: Int -> Int -> Int
-
--- | A nested binder.
-nested: forall a b c. (g: a -> (b -> c)) -> a -> b -> c
-"#;
+    fn canonical_src() -> &'static str {
+    crate::cinch_corpus::source("src_cinchdoc", "canonical")
+}
 
     #[test]
     fn parses_canonical_docs() {
-        let module = parse_source(CANONICAL, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        let module = parse_source(canonical_src(), Some("Demo"), "Demo.cinch", None, false).unwrap();
         assert_eq!(module.doc.as_ref().unwrap().summary, "The demo module.");
         assert_eq!(module.diagnostics.len(), 0);
         assert_eq!(module.orphans.len(), 0);
@@ -2445,24 +2402,7 @@ nested: forall a b c. (g: a -> (b -> c)) -> a -> b -> c
 
     #[test]
     fn nested_fence_is_literal() {
-        let source = r#"-- | Nested fences.
---
--- ````markdown
--- ```cinch test name=literal
--- --- input
--- main = 0
--- ```
--- @since not a tag
--- ````
---
--- ```cinch test name=real
--- --- input
--- main = 0
--- --- exit
--- 0
--- ```
-module Demo
-"#;
+        let source = crate::cinch_corpus::source("src_cinchdoc", "nested_fence_is_literal");
         let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
         let doc = module.doc.as_ref().unwrap();
         assert_eq!(doc.tests.len(), 1);
@@ -2472,7 +2412,7 @@ module Demo
 
     #[test]
     fn renders_named_parameter_sections() {
-        let module = parse_source(CANONICAL, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        let module = parse_source(canonical_src(), Some("Demo"), "Demo.cinch", None, false).unwrap();
         let rendered = render_module(&module, true);
         assert!(rendered.contains("**Parameters**"));
         assert!(rendered.contains("`f`: the transformation"));
@@ -2481,29 +2421,7 @@ module Demo
 
     #[test]
     fn parses_test_sections_and_protects_tags() {
-        let source = r#"-- | A test case.
---
--- ```cinch test name=main
--- --- input
--- main
--- --- args
--- --verbose input.txt
--- --- stdin
--- hello
--- --- expect
--- hello
--- --- exit
--- 0
--- ```
---
--- ```cinch test name=tag-text
--- --- input
--- value
--- --- expect
--- @since is example text
--- ```
-module Demo where
-"#;
+        let source = crate::cinch_corpus::source("src_cinchdoc", "parses_test_sections_and_protects_tags");
         let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
         let doc = module.doc.as_ref().unwrap();
         assert_eq!(doc.tests.len(), 2);
@@ -2581,7 +2499,7 @@ module Demo where
 
     #[test]
     fn render_uses_tree_sitter_highlighting() {
-        let module = parse_source(CANONICAL, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        let module = parse_source(canonical_src(), Some("Demo"), "Demo.cinch", None, false).unwrap();
         let rendered = render_module(&module, false);
         assert!(rendered.contains("class=\"cinch-highlight\""), "{rendered}");
         assert!(rendered.contains("tok-keyword"), "{rendered}");
@@ -2600,18 +2518,7 @@ module Demo where
         let source = temp.path().join("Demo.cinch");
         fs::write(
             &source,
-            r#"-- | A test.
---
--- ```cinch test name=ok
--- --- input
--- main = 0
--- --- expect
--- ok
--- --- exit
--- 0
--- ```
-module Demo
-"#,
+            crate::cinch_corpus::source("src_cinchdoc", "runs_a_documentation_test_with_a_compiler"),
         )
         .unwrap();
         let results = run_doc_tests(&[source], false, &compiler, None, 10);
@@ -2621,7 +2528,7 @@ module Demo
 
     #[test]
     fn render_includes_synopsis_grouped_sections_and_anchors() {
-        let module = parse_source(CANONICAL, Some("Demo"), "Demo.cinch", None, false).unwrap();
+        let module = parse_source(canonical_src(), Some("Demo"), "Demo.cinch", None, false).unwrap();
         let rendered = render_module(&module, true);
         assert!(rendered.contains("## Synopsis"), "{rendered}");
         assert!(rendered.contains("## Types"), "{rendered}");
@@ -2634,7 +2541,7 @@ module Demo
     fn build_index_and_cli_search_support_type_queries() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("Demo.cinch");
-        fs::write(&source, CANONICAL).unwrap();
+        fs::write(&source, canonical_src()).unwrap();
 
         let idx = build_index(temp.path(), false).unwrap();
         let symbols = idx["symbols"].as_array().unwrap();
@@ -2656,7 +2563,7 @@ module Demo
         let src_dir = temp.path().join("src");
         let out_dir = temp.path().join("html");
         fs::create_dir_all(&src_dir).unwrap();
-        fs::write(src_dir.join("Demo.cinch"), CANONICAL).unwrap();
+        fs::write(src_dir.join("Demo.cinch"), canonical_src()).unwrap();
 
         let status = cli(&[
             "html".into(),
@@ -2725,19 +2632,7 @@ module Demo
 
     #[test]
     fn named_instance_and_unnamed_instance_attach_documentation() {
-        let source = r#"-- | Mapper signature.
-signature Mapper f
-  smap: (a -> b) -> f a -> f b
-
--- | Box type.
-data Box a
-  | MkBox a
-
--- | Named instance.
-named instance box-mapper: Mapper Box
-  smap fn b = case b of
-    MkBox x -> MkBox (fn x)
-"#;
+        let source = crate::cinch_corpus::source("src_cinchdoc", "named_instance_and_unnamed_instance_attach_documentation");
         let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
         assert!(
             module.diagnostics.is_empty(),
@@ -2754,24 +2649,7 @@ named instance box-mapper: Mapper Box
 
     #[test]
     fn unnamed_constrained_and_forall_instances_and_pipe_ctors_attach_docs() {
-        let source = r#"-- | Demo module.
-module Demo
-
-  -- | Shape type.
-  data Shape
-    -- | Circle.
-    | Circle Nat
-    -- | Rect.
-    | Rect Nat Nat
-
-  -- | FromMap instance.
-  instance (Hash k, Eq k) => FromMap (HashMap k v) k v
-    from-map _ = 0
-
-  -- | Forall Eq instance.
-  instance forall a. Eq a => Eq (Box a)
-    eq _ _ = True
-"#;
+        let source = crate::cinch_corpus::source("src_cinchdoc", "unnamed_constrained_and_forall_instances_and_pipe_ctors_attach_docs");
         let module = parse_source(source, Some("Demo"), "Demo.cinch", None, false).unwrap();
         assert!(
             module.diagnostics.is_empty(),

@@ -1,0 +1,11 @@
+
+module Main
+  select: Bool -> Bool -> Bool
+  select True value = value
+  select _ _ = False
+  choose: Bool -> Int -> Bool -> Int
+  choose True value flag | value > 0 = if flag then value + 10 else value + 20
+  choose _ 0 True = 99
+  choose _ value _ = value - 1
+  main: Int
+  main = if select True (select True True) && choose True 3 True == 13 && choose True 3 False == 23 && choose False 3 True == 2 && choose True 0 True == 99 && choose True 0 False == -1 then 0 else 1

@@ -1,0 +1,37 @@
+
+#[repr(C, value)]
+data InnerPod = {
+  flag: Bool,
+  byte: U8,
+
+}
+
+#[repr(C, value)]
+data OuterPod = {
+  inner: InnerPod,
+  signed-tag: I16,
+  word: U32,
+
+}
+
+pod-flag: OuterPod -> Bool
+pod-flag p = p.inner.flag
+
+pod-byte: OuterPod -> U8
+pod-byte p = p.inner.byte
+
+pod-tag: OuterPod -> I16
+pod-tag p = p.signed-tag
+
+pod-word: OuterPod -> U32
+pod-word p = p.word
+
+proof pod-domain-holds: (p: OuterPod) ->
+  (Eq (pod-flag p) True || Eq (pod-flag p) False)
+  && Eq (le-u8 (pod-byte p) 255) True
+  && Eq (ge-i16 (pod-tag p) (-32768)) True
+  && Eq (le-u32 (pod-word p) 4294967295) True
+pod-domain-holds p = by bv_decide
+
+main: Int
+main = 0

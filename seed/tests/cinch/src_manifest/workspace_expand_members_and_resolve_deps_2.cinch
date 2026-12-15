@@ -1,0 +1,7 @@
+
+name = "acme/a"
+version = "0.1.0"
+modules = [{ path = "a.cinch" }]
+
+[dependencies]
+"acme/shared" = { workspace = true }

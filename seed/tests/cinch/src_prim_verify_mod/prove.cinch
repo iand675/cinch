@@ -1,0 +1,15 @@
+
+module FloatTest
+  prim saturating-f64-to-i8: F64 -> I8
+    llvm {
+      %lo = fcmp ogt double %0, 0xC060200000000000
+      %hi = fcmp olt double %0, 0x4060000000000000
+      %ok = and i1 %lo, %hi
+      %safe = select i1 %ok, double %0, double 0.0
+      %v = fptosi double %safe to i8
+      %above = fcmp oge double %0, 0x4060000000000000
+      %below = fcmp ole double %0, 0xC060200000000000
+      %a = select i1 %above, i8 127, i8 %v
+      %r = select i1 %below, i8 -128, i8 %a
+      ret i8 %r
+    }

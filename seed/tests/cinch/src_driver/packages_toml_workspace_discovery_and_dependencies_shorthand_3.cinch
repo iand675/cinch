@@ -1,0 +1,12 @@
+
+schema = 2
+name = "acme/app"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "main.cinch"
+
+[dependencies]
+"acme/lib" = { path = "../lib" }
+"reg/extra" = "^1.0"

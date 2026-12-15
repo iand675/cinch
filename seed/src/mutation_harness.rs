@@ -479,36 +479,7 @@ mod tests {
         use crate::mutation_runtime::{run_mutation_tests, MutationTestCase as ExecutionCase, MutationTestRun};
         use std::time::Duration;
         let (prelude, prelude_mods) = prelude_with_effect_test();
-        let modules = crate::driver::parse_source(r#"
-module main
-  import data/bytes
-  import effect/test
-  main: Int
-  main = 9
-  #[test]
-  positive: Unit -> Bool
-  positive _ = True
-  #[test]
-  #[should_fail("needle")]
-  expected-negative: Unit -> Check
-  expected-negative _ = Fail "label" "needle"
-  #[test]
-  #[should_fail("absent")]
-  wrong-negative: Unit -> Check
-  wrong-negative _ = Fail "label" "needle"
-  #[test]
-  actual-failure: Unit -> Bool
-  actual-failure _ = False
-  #[test(timeout = 25)]
-  #[diverges]
-  hangs: Unit -> Int
-  hangs _ = hangs ()
-  #[test(ignore)]
-  #[should_fail("needle")]
-  oversized-negative: Unit -> [IO r] Check
-  oversized-negative _ = case ioWrite (bytes-new 4194305) of
-    _ -> Fail "label" "needle"
-"#, "<native-harness-tests>", &prelude.base, &HashMap::new()).unwrap().modules;
+        let modules = crate::driver::parse_source(crate::cinch_corpus::source("src_mutation_harness", "generated_native_tests_run_in_isolated_processes_with_real_failure_semantics"), "<native-harness-tests>", &prelude.base, &HashMap::new()).unwrap().modules;
         let profile = crate::core::TargetProfile::native();
         let mut staging = crate::check::StagingCx::default();
         staging.entry_modules = vec!["main".into()];

@@ -1,0 +1,29 @@
+
+module main
+  import data/bytes
+  import effect/test
+  main: Int
+  main = 9
+  #[test]
+  positive: Unit -> Bool
+  positive _ = True
+  #[test]
+  #[should_fail("needle")]
+  expected-negative: Unit -> Check
+  expected-negative _ = Fail "label" "needle"
+  #[test]
+  #[should_fail("absent")]
+  wrong-negative: Unit -> Check
+  wrong-negative _ = Fail "label" "needle"
+  #[test]
+  actual-failure: Unit -> Bool
+  actual-failure _ = False
+  #[test(timeout = 25)]
+  #[diverges]
+  hangs: Unit -> Int
+  hangs _ = hangs ()
+  #[test(ignore)]
+  #[should_fail("needle")]
+  oversized-negative: Unit -> [IO r] Check
+  oversized-negative _ = case ioWrite (bytes-new 4194305) of
+    _ -> Fail "label" "needle"

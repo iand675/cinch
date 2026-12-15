@@ -1,0 +1,5 @@
+infixr 9 +
+(+) a b = a
+meta rule seed-reach = do
+  (s, d) <- reach+ meta/calls (Some "Seed/a") None
+  insert local/ReachOut { src = s, dst = d }

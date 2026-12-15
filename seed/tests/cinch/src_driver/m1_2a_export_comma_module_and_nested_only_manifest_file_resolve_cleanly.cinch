@@ -1,0 +1,9 @@
+
+schema = 2
+name = "acme/nested-only"
+version = "0.1.0"
+prelude = "none"
+modules = [
+  { path = "parent.cinch" },
+  { path = "main.cinch" },
+]

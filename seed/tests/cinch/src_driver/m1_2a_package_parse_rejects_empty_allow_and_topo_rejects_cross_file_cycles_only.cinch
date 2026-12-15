@@ -1,0 +1,6 @@
+
+schema = 2
+name = "acme/meta-empty"
+version = "0.1.0"
+modules = [{ path = "main.cinch" }]
+meta_plugins = [{ module = "meta/plugin", allow = [] }]

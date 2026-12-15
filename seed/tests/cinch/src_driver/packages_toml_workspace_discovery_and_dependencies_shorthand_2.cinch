@@ -1,0 +1,9 @@
+
+schema = 2
+name = "acme/lib"
+version = "0.1.0"
+prelude = "none"
+
+[[modules]]
+path = "util.cinch"
+exposed = true

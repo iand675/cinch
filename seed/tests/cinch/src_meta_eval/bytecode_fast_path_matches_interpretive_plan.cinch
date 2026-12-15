@@ -1,0 +1,4 @@
+meta rule find-attr = do
+  f <- meta/functions
+  a <- meta/attrs { target = f.symbol, name = "route" }
+  insert local/Matches { sym = f.symbol, attr = a.name }

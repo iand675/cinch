@@ -4917,29 +4917,7 @@ mod tests {
     #[test]
     fn lowers_do_comprehensions_and_all_14_combinators() {
         let reg = test_registry();
-        let src = r#"infixr 9 +
-(+) a b = a
-infix 4 ==
-(==) a b = True
-meta rule all-comb = do
-  c <- package/meta/calls
-  a <- package/meta/attrs { target = c.caller, name = "route" }
-  pii <- package/TouchesPii[c.callee]
-  edge <- reach+ package/meta/calls
-  (k, grp) <- group-by (.caller) package/meta/calls
-  sorted <- sort-by (.callee) package/meta/calls
-  all-rows <- to-list package/meta/calls
-  wit <- shortest-witness package/meta/calls c
-  guard (any? package/meta/calls)
-  guard (none? package/meta/source-instances)
-  let n = count package/meta/calls
-  guard (n == 0)
-  join-cell TouchesPii c.caller pii
-  insert Route { method = a.name, path = "/x", handler = k }
-meta lint my-lint = do
-  f <- package/meta/functions
-  warn-at f.span "check"
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "lowers_do_comprehensions_and_all_14_combinators");
         let rules = parse_rules_from_src(src, &reg);
         assert_eq!(rules.len(), 2);
         let r0 = &rules[0];
@@ -4963,16 +4941,7 @@ meta lint my-lint = do
     #[test]
     fn optimizer_conjunction_split_pushdown_reorder_and_hash_join() {
         let reg = test_registry();
-        let src = r#"infix 4 ==
-(==) a b = True
-infixr 3 &&
-(&&) a b = a
-meta rule bad-order = do
-  f <- package/meta/functions
-  a <- package/meta/attrs { name = "route" }
-  guard (f.symbol == a.target && a.module == "web")
-  insert Route { method = a.name, path = "/", handler = f.symbol }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "optimizer_conjunction_split_pushdown_reorder_and_hash_join");
         let mut rules = parse_rules_from_src(src, &reg);
         let mut stats = TableStats::default();
         stats.row_counts.insert(reg.id_of("meta/functions").unwrap(), 50_000);
@@ -5003,16 +4972,7 @@ meta rule bad-order = do
     #[test]
     fn cartesian_warning_and_allow_suppression() {
         let reg = test_registry();
-        let src = r#"meta rule unjoined = do
-  m <- package/meta/modules
-  f <- package/meta/functions
-  insert Out { a = m.path, b = f.symbol }
-#[allow(meta-cartesian)]
-meta rule allowed = do
-  m <- package/meta/modules
-  f <- package/meta/functions
-  insert Out { a = m.path, b = f.symbol }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "cartesian_warning_and_allow_suppression");
         let mut rules = parse_rules_from_src(src, &reg);
         let stats = TableStats::default();
         let mut demand = IndexDemand::default();
@@ -5027,17 +4987,7 @@ meta rule allowed = do
     #[test]
     fn cse_and_materialize_deduplication() {
         let reg = test_registry();
-        let src = r#"meta rule r1 = do
-  f <- package/meta/functions
-  insert Out { a = f.symbol, b = f.module }
-meta rule r2 = do
-  f <- package/meta/functions
-  insert Out { a = f.symbol, b = f.module }
-#[materialize]
-meta rule r3 = do
-  m <- package/meta/modules
-  insert Out { a = m.path, b = m.package }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "cse_and_materialize_deduplication");
         let mut rules = parse_rules_from_src(src, &reg);
         let stats = TableStats::default();
         let mut demand = IndexDemand::default();
@@ -5059,17 +5009,7 @@ meta rule r3 = do
     #[test]
     fn wcoj_detects_triangle_cycle() {
         let reg = test_registry();
-        let src = r#"infix 4 ==
-(==) a b = True
-infixr 3 &&
-(&&) a b = a
-meta rule tri = do
-  r <- package/R
-  s <- package/S
-  t <- package/T
-  guard (r.y == s.y && s.z == t.z && t.x == r.x)
-  insert Out { a = r.x, b = s.z }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "wcoj_detects_triangle_cycle");
         let mut rules = parse_rules_from_src(src, &reg);
         let stats = TableStats::default();
         let mut demand = IndexDemand::default();
@@ -5088,14 +5028,7 @@ meta rule tri = do
     #[test]
     fn field_equality_guard_lifts_to_a_hash_join() {
         let reg = test_registry();
-        let src = r#"infix 4 ==
-(==) a b = True
-meta rule joined = do
-  f <- package/meta/functions
-  a <- package/meta/attrs
-  guard (f.symbol == a.target)
-  insert Route { method = a.name, path = "/", handler = f.symbol }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "field_equality_guard_lifts_to_a_hash_join");
         let mut rules = parse_rules_from_src(src, &reg);
         let mut demand = IndexDemand::default();
         let warns = optimize_plan(&mut rules[0], &TableStats::default(), &reg, &mut demand);
@@ -5112,13 +5045,7 @@ meta rule joined = do
         // (the checker folds it to a constant once), and the equality stays
         // a filter on the draw rather than a closure over the whole row.
         let reg = test_registry();
-        let src = r#"infix 4 ==
-(==) a b = True
-meta rule filtered = do
-  f <- package/meta/functions
-  guard (f.module == module-path "M")
-  insert Out { a = f.symbol, b = f.module }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "equality_with_a_closed_side_stays_indexable");
         let rules = parse_rules_from_src(src, &reg);
         let rule = &rules[0];
         assert_eq!(rule.sites.len(), 1);
@@ -5143,14 +5070,7 @@ meta rule filtered = do
     #[test]
     fn rel_plan_serde_roundtrips() {
         let reg = test_registry();
-        let src = r#"infix 4 ==
-(==) a b = True
-
-meta rule r = do
-  f <- package/meta/functions { symbol = s }
-  guard (f.module == "M")
-  insert Out { a = f.symbol, b = f.module }
-"#;
+        let src = crate::cinch_corpus::source("src_meta_plan", "rel_plan_serde_roundtrips");
         let rules = parse_rules_from_src(src, &reg);
         let cr = &rules[0];
         let json = compiled_rule_to_serde(cr, &reg);

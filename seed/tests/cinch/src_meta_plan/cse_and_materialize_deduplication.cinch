@@ -1,0 +1,10 @@
+meta rule r1 = do
+  f <- package/meta/functions
+  insert Out { a = f.symbol, b = f.module }
+meta rule r2 = do
+  f <- package/meta/functions
+  insert Out { a = f.symbol, b = f.module }
+#[materialize]
+meta rule r3 = do
+  m <- package/meta/modules
+  insert Out { a = m.path, b = m.package }

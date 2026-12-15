@@ -1,0 +1,10 @@
+
+members = ["a", "b"]
+exclude = ["b"]
+
+[[packages]]
+dir = "inline"
+schema = 2
+name = "acme/inline"
+version = "0.1.0"
+modules = [{ path = "lib.cinch" }]

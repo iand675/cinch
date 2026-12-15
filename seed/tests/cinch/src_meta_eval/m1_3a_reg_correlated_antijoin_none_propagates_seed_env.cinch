@@ -1,0 +1,4 @@
+meta rule keep-unblocked = do
+  r <- Cand
+  none? (Blocked { name = r.name })
+  insert (Kept { name = r.name })

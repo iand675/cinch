@@ -1,0 +1,6 @@
+
+[workspace]
+members = ["packages/*"]
+
+[workspace.dependencies]
+"acme/shared" = { path = "../ext/shared" }

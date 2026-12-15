@@ -1,0 +1,8 @@
+
+[workspace]
+members = ["packages/*", "app"]
+exclude = ["packages/ignored"]
+
+[workspace.dependencies]
+"acme/shared" = { path = "libs/shared" }
+"reg/util" = "^1.0"

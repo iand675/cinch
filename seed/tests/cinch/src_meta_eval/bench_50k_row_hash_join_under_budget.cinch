@@ -1,0 +1,4 @@
+meta rule joined-calls = do
+  f <- meta/functions
+  c <- meta/calls { caller = f.symbol }
+  insert local/FnCallCount { caller = f.symbol, callee = c.callee }

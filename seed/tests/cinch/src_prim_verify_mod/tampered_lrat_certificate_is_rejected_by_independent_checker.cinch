@@ -1,0 +1,9 @@
+
+module Tamper
+  prim wrapping-shl-i8: I8 -> U32 -> I8
+    llvm {
+      %m = and i32 %1, 7
+      %s = trunc i32 %m to i8
+      %r = shl i8 %0, %s
+      ret i8 %r
+    }

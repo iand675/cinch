@@ -1,0 +1,4 @@
+meta rule match-mod-str = do
+  m <- meta/modules
+  f <- meta/functions { module = m.path, name = "run" }
+  insert (CrossTagMatch { p = f.name })

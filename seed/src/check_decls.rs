@@ -59310,19 +59310,7 @@ mod sealed_array_positivity_tests {
 
     #[test]
     fn checked_data_payloads_preserve_strict_positivity() {
-        let source = r#"
-module Main
-  data Payload a
-    | Payload: a -> Payload a
-  data Chain a
-    | End: Chain a
-    | Link: a -> Chain a -> Chain a
-  data Tree
-    | Leaf: Tree
-    | Branch: Payload (Chain Tree) -> Tree
-  main: Unit -> Int
-  main _ = 0
-"#;
+        let source = crate::cinch_corpus::source("src_check_decls", "checked_data_payloads_preserve_strict_positivity");
         crate::driver::check_sources(source, "<checked-positive-payload>").unwrap();
     }
 

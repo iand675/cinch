@@ -1,0 +1,11 @@
+
+schema = 2
+name = "acme/a"
+version = "0.1.0"
+
+[[modules]]
+name = "a"
+path = "a.cinch"
+
+[dependencies]
+"acme/b" = "^0.2"
