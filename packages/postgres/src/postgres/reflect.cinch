@@ -50,7 +50,6 @@
 import algebra/semigroup ((<>))
 import category/applicative (pure, (<*>))
 import category/functor ((<$>))
-import category/foldable (any)
 import data/array (array-from-list)
 import data/bool
 import data/char (is-ascii-digit, eq-char)

@@ -295,10 +295,13 @@ attach-bad-target-hints: List (Span, String, Result String String) -> List Decl 
 attach-bad-target-hints hints prior = case hints of
   [] -> prior
   (sp, family, value) : rest ->
-    let msg = if family == "simp" then "`#[simp]` attaches only to a `proof` declaration"
-          else if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
-          else "expected a function declaration after a function hint" in
-    (DInlineHint sp "" (Err msg)) : (attach-bad-target-hints rest prior)
+    if family == "allow" || family == "deny" then
+      (DInlineHint sp "" value) : (attach-bad-target-hints rest prior)
+    else
+      let msg = if family == "simp" then "`#[simp]` attaches only to a `proof` declaration"
+            else if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
+            else "expected a function declaration after a function hint" in
+      (DInlineHint sp "" (Err msg)) : (attach-bad-target-hints rest prior)
 
 -- ------------------------------------------------------------------
 -- Test & Benchmark pragmas:

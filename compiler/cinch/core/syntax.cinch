@@ -578,7 +578,8 @@ handler-clause-type operation output row = case operation of
   UProofFun predicate effects b -> if operation-function b then UProofFun predicate (URow UEnd) (handler-clause-type b output row) else UProofFun predicate (URow UEnd) (UFunEff (UFun b output) row output)
   other -> UError
 effect-label-head: UType -> Option String
-effect-label-head ty = case strip-via ty of
+effect-label-head ty = case ty of
+  UVia inner _ -> effect-label-head inner
   UCon name _ -> Some name
   UApp f _ -> effect-label-head f
   other -> None

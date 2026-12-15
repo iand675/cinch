@@ -10120,7 +10120,7 @@ impl Checker {
                         ));
                     }
                     if scope == ast::OpenScope::Package
-                        && !self.same_owning_package(self.fold_scx.as_ref(), &module, &tk.module)
+                        && !self.same_owning_package(self.fold_scx.as_deref(), &module, &tk.module)
                     {
                         let owning_pkg = self
                             .fold_scx
@@ -12543,6 +12543,15 @@ impl Checker {
             }
         }
         self.self_instance = None;
+        if !imported {
+            for gid in &method_fns {
+                if !self.byte_free_units.contains_key(gid) {
+                    if let Some((params, body)) = self.erasure_bodies.get(gid).cloned() {
+                        self.note_released_byte_free(gid, params.len(), &body);
+                    }
+                }
+            }
+        }
         // A later stage caller may have demanded methods after admission.
         // The existing dictionary owns its slots and must not be emitted twice.
         if installed { return Ok(()); }
@@ -14617,6 +14626,18 @@ impl Checker {
             }
             entry.sort();
         };
+        if let Some(crate::interface::JsonValue::Obj(map)) = iface.exports.extra.get("byte_free_units") {
+            let prefix = format!("{}.", iface.module);
+            for (symbol, value) in map {
+                if !symbol.starts_with(&prefix) {
+                    continue;
+                }
+                if let crate::interface::JsonValue::Num(arity) = value {
+                    self.byte_free_units
+                        .insert(GlobalId(symbol.clone().into()), *arity as usize);
+                }
+            }
+        }
         for fact in &iface.assertions {
             if let Some(value) = iface.exports.values.iter().find(|v| v.name == fact.name) {
                 // A re-export cannot grant properties to another module's
@@ -19832,7 +19853,15 @@ impl Checker {
                         ));
                     }
                 }
-                if !logical && !is_corec && !name.starts_with('$') {
+                if !logical
+                    && !is_corec
+                    && !name.starts_with('$')
+                    && !self.imported_modules.contains(&module)
+                    && self
+                        .safety_attrs
+                        .get(id.0.as_str())
+                        .is_some_and(|a| a.diverges.is_some())
+                {
                     if let Some((owner, member)) = id.0.rsplit_once('.') {
                         let (term_params, term_body) = if param_ids.is_empty() {
                             peel_ecore_lams(&body)
@@ -19867,7 +19896,7 @@ impl Checker {
                                         }
                                     }
                                     Err(_) => {
-                                        let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
+                                        let facts = collect_termination_facts(&module, name, eqs, &|head, site| self.termination_vocab(&module, head, Some(site)));
                                         let display = format!("{module}.{name}");
                                         let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
                                             || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
@@ -19957,7 +19986,7 @@ impl Checker {
                                 )?;
                             }
                             Err(err) => {
-                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
+                                let facts = collect_termination_facts(&module, name, eqs, &|head, site| self.termination_vocab(&module, head, Some(site)));
                                 let display = format!("{module}.{name}");
                                 let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
                                     || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
@@ -23365,15 +23394,17 @@ impl Checker {
             let mut closure_callees: Vec<GlobalId> = Vec::new();
             let closure_direct = self.scan_closure_writes(scan_body, None, Some(&mut closure_callees), &[]);
             self.formal_origins = saved_fo;
-            self.def_direct_write.insert(id.clone(), final_wrote_direct);
-            self.def_calls.insert(id.clone(), all_callees);
-            self.def_post_write_formals.insert(id.clone(), post);
-            self.def_post_call_formals.insert(id.clone(), post_calls);
-            self.def_post_param_calls.insert(id.clone(), param_post_calls);
-            self.def_closure_direct_write.insert(id.clone(), closure_direct);
-            self.def_closure_callees.insert(id.clone(), closure_callees);
-            self.def_formal_edges.insert(id.clone(), my_def_edges);
-            *self.ev_closure_cache.borrow_mut() = EvCallClosures::default();
+            self.record_def_ev_summary(
+                id.clone(),
+                final_wrote_direct,
+                all_callees,
+                post,
+                post_calls,
+                param_post_calls,
+                closure_direct,
+                closure_callees,
+                my_def_edges,
+            );
         }
         if !erased && !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             if let Some(result) = total_result { self.remember_total_body(&id, &param_ids, result, &body); }
@@ -23426,6 +23457,9 @@ impl Checker {
             || self.self_instance.is_some()
             || self.current_logical.is_some()
             || self.interface_total_bodies.contains_key(id.0.as_str());
+        if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
+            self.note_released_byte_free(&id, param_ids.len(), &body);
+        }
         if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
             self.erasure_type_params.insert(id.clone(), definition_tparams.clone());
@@ -23437,9 +23471,6 @@ impl Checker {
         } else {
             self.erasure_bodies.remove(&id);
             self.erasure_type_params.remove(&id);
-            if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
-                self.note_released_byte_free(&id, param_ids.len(), &body);
-            }
         }
         if let Some(calls) = source_calls {
             if let Some(capture) = self.source_captures.get(&id) {
@@ -25196,7 +25227,7 @@ impl Checker {
                 .push(row("not checked (the instance's dictionaries do not resolve)".to_string()));
             return Ok(());
         };
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         // Every ordered sample assignment (the cross product, capped).
         let mut initial = LawFrame::default();
@@ -25395,7 +25426,7 @@ impl Checker {
                 assignments.truncate(256);
             }
         }
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let mut checked = 0usize;
         for frame in &assignments {
@@ -25646,7 +25677,7 @@ impl Checker {
             }
         }
         let head = fn_id(&sig.module, &ob.method).0;
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let conj = pred_conjuncts(&ob.pred);
         let mut checked = 0usize;
@@ -31536,6 +31567,30 @@ fn collect_body_facts(
     constructor_allocations: &[(ast::SyntaxNode, bool)],
     vocab: &dyn Fn(&str, ast::Span) -> Option<&'static str>,
 ) -> BodyFacts {
+    collect_body_facts_inner(self_mod, self_name, eqs, foreign, constructor_allocations, vocab, true)
+}
+
+/// Collect only termination/self-call facts from equations without scanning
+/// `self.foreign_marks()` or building allocation/FIP AST summaries.
+fn collect_termination_facts(
+    self_mod: &str,
+    self_name: &str,
+    eqs: &[&ast::Equation],
+    vocab: &dyn Fn(&str, ast::Span) -> Option<&'static str>,
+) -> BodyFacts {
+    let empty = ForeignMarks::default();
+    collect_body_facts_inner(self_mod, self_name, eqs, &empty, &[], vocab, false)
+}
+
+fn collect_body_facts_inner(
+    self_mod: &str,
+    self_name: &str,
+    eqs: &[&ast::Equation],
+    foreign: &ForeignMarks,
+    constructor_allocations: &[(ast::SyntaxNode, bool)],
+    vocab: &dyn Fn(&str, ast::Span) -> Option<&'static str>,
+    compute_alloc: bool,
+) -> BodyFacts {
     let mut facts = BodyFacts::default();
     for (i, e) in eqs.iter().enumerate() {
         let mut arg_names = Vec::new();
@@ -31580,8 +31635,10 @@ fn collect_body_facts(
     if facts.max_line >= facts.min_line && facts.min_line > 0 {
         facts.body_lines = (facts.max_line - facts.min_line + 1) as u64;
     }
-    facts.alloc_expr = Some(build_alloc_expr(self_mod, self_name, eqs, foreign));
-    facts.fip_node = Some(build_fip_node(self_mod, self_name, eqs, foreign));
+    if compute_alloc {
+        facts.alloc_expr = Some(build_alloc_expr(self_mod, self_name, eqs, foreign));
+        facts.fip_node = Some(build_fip_node(self_mod, self_name, eqs, foreign));
+    }
     facts
 }
 
@@ -41748,7 +41805,7 @@ fn check_program_multi_full_prepared_core(
         c.allow_world_root_scope = scx.is_root_target;
         c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
         c.module_files = diagnostic_files(&scx.files, &scx.display_files);
-        c.fold_scx = Some(scx.clone());
+        c.fold_scx = Some(std::sync::Arc::new(scx.clone()));
         c.module_preludes = module_preludes.clone();
         c.imported_modules = scx.imported.keys().cloned().collect();
         for name in &c.imported_modules {
@@ -42696,6 +42753,7 @@ fn check_program_multi_full_prepared_core(
     let mut hashes = Vec::new();
     let mut built: HashMap<String, String> = HashMap::new(); // module -> iface_hash
     let mut frozen_meta_inputs = std::mem::take(&mut c.frozen_meta_inputs);
+    let mut emitted_byte_free: HashMap<GlobalId, usize> = HashMap::new();
     let members = InterfaceMembers::new(&c, quoted_totals);
     for scc_plans in interface_module_order(
         &c,
@@ -42790,6 +42848,45 @@ fn check_program_multi_full_prepared_core(
             templates.remove(module).unwrap_or_default().publish(&mut iface);
             if let Some(evidence) = c.prim_evidence.borrow_mut().remove(module) {
                 iface.exports.extra.insert("prim_evidence".into(), crate::interface::JsonValue::Obj(evidence));
+            }
+            let prefix = format!("{module}.");
+            let mut byte_free = std::collections::BTreeMap::new();
+            for (gid, &arity) in &c.byte_free_units {
+                if gid.0.starts_with(&prefix) {
+                    byte_free.insert(
+                        gid.0.to_string(),
+                        crate::interface::JsonValue::Num(arity as u64),
+                    );
+                }
+            }
+            let mut newly_byte_free: Vec<(GlobalId, usize)> = Vec::new();
+            for (gid, (params, body)) in &c.erasure_bodies {
+                if gid.0.starts_with(&prefix)
+                    && !byte_free.contains_key(gid.0.as_str())
+                    && c.unit_is_byte_free(
+                        gid,
+                        params.len(),
+                        body,
+                        false,
+                        Some(module),
+                        Some(&emitted_byte_free),
+                    )
+                {
+                    byte_free.insert(
+                        gid.0.to_string(),
+                        crate::interface::JsonValue::Num(params.len() as u64),
+                    );
+                    newly_byte_free.push((gid.clone(), params.len()));
+                }
+            }
+            for (gid, arity) in newly_byte_free {
+                emitted_byte_free.insert(gid, arity);
+            }
+            if !byte_free.is_empty() {
+                iface.exports.extra.insert(
+                    "byte_free_units".into(),
+                    crate::interface::JsonValue::Obj(byte_free),
+                );
             }
             iface.seal_items(|symbol, kind| {
                 let Some(name) = symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.')) else { return false };
@@ -56802,227 +56899,553 @@ impl Checker {
             capture: Option<(&'a SourceCapture, &'a SourceCapture)>,
         }
 
+        const K: usize = crate::meta_dataflow::DEFAULT_ACCESS_PATH_K;
+        const KIND_CALL: u32 = 128;
+        const KIND_CASE_PAT: u32 = 129;
+        const KIND_CLOSURE: u32 = 130;
+        const KIND_CLOSURE_ENV: u32 = 131;
+        const KIND_CTOR_APP: u32 = 132;
+        const KIND_DIRECT: u32 = 133;
+        const KIND_PROJ: u32 = 134;
+        const KIND_REF_STORE: u32 = 135;
+        const KIND_REUSE: u32 = 136;
+        const KIND_SUMMARY: u32 = 137;
+        const FLOW_KINDS: [&str; 10] = [
+            "Call",
+            "CasePat",
+            "Closure",
+            "ClosureEnv",
+            "CtorApp",
+            "Direct",
+            "Proj",
+            "RefStore",
+            "Reuse",
+            "Summary",
+        ];
+
+        struct SegInterner {
+            strings: Vec<String>,
+            index: HashMap<String, u32>,
+        }
+
+        impl SegInterner {
+            fn new() -> Self {
+                let mut strings = Vec::with_capacity(256);
+                let mut index = HashMap::with_capacity(256);
+                for i in 0..64 {
+                    let s = format!("ctor_arg_{i}");
+                    index.insert(s.clone(), strings.len() as u32);
+                    strings.push(s);
+                }
+                for i in 0..64 {
+                    let s = format!("capture_{i}");
+                    index.insert(s.clone(), strings.len() as u32);
+                    strings.push(s);
+                }
+                for k in FLOW_KINDS {
+                    let s = k.to_string();
+                    index.insert(s.clone(), strings.len() as u32);
+                    strings.push(s);
+                }
+                Self { strings, index }
+            }
+
+            fn intern(&mut self, s: &str) -> u32 {
+                if let Some(&id) = self.index.get(s) {
+                    return id;
+                }
+                let id = self.strings.len() as u32;
+                let owned = s.to_string();
+                self.index.insert(owned.clone(), id);
+                self.strings.push(owned);
+                id
+            }
+
+            fn ctor_arg(&mut self, idx: usize) -> u32 {
+                if idx < 64 {
+                    idx as u32
+                } else {
+                    self.intern(&format!("ctor_arg_{idx}"))
+                }
+            }
+
+            fn capture(&mut self, idx: usize) -> u32 {
+                if idx < 64 {
+                    (64 + idx) as u32
+                } else {
+                    self.intern(&format!("capture_{idx}"))
+                }
+            }
+
+            fn get(&self, id: u32) -> &str {
+                self.strings[id as usize].as_str()
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+        struct CompactPath {
+            len: u8,
+            segs: [u32; K],
+        }
+
+        impl CompactPath {
+            fn push(&mut self, seg: u32) {
+                let len = self.len as usize;
+                if len < K {
+                    self.segs[len] = seg;
+                    self.len += 1;
+                }
+            }
+
+            fn is_empty(&self) -> bool {
+                self.len == 0
+            }
+
+            fn first(&self) -> Option<u32> {
+                (self.len > 0).then(|| self.segs[0])
+            }
+
+            fn tail(&self) -> Self {
+                if self.len <= 1 {
+                    return Self::default();
+                }
+                let mut out = Self {
+                    len: self.len - 1,
+                    segs: [0; K],
+                };
+                for i in 1..self.len as usize {
+                    out.segs[i - 1] = self.segs[i];
+                }
+                out
+            }
+
+            fn starts_with(&self, prefix: &Self) -> bool {
+                if self.len < prefix.len {
+                    return false;
+                }
+                for i in 0..prefix.len as usize {
+                    if self.segs[i] != prefix.segs[i] {
+                        return false;
+                    }
+                }
+                true
+            }
+
+            fn rest_from(&self, start: usize) -> &[u32] {
+                let len = self.len as usize;
+                if start >= len {
+                    &[]
+                } else {
+                    &self.segs[start..len]
+                }
+            }
+
+            fn cmp_str(&self, other: &Self, interner: &SegInterner) -> std::cmp::Ordering {
+                let a_len = self.len as usize;
+                let b_len = other.len as usize;
+                let common = a_len.min(b_len);
+                for i in 0..common {
+                    let ord = interner.get(self.segs[i]).cmp(interner.get(other.segs[i]));
+                    if ord != std::cmp::Ordering::Equal {
+                        return ord;
+                    }
+                }
+                a_len.cmp(&b_len)
+            }
+
+            fn to_strings(&self, interner: &SegInterner) -> Vec<String> {
+                self.segs[..self.len as usize]
+                    .iter()
+                    .map(|&id| interner.get(id).to_string())
+                    .collect()
+            }
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        struct CompactTaint {
+            param_index: u16,
+            param_path: CompactPath,
+            local_path: CompactPath,
+            kind: u32,
+        }
+
+        fn cmp_taint(
+            a: &CompactTaint,
+            b: &CompactTaint,
+            interner: &SegInterner,
+        ) -> std::cmp::Ordering {
+            a.param_index
+                .cmp(&b.param_index)
+                .then_with(|| a.param_path.cmp_str(&b.param_path, interner))
+                .then_with(|| a.local_path.cmp_str(&b.local_path, interner))
+                .then_with(|| {
+                    if a.kind < 138 && b.kind < 138 {
+                        a.kind.cmp(&b.kind)
+                    } else {
+                        interner.get(a.kind).cmp(interner.get(b.kind))
+                    }
+                })
+        }
+
         fn extract_flow_edges(
             expr: &Core,
             param_locals: &[crate::core::LocalId],
-            fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
+            fn_summaries: &HashMap<String, Vec<CompactTaint>>,
             known_summarized: &FlowInputs<'_>,
-            edges: &mut Vec<crate::interface::FlowEdgeExport>,
+            interner: &mut SegInterner,
+            edges: &mut Vec<CompactTaint>,
         ) {
-            const K: usize = crate::meta_dataflow::DEFAULT_ACCESS_PATH_K;
-            // Track `(param_idx, param_path, local_path, kind)` carried by locals.
-            type TaintTuple = (u16, Vec<String>, Vec<String>, String);
-            let mut env: HashMap<crate::core::LocalId, Vec<TaintTuple>> = HashMap::new();
+            let mut env: HashMap<crate::core::LocalId, Vec<CompactTaint>> = HashMap::new();
             for (i, lid) in param_locals.iter().enumerate() {
-                env.insert(*lid, vec![(i as u16, Vec::new(), Vec::new(), "Direct".to_string())]);
+                env.insert(
+                    *lid,
+                    vec![CompactTaint {
+                        param_index: i as u16,
+                        param_path: CompactPath::default(),
+                        local_path: CompactPath::default(),
+                        kind: KIND_DIRECT,
+                    }],
+                );
             }
-            fn dedup_taint(items: &mut Vec<TaintTuple>) {
+            fn dedup_taint(items: &mut Vec<CompactTaint>, interner: &SegInterner) {
                 if items.len() <= 1 {
                     return;
                 }
                 items.sort_unstable();
                 items.dedup();
                 if items.len() > 64 {
+                    items.sort_unstable_by(|a, b| cmp_taint(a, b, interner));
                     items.truncate(64);
                 }
             }
-            fn project_taint(items: Vec<TaintTuple>, seg: &str, kind: &str) -> Vec<TaintTuple> {
+            fn project_taint(
+                items: &[CompactTaint],
+                seg: u32,
+                kind: u32,
+                interner: &SegInterner,
+            ) -> Vec<CompactTaint> {
                 let mut out = Vec::new();
-                for (p, mut pp, lp, _) in items {
-                    if lp.is_empty() {
-                        if pp.len() < K {
-                            pp.push(seg.to_string());
-                        }
-                        out.push((p, pp, Vec::new(), kind.to_string()));
-                    } else if lp.first().map(String::as_str) == Some(seg) {
-                        out.push((p, pp, lp[1..].to_vec(), kind.to_string()));
+                for t in items {
+                    if t.local_path.is_empty() {
+                        let mut pp = t.param_path;
+                        pp.push(seg);
+                        out.push(CompactTaint {
+                            param_index: t.param_index,
+                            param_path: pp,
+                            local_path: CompactPath::default(),
+                            kind,
+                        });
+                    } else if t.local_path.first() == Some(seg) {
+                        out.push(CompactTaint {
+                            param_index: t.param_index,
+                            param_path: t.param_path,
+                            local_path: t.local_path.tail(),
+                            kind,
+                        });
                     }
                 }
-                dedup_taint(&mut out);
+                dedup_taint(&mut out, interner);
+                out
+            }
+            fn eval_summary_call<'a>(
+                head: &'a Core,
+                args: Operands<'a>,
+                env: &mut HashMap<crate::core::LocalId, Vec<CompactTaint>>,
+                fn_summaries: &HashMap<String, Vec<CompactTaint>>,
+                known_summarized: &FlowInputs<'_>,
+                interner: &mut SegInterner,
+            ) -> Vec<CompactTaint> {
+                if let Core::Ctor(_, _) = head {
+                    let mut out = Vec::new();
+                    for (idx, a) in args.enumerate() {
+                        let seg = interner.ctor_arg(idx);
+                        for t in eval_expr_taint(a, env, fn_summaries, known_summarized, interner) {
+                            let mut lp2 = CompactPath::default();
+                            lp2.push(seg);
+                            for &s in t.local_path.rest_from(0) {
+                                lp2.push(s);
+                            }
+                            out.push(CompactTaint {
+                                param_index: t.param_index,
+                                param_path: t.param_path,
+                                local_path: lp2,
+                                kind: KIND_CTOR_APP,
+                            });
+                        }
+                    }
+                    dedup_taint(&mut out, interner);
+                    return out;
+                }
+                if let Core::Global(callee_gid, _) = head {
+                    let callee_s = callee_gid.0.as_ref();
+                    if known_summarized.known.contains(callee_s) {
+                        let Some(cal_edges) = fn_summaries.get(callee_s) else {
+                            return Vec::new();
+                        };
+                        if cal_edges.is_empty() {
+                            return Vec::new();
+                        }
+                        let mut out = Vec::new();
+                        for (arg_idx, a) in args.enumerate() {
+                            let start = cal_edges.partition_point(|ce| (ce.param_index as usize) < arg_idx);
+                            let end = start
+                                + cal_edges[start..]
+                                    .partition_point(|ce| (ce.param_index as usize) == arg_idx);
+                            if start == end {
+                                continue;
+                            }
+                            let arg_t =
+                                eval_expr_taint(a, env, fn_summaries, known_summarized, interner);
+                            if arg_t.is_empty() {
+                                continue;
+                            }
+                            for t in &arg_t {
+                                for ce in &cal_edges[start..end] {
+                                    if t.local_path.is_empty() {
+                                        let mut new_pp = t.param_path;
+                                        for &s in ce.param_path.rest_from(0) {
+                                            new_pp.push(s);
+                                        }
+                                        out.push(CompactTaint {
+                                            param_index: t.param_index,
+                                            param_path: new_pp,
+                                            local_path: ce.local_path,
+                                            kind: KIND_SUMMARY,
+                                        });
+                                    } else if t.local_path.starts_with(&ce.param_path) {
+                                        let mut new_lp = ce.local_path;
+                                        for &s in t.local_path.rest_from(ce.param_path.len as usize) {
+                                            new_lp.push(s);
+                                        }
+                                        out.push(CompactTaint {
+                                            param_index: t.param_index,
+                                            param_path: t.param_path,
+                                            local_path: new_lp,
+                                            kind: KIND_SUMMARY,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                        dedup_taint(&mut out, interner);
+                        return out;
+                    }
+                }
+                let mut out = eval_expr_taint(head, env, fn_summaries, known_summarized, interner);
+                for a in args {
+                    for t in eval_expr_taint(a, env, fn_summaries, known_summarized, interner) {
+                        out.push(CompactTaint {
+                            param_index: t.param_index,
+                            param_path: t.param_path,
+                            local_path: t.local_path,
+                            kind: KIND_CALL,
+                        });
+                    }
+                }
+                dedup_taint(&mut out, interner);
                 out
             }
             #[crate::grows_stack]
             fn eval_expr_taint(
                 e: &Core,
-                env: &mut HashMap<crate::core::LocalId, Vec<TaintTuple>>,
-                fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
+                env: &mut HashMap<crate::core::LocalId, Vec<CompactTaint>>,
+                fn_summaries: &HashMap<String, Vec<CompactTaint>>,
                 known_summarized: &FlowInputs<'_>,
-            ) -> Vec<TaintTuple> {
-                let call = summary_call(e, known_summarized.capture);
+                interner: &mut SegInterner,
+            ) -> Vec<CompactTaint> {
                 match e {
                     Core::Var(lid) => env.get(lid).cloned().unwrap_or_default(),
                     Core::Proj(inner, pf) => {
-                        let seg = format!("ctor_arg_{}", pf.slot);
-                        let inner_t = eval_expr_taint(inner, env, fn_summaries, known_summarized);
-                        project_taint(inner_t, &seg, "Proj")
+                        let seg = interner.ctor_arg(pf.slot);
+                        let inner_t =
+                            eval_expr_taint(inner, env, fn_summaries, known_summarized, interner);
+                        project_taint(&inner_t, seg, KIND_PROJ, interner)
                     }
                     Core::ClosureEnv { closure, index, .. } => {
-                        let seg = format!("capture_{index}");
-                        let clos_t = eval_expr_taint(closure, env, fn_summaries, known_summarized);
-                        project_taint(clos_t, &seg, "ClosureEnv")
+                        let seg = interner.capture(*index);
+                        let clos_t =
+                            eval_expr_taint(closure, env, fn_summaries, known_summarized, interner);
+                        project_taint(&clos_t, seg, KIND_CLOSURE_ENV, interner)
                     }
                     Core::Ctor(_, _) => Vec::new(),
                     Core::Reuse { args, .. } => {
                         let mut out = Vec::new();
                         for (idx, a) in args.iter().enumerate() {
-                            for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
-                                let mut lp2 = vec![format!("ctor_arg_{idx}")];
-                                for s in lp {
-                                    if lp2.len() < K {
-                                        lp2.push(s);
-                                    }
+                            let seg = interner.ctor_arg(idx);
+                            for t in eval_expr_taint(a, env, fn_summaries, known_summarized, interner) {
+                                let mut lp2 = CompactPath::default();
+                                lp2.push(seg);
+                                for &s in t.local_path.rest_from(0) {
+                                    lp2.push(s);
                                 }
-                                out.push((p, pp, lp2, "Reuse".to_string()));
+                                out.push(CompactTaint {
+                                    param_index: t.param_index,
+                                    param_path: t.param_path,
+                                    local_path: lp2,
+                                    kind: KIND_REUSE,
+                                });
                             }
                         }
-                        dedup_taint(&mut out);
+                        dedup_taint(&mut out, interner);
                         out
                     }
-                    Core::App(..) | Core::Let(..) if call.is_some() => {
-                        let (head, args) = call.unwrap();
-                        if let Core::Ctor(_, _) = head {
-                            let mut out = Vec::new();
-                            for (idx, a) in args.enumerate() {
-                                for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
-                                    let mut lp2 = vec![format!("ctor_arg_{idx}")];
-                                    for s in lp {
-                                        if lp2.len() < K {
-                                            lp2.push(s);
-                                        }
-                                    }
-                                    out.push((p, pp, lp2, "CtorApp".to_string()));
-                                }
-                            }
-                            dedup_taint(&mut out);
-                            return out;
-                        }
-                        if let Core::Global(callee_gid, _) = head {
-                            let callee_s = callee_gid.0.as_ref();
-                            if known_summarized.known.contains(callee_s) {
-                                let mut out = Vec::new();
-                                if let Some(cal_edges) = fn_summaries.get(callee_s) {
-                                    for (arg_idx, a) in args.enumerate() {
-                                        let arg_t = eval_expr_taint(a, env, fn_summaries, known_summarized);
-                                        for (p, pp, lp, _) in arg_t {
-                                            for ce in cal_edges.iter().filter(|e| e.param_index as usize == arg_idx) {
-                                                if lp.is_empty() {
-                                                    let mut new_pp = pp.clone();
-                                                    for s in &ce.param_path {
-                                                        if new_pp.len() < K {
-                                                            new_pp.push(s.clone());
-                                                        }
-                                                    }
-                                                    let new_lp: Vec<String> =
-                                                        ce.ret_path.iter().take(K).cloned().collect();
-                                                    out.push((p, new_pp, new_lp, "Summary".to_string()));
-                                                } else if lp.starts_with(&ce.param_path) {
-                                                    let rest = &lp[ce.param_path.len()..];
-                                                    let mut new_lp: Vec<String> =
-                                                        ce.ret_path.iter().take(K).cloned().collect();
-                                                    for s in rest {
-                                                        if new_lp.len() < K {
-                                                            new_lp.push(s.clone());
-                                                        }
-                                                    }
-                                                    out.push((p, pp.clone(), new_lp, "Summary".to_string()));
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                dedup_taint(&mut out);
-                                return out;
-                            }
-                        }
-                        let mut out = eval_expr_taint(head, env, fn_summaries, known_summarized);
-                        for a in args {
-                            for (p, pp, lp, _) in eval_expr_taint(a, env, fn_summaries, known_summarized) {
-                                out.push((p, pp, lp, "Call".to_string()));
-                            }
-                        }
-                        dedup_taint(&mut out);
-                        out
-                    }
+                    Core::App(head, args) => eval_summary_call(
+                        head,
+                        Operands::Direct(args.iter()),
+                        env,
+                        fn_summaries,
+                        known_summarized,
+                        interner,
+                    ),
                     Core::RefSet(_, val, _) => {
-                        let mut out: Vec<TaintTuple> = eval_expr_taint(val, env, fn_summaries, known_summarized)
-                            .into_iter()
-                            .map(|(p, pp, lp, _)| (p, pp, lp, "RefStore".to_string()))
-                            .collect();
-                        dedup_taint(&mut out);
+                        let mut out: Vec<CompactTaint> =
+                            eval_expr_taint(val, env, fn_summaries, known_summarized, interner)
+                                .into_iter()
+                                .map(|t| CompactTaint {
+                                    param_index: t.param_index,
+                                    param_path: t.param_path,
+                                    local_path: t.local_path,
+                                    kind: KIND_REF_STORE,
+                                })
+                                .collect();
+                        dedup_taint(&mut out, interner);
                         out
                     }
                     Core::Lam { env: cap, .. } => {
                         let mut out = Vec::new();
                         for (idx, c) in cap.iter().enumerate() {
-                            for (p, pp, lp, _) in eval_expr_taint(c, env, fn_summaries, known_summarized) {
-                                let mut lp2 = vec![format!("capture_{idx}")];
-                                for s in lp {
-                                    if lp2.len() < K {
-                                        lp2.push(s);
-                                    }
+                            let seg = interner.capture(idx);
+                            for t in eval_expr_taint(c, env, fn_summaries, known_summarized, interner) {
+                                let mut lp2 = CompactPath::default();
+                                lp2.push(seg);
+                                for &s in t.local_path.rest_from(0) {
+                                    lp2.push(s);
                                 }
-                                out.push((p, pp, lp2, "Closure".to_string()));
+                                out.push(CompactTaint {
+                                    param_index: t.param_index,
+                                    param_path: t.param_path,
+                                    local_path: lp2,
+                                    kind: KIND_CLOSURE,
+                                });
                             }
                         }
-                        dedup_taint(&mut out);
+                        dedup_taint(&mut out, interner);
                         out
                     }
                     Core::Let(lid, _, rhs, body) => {
-                        let rhs_t = eval_expr_taint(rhs, env, fn_summaries, known_summarized);
+                        if matches!(&**body, Core::Var(ret) if ret == lid) {
+                            if let Some((head, args)) = summary_call(e, known_summarized.capture) {
+                                return eval_summary_call(
+                                    head,
+                                    args,
+                                    env,
+                                    fn_summaries,
+                                    known_summarized,
+                                    interner,
+                                );
+                            }
+                        }
+                        let rhs_t =
+                            eval_expr_taint(rhs, env, fn_summaries, known_summarized, interner);
                         if rhs_t.is_empty() {
-                            eval_expr_taint(body, env, fn_summaries, known_summarized)
+                            eval_expr_taint(body, env, fn_summaries, known_summarized, interner)
                         } else {
                             let prev = env.get(lid).cloned();
                             let merged = match prev.clone() {
                                 Some(mut existing) => {
                                     existing.extend(rhs_t);
-                                    dedup_taint(&mut existing);
+                                    dedup_taint(&mut existing, interner);
                                     existing
                                 }
                                 None => rhs_t,
                             };
                             env.insert(*lid, merged);
-                            let res = eval_expr_taint(body, env, fn_summaries, known_summarized);
+                            let res = eval_expr_taint(
+                                body,
+                                env,
+                                fn_summaries,
+                                known_summarized,
+                                interner,
+                            );
                             match prev {
-                                Some(old) => { env.insert(*lid, old); }
-                                None => { env.remove(lid); }
+                                Some(old) => {
+                                    env.insert(*lid, old);
+                                }
+                                None => {
+                                    env.remove(lid);
+                                }
                             }
                             res
                         }
                     }
                     Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
-                        eval_expr_taint(body, env, fn_summaries, known_summarized)
+                        eval_expr_taint(body, env, fn_summaries, known_summarized, interner)
                     }
-                    Core::Release(rel) => eval_expr_taint(&rel.body, env, fn_summaries, known_summarized),
+                    Core::Release(rel) => {
+                        eval_expr_taint(&rel.body, env, fn_summaries, known_summarized, interner)
+                    }
                     Core::Join { body, rest, .. } => {
-                        let mut out = eval_expr_taint(body, env, fn_summaries, known_summarized);
-                        out.extend(eval_expr_taint(rest, env, fn_summaries, known_summarized));
-                        dedup_taint(&mut out);
+                        let mut out =
+                            eval_expr_taint(body, env, fn_summaries, known_summarized, interner);
+                        out.extend(eval_expr_taint(
+                            rest,
+                            env,
+                            fn_summaries,
+                            known_summarized,
+                            interner,
+                        ));
+                        dedup_taint(&mut out, interner);
                         out
                     }
                     Core::If(_, t, fe) => {
-                        let mut out = eval_expr_taint(&t.body, env, fn_summaries, known_summarized);
-                        out.extend(eval_expr_taint(&fe.body, env, fn_summaries, known_summarized));
-                        dedup_taint(&mut out);
+                        let mut out = eval_expr_taint(
+                            &t.body,
+                            env,
+                            fn_summaries,
+                            known_summarized,
+                            interner,
+                        );
+                        out.extend(eval_expr_taint(
+                            &fe.body,
+                            env,
+                            fn_summaries,
+                            known_summarized,
+                            interner,
+                        ));
+                        dedup_taint(&mut out, interner);
                         out
                     }
                     Core::Case { scrut, alts } => {
-                        let scrut_t = eval_expr_taint(scrut, env, fn_summaries, known_summarized);
+                        let scrut_t = eval_expr_taint(
+                            scrut,
+                            env,
+                            fn_summaries,
+                            known_summarized,
+                            interner,
+                        );
                         let mut out = Vec::new();
                         for alt in alts {
-                            let mut saved: Vec<(crate::core::LocalId, Option<Vec<TaintTuple>>)> = Vec::new();
+                            let mut saved: Vec<(
+                                crate::core::LocalId,
+                                Option<Vec<CompactTaint>>,
+                            )> = Vec::new();
                             if !scrut_t.is_empty() {
                                 match &alt.pat {
                                     crate::core::CPat::Con { fields, .. } => {
                                         for (fidx, flid) in fields.iter().enumerate() {
-                                            let seg = format!("ctor_arg_{fidx}");
-                                            let ft = project_taint(scrut_t.clone(), &seg, "CasePat");
+                                            let seg = interner.ctor_arg(fidx);
+                                            let ft = project_taint(
+                                                &scrut_t,
+                                                seg,
+                                                KIND_CASE_PAT,
+                                                interner,
+                                            );
                                             if !ft.is_empty() {
                                                 let prev = env.get(flid).cloned();
                                                 saved.push((*flid, prev.clone()));
                                                 let mut merged = prev.unwrap_or_default();
                                                 merged.extend(ft);
-                                                dedup_taint(&mut merged);
+                                                dedup_taint(&mut merged, interner);
                                                 env.insert(*flid, merged);
                                             }
                                         }
@@ -57031,57 +57454,146 @@ impl Checker {
                                         let prev = env.get(vlid).cloned();
                                         saved.push((*vlid, prev.clone()));
                                         let mut merged = prev.unwrap_or_default();
-                                        merged.extend(scrut_t.clone());
-                                        dedup_taint(&mut merged);
+                                        merged.extend(scrut_t.iter().copied());
+                                        dedup_taint(&mut merged, interner);
                                         env.insert(*vlid, merged);
                                     }
                                     crate::core::CPat::Wild => {}
                                 }
                             }
-                            out.extend(eval_expr_taint(&alt.body, env, fn_summaries, known_summarized));
+                            out.extend(eval_expr_taint(
+                                &alt.body,
+                                env,
+                                fn_summaries,
+                                known_summarized,
+                                interner,
+                            ));
                             for (lid, old) in saved.into_iter().rev() {
                                 match old {
-                                    Some(v) => { env.insert(lid, v); }
-                                    None => { env.remove(&lid); }
+                                    Some(v) => {
+                                        env.insert(lid, v);
+                                    }
+                                    None => {
+                                        env.remove(&lid);
+                                    }
                                 }
                             }
                         }
-                        dedup_taint(&mut out);
+                        dedup_taint(&mut out, interner);
                         out
                     }
-                    Core::Demand(inner, _) => eval_expr_taint(inner, env, fn_summaries, known_summarized),
+                    Core::Demand(inner, _) => {
+                        eval_expr_taint(inner, env, fn_summaries, known_summarized, interner)
+                    }
                     _ => Vec::new(),
                 }
             }
-            for (param_index, param_path, ret_path, kind) in
-                eval_expr_taint(expr, &mut env, fn_summaries, known_summarized)
-            {
-                let param_path = if param_path.len() > K {
-                    param_path[..K].to_vec()
-                } else {
-                    param_path
-                };
-                let ret_path = if ret_path.len() > K {
-                    ret_path[..K].to_vec()
-                } else {
-                    ret_path
-                };
-                let edge = crate::interface::FlowEdgeExport {
-                    param_index,
-                    param_path,
-                    ret_path,
-                    kind,
-                };
-                if !edges.contains(&edge) {
-                    edges.push(edge);
+            edges.extend(eval_expr_taint(
+                expr,
+                &mut env,
+                fn_summaries,
+                known_summarized,
+                interner,
+            ));
+            edges.sort_unstable_by(|a, b| cmp_taint(a, b, interner));
+            edges.dedup();
+        }
+
+        fn collect_summary_callees<'a>(
+            root: &'a Core,
+            known: &HashSet<String>,
+            out: &mut HashSet<&'a str>,
+        ) {
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                match node {
+                    Core::Global(gid, _) => {
+                        let s = gid.0.as_str();
+                        if known.contains(s) {
+                            out.insert(s);
+                        }
+                    }
+                    Core::DictProj(inner, _, _, _)
+                    | Core::Proj(inner, _)
+                    | Core::ClosureIs { closure: inner, .. }
+                    | Core::ClosureEnv { closure: inner, .. }
+                    | Core::LazyInit(_, inner)
+                    | Core::BoxInit(_, inner, _)
+                    | Core::BoxGet(inner, _)
+                    | Core::BoxClear(inner, _)
+                    | Core::Dup(_, _, inner)
+                    | Core::Drop(_, _, inner)
+                    | Core::Demand(inner, _) => stack.push(inner),
+                    Core::Release(rel) => stack.push(&rel.body),
+                    Core::RefSet(_, val, _) => stack.push(val),
+                    Core::InstDict(_, args, _)
+                    | Core::Lam { env: args, .. }
+                    | Core::Reuse { args, .. } => {
+                        stack.extend(args.iter());
+                    }
+                    Core::App(head, args) => {
+                        stack.push(head);
+                        stack.extend(args.iter());
+                    }
+                    Core::Jump { args, .. } => {
+                        stack.extend(args.iter());
+                    }
+                    Core::Let(_, _, rhs, body) => {
+                        stack.push(rhs);
+                        stack.push(body);
+                    }
+                    Core::Join { body, rest, .. } => {
+                        stack.push(body);
+                        stack.push(rest);
+                    }
+                    Core::If(c, t, e) => {
+                        stack.push(c);
+                        stack.push(&t.body);
+                        stack.push(&e.body);
+                    }
+                    Core::Case { scrut, alts } => {
+                        stack.push(scrut);
+                        for alt in alts {
+                            stack.push(&alt.body);
+                        }
+                    }
+                    Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+                        stack.extend(holes.iter());
+                    }
+                    _ => {}
                 }
             }
         }
 
         // Fixed-point computation of interprocedural `FlowSummary` across `self.fns` + `dep_flow_summaries`.
-        let mut flow_summaries_map: HashMap<String, Vec<crate::interface::FlowEdgeExport>> =
-            self.dep_flow_summaries.clone();
+        let mut interner = SegInterner::new();
         let mut known_summarized: HashSet<String> = self.dep_flow_summaries.keys().cloned().collect();
+        let mut compact_summaries: HashMap<String, Vec<CompactTaint>> =
+            HashMap::with_capacity(self.dep_flow_summaries.len() + self.fns.len());
+        for (fn_name, edges) in &self.dep_flow_summaries {
+            let mut cedges: Vec<CompactTaint> = edges
+                .iter()
+                .map(|e| {
+                    let mut pp = CompactPath::default();
+                    for s in e.param_path.iter().take(K) {
+                        pp.push(interner.intern(s));
+                    }
+                    let mut rp = CompactPath::default();
+                    for s in e.ret_path.iter().take(K) {
+                        rp.push(interner.intern(s));
+                    }
+                    CompactTaint {
+                        param_index: e.param_index,
+                        param_path: pp,
+                        local_path: rp,
+                        kind: interner.intern(&e.kind),
+                    }
+                })
+                .collect();
+            cedges.sort_unstable_by(|a, b| cmp_taint(a, b, &interner));
+            cedges.dedup();
+            compact_summaries.insert(fn_name.clone(), cedges);
+        }
         // A proof can cause an erased dependency to be retained until the
         // source seal runs. It never belongs to the runtime call graph.
         let capture = |id: GlobalId| {
@@ -57104,29 +57616,72 @@ impl Checker {
         for f in &summary_fns {
             known_summarized.insert(f.id.0.to_string());
         }
+        let mut rev_deps: HashMap<&str, Vec<usize>> = HashMap::with_capacity(summary_fns.len());
+        let mut callees_scratch: HashSet<&str> = HashSet::new();
+        for (idx, f) in summary_fns.iter().enumerate() {
+            callees_scratch.clear();
+            collect_summary_callees(&f.body, &known_summarized, &mut callees_scratch);
+            for &callee in &callees_scratch {
+                rev_deps.entry(callee).or_default().push(idx);
+            }
+        }
+        let mut dirty = vec![true; summary_fns.len()];
+        let mut next_dirty = vec![false; summary_fns.len()];
         for _pass in 0..32 {
             let mut changed = false;
-            for f in &summary_fns {
+            next_dirty.fill(false);
+            for (idx, f) in summary_fns.iter().enumerate() {
+                if !dirty[idx] {
+                    continue;
+                }
                 let param_locals: Vec<crate::core::LocalId> =
                     (0..f.params.len()).map(crate::core::LocalId).collect();
                 let mut f_edges = Vec::new();
                 extract_flow_edges(
                     &f.body,
                     &param_locals,
-                    &flow_summaries_map,
+                    &compact_summaries,
                     &FlowInputs { known: &known_summarized, capture: capture(f.id) },
+                    &mut interner,
                     &mut f_edges,
                 );
-                let key = f.id.0.to_string();
-                if flow_summaries_map.get(&key) != Some(&f_edges) {
-                    flow_summaries_map.insert(key, f_edges);
+                let prev = compact_summaries.get(f.id.0.as_str());
+                let differs = match prev {
+                    None => !f_edges.is_empty(),
+                    Some(p) => p != &f_edges,
+                };
+                if differs {
+                    compact_summaries.insert(f.id.0.to_string(), f_edges);
                     changed = true;
+                    if let Some(callers) = rev_deps.get(f.id.0.as_str()) {
+                        for &caller_idx in callers {
+                            next_dirty[caller_idx] = true;
+                        }
+                    }
                 }
             }
             if !changed {
                 break;
             }
+            std::mem::swap(&mut dirty, &mut next_dirty);
         }
+        let flow_summaries_map: HashMap<String, Vec<crate::interface::FlowEdgeExport>> =
+            compact_summaries
+                .into_iter()
+                .filter(|(_, edges)| !edges.is_empty())
+                .map(|(k, edges)| {
+                    let converted = edges
+                        .into_iter()
+                        .map(|e| crate::interface::FlowEdgeExport {
+                            param_index: e.param_index,
+                            param_path: e.param_path.to_strings(&interner),
+                            ret_path: e.local_path.to_strings(&interner),
+                            kind: interner.get(e.kind).to_string(),
+                        })
+                        .collect();
+                    (k, converted)
+                })
+                .collect();
 
         for f in &self.fns {
             let Some(fn_mod) = summary_owner(f.id) else { continue };

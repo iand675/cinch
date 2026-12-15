@@ -2281,7 +2281,7 @@ impl Checker {
                 ),
             )
         })?;
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let view_prefix = format!("{module}.refines.{display_name}.view");
         let view_val = self.eval_checked_ecore(&mut cx, &view_prefix, view_ecore)?;
@@ -3187,7 +3187,7 @@ impl Checker {
         let refs = self.pending_refs.len();
         let init_ecore = self.check(&mut env, &decl.init, &state_ty)?;
         self.machine_refs.entry(module.to_owned()).or_default().extend(self.pending_refs.drain(refs..));
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let init_prefix = format!("{module}.machine.{}.init", decl.name.text);
         let init_val = self.eval_checked_ecore(&mut cx, &init_prefix, init_ecore).map_err(|e| {
@@ -3537,7 +3537,7 @@ impl Checker {
             // references, not the names of local lambda parameters.
             self.machine_refs.get_mut(module).unwrap().extend(self.pending_refs.drain(refs..));
         }
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let pred_prefix = format!("{}.contract.{contract_name}", machine.module);
         let pred_val = self.eval_checked_ecore(&mut cx, &pred_prefix, pred_ecore)?;

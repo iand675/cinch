@@ -7,7 +7,6 @@ import data/core
 import data/list
 import data/string
 import data/reflect
-import category/foldable (all)
 import relation/eq ((==))
 import meta/attr/json (JsonOptions)
 import meta/derive (unqualified-type-text)

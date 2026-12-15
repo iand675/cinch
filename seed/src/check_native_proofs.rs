@@ -25,6 +25,8 @@ struct NativeEffectPath<'a> {
     unit: &'a GlobalId,
     arity: usize,
     parent: Option<&'a NativeEffectPath<'a>>,
+    only_module_bodies: Option<&'a str>,
+    extra_byte_free: Option<&'a HashMap<GlobalId, usize>>,
 }
 
 /// An obligation, not a readonly fact. The final source boundary must close
@@ -211,6 +213,12 @@ impl Checker {
     /// byte-footprint answer is not consumed by an ECore branch producer:
     /// it changes evidence tracking/acceptance and Unit markers only.
     /// Thus these retained branches do not self-certify a deferred answer.
+    fn may_read_erasure_body(id: &GlobalId, visiting: Option<&NativeEffectPath<'_>>) -> bool {
+        visiting
+            .and_then(|p| p.only_module_bodies)
+            .is_none_or(|m| id.0.strip_prefix(m).is_some_and(|r| r.starts_with('.')))
+    }
+
     #[crate::grows_stack]
     fn native_callable_effect(&self, id: &GlobalId,
         visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
@@ -220,8 +228,19 @@ impl Checker {
             if entry.unit == id { return false; }
             ancestor = entry.parent;
         }
+        if !Self::may_read_erasure_body(id, visiting) {
+            let known = self.byte_free_units.contains_key(id)
+                || visiting
+                    .and_then(|p| p.extra_byte_free)
+                    .is_some_and(|m| m.contains_key(id));
+            return !known;
+        }
         let Some((params, body)) = self.erasure_bodies.get(id) else {
-            if self.byte_free_units.contains_key(id) { return false; }
+            let known = self.byte_free_units.contains_key(id)
+                || visiting
+                    .and_then(|p| p.extra_byte_free)
+                    .is_some_and(|m| m.contains_key(id));
+            if known { return false; }
             let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
                 && self.qualified_by_head.get(id.0.as_str()).is_some_and(|keys| {
                     keys.iter().any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
@@ -233,8 +252,27 @@ impl Checker {
             }
             return true;
         };
-        let path = NativeEffectPath { unit: id, arity: params.len(), parent: visiting };
+        let path = NativeEffectPath {
+            unit: id,
+            arity: params.len(),
+            parent: visiting,
+            only_module_bodies: visiting.and_then(|p| p.only_module_bodies),
+            extra_byte_free: visiting.and_then(|p| p.extra_byte_free),
+        };
         self.native_core_effect(body, Some(&path), missing, defer_missing)
+    }
+
+    fn native_unit_arity_in(&self, id: &GlobalId, visiting: Option<&NativeEffectPath<'_>>) -> Option<usize> {
+        let extra = visiting.and_then(|p| p.extra_byte_free).and_then(|m| m.get(id).copied());
+        if Self::may_read_erasure_body(id, visiting) {
+            self.erasure_bodies
+                .get(id)
+                .map(|(params, _)| params.len())
+                .or_else(|| self.byte_free_units.get(id).copied())
+                .or(extra)
+        } else {
+            self.byte_free_units.get(id).copied().or(extra)
+        }
     }
 
     /// The runtime parameter count of a scanned unit: a call that supplies
@@ -365,7 +403,7 @@ impl Checker {
             if let Some(observes) = self.native_known_leaf_observes_bytes(&method.0) {
                 return observes;
             }
-            if let Some(arity) = self.native_unit_arity(method) {
+            if let Some(arity) = self.native_unit_arity_in(method, visiting) {
                 if supplied > arity {
                     return true;
                 }
@@ -399,28 +437,55 @@ impl Checker {
     /// its visible parameters and the proof and type binders among and
     /// after them, which take no runtime word; `arity` counts its runtime
     /// ones.
-    fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
-        let Some(visible) = self.native_visible_arity(id, arity) else { return };
-        let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
+    pub(crate) fn unit_is_byte_free(
+        &self,
+        id: &GlobalId,
+        arity: usize,
+        body: &ECore,
+        defer_missing: bool,
+        only_module_bodies: Option<&str>,
+        extra_byte_free: Option<&HashMap<GlobalId, usize>>,
+    ) -> bool {
+        let (visible, scheme_ty) = match (self.native_visible_arity(id, arity), self.lookup_qualified_by_head(&id.0)) {
+            (Some(visible), Some(value)) => (visible, &value.scheme.ty),
+            _ => {
+                let Some(scheme) = self.interface_method_schemes.get(id) else { return false };
+                if !scheme.ctx.is_empty() { return false; }
+                let module_params = id.0.split('.').next().and_then(|m| self.module_params.get(m)).map_or(0, Vec::len);
+                let implicit = module_params + scheme.ctx.len() + scheme.val_params.len();
+                let Some(visible) = arity.checked_sub(implicit) else { return false };
+                (visible, &scheme.ty)
+            }
+        };
         let transparent = |ty: &Ty| matches!(ty, Ty::Fun(domain, ..) | Ty::Pi { dom: domain, .. }
             if matches!(self.uni.zonk(domain), Ty::Prp(_) | Ty::Sort(_)));
-        let mut result = &value.scheme.ty;
+        let mut result = scheme_ty;
         for position in 0..=visible {
             while transparent(result) {
-                let (Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. }) = result else { return };
+                let (Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. }) = result else { return false };
                 result = cod;
             }
             if position == visible { break; }
             match result {
                 Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
-                _ => return,
+                _ => return false,
             }
         }
         if matches!(self.uni.zonk(result), Ty::Fun(..) | Ty::Pi { .. } | Ty::Later { .. } | Ty::Thunk { .. }
-            | Ty::Lazy { .. } | Ty::Param(_) | Ty::Meta(_) | Ty::App(..) | Ty::Forall(_) | Ty::Qual(..)) { return; }
-        let path = NativeEffectPath { unit: id, arity, parent: None };
+            | Ty::Lazy { .. } | Ty::Param(_) | Ty::Meta(_) | Ty::App(..) | Ty::Forall(_) | Ty::Qual(..)) { return false; }
+        let path = NativeEffectPath {
+            unit: id,
+            arity,
+            parent: None,
+            only_module_bodies,
+            extra_byte_free,
+        };
         let mut missing = false;
-        if !self.native_core_effect(body, Some(&path), &mut missing, true) && !missing {
+        !self.native_core_effect(body, Some(&path), &mut missing, defer_missing) && !missing
+    }
+
+    fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
+        if self.unit_is_byte_free(id, arity, body, true, Some(&self.current_module), None) {
             self.byte_free_units.insert(id.clone(), arity);
         }
     }
@@ -439,7 +504,7 @@ impl Checker {
                 ECore::Global(id, _) => {
                     let over_applied = match self.native_known_leaf_observes_bytes(&id.0) {
                         Some(_) => false,
-                        None => match self.native_unit_arity(id).or_else(|| {
+                        None => match self.native_unit_arity_in(id, visiting).or_else(|| {
                             let mut ancestor = visiting;
                             while let Some(entry) = ancestor {
                                 if entry.unit == id { return Some(entry.arity); }
@@ -608,7 +673,7 @@ impl Checker {
                 if self.logical.contains(target) || self.staging.contains(target)
                     || self.imported_modules.contains(&target.0)
                     || (&target.0 != module && (self.embedded_modules.contains(module) != self.embedded_modules.contains(&target.0)
-                        || !self.same_owning_package(self.fold_scx.as_ref(), module, &target.0)))
+                        || !self.same_owning_package(self.fold_scx.as_deref(), module, &target.0)))
                 {
                     continue;
                 }

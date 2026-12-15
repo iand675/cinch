@@ -567,7 +567,12 @@ function-hint-decl fuel hints tests cfs muts toks src fix acc =
               Some cf -> function-hint-decl (fuel - 1) hints tests ((sp-of t, cf) : cfs) muts rest src fix acc
               None -> (case mutate-attribute text of
                 Some ma -> function-hint-decl (fuel - 1) hints tests cfs ((sp-of t, ma) : muts) rest src fix acc
-                None -> decls-loop-f (fuel - 1) toks src fix ((DInlineHint (sp-of t) "" (Err "expected a function declaration after a function hint")) : acc)))))
+                None ->
+                  let lint-only = case (tests, cfs, muts) of
+                        ([], [], []) -> all (\item -> case item of (_, fam, _) -> fam == "allow" || fam == "deny") hints
+                        other -> False in
+                  if lint-only then decls-loop-f (fuel - 1) toks src fix (attach-bad-target-hints hints acc)
+                  else decls-loop-f (fuel - 1) toks src fix ((DInlineHint (sp-of t) "" (Err "expected a function declaration after a function hint")) : acc)))))
         other -> (case parse-decl-recover-f (fuel - 1) toks src fix of
           POk d tail ->
             let with-hints = (case hints of

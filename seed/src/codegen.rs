@@ -4479,6 +4479,13 @@ struct UnitScan {
     /// An instruction that can produce poison for some inputs
     /// (division, an unmasked shift, float-to-integer narrowing).
     poison: bool,
+    /// An instruction that exhibits immediate UB if executed speculatively on
+    /// `undef`/`poison` inputs (`br i1`, `switch`, `llvm.assume`), forbidding
+    /// `speculatable` without disqualifying `willreturn`.
+    ub_on_undef: bool,
+    /// Whether the unit header carries any `noundef` parameter attribute.
+    /// Captured before `UnitSpill::spill` clears `u.header`.
+    has_noundef_param: bool,
     /// A call that may free memory allocated before the call (scope
     /// teardown, task joins).
     frees: bool,
@@ -5004,6 +5011,9 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
         }
         if line.contains("call ") {
             if let Some(sym) = callee_symbol(line) {
+                if sym == "llvm.assume" {
+                    scan.ub_on_undef = true;
+                }
                 match classify_callee(&sym, units, extra) {
                     Callee::Unit => {
                         scan.callees.insert(sym);
@@ -5053,6 +5063,9 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
         if line == "unreachable" {
             scan.faults = true;
             continue;
+        }
+        if line.starts_with("br i1 ") || line.starts_with("switch ") {
+            scan.ub_on_undef = true;
         }
         let poison_op = [
             "= sdiv ", "= udiv ", "= srem ", "= urem ", "= fptosi", "= fptoui",
@@ -5192,6 +5205,7 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
             MemClass::None
         };
         let clean = !u.scan.faults && !u.scan.poison && !u.scan.indirect && !u.scan.externs;
+        let has_noundef_param = u.scan.has_noundef_param;
         // A body with no returning path contradicts both claims: it does
         // not return, so `willreturn` is false, and `speculatable` is
         // false too because executing it is not a finite, side-effect
@@ -5204,7 +5218,15 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 mem,
                 externs: u.scan.externs,
                 recursive: recursive.contains(&u.name),
-                speculatable: clean && !u.scan.frees && returns,
+                // LLVM IR forbids `speculatable` on any function that can exhibit UB on
+                // `undef`/`poison` inputs: a `noundef` parameter causes immediate UB if
+                // LLVM hoists a call onto a branch where an argument (e.g. an unused CPR
+                // payload slot) is `undef`, and `br i1`/`switch`/`llvm.assume` do too.
+                speculatable: clean
+                    && !u.scan.frees
+                    && returns
+                    && !has_noundef_param
+                    && !u.scan.ub_on_undef,
                 willreturn: clean && !u.scan.frees && returns,
                 // The scan cannot see through an opaque call, and a
                 // fault path's `noreturn` never frees observably: only
@@ -6733,6 +6755,7 @@ fn build_unit(
     unit_globals.push_str(&b.globals);
     let body_text = format!("{}{}", b.allocas, b.code);
     let mut scan = scan_body(&body_text, reg.unit_symbols(), None);
+    scan.has_noundef_param = header.contains(" noundef %");
     // A body reaches another unit's static block or closure descriptor as
     // data (`ptrtoint`, an alias) as well as by calling it, so both the
     // code and the globals contribute.
@@ -23040,7 +23063,8 @@ fn prim_impl_unit(
     } else {
         format!("{}\n", body.fragment.trim_end())
     };
-    let scan = scan_body(&code, reg.unit_symbols(), None);
+    let mut scan = scan_body(&code, reg.unit_symbols(), None);
+    scan.has_noundef_param = header.contains(" noundef %");
     let mut impl_hints = crate::core::FnHints::default();
     // Keep the streaming ABI boundary intact even for a direct ISA clone.
     impl_hints.inline = Some(emission.inline);
@@ -23141,7 +23165,9 @@ fn prim_wrapper_unit(
         emit_call_and_ret(&mut b, &impl_name, &args);
     }
 
+    let header = fn_header(name, plan.arity, None, &vec![true; plan.arity], narrow);
     let mut scan = scan_body(&format!("{}{}", b.allocas, b.code), reg.unit_symbols(), Some(impl_name.as_str()));
+    scan.has_noundef_param = header.contains(" noundef %");
     for (_, target) in rt_dispatch {
         scan.callees.insert(target.clone());
         scan.refs.insert(target.clone());
@@ -23159,7 +23185,7 @@ fn prim_wrapper_unit(
         name: name.clone(),
         hints: wrapper_hints,
         globals: String::new(),
-        header: fn_header(name, plan.arity, None, &vec![true; plan.arity], narrow),
+        header,
         allocas: b.allocas,
         code: b.code,
         stub: stub_def(reg, name, plan.arity),

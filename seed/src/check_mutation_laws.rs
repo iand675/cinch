@@ -231,7 +231,7 @@ impl Checker {
         let Ty::Prp(equation) = law else { return Ok(()) };
         let PTerm::Eq(lhs, rhs) = &*equation else { return Ok(()) };
         if binders.len() != arity || binders.iter().any(|(_, ty)| *ty != carrier) { return Ok(()); }
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let Some(values) = self.mutation_finite_values(&mut cx, &carrier, &mut Vec::new())? else { return Ok(()) };
         let Some(product_size) = values.len().checked_pow(arity as u32) else { return Ok(()) };
@@ -281,7 +281,7 @@ impl Checker {
     }
 
     fn generated_law_samples(&mut self, ob: &LawObligation, binders: &[(String, Ty)], lhs: &ITerm, rhs: &ITerm, map: &HashMap<String, Ty>) -> Result<Option<String>> {
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         let mut generators = Vec::new();
         for (_, carrier) in binders {

@@ -24295,8 +24295,8 @@ impl Checker {
                     out_ty: self.uni.zonk(&output),
                 };
                 let zonked_output = self.uni.zonk(&output);
-                let ev_node = if self.ty_may_hold_evidence(&zonked_output) {
-                    let fp = self.ty_evidence_footprint(&zonked_output, env);
+                let fp = self.ty_evidence_footprint(&zonked_output, env);
+                let ev_node = if self.native_type_carries_byte_evidence(&zonked_output) || !fp.is_empty() {
                     self.capture_ev_carrier_at_footprint(
                         ev_node,
                         span,
@@ -24424,8 +24424,8 @@ impl Checker {
         let result = wrap_lets(vec![(hv, hcore), (kv0_local, prompt)], ecode);
         let result = if kv.is_none() {
             let zonked_output = self.uni.zonk(&output);
-            if self.ty_may_hold_evidence(&zonked_output) {
-                let fp = self.ty_evidence_footprint(&zonked_output, env);
+            let fp = self.ty_evidence_footprint(&zonked_output, env);
+            if self.native_type_carries_byte_evidence(&zonked_output) || !fp.is_empty() {
                 self.capture_ev_carrier_at_footprint(
                     result,
                     span,

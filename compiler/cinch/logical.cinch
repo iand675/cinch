@@ -656,8 +656,7 @@ spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slot
   CApplyEff sp ty row f x ->
     if allow-eff then spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term else None
   CLambda sp ty pat body ->
-    if allow-eff then (if spec-mentions-callee callees body then None else Some [])
-    else spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases body
+    spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases body
   CRecursiveFunctions sp ty members body ->
     if allow-eff && not (spec-mentions-callee callees term) then Some [] else None
   CRecursiveValues sp ty region members body ->

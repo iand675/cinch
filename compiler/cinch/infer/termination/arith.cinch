@@ -240,6 +240,7 @@ unsigned-upper-bound name =
   if name == "U8" then Some 255
   else if name == "U16" then Some 65535
   else if name == "U32" then Some 4294967295
+  else if name == "U64" then Some 18446744073709551615
   else None
 
 is-nonneg-type-name: String -> Bool
@@ -465,20 +466,22 @@ extract-len-var env short arg = case unwrap-wrappers arg of
     else None
   other -> None
 
-unsigned-max-for-short: String -> Int
+unsigned-max-for-short: String -> Option Int
 unsigned-max-for-short short =
-  if string-ends-with "-u8" short then 255
-  else if string-ends-with "-u16" short then 65535
-  else if string-ends-with "-u32" short then 4294967295
-  else 9223372036854775807
+  if string-ends-with "-u8" short then Some 255
+  else if string-ends-with "-u16" short then Some 65535
+  else if string-ends-with "-u32" short then Some 4294967295
+  else if string-ends-with "-u64" short then Some 18446744073709551615
+  else None
 
-signed-bounds-for-short: String -> (Int, Int)
+signed-bounds-for-short: String -> Option (Int, Int)
 signed-bounds-for-short short =
   let i64-min = 0 - 9223372036854775807 - 1 in
-  if string-ends-with "-i8" short then (0 - 128, 127)
-  else if string-ends-with "-i16" short then (0 - 32768, 32767)
-  else if string-ends-with "-i32" short then (0 - 2147483648, 2147483647)
-  else (i64-min, 9223372036854775807)
+  if string-ends-with "-i8" short then Some (0 - 128, 127)
+  else if string-ends-with "-i16" short then Some (0 - 32768, 32767)
+  else if string-ends-with "-i32" short then Some (0 - 2147483648, 2147483647)
+  else if string-ends-with "-i64" short then Some (i64-min, 9223372036854775807)
+  else None
 
 prim-arith: Nat -> TermEnv -> String -> List CoreTerm -> Option Arithmetic
 prim-arith f env op arg-ts = case arg-ts of
@@ -537,9 +540,8 @@ app-arith f env res-ty fn-name sp =
               (Some x, Some y) -> if prove-omega (env.te-hyps) (PCompare AtLeast x y) then Some (AMinus x y) else None
               other3 -> None)
           else if is-wrapping-unsigned-add short then
-            (case (term-arith f env a, term-arith f env b) of
-              (Some x, Some y) ->
-                let mx = unsigned-max-for-short short in
+            (case (term-arith f env a, term-arith f env b, unsigned-max-for-short short) of
+              (Some x, Some y, Some mx) ->
                 if prove-omega (env.te-hyps) (PCompare AtMost (APlus x y) (AInteger mx)) then Some (APlus x y) else None
               other3 -> None)
           else if is-wrapping-unsigned-sub short then
@@ -547,18 +549,16 @@ app-arith f env res-ty fn-name sp =
               (Some x, Some y) -> if prove-omega (env.te-hyps) (PCompare AtLeast x y) then Some (AMinus x y) else None
               other3 -> None)
           else if is-wrapping-signed-add short then
-            (case (term-arith f env a, term-arith f env b) of
-              (Some x, Some y) ->
-                let (smin, smax) = signed-bounds-for-short short in
+            (case (term-arith f env a, term-arith f env b, signed-bounds-for-short short) of
+              (Some x, Some y, Some (smin, smax)) ->
                 let sum = APlus x y in
                 if prove-omega (env.te-hyps) (PCompare AtLeast sum (AInteger smin))
                    && prove-omega (env.te-hyps) (PCompare AtMost sum (AInteger smax)) then Some sum
                 else None
               other3 -> None)
           else if is-wrapping-signed-sub short then
-            (case (term-arith f env a, term-arith f env b) of
-              (Some x, Some y) ->
-                let (smin, smax) = signed-bounds-for-short short in
+            (case (term-arith f env a, term-arith f env b, signed-bounds-for-short short) of
+              (Some x, Some y, Some (smin, smax)) ->
                 let diff = AMinus x y in
                 if prove-omega (env.te-hyps) (PCompare AtLeast diff (AInteger smin))
                    && prove-omega (env.te-hyps) (PCompare AtMost diff (AInteger smax)) then Some diff

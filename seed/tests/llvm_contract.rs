@@ -205,17 +205,27 @@ fn pure_definitions_carry_memory_none_and_speculatable() {
     let ir = ir_of(
         "pure-attrs",
         r#"
+#[inline(never)]
+keepFirst: Int -> Int -> Int
+keepFirst x y = x
+
+#[inline(never)]
 pick: Bool -> U8 -> U8 -> U8
 pick b x y = if b then x else y
 
 main: Int
-main = if pick True 1 2 == 1 then 0 else 1
+main = if pick True 1 2 == 1 then keepFirst 0 1 else 1
 "#,
     );
-    let attrs = attrs_of(&ir, "Main.pick");
+    let keep_attrs = attrs_of(&ir, "main.keepFirst");
     assert!(
-        attrs.contains("memory(none)") && attrs.contains("speculatable"),
-        "Main.pick: expected memory(none) speculatable in {attrs:?}\n{ir}"
+        keep_attrs.contains("memory(none)") && keep_attrs.contains("speculatable"),
+        "main.keepFirst: expected memory(none) speculatable in {keep_attrs:?}\n{ir}"
+    );
+    let pick_attrs = attrs_of(&ir, "main.pick");
+    assert!(
+        pick_attrs.contains("memory(none)") && !pick_attrs.contains("speculatable"),
+        "main.pick: expected memory(none) without speculatable in {pick_attrs:?}\n{ir}"
     );
 }
 
@@ -1298,4 +1308,48 @@ main = 0
 "#);
     let declaration = declare_of(&ir, "native_mix");
     assert!(declaration.contains("(i64 noundef, double noundef)"), "{declaration}");
+}
+
+#[test]
+fn speculatable_never_combines_with_noundef_params() {
+    let src = r#"
+import data/list
+
+#[inline(never)]
+flipBool: Bool -> Bool
+flipBool b = not b
+
+disabled: String -> List (String, Bool) -> Bool
+disabled label wanted = maybe False flipBool (lookup label wanted)
+
+main: Int
+main = if disabled "foo" [] then 1 else 0
+"#;
+    let ir = ir_of("speculatable-noundef", src);
+    let groups: HashMap<&str, &str> = ir
+        .lines()
+        .filter_map(|l| {
+            let (n, text) = l.strip_prefix("attributes #")?.split_once(" = { ")?;
+            Some((n, text.strip_suffix(" }")?))
+        })
+        .collect();
+    for line in ir.lines() {
+        if !(line.starts_with("define ") || line.starts_with("declare ")) {
+            continue;
+        }
+        if !line.contains(" noundef %") && !line.contains("(noundef ") && !line.contains(" noundef,") && !line.contains(" noundef)") {
+            continue;
+        }
+        if let Some(n) = group_ref(line) {
+            let attrs = groups.get(n).copied().unwrap_or("");
+            assert!(
+                !attrs.contains("speculatable"),
+                "noundef parameter must never combine with speculatable:\n{line}\nattrs: {attrs}"
+            );
+        }
+    }
+    match run_source_objects(src, &[]) {
+        Ok(code) => assert_eq!(code, 0, "expected exit 0 without SIGTRAP, got {code}"),
+        Err(e) => panic!("compilation failed: {e}"),
+    }
 }

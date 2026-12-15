@@ -7639,10 +7639,10 @@ struct DefinitionRecurrenceClaim {
 
 #[derive(Default)]
 struct EvCallClosures {
-    writes: Option<HashMap<GlobalId, bool>>,
-    closure_writes: Option<HashMap<GlobalId, bool>>,
-    post_write_formals: Option<HashMap<GlobalId, std::collections::HashSet<usize>>>,
-    post_param_calls: Option<HashMap<GlobalId, Vec<(usize, usize)>>>,
+    writes: Option<std::sync::Arc<HashMap<GlobalId, bool>>>,
+    closure_writes: Option<std::sync::Arc<HashMap<GlobalId, bool>>>,
+    post_write_formals: Option<std::sync::Arc<HashMap<GlobalId, std::collections::HashSet<usize>>>>,
+    post_param_calls: Option<std::sync::Arc<HashMap<GlobalId, Vec<(usize, usize)>>>>,
 }
 
 /// Candidate `#[diverges]` definition recorded during `check_fn_body` for
@@ -7940,7 +7940,7 @@ struct Checker {
     literal_folds: Vec<LitFold>,
     /// The staging context the literal fold evaluates in (the D92
     /// evaluator's file and replay inputs).
-    fold_scx: Option<StagingCx>,
+    fold_scx: Option<std::sync::Arc<StagingCx>>,
     /// Implicit index arguments awaiting their solved values, in creation
     /// order (insert-and-solve, dependent core kernel design, section 2).
     idx_pends: Vec<IdxPend>,
@@ -8663,8 +8663,16 @@ struct Checker {
     /// Per definition, its recorded forwarding edges `(callee, callee_pos, caller_formal)`.
     /// Drives the forwarding fixpoint for `def_post_write_formals`.
     def_formal_edges: HashMap<GlobalId, Vec<(GlobalId, usize, usize)>>,
+    /// Reverse adjacency indexes for edges recorded in `def_calls`,
+    /// `def_closure_callees`, `def_formal_edges`, and `def_post_call_formals`
+    /// so `record_def_ev_summary` can propagate monotone updates in
+    /// `ev_closure_cache` incrementally without scanning all definitions.
+    ev_rev_calls: HashMap<GlobalId, Vec<GlobalId>>,
+    ev_rev_closure_callees: HashMap<GlobalId, Vec<GlobalId>>,
+    ev_rev_formal_edges: HashMap<GlobalId, Vec<(GlobalId, usize, usize)>>,
+    ev_rev_post_call_formals: HashMap<GlobalId, Vec<(GlobalId, usize)>>,
     /// Per-function memoized fixpoints for the `def_*` tables above,
-    /// cleared whenever a definition finishes (`finish_fn`).
+    /// incrementally maintained when definitions finish (`finish_fn`).
     ev_closure_cache: RefCell<EvCallClosures>,
     /// Evidence uses recorded during elaboration (a stale check is deferred
     /// until regions unify, since a call's effect-row region may only
@@ -9554,6 +9562,10 @@ impl Checker {
             def_closure_callees: HashMap::new(),
             def_post_write_formals: HashMap::new(),
             def_formal_edges: HashMap::new(),
+            ev_rev_calls: HashMap::new(),
+            ev_rev_closure_callees: HashMap::new(),
+            ev_rev_formal_edges: HashMap::new(),
+            ev_rev_post_call_formals: HashMap::new(),
             ev_closure_cache: RefCell::new(EvCallClosures::default()),
             ev_uses: RefCell::new(Vec::new()),
             tactic_memo: RefCell::new(HashMap::new()),
@@ -12458,21 +12470,24 @@ impl Checker {
         writes
     }
 
-    fn writes_closure(&self) -> HashMap<GlobalId, bool> {
+    fn writes_closure(&self) -> std::sync::Arc<HashMap<GlobalId, bool>> {
         if let Some(cached) = &self.ev_closure_cache.borrow().writes {
-            return cached.clone();
+            return std::sync::Arc::clone(cached);
         }
-        let computed = self.writes_closure_from(&self.def_direct_write, &self.def_calls);
-        self.ev_closure_cache.borrow_mut().writes = Some(computed.clone());
+        let computed =
+            std::sync::Arc::new(self.writes_closure_from(&self.def_direct_write, &self.def_calls));
+        self.ev_closure_cache.borrow_mut().writes = Some(std::sync::Arc::clone(&computed));
         computed
     }
 
-    fn closure_writes_closure(&self) -> HashMap<GlobalId, bool> {
+    fn closure_writes_closure(&self) -> std::sync::Arc<HashMap<GlobalId, bool>> {
         if let Some(cached) = &self.ev_closure_cache.borrow().closure_writes {
-            return cached.clone();
+            return std::sync::Arc::clone(cached);
         }
-        let computed = self.writes_closure_from(&self.def_closure_direct_write, &self.def_closure_callees);
-        self.ev_closure_cache.borrow_mut().closure_writes = Some(computed.clone());
+        let computed = std::sync::Arc::new(
+            self.writes_closure_from(&self.def_closure_direct_write, &self.def_closure_callees),
+        );
+        self.ev_closure_cache.borrow_mut().closure_writes = Some(std::sync::Arc::clone(&computed));
         computed
     }
 
@@ -13131,6 +13146,7 @@ impl Checker {
             }
             if !grew { break; }
         }
+        let closure = std::sync::Arc::new(closure);
         let res = closure.get(id).cloned().unwrap_or_default();
         self.ev_closure_cache.borrow_mut().post_param_calls = Some(closure);
         res
@@ -13168,9 +13184,241 @@ impl Checker {
             }
             if !grew { break; }
         }
+        let closure = std::sync::Arc::new(closure);
         let res = closure.get(id).cloned();
         self.ev_closure_cache.borrow_mut().post_write_formals = Some(closure);
         res
+    }
+
+    /// Record a finished definition's evidence call summary and incrementally
+    /// propagate monotone updates into `ev_closure_cache` along reverse edges
+    /// (invalidating only when an existing definition is re-checked).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_def_ev_summary(
+        &mut self,
+        id: GlobalId,
+        direct_write: bool,
+        all_callees: Vec<GlobalId>,
+        post_write_formals: std::collections::HashSet<usize>,
+        post_calls: Vec<(GlobalId, usize)>,
+        param_post_calls: Vec<(usize, usize)>,
+        closure_direct: bool,
+        closure_callees: Vec<GlobalId>,
+        formal_edges: Vec<(GlobalId, usize, usize)>,
+    ) {
+        let rechecked = self.def_direct_write.contains_key(&id);
+
+        for c in &all_callees {
+            let entry = self.ev_rev_calls.entry(c.clone()).or_default();
+            if !entry.contains(&id) {
+                entry.push(id.clone());
+            }
+        }
+        for c in &closure_callees {
+            let entry = self.ev_rev_closure_callees.entry(c.clone()).or_default();
+            if !entry.contains(&id) {
+                entry.push(id.clone());
+            }
+        }
+        for (c, callee_pos, caller_formal) in &formal_edges {
+            let entry = self.ev_rev_formal_edges.entry(c.clone()).or_default();
+            let edge = (id.clone(), *callee_pos, *caller_formal);
+            if !entry.contains(&edge) {
+                entry.push(edge);
+            }
+        }
+        for (c, formal) in &post_calls {
+            let entry = self.ev_rev_post_call_formals.entry(c.clone()).or_default();
+            let edge = (id.clone(), *formal);
+            if !entry.contains(&edge) {
+                entry.push(edge);
+            }
+        }
+
+        self.def_direct_write.insert(id.clone(), direct_write);
+        self.def_calls.insert(id.clone(), all_callees);
+        self.def_post_write_formals.insert(id.clone(), post_write_formals);
+        self.def_post_call_formals.insert(id.clone(), post_calls);
+        self.def_post_param_calls.insert(id.clone(), param_post_calls);
+        self.def_closure_direct_write.insert(id.clone(), closure_direct);
+        self.def_closure_callees.insert(id.clone(), closure_callees);
+        self.def_formal_edges.insert(id.clone(), formal_edges);
+
+        if rechecked {
+            let mut cache = self.ev_closure_cache.borrow_mut();
+            cache.writes = None;
+            cache.closure_writes = None;
+            cache.post_param_calls = None;
+            cache.post_write_formals = None;
+            return;
+        }
+
+        let mut newly_writing: Vec<GlobalId> = Vec::new();
+        let taken_w = self.ev_closure_cache.borrow_mut().writes.take();
+        if let Some(mut rc_w) = taken_w {
+            let w_id = direct_write
+                || self.def_calls[&id]
+                    .iter()
+                    .filter(|g| *g != &id)
+                    .any(|g| self.callee_writes_bytes_or_region(g, &rc_w));
+            let w_map = std::sync::Arc::make_mut(&mut rc_w);
+            w_map.insert(id.clone(), w_id);
+            if w_id {
+                let mut queue = std::collections::VecDeque::new();
+                queue.push_back(id.clone());
+                while let Some(cur) = queue.pop_front() {
+                    newly_writing.push(cur.clone());
+                    if let Some(rev) = self.ev_rev_calls.get(&cur) {
+                        for caller in rev {
+                            if w_map.get(caller).copied() == Some(false) {
+                                w_map.insert(caller.clone(), true);
+                                queue.push_back(caller.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            self.ev_closure_cache.borrow_mut().writes = Some(rc_w);
+        }
+
+        let taken_cw = self.ev_closure_cache.borrow_mut().closure_writes.take();
+        if let Some(mut rc_cw) = taken_cw {
+            let cw_id = closure_direct
+                || self.def_closure_callees[&id]
+                    .iter()
+                    .filter(|g| *g != &id)
+                    .any(|g| self.callee_writes_bytes_or_region(g, &rc_cw));
+            let cw_map = std::sync::Arc::make_mut(&mut rc_cw);
+            cw_map.insert(id.clone(), cw_id);
+            if cw_id {
+                let mut queue = std::collections::VecDeque::new();
+                queue.push_back(id.clone());
+                while let Some(cur) = queue.pop_front() {
+                    if let Some(rev) = self.ev_rev_closure_callees.get(&cur) {
+                        for caller in rev {
+                            if cw_map.get(caller).copied() == Some(false) {
+                                cw_map.insert(caller.clone(), true);
+                                queue.push_back(caller.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            self.ev_closure_cache.borrow_mut().closure_writes = Some(rc_cw);
+        }
+
+        let taken_ppc = self.ev_closure_cache.borrow_mut().post_param_calls.take();
+        if let Some(mut rc_ppc) = taken_ppc {
+            let ppc_map = std::sync::Arc::make_mut(&mut rc_ppc);
+            let mut queue: std::collections::VecDeque<(GlobalId, (usize, usize))> =
+                std::collections::VecDeque::new();
+            let mut seed_pairs: Vec<(usize, usize)> = self.def_post_param_calls[&id].clone();
+            let edges = &self.def_formal_edges[&id];
+            for (callee_id, g_callee, g_caller) in edges {
+                let Some(callee_pairs) = ppc_map.get(callee_id) else {
+                    continue;
+                };
+                for &(pair_g, pair_x) in callee_pairs {
+                    if pair_g != *g_callee {
+                        continue;
+                    }
+                    for (c2, x_callee, x_caller) in edges {
+                        if c2 == callee_id && *x_callee == pair_x {
+                            seed_pairs.push((*g_caller, *x_caller));
+                        }
+                    }
+                }
+            }
+            if !seed_pairs.is_empty() {
+                let list = ppc_map.entry(id.clone()).or_default();
+                for pair in seed_pairs {
+                    if !list.contains(&pair) {
+                        list.push(pair);
+                        queue.push_back((id.clone(), pair));
+                    }
+                }
+            }
+            while let Some((callee, (pair_g, pair_x))) = queue.pop_front() {
+                let Some(rev) = self.ev_rev_formal_edges.get(&callee) else {
+                    continue;
+                };
+                for (caller, callee_pos, g_caller) in rev {
+                    if *callee_pos != pair_g {
+                        continue;
+                    }
+                    let Some(caller_edges) = self.def_formal_edges.get(caller) else {
+                        continue;
+                    };
+                    for (c2, x_callee, x_caller) in caller_edges {
+                        if c2 == &callee && *x_callee == pair_x {
+                            let pair = (*g_caller, *x_caller);
+                            let list = ppc_map.entry(caller.clone()).or_default();
+                            if !list.contains(&pair) {
+                                list.push(pair);
+                                queue.push_back((caller.clone(), pair));
+                            }
+                        }
+                    }
+                }
+            }
+            self.ev_closure_cache.borrow_mut().post_param_calls = Some(rc_ppc);
+        }
+
+        let taken_pwf = self.ev_closure_cache.borrow_mut().post_write_formals.take();
+        if let Some(mut rc_pwf) = taken_pwf {
+            let writes = self.writes_closure();
+            let pwf_map = std::sync::Arc::make_mut(&mut rc_pwf);
+            pwf_map.entry(id.clone()).or_default();
+            let mut queue: std::collections::VecDeque<(GlobalId, usize)> =
+                std::collections::VecDeque::new();
+            for w_id in &newly_writing {
+                if let Some(rev_pc) = self.ev_rev_post_call_formals.get(w_id) {
+                    for (caller, formal) in rev_pc {
+                        if pwf_map.entry(caller.clone()).or_default().insert(*formal) {
+                            queue.push_back((caller.clone(), *formal));
+                        }
+                    }
+                }
+            }
+            let mut id_formals: Vec<usize> =
+                self.def_post_write_formals[&id].iter().copied().collect();
+            for (callee_id, formal) in &self.def_post_call_formals[&id] {
+                if self.callee_writes_bytes_or_region(callee_id, &writes) {
+                    id_formals.push(*formal);
+                }
+            }
+            for (callee_id, callee_pos, caller_formal) in &self.def_formal_edges[&id] {
+                if pwf_map
+                    .get(callee_id)
+                    .is_some_and(|s| s.contains(callee_pos))
+                {
+                    id_formals.push(*caller_formal);
+                }
+            }
+            {
+                let set = pwf_map.entry(id.clone()).or_default();
+                for formal in id_formals {
+                    if set.insert(formal) {
+                        queue.push_back((id.clone(), formal));
+                    }
+                }
+            }
+            while let Some((callee, pos)) = queue.pop_front() {
+                if let Some(rev) = self.ev_rev_formal_edges.get(&callee) {
+                    for (caller, callee_pos, caller_formal) in rev {
+                        if *callee_pos == pos
+                            && pwf_map
+                                .entry(caller.clone())
+                                .or_default()
+                                .insert(*caller_formal)
+                        {
+                            queue.push_back((caller.clone(), *caller_formal));
+                        }
+                    }
+                }
+            }
+            self.ev_closure_cache.borrow_mut().post_write_formals = Some(rc_pwf);
+        }
     }
 
     /// Whether a checked body writes memory (a `Bytes` set or a `refSet`),
@@ -15008,7 +15256,7 @@ impl Checker {
         }
         let own = HashSet::new();
         let core = lower(body, &LowerCx::compile_time(self, &[], &own));
-        let scx = self.fold_scx.clone().unwrap_or_default();
+        let scx = self.fold_scx.as_ref().map(std::sync::Arc::clone).unwrap_or_default();
         let mut cx = StageCx::new(&scx);
         cx.max_depth = 512;
         let mut frame: Vec<crate::core::Value> = Vec::new();

@@ -711,19 +711,15 @@ string-count-from raw at end total =
   else string-count-eight-or-tail raw at end total
 
 -- | Tight 16-byte SIMD loop once the 16-byte upper bound is established.
--- The walk is bounded by `lim - at`, but the guard that states it is
--- `nat-from-i64 at <= lim` through a `let` alias, which the measure
--- prover does not normalize here, so the bootstrap admits it with the
--- marker.
-#[diverges]
 string-count-loop16: (lim + 16 <= bytes-len raw) => (raw: Bytes) -> (at: I64) -> (end: I64) -> (lim: Nat) -> I64 -> I64
 string-count-loop16 raw at end lim total =
-  if 0 <= at then
+  if 0 <= at && at < bytes-len-i64 raw then
     let na = nat-from-i64 at in
     if na <= lim && string-count-wide at end 16 then
       let count = string-count-sixteen raw at in
       let next-total = string-count-add total count in
-      string-count-loop16 raw (string-count-add at 16) end lim next-total
+      let next = string-count-add at 16 in
+      string-count-loop16 raw next end lim next-total
     else string-count-eight-or-tail raw at end total
   else total
 

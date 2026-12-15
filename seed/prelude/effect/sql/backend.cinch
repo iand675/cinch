@@ -8,7 +8,6 @@
 
 import algebra/semigroup ((<>))
 import category/applicative (Applicative, pure, (<*>))
-import category/foldable (foldl)
 import category/functor (Functor, (<$>))
 import category/monad (Monad, (>>=))
 import data/bool
@@ -587,7 +586,7 @@ destroy-slots ops slots = case slots of
     let _ = destroy-slot ops s in
     destroy-slots ops rest
 
--- | Count list items as `U64` via `Foldable.foldl`.
+-- | Count list items as `U64` via `data/list.foldl`.
 count-u64: forall a. List a -> U64
 count-u64 = foldl (\acc _ -> wrapping-add-u64 acc 1) 0
 
