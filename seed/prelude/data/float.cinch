@@ -1660,7 +1660,6 @@ yn-magnitude: I64 -> F64 -> F64
 yn-magnitude n x = if fge-f64 x (f64-from-bits 0x52D0000000000000) then bessel-asymptotic-second n x else yn-up (y0-f64 x) (y1-f64 x) 1 n x
 
 -- | Forward recurrence until order n or -Inf.
-#[diverges]
 yn-up: F64 -> F64 -> I64 -> I64 -> F64 -> F64
 yn-up a b i n x = if lt-i64 i n && not (is-inf-f64 b (wrapping-neg-i64 1)) then yn-up b (sub-f64 (mul-f64 (div-f64 (i64-to-f64 (wrapping-add-i64 i i)) x) b) a) (wrapping-add-i64 i 1) n x else b
 

@@ -193,6 +193,5 @@ sleep-until dl = sleep-for (deadline-remaining dl)
 -- from this module so a caller needs no `Effect.Clock` import. The
 -- computation runs on another task, so what it captures must be
 -- shareable across tasks: the `Concurrent` tail of its row says so.
-#[diverges]
 timeout-after: forall r a e. Concurrent e => Duration -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Clock/Timeout a
 timeout-after d work = Clock/timeout (to-clock-duration d) work

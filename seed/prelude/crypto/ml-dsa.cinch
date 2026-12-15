@@ -2450,7 +2450,6 @@ hint-unpack-polys-into sig layout out i idx = case layout of
       else False
 
 -- | Set hint bits in `out[obase..]` for indices in [idx, limit), rejecting non-increasing positions.
-#[diverges]
 hint-unpack-indices-at: Bytes -> Nat -> Bytes -> I64 -> Nat -> Nat -> I64 -> Bool
 hint-unpack-indices-at sig off out obase idx limit prev =
   if idx >= limit then True
@@ -2462,7 +2461,6 @@ hint-unpack-indices-at sig off out obase idx limit prev =
       hint-unpack-indices-at sig off out obase (idx + 1) limit pos
 
 -- | Verify that all unused hint slots in [idx, omega) are zero.
-#[diverges]
 hint-zeros-tail: Bytes -> Nat -> Nat -> Nat -> Bool
 hint-zeros-tail sig off idx omega =
   if idx >= omega then True

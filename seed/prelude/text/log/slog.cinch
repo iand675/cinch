@@ -467,7 +467,6 @@ needs-quoting s =
   else needs-quoting-loop bs 0 n
 
 -- | Scan UTF-8 bytes for whitespace, quotes, equals, or control bytes.
-#[diverges]
 needs-quoting-loop: Bytes -> I64 -> I64 -> Bool
 needs-quoting-loop bs i n =
   if ge-i64 i n then False
@@ -498,7 +497,6 @@ escape-byte b c =
   else builder-add-bytes (bytes-from-u8s [c]) b
 
 -- | Append escaped bytes to a `Builder`.
-#[diverges]
 escape-bytes: Builder -> Bytes -> I64 -> I64 -> Builder
 escape-bytes b src i n =
   if ge-i64 i n then b

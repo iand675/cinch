@@ -835,7 +835,6 @@ split-window-null-tag fn-name =
     (strip-suffix-ascii fn-name 14, Some " RESPECT NULLS", True)
   else (fn-name, None, False)
 
-#[diverges]
 bytes-slice-prefix: Bytes -> Nat -> Nat -> List U8 -> String
 bytes-slice-prefix bs idx lim rev-acc =
   if idx >= lim || idx >= bytes-len bs then
@@ -844,7 +843,6 @@ bytes-slice-prefix bs idx lim rev-acc =
       None -> ""
   else bytes-slice-prefix bs (idx + 1) lim (bytes-get-u8 bs idx : rev-acc)
 
-#[diverges]
 bytes-tail-eq: Bytes -> Bytes -> Nat -> Nat -> Bool
 bytes-tail-eq hay suf hi si =
   if si >= bytes-len suf then True
@@ -877,7 +875,6 @@ render-frame-bound fb = case fb of
   Following n -> u64-str n <> " FOLLOWING"
   UnboundedFollowing -> "UNBOUNDED FOLLOWING"
 
-#[diverges]
 render-expr: ExprNode -> RenderAcc -> (String, RenderAcc)
 render-expr node acc = case node of
   ColNode alias col-name ->
@@ -947,7 +944,6 @@ render-expr node acc = case node of
           (" OVER (" <> ws <> ")", a4)
     in (clean-fn <> "(" <> dist-prefix <> args-sql <> ord-sql <> ")" <> null-mod <> filt-sql <> win-sql, acc4)
 
-#[diverges]
 render-expr-csv: List ExprNode -> RenderAcc -> (String, RenderAcc)
 render-expr-csv es acc = case es of
   Nil -> ("", acc)
@@ -958,7 +954,6 @@ render-expr-csv es acc = case es of
       (sr, acc2) = render-expr-csv rest acc1
     in (s1 <> ", " <> sr, acc2)
 
-#[diverges]
 render-conjuncts: List ExprNode -> RenderAcc -> (String, RenderAcc)
 render-conjuncts es acc = case es of
   Nil -> ("TRUE", acc)
@@ -969,7 +964,6 @@ render-conjuncts es acc = case es of
       (sr, acc2) = render-conjuncts rest acc1
     in (s1 <> " AND " <> sr, acc2)
 
-#[diverges]
 render-order-item: OrderItem -> RenderAcc -> (String, RenderAcc)
 render-order-item item acc =
   let
@@ -981,7 +975,6 @@ render-order-item item acc =
       NullsLast -> " NULLS LAST"
   in (es <> dir-s <> nulls-s, acc1)
 
-#[diverges]
 render-order-csv: List OrderItem -> RenderAcc -> (String, RenderAcc)
 render-order-csv items acc = case items of
   Nil -> ("", acc)
@@ -992,7 +985,6 @@ render-order-csv items acc = case items of
       (sr, acc2) = render-order-csv rest acc1
     in (s1 <> ", " <> sr, acc2)
 
-#[diverges]
 render-window-spec: WindowSpec -> RenderAcc -> (String, RenderAcc)
 render-window-spec w acc =
   let
@@ -1015,7 +1007,6 @@ render-window-spec w acc =
         sep <> "ROWS BETWEEN " <> render-frame-bound lo <> " AND " <> render-frame-bound hi
   in (part-s <> ord-s <> frame-s, acc2)
 
-#[diverges]
 render-targets: List (Option String, ExprNode) -> RenderAcc -> (String, RenderAcc)
 render-targets ts acc = case ts of
   Nil -> ("1", acc)
@@ -1031,7 +1022,6 @@ render-targets ts acc = case ts of
       (sr, acc2) = render-targets rest acc1
     in (s1 <> as-s <> ", " <> sr, acc2)
 
-#[diverges]
 push-raw-params: List PgParam -> RenderAcc -> RenderAcc
 push-raw-params ps acc = case ps of
   Nil -> acc
@@ -1042,7 +1032,6 @@ push-raw-params ps acc = case ps of
       rev-params = p : acc.rev-params,
     })
 
-#[diverges]
 render-from-source: PgFromSource -> RenderAcc -> (String, RenderAcc)
 render-from-source src acc = case src of
   SourceTable sch tbl alias ->
@@ -1056,7 +1045,6 @@ render-from-source src acc = case src of
       acc1 = push-raw-params sub-ps acc
     in (lat <> "(" <> sub-sql <> ") AS " <> alias, acc1)
 
-#[diverges]
 render-joins: List PgJoinStep -> RenderAcc -> (String, RenderAcc)
 render-joins steps acc = case steps of
   Nil -> ("", acc)
@@ -1071,13 +1059,11 @@ render-joins steps acc = case steps of
       (tail-s, acc3) = render-joins rest acc2
     in (" " <> step.join-sql-kw <> " " <> src-s <> on-s <> tail-s, acc3)
 
-#[diverges]
 any-cte-recursive: List PgCte -> Bool
 any-cte-recursive cs = case cs of
   Nil -> False
   c : rest -> c.is-recursive || any-cte-recursive rest
 
-#[diverges]
 render-cte-list: List PgCte -> RenderAcc -> (String, RenderAcc)
 render-cte-list cs acc = case cs of
   Nil -> ("", acc)
@@ -1104,7 +1090,6 @@ render-lock-clause lc =
       LockWaitSkipLocked -> " SKIP LOCKED"
   in s <> w
 
-#[diverges]
 render-select-state: PgQueryState -> List (Option String, ExprNode) -> (String, List PgParam, Bool)
 render-select-state st targets =
   let
@@ -1164,7 +1149,6 @@ render-select-state st targets =
   in (full-sql, reverse acc7.rev-params, acc7.uses-pg19)
 
 -- | Compile a standard SQL query (baseline PostgreSQL 14+ `140000`) with dead-column pruning.
-#[diverges]
 compile-select: forall s a. PgSelect s (PgProjection s a) -> CompiledQuery 140000 a
 compile-select q =
   let
@@ -1181,7 +1165,6 @@ compile-select q =
 
 -- | Compile a query using PostgreSQL 19 features (e.g. `IGNORE NULLS` windowing),
 -- indexing the resulting `CompiledQuery 190000 a` so it requires a `190000 <= ver` connection.
-#[diverges]
 compile-select-v19: forall s a. PgSelect s (PgProjection s a) -> CompiledQuery 190000 a
 compile-select-v19 q =
   let
@@ -1236,14 +1219,12 @@ returning-old-new old-a new-a = ReturningOldNew {
   new-alias = Some new-a,
 }
 
-#[diverges]
 join-quoted-cols: List String -> String
 join-quoted-cols cols = case cols of
   Nil -> ""
   c : Nil -> pg-quote c
   c : rest -> pg-quote c <> ", " <> join-quoted-cols rest
 
-#[diverges]
 render-assignments: List (String, ExprNode) -> RenderAcc -> (String, RenderAcc)
 render-assignments pairs acc = case pairs of
   Nil -> ("", acc)
@@ -1256,7 +1237,6 @@ render-assignments pairs acc = case pairs of
       (sr, acc2) = render-assignments rest acc1
     in (pg-quote col-n <> " = " <> es <> ", " <> sr, acc2)
 
-#[diverges]
 render-on-conflict: Option OnConflictSpec -> RenderAcc -> (String, RenderAcc)
 render-on-conflict spec-opt acc = case spec-opt of
   None -> ("", acc)
@@ -1286,7 +1266,6 @@ render-returning-with-prefix aliases =
     (None, Some n) -> " RETURNING WITH (NEW AS " <> pg-quote n <> ") "
     (Some o, Some n) -> " RETURNING WITH (OLD AS " <> pg-quote o <> ", NEW AS " <> pg-quote n <> ") "
 
-#[diverges]
 build-insert-base:
   forall s er nr rr.
   PgTable s er nr rr ->
@@ -1306,7 +1285,6 @@ build-insert-base tbl col-vals conflict-opt =
   in (head <> body <> conf-s, acc2)
 
 -- | Compile `INSERT INTO tbl (...) VALUES (...) [ON CONFLICT ...]`.
-#[diverges]
 compile-insert:
   forall s er nr rr.
   PgTable s er nr rr ->
@@ -1323,7 +1301,6 @@ compile-insert tbl col-vals conflict-opt =
   }
 
 -- | Compile `INSERT INTO tbl ... RETURNING proj`.
-#[diverges]
 compile-insert-returning:
   forall s er nr rr out.
   PgTable s er nr rr ->
@@ -1346,7 +1323,6 @@ compile-insert-returning tbl col-vals conflict-opt ret-fn =
 
 -- | Compile PostgreSQL 18/19 `INSERT ... ON CONFLICT ... RETURNING WITH (OLD AS o, NEW AS n) ...`
 -- gated at compile time on `180000 <= ver`!
-#[diverges]
 compile-insert-returning-v18:
   forall s er nr rr out.
   PgTable s er nr rr ->
@@ -1373,7 +1349,6 @@ compile-insert-returning-v18 tbl col-vals conflict-opt old-alias new-alias ret-f
   }
 
 -- | Compile `UPDATE tbl AS t0 SET ... WHERE ...`.
-#[diverges]
 compile-update:
   forall s er nr rr (pn: Nullity).
   PgTable s er nr rr ->
@@ -1394,7 +1369,6 @@ compile-update tbl sets-fn where-fn =
   }
 
 -- | Compile `UPDATE tbl AS t0 SET ... WHERE ... RETURNING ...`.
-#[diverges]
 compile-update-returning:
   forall s er nr rr (pn: Nullity) out.
   PgTable s er nr rr ->
@@ -1422,7 +1396,6 @@ compile-update-returning tbl sets-fn where-fn ret-fn =
 
 -- | Compile PostgreSQL 18/19 `UPDATE ... RETURNING WITH (OLD AS o, NEW AS n) ...`
 -- gated at compile time on `180000 <= ver`!
-#[diverges]
 compile-update-returning-v18:
   forall s er nr rr (pn: Nullity) out.
   PgTable s er nr rr ->
@@ -1452,7 +1425,6 @@ compile-update-returning-v18 tbl sets-fn where-fn old-alias new-alias ret-fn =
   }
 
 -- | Compile `DELETE FROM tbl AS t0 WHERE ...`.
-#[diverges]
 compile-delete:
   forall s er nr rr (pn: Nullity).
   PgTable s er nr rr ->
@@ -1471,7 +1443,6 @@ compile-delete tbl where-fn =
   }
 
 -- | Compile `DELETE FROM tbl AS t0 WHERE ... RETURNING ...`.
-#[diverges]
 compile-delete-returning:
   forall s er nr rr (pn: Nullity) out.
   PgTable s er nr rr ->

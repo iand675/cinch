@@ -198,7 +198,6 @@ nat-to-u64 n = case checked-nat-to-i64 n of
 
 -- Run `cmd` with `input` on its stdin: the child's exit code and
 -- its captured stdout (raw bytes), or the named error.
-#[diverges]
 process-run: forall r. Command -> String -> [IO r] Result ProcessError (U64, Bytes)
 process-run cmd input = case cmd of
   Command prog args env ->
@@ -209,7 +208,6 @@ process-run cmd input = case cmd of
           True -> process-started h args env input
           False -> Err (proc-error-code h)
 
-#[diverges]
 process-started: forall r. I64 -> List String -> List (String, String) -> String -> [IO r] Result ProcessError (U64, Bytes)
 process-started h args env input = case add-args h args of
   0 -> case add-env h env of
@@ -231,7 +229,6 @@ process-fail h c = case raw-proc-free h of
 
 -- Drain the stdout pipe to its end, reap the child and release the
 -- handle (the one-shot shape).
-#[diverges]
 process-collect: forall r. I64 -> [IO r] Result ProcessError (U64, Bytes)
 process-collect h =
   let out = buf-new in

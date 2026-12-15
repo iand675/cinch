@@ -417,7 +417,6 @@ query-rule tbl rule-id =
   in RuleInfo { lhs-nt = lhs, rhs-len = rlen }
 
 -- | Copy `len` bytes from `src[soff..]` into `dst[di..]`.
-#[diverges]
 copy-nt-bytes: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 copy-nt-bytes src soff dst di len =
   if di >= len then ()

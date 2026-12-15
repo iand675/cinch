@@ -100,6 +100,14 @@ inline-attribute text =
     Some (family,
       if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then Ok ("decreases:" <> arg)
       else Err "`#[decreases(...)]` takes a non-empty termination measure")
+  else if family == "allow" then
+    Some (family,
+      if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then Ok ("allow:" <> arg)
+      else Err "`#[allow(...)]` takes one or more lint codes")
+  else if family == "deny" then
+    Some (family,
+      if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then Ok ("deny:" <> arg)
+      else Err "`#[deny(...)]` takes one or more lint codes")
   else if family == "recurrence" then
     Some (family,
       if open < end && string-ends-with ")" (string-strip text) && string-length arg > 0 then
@@ -219,6 +227,8 @@ prior-function-hint name family ds = case ds of
       Ok value | string-starts-with "alloc=" value -> "alloc"
       Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
       Ok value | string-starts-with "specialize=" value -> "specialize"
+      Ok value | string-starts-with "allow:" value -> "allow"
+      Ok value | string-starts-with "deny:" value -> "deny"
       other -> "inline") in
     (name == owner && family == category) || prior-function-hint name family rest
   other : rest -> prior-function-hint name family rest
@@ -269,6 +279,8 @@ attach-hints-for-decl decl name hints prior = case hints of
                   Err "two `global-allocator` attributes on one construct"
                   else value) in
       (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+    else if family == "allow" || family == "deny" then
+      (DInlineHint sp name value) : (attach-hints-for-decl decl name rest prior)
     else let category = hint-family family in
     let hint = (case repeated-hint family rest of
       Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"

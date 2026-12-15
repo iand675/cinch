@@ -105,7 +105,6 @@ encode-b64 b =
     None -> ""
 
 -- | Escape SASL username per RFC 5802 (`'=' -> "=3D"`, `',' -> "=2C"`).
-#[diverges]
 escape-scram-user-loop: Bytes -> I64 -> BytesBuilder %1 -> BytesBuilder
 escape-scram-user-loop src idx bb =
   let n = bytes-len-i64 src in
@@ -120,7 +119,6 @@ escape-scram-user-loop src idx bb =
     in escape-scram-user-loop src (wrapping-add-i64 idx 1) bb-next
 
 -- | Render RFC 5802 SASL-escaped username.
-#[diverges]
 escape-scram-user: String -> String
 escape-scram-user u =
   case string-from-bytes (bb-finish (escape-scram-user-loop (string-to-bytes u) 0 (bb-new ()))) of
@@ -128,7 +126,6 @@ escape-scram-user u =
     None -> u
 
 -- | Begin a client SCRAM-SHA-256 / `-PLUS` handshake, returning `(ScramSession, client_first_message_bytes)`.
-#[diverges]
 scram-client-begin: String -> String -> String -> PgChannelBinding -> (ScramSession, Bytes)
 scram-client-begin username password client-nonce cb =
   let
@@ -165,7 +162,6 @@ find-scram-attr src key-byte pos =
     else find-scram-attr src key-byte (wrapping-add-i64 next-comma 1)
 
 -- | Advance to next `,` (`44`) or end of buffer.
-#[diverges]
 scan-to-comma: Bytes -> I64 -> I64
 scan-to-comma src pos =
   let n = bytes-len-i64 src in
@@ -173,20 +169,17 @@ scan-to-comma src pos =
   else scan-to-comma src (wrapping-add-i64 pos 1)
 
 -- | Copy `src[start .. end)` as UTF-8 `String`.
-#[diverges]
 slice-utf8: Bytes -> I64 -> I64 -> Option String
 slice-utf8 src start end =
   if end <= start then Some ""
   else string-from-bytes (bb-finish (push-slice-loop src start end (bb-new ())))
 
-#[diverges]
 push-slice-loop: Bytes -> I64 -> I64 -> BytesBuilder -> BytesBuilder
 push-slice-loop src pos end bb =
   if pos >= end then bb
   else push-slice-loop src (wrapping-add-i64 pos 1) end (bb-push-u8 bb (b-get src pos))
 
 -- | Parse positive integer iteration count from ASCII string.
-#[diverges]
 parse-iters-loop: Bytes -> I64 -> I64 -> Option I64
 parse-iters-loop b idx acc =
   let n = bytes-len-i64 b in
@@ -198,7 +191,6 @@ parse-iters-loop b idx acc =
     else None
 
 -- | Check that `full` starts with `prefix` AND has strictly greater length (non-empty server nonce suffix).
-#[diverges]
 has-strict-prefix-loop: Bytes -> Bytes -> I64 -> Bool
 has-strict-prefix-loop full pfx idx =
   let plen = bytes-len-i64 pfx in

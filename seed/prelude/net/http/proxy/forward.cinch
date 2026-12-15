@@ -404,7 +404,6 @@ skip-ows-fwd base pos end =
   else end
 
 #[no-alloc]
-#[diverges]
 trim-ows-back: I64 -> U32 -> U32 -> [MVar] U32
 trim-ows-back base start pos =
   if gt-u32 pos start then

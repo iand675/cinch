@@ -632,7 +632,6 @@ dma-scan-field-value base start end =
   else dma-scan-fv-loop16 base start end
 
 #[no-alloc]
-#[diverges]
 dma-ascii-eq-tail: I64 -> I64 -> U32 -> [MVar] Bool
 dma-ascii-eq-tail a-ptr b-ptr rem =
   if eq-u32 rem 0 then eq-u32 0 0
@@ -644,7 +643,6 @@ dma-ascii-eq-tail a-ptr b-ptr rem =
     else eq-u32 0 1
 
 #[no-alloc]
-#[diverges]
 dma-ascii-eq-loop16: I64 -> I64 -> U32 -> [MVar] Bool
 dma-ascii-eq-loop16 a-ptr b-ptr rem =
   if ge-u32 rem 16 then

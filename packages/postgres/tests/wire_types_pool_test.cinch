@@ -160,7 +160,6 @@ mock-startup-bytes ver-str hot-standby ro-tx bb =
   in srv-rfq 73 bb5
 
 -- | Verify all 20 binary `SqlCodec Postgres` implementations + `OidRegistry` + `pgvector` + PostGIS EWKB.
-#[diverges]
 check-all-binary-codecs: Unit -> Bool
 check-all-binary-codecs _ =
   let

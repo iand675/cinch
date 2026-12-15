@@ -7588,6 +7588,21 @@ struct DefinitionRecurrenceClaim {
     def_span: ast::Span,
 }
 
+/// Candidate `#[diverges]` definition recorded during `check_fn_body` for
+/// post-SCC / post-propagation `redundant-diverges` warning analysis.
+#[derive(Clone, Debug, crate::Snap)]
+struct RedundantDivergesCandidate {
+    key: String,
+    unit_key: (String, String),
+    module: String,
+    name: String,
+    span: ast::Span,
+    deny_warnings: bool,
+    self_ok: bool,
+    arity: usize,
+    calls: Option<Vec<LogicalCallSite>>,
+}
+
 #[derive(crate::Snap)]
 struct Checker {
     uni: CheckerUnifier,
@@ -8633,6 +8648,8 @@ struct Checker {
     runtime_refs: HashMap<(String, String), Vec<(String, String)>>,
     runtime_call_sites: HashMap<(String, String), (usize, Vec<LogicalCallSite>)>,
     runtime_refs_dirty: bool,
+    /// `#[diverges]` definitions probed non-fatally for `redundant-diverges`.
+    redundant_diverges_candidates: Vec<RedundantDivergesCandidate>,
     /// M1.2c: entry module names for host `main` root authority gating.
     entry_modules: HashSet<String>,
     /// M1.2c: callees invoked inside cancellable scopes (`spawn`/`with-background`/`timeout`/`race`)
@@ -9416,6 +9433,7 @@ impl Checker {
             runtime_refs: HashMap::new(),
             runtime_call_sites: HashMap::new(),
             runtime_refs_dirty: false,
+            redundant_diverges_candidates: Vec::new(),
             entry_modules: HashSet::new(),
             cancellable_scope_callees: Vec::new(),
             cur_def_saw_cancel_checkpoint: false,
@@ -19689,6 +19707,14 @@ impl Checker {
     /// when the name does not resolve or the call is partial or
     /// over-applied.
     pub(crate) fn call_result_type(&self, module: &str, name: &str, nargs: usize) -> Option<Ty> {
+        let raw = self.call_result_type_raw(module, name, nargs)?;
+        Some(match self.refine_view(&raw) {
+            Some(RefineView { base: Some(base), .. }) => base,
+            _ => raw,
+        })
+    }
+
+    pub(crate) fn call_result_type_raw(&self, module: &str, name: &str, nargs: usize) -> Option<Ty> {
         let value = self.resolve_call_head(module, name)?;
         let mut result = &value.scheme.ty;
         for _ in 0..nargs {
@@ -19700,10 +19726,67 @@ impl Checker {
         if matches!(result, Ty::Fun(..) | Ty::Pi { .. }) {
             return None;
         }
-        Some(match self.refine_view(result) {
-            Some(RefineView { base: Some(base), .. }) => base,
-            _ => result.clone(),
-        })
+        Some(result.clone())
+    }
+
+    pub(crate) fn resolve_same_module_head(&self, module: &str, quals: &[ast::Name], name: &str) -> bool {
+        if !quals.is_empty() {
+            return quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("/") == module;
+        }
+        match self.resolve_call_head(module, name) {
+            Some(v) => v.module == module,
+            None => true,
+        }
+    }
+
+    pub(crate) fn ctor_field_types(&self, module: &str, ctor: &ast::ConPath, scrut_ty: &Ty) -> Option<Vec<Ty>> {
+        let scrut_z = self.uni.zonk(scrut_ty);
+        let scrut_base = match self.refine_view(&scrut_z) {
+            Some(RefineView { base: Some(b), .. }) => self.uni.zonk(&b),
+            _ => scrut_z,
+        };
+        let last = ctor.segments.last()?.text.as_str();
+        let value = if ctor.segments.len() == 1 {
+            self.resolve_call_head(module, last)?
+        } else {
+            let q = ctor.segments[..ctor.segments.len() - 1]
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect::<Vec<_>>()
+                .join("/");
+            if module == self.current_module {
+                self.lookup_value(Some(&q), last).ok()?
+            } else {
+                self.qualified.get(&(q, last.to_string())).cloned()?
+            }
+        };
+        if !matches!(value.kind, ValueKind::Ctor { .. }) {
+            return None;
+        }
+        let mut doms = Vec::new();
+        let mut res = &value.scheme.ty;
+        loop {
+            match res {
+                Ty::Fun(d, _, _, c) | Ty::Pi { dom: d, cod: c, .. } => {
+                    doms.push(d.as_ref().clone());
+                    res = c.as_ref();
+                }
+                _ => break,
+            }
+        }
+        let mut ty_sub: HashMap<String, Ty> = HashMap::new();
+        if let (Ty::Adt(_, res_args), Ty::Adt(_, scrut_args)) = (res, &scrut_base) {
+            for (ra, sa) in res_args.iter().zip(scrut_args.iter()) {
+                if let Ty::Param(tv) = ra {
+                    ty_sub.insert(tv.to_string(), sa.clone());
+                }
+            }
+        }
+        Some(
+            doms.into_iter()
+                .map(|d| self.uni.zonk(&Self::subst_ty(&d, &ty_sub)))
+                .collect(),
+        )
     }
 
     /// The base-library definitions the termination reader gives a
@@ -19732,8 +19815,19 @@ impl Checker {
             ("int-sub", "data/int"),
             ("u32-to-nat", "data/machine"),
             ("div-u64", "data/machine"),
+            ("div-u32", "data/machine"),
+            ("div-u16", "data/machine"),
+            ("div-u8", "data/machine"),
+            ("div-usize", "data/machine"),
             ("raw-div-u64", "prim/machine"),
+            ("raw-div-u32", "prim/machine"),
+            ("raw-div-u16", "prim/machine"),
+            ("raw-div-u8", "prim/machine"),
             ("wrapping-shr-u64", "prim/machine"),
+            ("wrapping-shr-u32", "prim/machine"),
+            ("wrapping-shr-u16", "prim/machine"),
+            ("wrapping-shr-u8", "prim/machine"),
+            ("wrapping-shr-usize", "data/machine"),
             ("shr-u64", "data/float"),
             ("sub-sat-u64", "effect/test/property"),
             ("not", "data/bool"),

@@ -162,7 +162,6 @@ disruptor-capacity d = wrapping-i64-to-u64 d.dis-cap
 -- 2. Lifecycle & initialization
 -- =========================================================================
 
-#[diverges]
 init-avail-loop: I64 -> I64 -> I64 -> [MVar] Unit
 init-avail-loop arr-base i cap =
   if ge-i64 i cap then ()
@@ -226,7 +225,6 @@ disruptor-destroy d =
 -- 3. WaitStrategy spin / SeqCst Dekker adaptive park helpers
 -- =========================================================================
 
-#[diverges]
 pause-n: U64 -> [MVar] Unit
 pause-n n =
   if eq-u64 n 0 then ()

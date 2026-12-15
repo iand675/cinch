@@ -514,7 +514,6 @@ ws-sha1-maj: U32 -> U32 -> U32 -> U32
 ws-sha1-maj b c d = bit-or-u32 (bit-or-u32 (bit-and-u32 b c) (bit-and-u32 b d)) (bit-and-u32 c d)
 
 #[no-alloc]
-#[diverges]
 ws-sha1-rounds: U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32
   -> U128 -> U128 -> U128 -> U128 -> Sha1RegState
 ws-sha1-rounds r h0 h1 h2 h3 h4 a b c d e g0 g1 g2 g3 =
@@ -655,7 +654,6 @@ is-b64-std-char c =
     (either (both (ge-u8 c 48) (le-u8 c 57)) (either (eq-u8 c 43) (eq-u8 c 47)))
 
 #[no-alloc]
-#[diverges]
 check-b64-prefix22: I64 -> U32 -> [MVar] Bool
 check-b64-prefix22 addr i =
   if ge-u32 i 22 then b-true

@@ -49,7 +49,6 @@ gf2-shift-x r =
 
 -- | Multiply two reflected polynomials in GF(2)[x]/(P(x)) (`bit (31 - j)` is coeff of `x^j`).
 #[no-alloc]
-#[diverges]
 gf2-mul-mod-loop: U32 -> U32 -> U32 -> U32 -> U32
 gf2-mul-mod-loop a cur acc steps =
   if eq-u32 steps 0 then acc
@@ -64,7 +63,6 @@ gf2-mul-mod a b = gf2-mul-mod-loop a b 0 32
 
 -- | Repeated squaring: compute `acc * base^exp mod P(x)` in GF(2)[x]/(P(x)).
 #[no-alloc]
-#[diverges]
 gf2-pow-mul: U32 -> U32 -> U64 -> U32
 gf2-pow-mul base acc exp =
   if eq-u64 exp 0 then acc
@@ -188,7 +186,6 @@ crc32c-bytes-loop32 crc b pos lim32 lim8 lim4 end =
 -- | 3-way interleaved `Bytes` inner block (`rem8` iterations of 8B per lane = 24B/iter).
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-bytes-tri-block: (lim8 + 8 <= bytes-len b)
   => U32 -> U32 -> U32 -> (b: Bytes) -> I64 -> I64 -> I64 -> U32 -> (lim8: Nat) -> U64 -> U64 -> U32 -> U32 -> U32
 crc32c-bytes-tri-block c0 c1 c2 b p0 p1 p2 rem8 lim8 k2 k1 g2 g1 =
@@ -301,7 +298,6 @@ crc32c-bytes b =
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 crc32c-dma-tail1: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tail1 crc addr rem =
   if eq-u32 rem 0 then crc
@@ -318,7 +314,6 @@ crc32c-dma-tail4 crc addr rem =
   else crc32c-dma-tail1 crc addr rem
 
 #[no-alloc]
-#[diverges]
 crc32c-dma-loop8: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-loop8 crc addr rem =
   if ge-u32 rem 8 then
@@ -327,7 +322,6 @@ crc32c-dma-loop8 crc addr rem =
   else crc32c-dma-tail4 crc addr rem
 
 #[no-alloc]
-#[diverges]
 crc32c-dma-loop32: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-loop32 crc addr rem =
   if ge-u32 rem 32 then
@@ -341,7 +335,6 @@ crc32c-dma-loop32 crc addr rem =
 -- | Zero-spill 4-way interleaved 4096B (4 x 1024B) kernel (6 register args).
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-quad1024-loop: U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-quad1024-loop c0 c1 c2 c3 p0 rem32 =
   if eq-u32 rem32 0 then
@@ -371,7 +364,6 @@ crc32c-dma-quad1024-loop c0 c1 c2 c3 p0 rem32 =
 -- | Zero-spill 3-way interleaved 3072B (3 x 1024B) kernel (5 register args).
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri1024-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri1024-loop c0 c1 c2 p0 rem32 =
   if eq-u32 rem32 0 then
@@ -396,7 +388,6 @@ crc32c-dma-tri1024-loop c0 c1 c2 p0 rem32 =
 -- | Zero-spill 3-way interleaved 768B (3 x 256B) kernel (5 register args).
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri256-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri256-loop c0 c1 c2 p0 rem32 =
   if eq-u32 rem32 0 then
@@ -421,7 +412,6 @@ crc32c-dma-tri256-loop c0 c1 c2 p0 rem32 =
 -- | Zero-spill 3-way interleaved 192B (3 x 64B) kernel (5 register args).
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri64-loop: U32 -> U32 -> U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri64-loop c0 c1 c2 p0 rem32 =
   if eq-u32 rem32 0 then
@@ -445,7 +435,6 @@ crc32c-dma-tri64-loop c0 c1 c2 p0 rem32 =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri64: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri64 crc addr rem =
   if ge-u32 rem 192 then
@@ -457,7 +446,6 @@ crc32c-dma-tri64 crc addr rem =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri256: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri256 crc addr rem =
   if ge-u32 rem 768 then
@@ -469,7 +457,6 @@ crc32c-dma-tri256 crc addr rem =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-tri1024: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-tri1024 crc addr rem =
   if ge-u32 rem 3072 then
@@ -481,7 +468,6 @@ crc32c-dma-tri1024 crc addr rem =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-quad1024: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-quad1024 crc addr rem =
   if ge-u32 rem 4096 then
@@ -506,7 +492,6 @@ crc32c-clmul-fold128 lane k-lo k-hi =
 -- simultaneously with 4 `pmull` instructions on the NEON crypto pipes!
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-hybrid4096-loop: U32 -> U32 -> U32 -> U128 -> U128 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-hybrid4096-loop c0 c1 c2 x0 x1 p0 rem32 =
   let p1 = wrapping-add-i64 p0 1024 in
@@ -536,7 +521,6 @@ crc32c-dma-hybrid4096-loop c0 c1 c2 x0 x1 p0 rem32 =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-dma-hybrid4096: U32 -> I64 -> U32 -> [MVar] U32
 crc32c-dma-hybrid4096 crc addr rem =
   if ge-u32 rem 4096 then
@@ -570,7 +554,6 @@ crc32c-update-dma crc addr len =
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 crc32c-copy-tail1: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tail1 crc dst src rem =
   if eq-u32 rem 0 then crc
@@ -589,7 +572,6 @@ crc32c-copy-tail4 crc dst src rem =
   else crc32c-copy-tail1 crc dst src rem
 
 #[no-alloc]
-#[diverges]
 crc32c-copy-loop8: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-loop8 crc dst src rem =
   if ge-u32 rem 8 then
@@ -599,7 +581,6 @@ crc32c-copy-loop8 crc dst src rem =
   else crc32c-copy-tail4 crc dst src rem
 
 #[no-alloc]
-#[diverges]
 crc32c-copy-loop32: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-loop32 crc dst src rem =
   if ge-u32 rem 32 then
@@ -621,7 +602,6 @@ crc32c-copy-loop32 crc dst src rem =
 -- | Fused 3-way copy + CRC32C over 3072B (3 x 1024B), 6 register args.
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri1024-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri1024-loop c0 c1 c2 d0 s0 rem32 =
   if eq-u32 rem32 0 then
@@ -672,7 +652,6 @@ crc32c-copy-tri1024-loop c0 c1 c2 d0 s0 rem32 =
 -- | Fused 3-way copy + CRC32C over 768B (3 x 256B), 6 register args.
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri256-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri256-loop c0 c1 c2 d0 s0 rem32 =
   if eq-u32 rem32 0 then
@@ -723,7 +702,6 @@ crc32c-copy-tri256-loop c0 c1 c2 d0 s0 rem32 =
 -- | Fused 3-way copy + CRC32C over 192B (3 x 64B), 6 register args.
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri64-loop: U32 -> U32 -> U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri64-loop c0 c1 c2 d0 s0 rem32 =
   if eq-u32 rem32 0 then
@@ -773,7 +751,6 @@ crc32c-copy-tri64-loop c0 c1 c2 d0 s0 rem32 =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri64: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri64 crc dst src rem =
   if ge-u32 rem 192 then
@@ -785,7 +762,6 @@ crc32c-copy-tri64 crc dst src rem =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri256: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri256 crc dst src rem =
   if ge-u32 rem 768 then
@@ -797,7 +773,6 @@ crc32c-copy-tri256 crc dst src rem =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-tri1024: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-tri1024 crc dst src rem =
   if ge-u32 rem 3072 then
@@ -811,7 +786,6 @@ crc32c-copy-tri1024 crc dst src rem =
 -- copy + CRC32C loop: runs 12 `crc32cx` + 4 `pmull` + 128B stores per iteration.
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-hybrid3072-loop: U32 -> U32 -> U32 -> U128 -> U128 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-hybrid3072-loop c0 c1 c2 x0 x1 d0 s0 rem32 =
   let s1 = wrapping-add-i64 s0 768 in
@@ -871,7 +845,6 @@ crc32c-copy-hybrid3072-loop c0 c1 c2 x0 x1 d0 s0 rem32 =
 
 #[no-alloc]
 #[multiversion]
-#[diverges]
 crc32c-copy-hybrid3072: U32 -> I64 -> I64 -> U32 -> [MVar] U32
 crc32c-copy-hybrid3072 crc dst src rem =
   if ge-u32 rem 3072 then

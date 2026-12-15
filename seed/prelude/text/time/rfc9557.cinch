@@ -577,7 +577,6 @@ reverse-onto xs acc = case xs of
   Cons x rest -> reverse-onto rest (Cons x acc)
 
 -- The first position in `[i .. limit)` holding `v`, or -1.
-#[diverges]
 find-byte: Bytes -> I64 -> I64 -> I64 -> I64
 find-byte b i v limit =
   if i >= limit then -1
@@ -633,7 +632,6 @@ key-ok b q e =
   else if (c >= 97 && c <= 122) || c == 95 then key-rest b (plus q 1) e
   else False
 
-#[diverges]
 key-rest: Bytes -> I64 -> I64 -> Bool
 key-rest b i e =
   let c = scan-byte-at b i in
@@ -669,7 +667,6 @@ range-is-lower: Bytes -> I64 -> I64 -> Bytes -> Bool
 range-is-lower b i e w =
   if minus e i /= scan-length w then False else same-lower b i w 0 (scan-length w)
 
-#[diverges]
 same-lower: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 same-lower b i w k n =
   if k >= n then True

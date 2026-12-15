@@ -255,7 +255,6 @@ lower-sixteen v =
   bit-or-u128 v (bit-and-u128 upper (simd-u8x16-splat 32))
 
 -- | Lowercase proved sixteen-byte windows with portable 128-bit SIMD and exact scalar tails.
-#[diverges]
 lower-ascii-loop: Bytes -> I64 -> Bytes -> I64 -> Unit
 lower-ascii-loop input src out dst =
   let in-len = bytes-len-i64 input in
@@ -274,7 +273,6 @@ lower-ascii-loop input src out dst =
   else lower-ascii-tail input src out dst
 
 -- | Lowercase remaining tail bytes one byte at a time within both buffer bounds.
-#[diverges]
 lower-ascii-tail: Bytes -> I64 -> Bytes -> I64 -> Unit
 lower-ascii-tail input src out dst =
   if 0 <= src && src < bytes-len-i64 input && 0 <= dst && dst < bytes-len-i64 out then
@@ -429,7 +427,6 @@ hex-value byte = if byte >= 48 && byte <= 57 then Some ((byte - 48): Nat)
   else None
 
 -- | Decode a percent-escaped segment, rejecting the whole segment on its first malformed escape.
-#[diverges]
 percent-pieces: Bytes -> Nat -> List Bytes -> Option Bytes
 percent-pieces input at pieces = if at < bytes-len input then
   let byte = bytes-get input at in

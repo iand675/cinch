@@ -107,7 +107,6 @@ snappy-max-compressed-len: Nat -> Nat
 snappy-max-compressed-len n = 32 + n + nat-div n 6
 
 -- | Read the LEB128 varint uncompressed length header of a raw Snappy block.
-#[diverges]
 read-varint-u64: Bytes -> I64 -> I64 -> U64 -> U32 -> Result SnappyError (U64, I64)
 read-varint-u64 buf pos end acc shift =
   if ge-i64 pos end then Err SnappyTruncated
@@ -129,7 +128,6 @@ snappy-uncompressed-len src =
       let vi = wrapping-u64-to-i64 v in
       if 0 <= vi then Ok (nat-from-i64 vi) else Err (SnappyCorruptInput "length overflow")
 
-#[diverges]
 write-varint-u64: Bytes -> I64 -> U64 -> I64
 write-varint-u64 out pos v =
   if lt-u64 v 128 then
@@ -175,7 +173,6 @@ match-len-fast src lim8-n lim8 p1 p2 end acc =
   else
     match-len-tail src p1 p2 end acc
 
-#[diverges]
 match-len-tail: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 match-len-tail src p1 p2 end acc =
   if lt-i64 p2 end && eq-u8 (get-u8-safe src p1) (get-u8-safe src p2) then
@@ -232,7 +229,6 @@ emit-copy-once out op offset len =
     let _ = store-le16-safe out (wrapping-add-i64 op 1) (wrapping-i64-to-u32 offset) in
     wrapping-add-i64 op 3
 
-#[diverges]
 emit-copy: Bytes -> I64 -> I64 -> I64 -> I64
 emit-copy out op offset len =
   if ge-i64 len 68 then
@@ -316,7 +312,6 @@ snappy-compress src =
 
 -- | Copy `len` bytes from `out[op - offset..]` to `out[op..]`, handling overlaps
 -- with 8-byte word copies (`offset >= 8`) and 8-byte RLE splats (`offset == 1`).
-#[diverges]
 copy-match-word-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> Unit
 copy-match-word-loop out lim8-n lim8 dst src rem =
   if ge-i64 rem 8 && 0 <= src && src <= lim8 && 0 <= dst && dst <= lim8 then
@@ -326,7 +321,6 @@ copy-match-word-loop out lim8-n lim8 dst src rem =
   else
     copy-match-byte-loop out dst src rem
 
-#[diverges]
 copy-match-splat-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> U8 -> I64 -> Unit
 copy-match-splat-loop out lim8-n lim8 dst w8 b rem =
   if ge-i64 rem 8 && 0 <= dst && dst <= lim8 then

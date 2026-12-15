@@ -298,7 +298,6 @@ is-alpha c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 
 -- The index of the three-letter name at `i` (any letter case) in a
 -- table of `count` lower case three-letter names, or -1.
-#[diverges]
 name-index: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64
 name-index b i table k count =
   if k >= count then -1

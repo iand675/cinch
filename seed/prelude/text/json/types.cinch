@@ -713,7 +713,6 @@ decode-value src =
 is-json-ws: Nat -> Bool
 is-json-ws b = b == 32 || b == 9 || b == 10 || b == 13
 
-#[diverges]
 skip-ws-at: Bytes -> Nat -> Nat
 skip-ws-at src i =
   if i < bytes-len src && is-json-ws (bytes-get src i) then skip-ws-at src (i + 1)

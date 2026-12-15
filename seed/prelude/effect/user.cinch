@@ -157,7 +157,6 @@ read-io-error path reason =
 -- ---------------------------------------------------------------------------
 
 -- | Read up to `limit` 4096-byte chunks from an open descriptor until EOF.
-#[diverges]
 read-fd-chunks: forall r. I64 -> U64 -> List Bytes -> I64 -> [IO r] Result SysError Bytes
 read-fd-chunks fd limit chunks total =
   if eq-u64 limit 0 then Ok (concat-chunks (reverse chunks) total)
@@ -240,7 +239,6 @@ env-entry-matches buf pos end key =
   else False
 
 -- | Compare `klen` bytes of `buf` starting at `pos` against `key` starting at `0`.
-#[diverges]
 env-bytes-eq: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 env-bytes-eq buf pos key idx klen =
   if ge-i64 idx klen then True
@@ -313,7 +311,6 @@ synthesize-from-proc-environ uid gid =
 -- ---------------------------------------------------------------------------
 
 -- | Drain up to `limit` chunks from a child process's stdout pipe.
-#[diverges]
 read-child-chunks: forall r. Child -> U64 -> List Bytes -> I64 -> [IO r] Option Bytes
 read-child-chunks child limit chunks total =
   if eq-u64 limit 0 then Some (concat-chunks (reverse chunks) total)

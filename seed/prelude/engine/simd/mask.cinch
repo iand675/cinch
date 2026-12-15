@@ -130,7 +130,6 @@ ws-mask-bytes-in-place-at-phase b off len mask phase =
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 ws-mask-dma-tail1: I64 -> U32 -> U32 -> [MVar] Unit
 ws-mask-dma-tail1 addr rem mask =
   if eq-u32 rem 0 then ()
@@ -140,7 +139,6 @@ ws-mask-dma-tail1 addr rem mask =
     ws-mask-dma-tail1 (wrapping-add-i64 addr 1) (wrapping-sub-u32 rem 1) (rotate-right-u32 mask 8)
 
 #[no-alloc]
-#[diverges]
 ws-mask-dma-tail4: I64 -> U32 -> U32 -> [MVar] Unit
 ws-mask-dma-tail4 addr rem mask =
   if ge-u32 rem 4 then
@@ -150,7 +148,6 @@ ws-mask-dma-tail4 addr rem mask =
   else ws-mask-dma-tail1 addr rem mask
 
 #[no-alloc]
-#[diverges]
 ws-mask-dma-loop16: I64 -> U32 -> U128 -> U32 -> [MVar] Unit
 ws-mask-dma-loop16 addr rem mask128 mask =
   if ge-u32 rem 16 then
@@ -160,7 +157,6 @@ ws-mask-dma-loop16 addr rem mask128 mask =
   else ws-mask-dma-tail4 addr rem mask
 
 #[no-alloc]
-#[diverges]
 ws-mask-dma-loop128: I64 -> U32 -> U128 -> U32 -> [MVar] Unit
 ws-mask-dma-loop128 addr rem mask128 mask =
   if ge-u32 rem 128 then

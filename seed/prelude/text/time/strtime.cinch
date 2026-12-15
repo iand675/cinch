@@ -1027,7 +1027,6 @@ put-number buf pos v flag w defpad defw =
     let q = if v < 0 then scan-put-byte buf pos 45 else pos in
     scan-put-digits buf q (plus fill n) mag
 
-#[diverges]
 put-fill: Bytes -> I64 -> I64 -> I64 -> I64
 put-fill buf pos c n = if n <= 0 then pos else put-fill buf (scan-put-byte buf pos c) c (minus n 1)
 
@@ -1055,7 +1054,6 @@ text-fill flag w len = if flag == 45 then 0 else if w > len then minus w len els
 -- `len` bytes held big-endian in `packed`, written at `pos`; lower
 -- case letters become upper case when `upper`. Written from the last
 -- byte backward; answers `pos + len`.
-#[diverges]
 put-packed: Bytes -> I64 -> I64 -> I64 -> Bool -> I64
 put-packed buf pos packed len upper =
   if len <= 0 then pos
@@ -1133,7 +1131,6 @@ put-string buf pos src flag w mode =
   let p = put-fill buf pos 32 (text-fill flag w len) in
   copy-cased buf p src 0 len mode
 
-#[diverges]
 copy-cased: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 copy-cased buf pos src i len mode =
   if i >= len then pos
@@ -1347,7 +1344,6 @@ key3 inp i =
 
 -- `n` bytes at `i`, lower-cased, big-endian; -1 at the end of input.
 -- `n` is at most 6, so the value is below 2^48.
-#[diverges]
 read-packed: Bytes -> I64 -> I64 -> I64 -> I64
 read-packed inp i n acc =
   if n <= 0 then acc

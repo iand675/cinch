@@ -152,7 +152,6 @@ join-items xs = scan-string-join ", " (map render-item xs)
 -- The source line containing a byte offset: its start offset and
 -- its text (without the line ending). The offset is inside the
 -- source or at its end.
-#[diverges]
 line-start-at: Bytes -> U64 -> U64
 line-start-at b i =
   if eq-u64 i 0 then 0
@@ -188,7 +187,6 @@ line-text-at b i =
       None -> empty-string
   else empty-string
 
-#[diverges]
 u64-dec-len: U64 -> Nat
 u64-dec-len n = if lt-u64 n 10 then 1 else 1 + u64-dec-len (div-u64 n 10)
 

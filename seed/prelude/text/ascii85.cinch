@@ -86,7 +86,6 @@ emit out i word =
   else let written = store-five out i (encode-word word) in i + 5
 
 -- | Encode full words with unboxed machine indices before returning the final positions.
-#[diverges]
 encode-blocks-i64: Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 encode-blocks-i64 b i out oi =
   let nb = bytes-len-i64 b in
@@ -170,7 +169,6 @@ read-five b i =
     (wrapping-shl-u64 (u8-to-u64 (bytes-get-u8 b (i + 4))) 32)
 
 -- | Decode full five-symbol groups in an unboxed machine loop before returning to scalar handling.
-#[diverges]
 decode-fast-i64: Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 decode-fast-i64 b i out oi =
   let nb = bytes-len-i64 b in
@@ -202,17 +200,19 @@ decode-fast-i64 b i out oi =
   else (i, oi)
 
 -- | Decode full groups with unboxed machine loops; whitespace, z and invalid bytes retain scalar rules.
+#[decreases(bytes-len b - i, 1)]
 decode-from: Bytes -> Nat -> Bytes -> Nat -> U32 -> Nat -> Nat -> Result Ascii85Error (Bytes, Ascii85Decoder)
 decode-from b i out oi acc count offset =
-  if count == 0 && i + 5 <= bytes-len b && oi + 4 <= bytes-len out then
+  if bytes-len b <= i then Ok (prefix out oi, DecodeState acc count (offset + bytes-len b))
+  else if count == 0 && i + 5 <= bytes-len b && oi + 4 <= bytes-len out then
     case decode-fast-i64 b (nat-to-i64 i) out (nat-to-i64 oi) of
       (fi, foi) ->
-        if 0 <= fi && 0 <= foi then decode-byte b (nat-from-i64 fi) out (nat-from-i64 foi) 0 0 offset
+        if 0 <= fi && nat-to-i64 i <= fi && 0 <= foi then decode-byte b (nat-from-i64 fi) out (nat-from-i64 foi) 0 0 offset
         else decode-byte b i out oi acc count offset
   else decode-byte b i out oi acc count offset
 
 -- | Process one original byte, preserving global offsets across feeds and ignored controls.
-#[diverges]
+#[decreases(bytes-len b - i, 0)]
 decode-byte: Bytes -> Nat -> Bytes -> Nat -> U32 -> Nat -> Nat -> Result Ascii85Error (Bytes, Ascii85Decoder)
 decode-byte b i out oi acc count offset =
   if i < bytes-len b then
@@ -333,7 +333,6 @@ encode-to input i out oi =
   else oi
 
 -- | Assemble at most three final bytes in input order without extending the caller's interval.
-#[diverges]
 encode-tail-word: Bytes -> Nat -> U32 -> Nat -> (U32, Nat)
 encode-tail-word input i acc count =
   if i < bytes-len input && count < 3 then
@@ -384,7 +383,7 @@ ascii85-decode-prefix input finish =
     (end, consumed, error) -> (prefix out end, consumed, error)
 
 -- | Decode complete five-symbol groups before exact control, shorthand and error handling.
-#[diverges]
+#[decreases(bytes-len input - i, 1)]
 decode-to: Bytes -> Nat -> Bytes -> Nat -> Nat -> U32 -> Nat -> Bool -> (Nat, Nat, Option Ascii85Error)
 decode-to input i out oi boundary acc count finish =
   if i < bytes-len input then
@@ -392,7 +391,7 @@ decode-to input i out oi boundary acc count finish =
       if count == 0 && i + 5 <= bytes-len input then
         case decode-fast-i64 input (nat-to-i64 i) out (nat-to-i64 oi) of
           (fi, foi) ->
-            if 0 <= fi && 0 <= foi then
+            if 0 <= fi && nat-to-i64 i <= fi && 0 <= foi then
               let ni = (nat-from-i64 fi: Nat) in
               let noi = (nat-from-i64 foi: Nat) in
               let nb = if ni > i then ni else boundary in
@@ -412,6 +411,7 @@ decode-to input i out oi boundary acc count finish =
   else (oi, boundary, None)
 
 -- | Consume one original byte while retaining the last completed source/output boundary on failure.
+#[decreases(bytes-len input - i, 0)]
 decode-to-byte: Bytes -> Nat -> Bytes -> Nat -> Nat -> U32 -> Nat -> Bool -> (Nat, Nat, Option Ascii85Error)
 decode-to-byte input i out oi boundary acc count finish =
   if i < bytes-len input && oi + 4 <= bytes-len out then

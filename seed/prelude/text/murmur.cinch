@@ -97,7 +97,6 @@ mm-u8-u64: Bytes -> I64 -> U64
 mm-u8-u64 buf pos =
   if 0 <= pos && pos < bytes-len-i64 buf then u8-to-u64 (bytes-get-u8-at buf pos) else 0
 
-#[diverges]
 murmur64a-tail: Bytes -> I64 -> I64 -> U64 -> U64
 murmur64a-tail buf pos rem h =
   if gt-i64 rem 0 then

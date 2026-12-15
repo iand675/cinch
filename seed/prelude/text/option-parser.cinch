@@ -461,7 +461,6 @@ int-digits s i n neg =
   if i >= n then None
   else fold-digits s i n neg (int-from-i64 0)
 
-#[diverges]
 fold-digits: String -> Nat -> Nat -> Bool -> Int -> Option Int
 fold-digits s i n neg acc =
   if i >= n then Some (if neg then int-neg acc else acc)

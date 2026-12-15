@@ -63,7 +63,6 @@ mut-bytes-fill: forall (r: Region). MutBytes r -> U8 -> [Mut r] Unit
 mut-bytes-fill mb v = case mb of
   MkMutBytes b -> fill-loop b 0 (bytes-len-i64 b) v
 
-#[diverges]
 fill-loop: Bytes -> I64 -> I64 -> U8 -> Unit
 fill-loop b i n v =
   if 0 <= i && i < bytes-len-i64 b && i < n then

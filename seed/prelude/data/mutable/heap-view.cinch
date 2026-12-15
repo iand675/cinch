@@ -97,7 +97,6 @@ heap-view-fix view index =
     True
 
 -- | Exchange an element with its parent until it satisfies the rootward heap relation.
-#[diverges]
 up: forall r a. HeapView r a -> U64 -> [Mut r] Unit
 up view index = if eq-u64 index 0 then () else
   let parent = wrapping-shr-u64 (wrapping-sub-u64 index 1) 1 in

@@ -1130,7 +1130,6 @@ skip-ows-fwd base pos end =
 
 #[inline(never)]
 #[no-alloc]
-#[diverges]
 trim-ows-back: I64 -> U32 -> U32 -> [MVar] U32
 trim-ows-back base start pos =
   if gt-u32 pos start then
@@ -1142,7 +1141,6 @@ trim-ows-back base start pos =
 -- | Cold error classifier after `dma-scan-field-value` returns `-2`:
 -- distinguishes bare `\n` (`ErrBareLf`) from other illegal CTLs (`ErrBadHeaderValue`).
 #[no-alloc]
-#[diverges]
 classify-fv-error: I64 -> U32 -> U32 -> [MVar] U8
 classify-fv-error base pos end =
   if ge-u32 pos end then h1-err-bad-header-value
@@ -1165,7 +1163,6 @@ data ClParseRes = {
 
 }
 #[no-alloc]
-#[diverges]
 parse-cl-loop: I64 -> U32 -> U32 -> U64 -> [MVar] ClParseRes
 parse-cl-loop base pos end acc =
   if ge-u32 pos end then ClParseRes 1 0 0 0 acc
@@ -1350,7 +1347,6 @@ is-host-char ch =
 
 #[inline(never)]
 #[no-alloc]
-#[diverges]
 host-val-tail: I64 -> U32 -> U32 -> [MVar] Bool
 host-val-tail base pos end =
   if ge-u32 pos end then b-true
@@ -2371,7 +2367,6 @@ finish-chunk-size-crlf base start cr-pos end acc =
 -- | Scan RFC 9110 §5.6.4 `quoted-string` starting immediately after the opening `"`.
 -- Returns next byte offset after closing `"`, or `-1` (need more), `-2` (bare LF), `-3` (bad syntax).
 #[no-alloc]
-#[diverges]
 scan-chunk-ext-quoted: I64 -> U32 -> U32 -> [MVar] I32
 scan-chunk-ext-quoted base pos end =
   if ge-u32 pos end then -1
@@ -3013,7 +3008,6 @@ status-line-err code = StatusLineRes code 1 0 0 0 0
 -- or malformed status lines so errors fail immediately without waiting.
 #[inline(never)]
 #[no-alloc]
-#[diverges]
 check-resp-version-prefix: I64 -> U32 -> U32 -> [MVar] U8
 check-resp-version-prefix base len idx =
   if ge-u32 idx len then h1-need-more

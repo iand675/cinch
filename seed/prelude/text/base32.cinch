@@ -271,7 +271,6 @@ store-ten-bytes out oi p0 p1 =
   else ()
 
 -- | Encode ten-byte chunks into sixteen-byte SIMD stores using an unboxed I64 loop.
-#[diverges]
 encode-loop10-i64: Bytes -> I64 -> Bytes -> I64 -> U8 -> (Nat, Nat)
 encode-loop10-i64 input i out oi mode =
   let n = bytes-len-i64 input in
@@ -300,7 +299,6 @@ encode-loop10 input i out oi mode =
   else (i, oi)
 
 -- | Decode consecutive sixteen-byte standard-alphabet chunks into ten-byte output blocks.
-#[diverges]
 decode-fast16-std: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
 decode-fast16-std input i out oi =
   let n = bytes-len-i64 input in
@@ -332,7 +330,6 @@ decode-fast16-std input i out oi =
   else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
 
 -- | Decode consecutive sixteen-byte extended-hex chunks into ten-byte output blocks.
-#[diverges]
 decode-fast16-hex: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
 decode-fast16-hex input i out oi =
   let n = bytes-len-i64 input in
@@ -466,7 +463,6 @@ base32-encoding alphabet = if bytes-len alphabet == 32 then
   else Err (Base32AlphabetLength (bytes-len alphabet))
 
 -- | Store symbol indices plus one in a zero-initialized private inverse table, preserving first-error precedence.
-#[diverges]
 validate-alphabet: Bytes -> Bytes -> Nat -> Result Base32ConfigError Base32Encoding
 validate-alphabet alphabet inverse i =
   if i < 32 && i < bytes-len alphabet then
@@ -579,7 +575,6 @@ pad-config-output out at end byte = if at < end && at < bytes-len out && byte <=
   else ()
 
 -- | Write remaining five-byte quanta and one exact scalar fringe into an already sized output interval.
-#[diverges]
 encode-config-tail: Base32Encoding -> Bytes -> Nat -> Bytes -> Nat -> Unit
 encode-config-tail encoding input at out oi =
   if at + 5 <= bytes-len input && oi + 8 <= bytes-len out then

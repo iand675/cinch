@@ -485,7 +485,6 @@ br-refill br = case br of
       else br-refill-bytes src pos (mask-low-u64 buf n32) nbits
 
 -- | Load remaining tail bytes one by one while nbits <= 55 (keeping nbits <= 63).
-#[diverges]
 br-refill-bytes: Bytes -> Nat -> U64 -> Nat -> BitReader
 br-refill-bytes src pos buf nbits =
   if pos < bytes-len src && nbits <= 55 then
@@ -560,7 +559,6 @@ data CanonTables
   | CanonTables: Bytes -> Bytes -> Bytes -> Bytes -> Bytes -> CanonTables
 
 -- | Count code-length occurrences and verify all lengths are <= 15.
-#[diverges]
 count-lengths: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat -> Nat -> Result FlateError (Nat, Nat)
 count-lengths lens count i counts max-len num-syms err-off =
   if i >= count then Ok (max-len, num-syms)
@@ -574,7 +572,6 @@ count-lengths lens count i counts max-len num-syms err-off =
 
 -- | Validate Kraft's inequality: reject oversubscribed codes and incomplete
 -- multi-symbol trees (permitting a single symbol of length 1).
-#[diverges]
 check-kraft: Bytes -> Nat -> Nat -> Nat -> Bool
 check-kraft counts bits left num-syms =
   if bits > 15 then
@@ -588,7 +585,6 @@ check-kraft counts bits left num-syms =
     else check-kraft counts (bits + 1) (avail - cnt) num-syms
 
 -- | Compute canonical first code and first symbol-array offset for each length 1..15.
-#[diverges]
 compute-canonical-starts: CanonTables -> Nat -> Nat -> Nat -> Unit
 compute-canonical-starts tables bits code off =
   if bits > 15 then ()
@@ -701,7 +697,6 @@ make-fixed-lit-table u = do
     Err e -> HuffTable 0 (bytes-new 2048) (bytes-new 64) (bytes-new 64) (bytes-new 64) (bytes-new 4)
 
 -- | Populate the 288 fixed literal/length code lengths.
-#[diverges]
 fill-fixed-lit-lens: Bytes -> Nat -> Unit
 fill-fixed-lit-lens lens i =
   if i >= 288 then ()
@@ -719,7 +714,6 @@ make-fixed-dist-table u = do
     Err e -> HuffTable 0 (bytes-new 2048) (bytes-new 64) (bytes-new 64) (bytes-new 64) (bytes-new 4)
 
 -- | Fill count consecutive bytes with a constant value.
-#[diverges]
 fill-const-bytes: Bytes -> Nat -> Nat -> Nat -> Unit
 fill-const-bytes b i count val =
   if i >= count then ()
@@ -972,7 +966,6 @@ decode-dynamic-block br ob is-final = do
                       decode-huff-block br5 ob ltab dtab is-final
 
 -- | Read HCLEN 3-bit code-length alphabet lengths in RFC 1951 transmission order.
-#[diverges]
 read-cl-lens: (seq: ResultSequencing FlateError) => BitReader -> Bytes -> Nat -> Nat -> Result FlateError BitReader
 read-cl-lens br cl-lens i hclen =
   if i >= hclen then Ok br
@@ -1531,7 +1524,6 @@ data PmLevel
   | PmLevel: Bytes -> Nat -> Bytes -> Nat -> PmLevel
 
 -- | Collect all symbols with non-zero frequency into parallel symbol and weight arrays.
-#[diverges]
 collect-active-syms: Bytes -> Nat -> Nat -> Bytes -> Bytes -> Nat -> Nat
 collect-active-syms freqs count i sym-arr wt-arr m =
   if i >= count then m
@@ -1544,7 +1536,6 @@ collect-active-syms freqs count i sym-arr wt-arr m =
       collect-active-syms freqs count (i + 1) sym-arr wt-arr (m + 1)
 
 -- | Sort active symbols by (weight ascending, symbol ascending) via insertion sort.
-#[diverges]
 sort-leaves: Bytes -> Bytes -> Nat -> Nat -> Unit
 sort-leaves sym-arr wt-arr i m =
   if i >= m then ()
@@ -1575,7 +1566,6 @@ insert-leaf sym-arr wt-arr j kw ks =
       set-w sym-arr j ks
 
 -- | Seed level 0 of package-merge with the sorted leaf weights and identity leaf counts.
-#[diverges]
 init-pm-level0: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 init-pm-level0 wt-arr prev-w leaf-prefix i m =
   if i >= m then set-w leaf-prefix m m
@@ -1633,7 +1623,6 @@ backtrack-pm leaf-prefix stride depths k c =
       else backtrack-pm leaf-prefix stride depths (k - 1) (sub-sat c lc * 2)
 
 -- | Increment bit length for the first lc sorted leaves.
-#[diverges]
 bump-depths: Bytes -> Nat -> Nat -> Unit
 bump-depths depths i lc =
   if i >= lc then ()
@@ -1642,7 +1631,6 @@ bump-depths depths i lc =
     bump-depths depths (i + 1) lc
 
 -- | Scatter computed bit lengths from sorted leaf order back to symbol indices.
-#[diverges]
 assign-leaf-lens: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 assign-leaf-lens sym-arr depths lens i m =
   if i >= m then ()
@@ -1663,7 +1651,6 @@ build-enc-codes lens count = do
   codes
 
 -- | Count code lengths 1..15 for encoder codeword assignment.
-#[diverges]
 count-enc-lens: Bytes -> Nat -> Nat -> Bytes -> Unit
 count-enc-lens lens count i counts =
   if i >= count then ()
@@ -1674,7 +1661,6 @@ count-enc-lens lens count i counts =
     count-enc-lens lens count (i + 1) counts
 
 -- | Compute canonical starting codes per length 1..15 for encoding.
-#[diverges]
 compute-enc-starts: Bytes -> Bytes -> Nat -> Nat -> Unit
 compute-enc-starts counts next-code bits code =
   if bits > 15 then ()
@@ -1683,7 +1669,6 @@ compute-enc-starts counts next-code bits code =
     compute-enc-starts counts next-code (bits + 1) ((code + get-w counts bits) * 2)
 
 -- | Assign bit-reversed canonical codewords ready for direct LSB-first emission.
-#[diverges]
 assign-enc-codes: Bytes -> Nat -> Nat -> Bytes -> Bytes -> Unit
 assign-enc-codes lens count sym next-code codes =
   if sym >= count then ()
@@ -1770,7 +1755,6 @@ trim-hclen cl-lens k =
   else trim-hclen cl-lens (k - 1)
 
 -- | Compute total Huffman bit cost of symbols given frequencies and code lengths.
-#[diverges]
 huff-bit-cost: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat
 huff-bit-cost freqs lens count i acc =
   if i >= count then acc
@@ -1782,7 +1766,6 @@ huff-bit-cost freqs lens count i acc =
     huff-bit-cost freqs lens count (i + 1) (acc + f * l)
 
 -- | Compute fixed Huffman bit cost for literal/length frequencies.
-#[diverges]
 fixed-lit-cost: Bytes -> Nat -> Nat -> Nat
 fixed-lit-cost freqs i acc =
   if i >= 286 then acc
@@ -1791,7 +1774,6 @@ fixed-lit-cost freqs i acc =
     fixed-lit-cost freqs (i + 1) (acc + f * fixed-lit-len-of i)
 
 -- | Compute fixed Huffman bit cost for distance frequencies (5 bits each).
-#[diverges]
 fixed-dist-cost: Bytes -> Nat -> Nat -> Nat
 fixed-dist-cost freqs i acc =
   if i >= 30 then acc
@@ -1809,7 +1791,6 @@ extra-bits-cost lit-freq dist-freq i acc =
   else acc + get-w dist-freq 29 * dist-extra-of 29
 
 -- | Compute code-length tree RLE stream bit cost (Huffman bits + extra bits).
-#[diverges]
 cl-stream-cost: Bytes -> Bytes -> Nat -> Nat -> Nat
 cl-stream-cost cl-freq cl-lens i acc =
   if i >= 19 then acc
@@ -1873,7 +1854,6 @@ emit-fixed-block bw tokens tok-count final-bit =
   bw-put-bits bw2 0 7
 
 -- | Emit fixed Huffman codewords for every buffered literal and match token.
-#[diverges]
 emit-fixed-tokens: BitWriter -> Bytes -> Nat -> Nat -> BitWriter
 emit-fixed-tokens bw tokens i tok-count =
   if i >= tok-count then bw
@@ -1935,7 +1915,6 @@ data DynTables
   | DynTables: Bytes -> Bytes -> Bytes -> Bytes -> DynTables
 
 -- | Write HCLEN 3-bit code-length alphabet lengths in RFC 1951 transmission order.
-#[diverges]
 emit-cl-header-lens: BitWriter -> Bytes -> Nat -> Nat -> BitWriter
 emit-cl-header-lens bw cl-lens i hclen =
   if i >= hclen then bw
@@ -1944,7 +1923,6 @@ emit-cl-header-lens bw cl-lens i hclen =
     emit-cl-header-lens bw1 cl-lens (i + 1) hclen
 
 -- | Write the Huffman-coded RLE sequence of literal/length and distance code lengths.
-#[diverges]
 emit-cl-rle-stream: BitWriter -> Bytes -> Nat -> Nat -> Bytes -> Bytes -> BitWriter
 emit-cl-rle-stream bw rle-buf i rle-len cl-codes cl-lens =
   if i >= rle-len then bw
@@ -1979,7 +1957,6 @@ emit-dyn-match bw tok tabs = case tabs of
     bw-put-bits bw3 dval dextra
 
 -- | Emit dynamic Huffman codewords for every buffered literal and match token.
-#[diverges]
 emit-dyn-tokens: BitWriter -> Bytes -> Nat -> Nat -> DynTables -> BitWriter
 emit-dyn-tokens bw tokens i tok-count tabs =
   if i >= tok-count then bw
@@ -2057,7 +2034,6 @@ seed-dict-hash win head prev i dlen =
     seed-dict-hash win head prev (i + 1) dlen
 
 -- | Insert intermediate positions of a chosen match into the hash table.
-#[diverges]
 insert-match-positions: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 insert-match-positions win head prev pos end win-len =
   if pos >= end || pos + 3 > win-len then ()
@@ -2098,7 +2074,6 @@ find-match ctx pos cand1 best-len best-dist steps = case ctx of
           find-match ctx pos next-cand1 nl nd (steps + 1)
 
 -- | Compare bytes at cand + k and pos + k up to max-len.
-#[diverges]
 match-len-from: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat
 match-len-from win cand pos k max-len =
   if k >= max-len then k
@@ -2130,7 +2105,6 @@ push-match-token tokens lit-freq dist-freq tok-count mlen dist = do
   tok-count + 1
 
 -- | Zero a 32-bit word array of count entries.
-#[diverges]
 zero-words: Bytes -> Nat -> Nat -> Unit
 zero-words buf i count =
   if i >= count then ()
@@ -2269,7 +2243,6 @@ compress-huff-only-loop bw hctx pos = case hctx of
       else compress-huff-only-loop bw1 hctx (pos + chunk)
 
 -- | Populate literal tokens and frequencies for one Huffman-only block.
-#[diverges]
 fill-huff-only-tokens: Bytes -> Nat -> Nat -> Bytes -> Bytes -> Nat -> Unit
 fill-huff-only-tokens input base chunk tokens lit-freq i =
   if i >= chunk then ()

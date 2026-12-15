@@ -158,12 +158,10 @@ subtract lhs rhs = if lhs >= rhs then lhs - rhs else 0
 white: Nat -> Bool
 white byte = byte == 32 || byte == 9 || byte == 10 || byte == 13
 
-#[diverges]
 skip-space: Bytes -> Nat -> Nat -> Nat
 skip-space source pos limit =
   if pos < limit && white (at source pos) then skip-space source (pos + 1) limit else pos
 
-#[diverges]
 name-stop: Bytes -> Nat -> Nat -> Nat
 name-stop source pos limit =
   if pos >= limit then pos else
@@ -171,7 +169,6 @@ name-stop source pos limit =
     if white byte || byte == 47 || byte == 61 || byte == 62 || byte == 63 then pos
     else name-stop source (pos + 1) limit
 
-#[diverges]
 until-byte: Bytes -> Nat -> Nat -> Nat -> Nat
 until-byte source pos limit byte =
   if pos >= limit || at source pos == byte then pos

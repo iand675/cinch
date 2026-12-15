@@ -1128,7 +1128,6 @@ decimal-exponent input at total = if at < bytes-len input then
   else total
 
 -- | Collect a bounded coefficient's digits without its sign or decimal point.
-#[diverges]
 decimal-digits: Bytes -> Nat -> Nat -> List (InRange 0 255 Nat) -> Bytes
 decimal-digits input at end reversed = if at < end && end <= bytes-len input then
   let byte = bytes-get input at in decimal-digits input (at + 1) end (if byte >= 48 && byte <= 57 then Cons byte reversed else reversed)
@@ -1158,7 +1157,6 @@ codec-fill-zeros buf at count =
     codec-fill-zeros buf (at + 1) (count - 1)
 
 -- | Copy digits from `input[at..end)` into `out[dst..)` skipping `'.'`.
-#[diverges]
 codec-copy-digits: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat
 codec-copy-digits input at end out dst =
   if at >= end || at >= bytes-len input then dst
@@ -1811,7 +1809,6 @@ binary-error-value input prefix prior =
   else prior
 
 -- | Scan remaining scalar bytes for CR or LF within a checked binary text buffer.
-#[diverges]
 binary-linebreak-tail: Bytes -> I64 -> I64
 binary-linebreak-tail input at =
   if 0 <= at && at < bytes-len-i64 input then
@@ -1821,7 +1818,6 @@ binary-linebreak-tail input at =
   else -1
 
 -- | Scan complete sixteen-byte SIMD blocks for CR or LF before checking the scalar fringe.
-#[diverges]
 binary-linebreak-blocks: Bytes -> I64 -> I64
 binary-linebreak-blocks input at =
   let n = bytes-len-i64 input in
@@ -1985,7 +1981,6 @@ json-byte-key: forall k. String -> (k -> k -> I64) -> (JsonWriteOptions -> k -> 
 json-byte-key label compare encode decode = KeySpec label compare (key-encode-bytes encode) decode
 
 -- | Finish one bounded scalar ASCII fringe using bounded byte reads.
-#[diverges]
 key-ascii-fringe: Bytes -> I64 -> I64 -> I64
 key-ascii-fringe input start at =
   if 0 <= at && at < bytes-len-i64 input then
@@ -1994,7 +1989,6 @@ key-ascii-fringe input start at =
   else wrapping-sub-i64 at start
 
 -- | Traverse complete sixteen-byte ASCII SIMD blocks and jump straight to the first non-ASCII lane.
-#[diverges]
 key-ascii-distance: Bytes -> I64 -> I64 -> I64
 key-ascii-distance input start at =
   let n = bytes-len-i64 input in
@@ -2009,7 +2003,6 @@ key-ascii-distance input start at =
   else key-ascii-fringe input start at
 
 -- | Validate scalar UTF-8 after bulk ASCII intervals without allocating a temporary string.
-#[diverges]
 key-valid-utf8-from: Bytes -> Nat -> Bool
 key-valid-utf8-from input at = if at <= bytes-len input then
   let start = nat-to-i64 at in

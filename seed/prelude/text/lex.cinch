@@ -197,7 +197,6 @@ peek-char s = case peek-pair s of
 
 -- The n-th character ahead of the cursor (0 is the cursor), the
 -- compiler's `peek_at`.
-#[diverges]
 peek-at: Scan -> U64 -> Option Char
 peek-at s n = case peek-pair s of
   None -> None
@@ -616,7 +615,6 @@ lex-multiplicity s =
         _ -> None
     _ -> None
 
-#[diverges]
 skip-n-chars: Scan -> U64 -> Scan
 skip-n-chars s n = if eq-u64 n 0 then s else skip-n-chars (skip-char s) (wrapping-sub-u64 n 1)
 
@@ -921,7 +919,6 @@ bytes-to-string-at b i j =
 -- The compiler trims an attribute's `= value` text, so the inner text
 -- `#[flag=true ]` carries is `flag=true`: walk back over the
 -- whitespace before the `]`.
-#[diverges]
 trim-attr-end: Bytes -> U64 -> U64
 trim-attr-end b j =
   if eq-u64 j 0 then 0

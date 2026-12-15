@@ -142,7 +142,6 @@ data SqlAnalysis = {
 -- 2. String Case-Folding & Identifier Lookup Helpers
 -- =========================================================================
 
-#[diverges]
 ascii-lower-loop: Bytes -> Nat -> List U8 -> List U8
 ascii-lower-loop bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -158,19 +157,16 @@ ascii-lower s =
     Some out -> out
     None -> s
 
-#[diverges]
 str-list-mem: String -> List String -> Bool
 str-list-mem wanted xs = case xs of
   Nil -> False
   x : rest -> x == wanted || str-list-mem wanted rest
 
-#[diverges]
 all-in-list: List String -> List String -> Bool
 all-in-list needles hay = case needles of
   Nil -> True
   n : rest -> str-list-mem n hay && all-in-list rest hay
 
-#[diverges]
 lookup-catalog-table: PgSchemaCatalog -> PgQualName -> Option CatalogTable
 lookup-catalog-table cat qn =
   let
@@ -178,7 +174,6 @@ lookup-catalog-table cat qn =
     target-sch = ascii-lower <$> qn.schema
   in find-table-loop cat.tables target-sch target-name
 
-#[diverges]
 find-table-loop: List CatalogTable -> Option String -> String -> Option CatalogTable
 find-table-loop ts sch-opt tname = case ts of
   Nil -> None
@@ -190,7 +185,6 @@ find-table-loop ts sch-opt tname = case ts of
         Some s -> ascii-lower t.schema-name == s
     in if name-ok && sch-ok then Some t else find-table-loop rest sch-opt tname
 
-#[diverges]
 find-col-in-list: List CatalogColumn -> String -> Option CatalogColumn
 find-col-in-list cols wanted = case cols of
   Nil -> None
@@ -213,7 +207,6 @@ data ScopeBinding = {
   force-nullable: Bool,
 }
 
-#[diverges]
 mark-all-nullable: List ScopeBinding -> List ScopeBinding
 mark-all-nullable bs = case bs of
   Nil -> Nil
@@ -303,7 +296,6 @@ synthesize-cte-table cat ctes wanted = case ctes of
 --   * `col IS NOT NULL`
 --   * `col = rhs` / `col <> rhs` / `col < rhs` / `col <= rhs` / `col > rhs` / `col >= rhs`
 --     (SQL strict comparison predicates filter out `NULL` rows when top-level in `WHERE`!).
-#[diverges]
 extract-where-nonnull-refs: PgExpr -> List (Option String, String)
 extract-where-nonnull-refs e = case e of
   ExprIsNull inner True _ ->
@@ -326,7 +318,6 @@ col-ref-list e = case e of
   ExprCast inner _ _ -> col-ref-list inner
   _ -> Nil
 
-#[diverges]
 is-refined-not-null: Option String -> String -> List (Option String, String) -> Bool
 is-refined-not-null q-opt cname refs = case refs of
   Nil -> False
@@ -339,7 +330,6 @@ is-refined-not-null q-opt cname refs = case refs of
         (_, None) -> True
     in (col-match && qual-match) || is-refined-not-null q-opt cname rest
 
-#[diverges]
 resolve-scoped-column:
   List ScopeBinding ->
   List (Option String, String) ->
@@ -358,7 +348,6 @@ resolve-scoped-column scope nonnull-refs q-opt raw-col =
         refined-nn = base-nn || is-refined-not-null qlow cname nonnull-refs
       in (ascii-lower col-meta.sql-type, if refined-nn then NotNull else Null)
 
-#[diverges]
 find-in-scope: List ScopeBinding -> Option String -> String -> Option (CatalogColumn, Bool)
 find-in-scope scope qlow cname = case scope of
   Nil -> None
@@ -552,7 +541,6 @@ infer-target-name idx item = case item.alias of
     ExprCast (ExprColumn _ c _) _ _ -> c
     _ -> "col" <> show idx
 
-#[diverges]
 expand-scope-star: List ScopeBinding -> List (Option String, String) -> Option String -> List AnalyzedColumn
 expand-scope-star scope refs qual-opt = case scope of
   Nil -> Nil
@@ -612,7 +600,6 @@ analyze-dml-returning cat tbl-name ret-items =
         scope = collect-from-scope cat Nil (FromTable tbl-name None False)
       in analyze-targets-loop cat scope Nil False 0 ret-items
 
-#[diverges]
 expr-has-top-agg: PgExpr -> Bool
 expr-has-top-agg e = case e of
   ExprCall qn _ is-star args has-over _ _ ->
@@ -628,20 +615,17 @@ expr-has-top-agg e = case e of
   ExprBinaryOp _ a b _ -> expr-has-top-agg a || expr-has-top-agg b
   _ -> False
 
-#[diverges]
 any-expr-has-agg: List PgExpr -> Bool
 any-expr-has-agg es = case es of
   Nil -> False
   e : rest -> expr-has-top-agg e || any-expr-has-agg rest
 
-#[diverges]
 targets-have-ungrouped-agg: List PgTargetItem -> Bool
 targets-have-ungrouped-agg ts = case ts of
   Nil -> False
   t : rest -> expr-has-top-agg t.expr || targets-have-ungrouped-agg rest
 
 -- | Extract column names equated to a scalar/parameter in a conjunctive `WHERE` clause (`col = expr`).
-#[diverges]
 extract-where-eq-cols: PgExpr -> List String
 extract-where-eq-cols e = case e of
   ExprBinaryOp op lhs rhs _ ->
@@ -655,7 +639,6 @@ extract-where-eq-cols e = case e of
     else Nil
   _ -> Nil
 
-#[diverges]
 matches-any-unique-key: CatalogTable -> List String -> List (List String) -> Bool
 matches-any-unique-key tbl eq-cols ukeys = case ukeys of
   Nil -> False
@@ -666,7 +649,6 @@ matches-any-unique-key tbl eq-cols ukeys = case ukeys of
     in (list-length uk-low > 0 && all-not-null && all-in-list uk-low eq-cols)
       || matches-any-unique-key tbl eq-cols rest
 
-#[diverges]
 all-cols-not-null: CatalogTable -> List String -> Bool
 all-cols-not-null tbl cnames = case cnames of
   Nil -> True
@@ -715,13 +697,11 @@ merge-access a b =
   else if a == RequiresStandby || b == RequiresStandby then RequiresStandby
   else RequiresReadable
 
-#[diverges]
 ctes-required-access: List PgCteItem -> RequiredAccess
 ctes-required-access ctes = case ctes of
   Nil -> RequiresReadable
   c : rest -> merge-access (stmt-required-access c.query) (ctes-required-access rest)
 
-#[diverges]
 expr-required-access: PgExpr -> RequiredAccess
 expr-required-access e = case e of
   ExprCall qn _ _ args _ _ _ ->
@@ -740,19 +720,16 @@ expr-required-access e = case e of
   ExprExists sel _ -> select-required-access sel
   _ -> RequiresReadable
 
-#[diverges]
 exprs-required-access: List PgExpr -> RequiredAccess
 exprs-required-access es = case es of
   Nil -> RequiresReadable
   e : rest -> merge-access (expr-required-access e) (exprs-required-access rest)
 
-#[diverges]
 targets-required-access: List PgTargetItem -> RequiredAccess
 targets-required-access ts = case ts of
   Nil -> RequiresReadable
   t : rest -> merge-access (expr-required-access t.expr) (targets-required-access rest)
 
-#[diverges]
 select-required-access: PgSelectAst -> RequiredAccess
 select-required-access sel =
   let
@@ -765,7 +742,6 @@ select-required-access sel =
       Some (_, l, r) -> merge-access (select-required-access l) (select-required-access r)
   in merge-access a0 (merge-access a1 (merge-access a2 (merge-access a3 a4)))
 
-#[diverges]
 stmt-required-access: PgStmt -> RequiredAccess
 stmt-required-access stmt = case stmt of
   StmtSelect sel -> select-required-access sel
@@ -778,7 +754,6 @@ max-nat a b = if a >= b then a else b
 has-returning-aliases: PgReturningAlias -> Bool
 has-returning-aliases ra = is-some ra.old-alias || is-some ra.new-alias
 
-#[diverges]
 cst-contains-kw: String -> PgCst -> Bool
 cst-contains-kw kw node = case node of
   CstToken tok -> case tok.payload of
@@ -788,13 +763,11 @@ cst-contains-kw kw node = case node of
   CstRule _ _ nm _ children ->
     ascii-lower nm == kw || cst-list-contains-kw kw children
 
-#[diverges]
 cst-list-contains-kw: String -> List PgCst -> Bool
 cst-list-contains-kw kw xs = case xs of
   Nil -> False
   x : rest -> cst-contains-kw kw x || cst-list-contains-kw kw rest
 
-#[diverges]
 expr-min-version: PgExpr -> Nat
 expr-min-version e = case e of
   ExprCall qn _ _ args _ ignore-nulls _ ->
@@ -819,13 +792,11 @@ expr-min-version e = case e of
     else pg-v14
   _ -> pg-v14
 
-#[diverges]
 exprs-min-version: List PgExpr -> Nat
 exprs-min-version es = case es of
   Nil -> pg-v14
   e : rest -> max-nat (expr-min-version e) (exprs-min-version rest)
 
-#[diverges]
 from-min-version: PgFromItem -> Nat
 from-min-version fi = case fi of
   FromJoin _ l r on-opt _ ->
@@ -837,25 +808,21 @@ from-min-version fi = case fi of
     if cst-contains-kw "json_table" cst then pg-v17 else pg-v14
   _ -> pg-v14
 
-#[diverges]
 from-list-min-version: List PgFromItem -> Nat
 from-list-min-version fs = case fs of
   Nil -> pg-v14
   f : rest -> max-nat (from-min-version f) (from-list-min-version rest)
 
-#[diverges]
 ctes-min-version: List PgCteItem -> Nat
 ctes-min-version cs = case cs of
   Nil -> pg-v14
   c : rest -> max-nat (stmt-min-version c.query) (ctes-min-version rest)
 
-#[diverges]
 targets-min-version: List PgTargetItem -> Nat
 targets-min-version ts = case ts of
   Nil -> pg-v14
   t : rest -> max-nat (expr-min-version t.expr) (targets-min-version rest)
 
-#[diverges]
 select-min-version: PgSelectAst -> Nat
 select-min-version sel =
   let
@@ -868,7 +835,6 @@ select-min-version sel =
       Some (_, l, r) -> max-nat (select-min-version l) (select-min-version r)
   in max-nat v0 (max-nat v1 (max-nat v2 (max-nat v3 v4)))
 
-#[diverges]
 col-constraints-min-version: List PgColConstraint -> Nat
 col-constraints-min-version cs = case cs of
   Nil -> pg-v14
@@ -880,13 +846,11 @@ col-constraints-min-version cs = case cs of
           _ -> pg-v14
     in max-nat vc (col-constraints-min-version rest)
 
-#[diverges]
 col-specs-min-version: List PgColumnSpec -> Nat
 col-specs-min-version cols = case cols of
   Nil -> pg-v14
   c : rest -> max-nat (col-constraints-min-version c.constraints) (col-specs-min-version rest)
 
-#[diverges]
 tbl-constraints-min-version: List PgTableConstraintSpec -> Nat
 tbl-constraints-min-version cs = case cs of
   Nil -> pg-v14
@@ -898,7 +862,6 @@ tbl-constraints-min-version cs = case cs of
           _ -> pg-v14
     in max-nat vc (tbl-constraints-min-version rest)
 
-#[diverges]
 stmt-min-version: PgStmt -> Nat
 stmt-min-version stmt = case stmt of
   StmtSelect sel -> select-min-version sel
@@ -937,7 +900,6 @@ stmt-min-version stmt = case stmt of
 -- 7. Bidirectional `${hole}` Parameter Type Inference
 -- =========================================================================
 
-#[diverges]
 upsert-hole: AnalyzedHole -> List AnalyzedHole -> List AnalyzedHole
 upsert-hole h hs = case hs of
   Nil -> [h]
@@ -950,7 +912,6 @@ upsert-hole h hs = case hs of
     else if h.hole-index < cur.hole-index then h : cur : rest
     else cur : upsert-hole h rest
 
-#[diverges]
 merge-holes: List AnalyzedHole -> List AnalyzedHole -> List AnalyzedHole
 merge-holes src dst = case src of
   Nil -> dst
@@ -1057,7 +1018,6 @@ infer-holes-in-select cat sel =
     h5 = case sel.offset-count of { None -> Nil; Some o -> infer-holes-in-expr cat scope (Some ("int8", NotNull)) o }
   in merge-holes h0 (merge-holes h1 (merge-holes h2 (merge-holes h3 (merge-holes h4 h5))))
 
-#[diverges]
 lookup-table-col-expect: Option CatalogTable -> String -> Option (String, Nullity)
 lookup-table-col-expect tbl-opt col-name = case tbl-opt of
   None -> None
@@ -1142,7 +1102,6 @@ infer-holes-in-stmt cat stmt = case stmt of
 
 -- | Splice `parts: List String` (`N + 1` literal pieces around `N` `${expr}` holes)
 -- into PostgreSQL `$1, $2, ...` parameterized SQL.
-#[diverges]
 render-island-placeholder-sql: List String -> Nat -> String
 render-island-placeholder-sql parts idx1 = case parts of
   Nil -> ""
@@ -1211,7 +1170,6 @@ data PgSqlFragment = {
 
 -- | Default `sql!{ ... ${pg-param reg val} ... }` syntax-island handler turning literal
 -- chunks and interpolated `PgParam`s into a binary-bound `PgSqlFragment`.
-#[diverges]
 sql: List String -> List PgParam -> PgSqlFragment
 sql parts params = PgSqlFragment {
   sql = render-island-placeholder-sql parts 1,

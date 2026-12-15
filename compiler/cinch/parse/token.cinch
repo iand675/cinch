@@ -752,6 +752,14 @@ profile-attribute: String -> Option String
 profile-attribute raw =
   let attr = string-strip raw in
   if attr == "deny-warnings" then Some "deny-warnings"
+  else if string-starts-with "allow(" attr && string-ends-with ")" attr then
+    let len = string-length attr in
+    if 8 <= len then Some ("allow:" <> string-strip (string-slice attr 6 (len - 1)))
+    else None
+  else if string-starts-with "deny(" attr && string-ends-with ")" attr then
+    let len = string-length attr in
+    if 7 <= len then Some ("deny:" <> string-strip (string-slice attr 5 (len - 1)))
+    else None
   else if string-starts-with "global-allocator(" attr && string-ends-with ")" attr then
     let len = string-length attr in
     if 19 <= len then

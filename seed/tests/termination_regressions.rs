@@ -64,7 +64,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64, lt-i64, gt-i64, le-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, ne-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, raw-div-u64, lt-i64, gt-i64, le-i64, ne-i64, wrapping-add-i64, wrapping-sub-i64, lt-isize, wrapping-sub-isize
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -87,6 +87,11 @@ length x = x
 -- They live in the base: the reader gives a step its meaning only when the
 -- name resolves to the base library's definition.
 foreign import ccall \"cinch.prim.eqU64\" eq-u64: U64 -> U64 -> Bool
+foreign import ccall \"cinch.prim.neU64\" ne-u64: U64 -> U64 -> Bool
+raw-div-u64: U64 -> U64 -> U64
+raw-div-u64 0 _ = 0
+raw-div-u64 x _ = x
+foreign import ccall \"cinch.prim.neI64\" ne-i64: I64 -> I64 -> Bool
 foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.saturatingSubU64\" saturating-sub-u64: U64 -> U64 -> U64
@@ -2913,7 +2918,8 @@ fn foldr_and_foldl_with_excess_cps_arguments_do_not_drop_callback_loops() {
         let entry = dir.join(format!("{tag}.cinch"));
         std::fs::write(
             &entry,
-            format!("import data/list (List, Nil, Cons, foldr, foldl)\n{body}main: Int\nmain = 0\n"),
+            format!("import data/list (List, Nil, Cons, foldr, foldl)\n{body}main: Int
+main = 0\n"),
         )
         .expect("write entry");
         let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
@@ -7396,4 +7402,320 @@ fn round18_audit_fixtures_from_disk() {
             );
         }
     }
+}
+
+fn check_fixture_output(tag: &str, source: &str) -> (bool, String) {
+    let dir = scratch(tag);
+    let entry = dir.join("Main.cinch");
+    std::fs::write(&entry, source).expect("write entry");
+    let base = fixture_base();
+    let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .env("CINCH_BASE", base)
+        .env("CINCH_STDLIB", base)
+        .arg("check")
+        .arg(&entry)
+        .output()
+        .expect("run cinch");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn inequality_let_shift_div_and_branch_facts_are_sound() {
+    // 1. Positive: `let q = wrapping-shr-u64 v 4 in if ne-u64 q 0 then recur q` (`write-u64-hex-back` shape).
+    accepts(
+        "ne-u64-let-shr-pos",
+        r#"
+export main
+hex-digits: U64 -> U64 -> U64
+hex-digits acc v =
+  let q = wrapping-shr-u64 v 4 in
+  if ne-u64 q 0 then hex-digits (wrapping-add-u64 acc 1) q else acc
+main: Int
+main = let _ = hex-digits 1 255 in 0
+"#,
+    );
+
+    // 2. Positive: inline `if ne-u64 (raw-div-u64 v 10) 0` without `let`.
+    accepts(
+        "ne-u64-inline-div-pos",
+        r#"
+export main
+dec-count: U64 -> U64 -> U64
+dec-count acc v =
+  if ne-u64 (raw-div-u64 v 10) 0 then dec-count (wrapping-add-u64 acc 1) (raw-div-u64 v 10) else acc
+main: Int
+main = let _ = dec-count 1 1234 in 0
+"#,
+    );
+
+    // 3. Negative: `wrapping-shr-u64 v 0` does NOT decrease `v` even when `ne-u64 q 0`.
+    rejects(
+        "ne-u64-let-shr-zero-neg",
+        r#"
+export main
+bad-shr: U64 -> U64
+bad-shr v =
+  let q = wrapping-shr-u64 v 0 in
+  if ne-u64 q 0 then bad-shr q else 0
+main: Int
+main = let _ = bad-shr 5 in 0
+"#,
+        "not proved terminating",
+    );
+
+    // 4. Negative: `ne-u64 q 1` leaves `q = 0` reachable (`v = 0` loops forever!).
+    rejects(
+        "ne-u64-one-allows-zero-neg",
+        r#"
+export main
+bad-ne-one: U64 -> U64
+bad-ne-one v =
+  let q = wrapping-shr-u64 v 4 in
+  if ne-u64 q 1 then bad-ne-one q else 0
+main: Int
+main = let _ = bad-ne-one 0 in 0
+"#,
+        "not proved terminating",
+    );
+
+    // 5. Positive: `let step = if c then a else b` (`repeat-double` shape with `filled > 0` guard).
+    accepts(
+        "let-if-branch-facts-pos",
+        r#"
+export main
+#[decreases(total - filled)]
+rep-double: I64 -> I64 -> I64
+rep-double filled total =
+  if le-i64 filled 0 then 0
+  else if gt-i64 filled total then 0
+  else if le-i64 total filled then filled
+  else
+    let left = wrapping-sub-i64 total filled in
+    let step = if lt-i64 filled left then filled else left in
+    rep-double (wrapping-add-i64 filled step) total
+main: Int
+main = let _ = rep-double 8 100 in 0
+"#,
+    );
+
+    // 6. Negative: `let step = if ...` without `filled > 0` guard (`filled = 0` loops forever!).
+    rejects(
+        "let-if-branch-facts-zero-neg",
+        r#"
+export main
+#[decreases(total - filled)]
+rep-double-bad: I64 -> I64 -> I64
+rep-double-bad filled total =
+  if gt-i64 filled total then 0
+  else if le-i64 total filled then filled
+  else
+    let left = wrapping-sub-i64 total filled in
+    let step = if lt-i64 filled left then filled else left in
+    rep-double-bad (wrapping-add-i64 filled step) total
+main: Int
+main = let _ = rep-double-bad 0 100 in 0
+"#,
+        "decreases",
+    );
+
+    // 7. Positive: parameter refinement + `case` pattern-bound field sort & refinement.
+    accepts(
+        "param-refine-and-case-field-sort-pos",
+        r#"
+data OptStep | NoStep | SomeStep { x: I64 | 1 <= x }
+export main
+step-down: I64 -> { s: I64 | 1 <= s } -> I64
+step-down n s =
+  if lt-i64 n s then 0 else step-down (wrapping-sub-i64 n s) s
+#[decreases(n)]
+step-opt: I64 -> OptStep -> I64
+step-opt n o = case o of
+  NoStep -> 0
+  SomeStep s ->
+    if lt-i64 n s then 0 else step-opt (wrapping-sub-i64 n s) o
+main: Int
+main = let _ = step-down 10 2 in let _ = step-opt 10 NoStep in 0
+"#,
+    );
+
+    // 8. Positive: `let lim = ...` guard bound synthesis (`bytes-len b - i` without `#[decreases]`).
+    accepts(
+        "let-bound-limit-guard-pos",
+        r#"
+export main
+scan-lim: Bytes -> Nat -> Nat
+scan-lim b i =
+  let lim = bytes-len b in
+  if i < lim then scan-lim b (i + 1) else i
+main: Int
+main = 0
+"#,
+    );
+}
+
+#[test]
+fn redundant_diverges_warning_respects_allow_deny_and_scc_soundness() {
+    // 1. Trivial non-recursive `#[diverges]` emits warning on stderr.
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-warn",
+        r#"
+export main
+#[diverges]
+id-div: Nat -> Nat
+id-div n = n
+main: Int
+main = let _ = id-div 3 in 0
+"#,
+    );
+    assert!(ok, "redundant-diverges must remain a non-fatal warning by default; stderr:\n{stderr}");
+    assert!(
+        stderr.contains("warning:") && stderr.contains("redundant"),
+        "expected redundant-diverges warning on stderr; got:\n{stderr}",
+    );
+
+    // 2. Proved self-recursive `#[diverges]` (`guard_measure_candidates` + `ne-u64`) emits warning.
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-loop-warn",
+        r#"
+export main
+#[diverges]
+shr-loop: U64 -> U64
+shr-loop v =
+  let q = wrapping-shr-u64 v 4 in
+  if ne-u64 q 0 then shr-loop q else 0
+main: Int
+main = let _ = shr-loop 255 in 0
+"#,
+    );
+    assert!(ok, "expected warning only; stderr:\n{stderr}");
+    assert!(
+        stderr.contains("shr-loop") && stderr.contains("redundant"),
+        "expected redundant-diverges warning for shr-loop; got:\n{stderr}",
+    );
+
+    // 3. `#[allow(redundant-diverges)]` suppresses the warning (even under `#[deny-warnings]`).
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-allow",
+        r#"
+#![deny-warnings]
+export main
+#[allow(redundant-diverges)]
+#[diverges]
+id-div: Nat -> Nat
+id-div n = n
+main: Int
+main = let _ = id-div 3 in 0
+"#,
+    );
+    assert!(ok, "#[allow(redundant-diverges)] must suppress warning even under #[deny-warnings]; stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("redundant"),
+        "expected suppressed warning; got:\n{stderr}",
+    );
+
+    // 4. `#[deny-warnings]` rejects redundant `#[diverges]`.
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-deny-warnings",
+        r#"
+#![deny-warnings]
+export main
+#[diverges]
+id-div: Nat -> Nat
+id-div n = n
+main: Int
+main = let _ = id-div 3 in 0
+"#,
+    );
+    assert!(!ok, "#[deny-warnings] must reject redundant #[diverges]");
+    assert!(
+        stderr.contains("redundant") && stderr.contains("denied by `#[deny-warnings]`"),
+        "expected deny-warnings error; got:\n{stderr}",
+    );
+
+    // 5. `#[deny(redundant-diverges)]` rejects redundant `#[diverges]` without `#[deny-warnings]`.
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-deny-attr",
+        r#"
+export main
+#[deny(redundant-diverges)]
+#[diverges]
+id-div: Nat -> Nat
+id-div n = n
+main: Int
+main = let _ = id-div 3 in 0
+"#,
+    );
+    assert!(!ok, "#[deny(redundant-diverges)] must reject redundant #[diverges]");
+    assert!(stderr.contains("redundant"), "expected redundant error; got:\n{stderr}");
+
+    // 6. Truly needed `#[diverges]` (non-terminating loop, caller of `#[diverges]`,
+    //    unproved mutual SCC, unproved local `letrec`) must NEVER warn.
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-needed-no-warn",
+        r#"
+export main
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+
+#[diverges]
+wrapper: Nat -> Nat
+wrapper n = spin n
+
+#[diverges]
+ping: Nat -> Nat
+ping n = pong n
+
+#[diverges]
+pong: Nat -> Nat
+pong n = ping n
+
+#[diverges]
+local-spin: Nat -> Nat
+local-spin n =
+  letrec go k = go k
+  in go n
+
+main: Int
+main = 0
+"#,
+    );
+    assert!(ok, "needed #[diverges] functions must compile; stderr:\n{stderr}");
+    assert!(
+        !stderr.contains("redundant"),
+        "must not emit false redundant-diverges warning for needed #[diverges]; got:\n{stderr}",
+    );
+
+    // 7. Terminating mutual SCC marked `#[diverges]` DOES warn for both members!
+    let (ok, stderr) = check_fixture_output(
+        "redundant-div-mutual-scc-warn",
+        r#"
+data T | Z | S T
+export main
+#[diverges]
+even-t: T -> Bool
+even-t t = case t of
+  Z -> True
+  S p -> odd-t p
+
+#[diverges]
+odd-t: T -> Bool
+odd-t t = case t of
+  Z -> False
+  S p -> even-t p
+
+main: Int
+main = let _ = even-t (S Z) in 0
+"#,
+    );
+    assert!(ok, "terminating mutual SCC with #[diverges] must compile with warning; stderr:\n{stderr}");
+    assert!(
+        stderr.contains("even-t") && stderr.contains("odd-t") && stderr.contains("redundant"),
+        "expected redundant-diverges warnings for both SCC members; got:\n{stderr}",
+    );
 }

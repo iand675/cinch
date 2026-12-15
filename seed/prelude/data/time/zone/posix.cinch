@@ -195,7 +195,6 @@ name-of b start stop after =
 data Digits
   | MkDigits: I64 -> I64 -> Nat -> Digits
 
-#[diverges]
 scan-digits: Bytes -> Nat -> I64 -> I64 -> I64 -> Digits
 scan-digits b i left acc count =
   let c = byte-at b i in

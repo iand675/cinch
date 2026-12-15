@@ -137,7 +137,6 @@ find-sub-at hb nb pos =
   else if match-sub-bytes hb nb pos 0 then True
   else find-sub-at hb nb (pos + 1)
 
-#[diverges]
 match-sub-bytes: Bytes -> Bytes -> Nat -> Nat -> Bool
 match-sub-bytes hb nb hp np =
   if np >= bytes-len nb then True

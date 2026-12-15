@@ -493,7 +493,6 @@ push-slice-bytes src start end b =
     push-slice-loop src start end b
   else b
 
-#[diverges]
 push-slice-loop: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
 push-slice-loop src i end b =
   if i < end && i < bytes-len src then

@@ -2509,7 +2509,19 @@ impl Sorts {
                 _ => None,
             },
             ITerm::App(f, args) => match &**f {
-                ITerm::Fn(h) | ITerm::Var(h) => self.fun(h, args.len()),
+                ITerm::Fn(h) | ITerm::Var(h) => {
+                    if h == "<builtin>.div"
+                        && args.len() == 2
+                        && (matches!(
+                            self.term(&args[0]),
+                            Some(IntSort::Nat | IntSort::WideUnsigned)
+                        ) || matches!(self.term(&args[0]), Some(IntSort::Bounded(lo, _)) if lo >= 0))
+                        && matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1))
+                    {
+                        return Some(IntSort::Nat);
+                    }
+                    self.fun(h, args.len())
+                }
                 ITerm::Inst(call) => match &call.head {
                     IndexHead::Function(head) => self.fun(head, args.len()),
                     _ => None,

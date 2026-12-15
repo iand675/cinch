@@ -13522,96 +13522,278 @@ impl Checker {
                     member_names.join(", ")
                 )));
             }
-            let first = members[0];
-            let scc_index: HashMap<(String, String), usize> = members
-                .iter()
-                .enumerate()
-                .map(|(i, &m)| (names[m].clone(), i))
-                .collect();
-            let mut arities = Vec::with_capacity(members.len());
-            for &m in &members {
-                // An imported callee reached only through a propagated
-                // dictionary edge has no row of its own; it is a node of the
-                // cycle, so give it the arity of the method unit it names (or
-                // the arity the edge records). Without a node the cycle is
-                // aborted here before its graph is built.
-                let arity = match self.runtime_call_sites.get(&names[m]) {
-                    Some((arity, _)) => *arity,
-                    None => match self.method_unit_arity(&names[m]) {
-                        Some(arity) => arity,
-                        None => {
-                            return Err(Error::plain(format!(
-                                "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
-                                names[first].1
-                            )))
-                        }
-                    },
-                };
-                arities.push(arity);
-            }
-            let mut graphs = Vec::new();
-            let mut sct_ok = true;
-            'collect: for (src_idx, &m) in members.iter().enumerate() {
-                let src_arity = arities[src_idx];
-                let sites: &[LogicalCallSite] = match self.runtime_call_sites.get(&names[m]) {
-                    Some((_, sites)) => sites,
-                    None => &[],
-                };
-                let mut covered_dsts: HashSet<usize> = HashSet::new();
-                for site in sites {
-                    let Some(&dst_idx) = scc_index.get(&site.callee) else {
-                        continue;
-                    };
-                    // A call inside the cycle with no recorded argument sites
-                    // descends nowhere. Dropping it would leave the cycle
-                    // without the edge it actually takes, so the graph would
-                    // look acyclic and pass vacuously.
-                    if site.args.is_empty() {
-                        sct_ok = false;
-                        break 'collect;
-                    }
-                    covered_dsts.insert(dst_idx);
-                    let dst_arity = arities[dst_idx];
-                    if site.args.len() < dst_arity {
-                        sct_ok = false;
-                        break 'collect;
-                    }
-                    let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
-                    for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
-                        for &(src_col, rel) in origins {
-                            g.add_edge(src_col, dst_col, rel);
-                        }
-                    }
-                    graphs.push(g);
-                }
-                if let Some(callees) = self.runtime_refs.get(&names[m]) {
-                    let check_self = self.propagated_self_cycles.contains(&names[m]);
-                    if callees.iter().any(|c| {
-                        scc_index.get(c).is_some_and(|&dst| {
-                            (dst != src_idx || check_self) && !covered_dsts.contains(&dst)
-                        })
-                    }) {
-                        sct_ok = false;
-                        break 'collect;
-                    }
-                }
-            }
-            if !sct_ok {
-                return Err(Error::plain(format!(
-                    "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
-                    names[first].1
-                )));
-            }
-            if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
-                let scc_names: Vec<&str> = members.iter().map(|&m| names[m].1.as_str()).collect();
-                let detail = failure.describe(&scc_names);
-                return Err(Error::plain(format!(
-                    "mutually recursive definitions `{}` are not proved terminating: {detail}; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
-                    names[first].1
-                )));
+            if let Err(detail) = self.verify_scc_sct(&members, &names, &|key| {
+                self.runtime_call_sites.get(key).map(|(arity, sites)| (*arity, sites.as_slice()))
+            }) {
+                let first = members[0];
+                return Err(Error::plain(match detail {
+                    Some(detail) => format!(
+                        "mutually recursive definitions `{}` are not proved terminating: {detail}; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                        names[first].1
+                    ),
+                    None => format!(
+                        "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                        names[first].1
+                    ),
+                }));
             }
         }
         self.runtime_refs_dirty = false;
+        Ok(())
+    }
+
+    fn verify_scc_sct<'a>(
+        &self,
+        members: &[usize],
+        names: &[(String, String)],
+        sites_for: &dyn Fn(&(String, String)) -> Option<(usize, &'a [LogicalCallSite])>,
+    ) -> std::result::Result<(), Option<String>> {
+        let scc_index: HashMap<(String, String), usize> = members
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| (names[m].clone(), i))
+            .collect();
+        let mut arities = Vec::with_capacity(members.len());
+        for &m in members {
+            let arity = match sites_for(&names[m]) {
+                Some((arity, _)) => arity,
+                None => match self.method_unit_arity(&names[m]) {
+                    Some(arity) => arity,
+                    None => return Err(None),
+                },
+            };
+            arities.push(arity);
+        }
+        let mut graphs = Vec::new();
+        for (src_idx, &m) in members.iter().enumerate() {
+            let src_arity = arities[src_idx];
+            let sites: &[LogicalCallSite] = match sites_for(&names[m]) {
+                Some((_, sites)) => sites,
+                None => &[],
+            };
+            let mut covered_dsts: HashSet<usize> = HashSet::new();
+            for site in sites {
+                let Some(&dst_idx) = scc_index.get(&site.callee) else {
+                    continue;
+                };
+                if site.args.is_empty() {
+                    return Err(None);
+                }
+                covered_dsts.insert(dst_idx);
+                let dst_arity = arities[dst_idx];
+                if site.args.len() < dst_arity {
+                    return Err(None);
+                }
+                let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
+                for (dst_col, (_, origins)) in site.args[..dst_arity].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        g.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(g);
+            }
+            if let Some(callees) = self.runtime_refs.get(&names[m]) {
+                let check_self = self.propagated_self_cycles.contains(&names[m]);
+                if callees.iter().any(|c| {
+                    scc_index.get(c).is_some_and(|&dst| {
+                        (dst != src_idx || check_self) && !covered_dsts.contains(&dst)
+                    })
+                }) {
+                    return Err(None);
+                }
+            }
+        }
+        if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+            let scc_names: Vec<&str> = members.iter().map(|&m| names[m].1.as_str()).collect();
+            return Err(Some(failure.describe(&scc_names)));
+        }
+        Ok(())
+    }
+
+    fn check_redundant_diverges(&mut self) -> Result<()> {
+        if self.redundant_diverges_candidates.is_empty() {
+            return Ok(());
+        }
+        let candidates = std::mem::take(&mut self.redundant_diverges_candidates);
+        let cand_by_unit: HashMap<(String, String), &RedundantDivergesCandidate> = candidates
+            .iter()
+            .map(|c| (c.unit_key.clone(), c))
+            .collect();
+        let mut names: Vec<(String, String)> = self
+            .runtime_call_sites
+            .keys()
+            .chain(self.runtime_refs.keys())
+            .chain(cand_by_unit.keys())
+            .filter(|k| !self.logical.contains(*k) && !self.corec.contains(*k))
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        let index: HashMap<&(String, String), usize> =
+            names.iter().enumerate().map(|(i, n)| (n, i)).collect();
+        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+        let mut rev_edges: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+        for (u_idx, name) in names.iter().enumerate() {
+            let mut dsts: Vec<usize> = self
+                .runtime_refs
+                .get(name)
+                .into_iter()
+                .flatten()
+                .chain(
+                    self.runtime_call_sites
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|(_, sites)| sites.iter().map(|s| &s.callee)),
+                )
+                .chain(
+                    cand_by_unit
+                        .get(name)
+                        .and_then(|c| c.calls.as_ref())
+                        .into_iter()
+                        .flatten()
+                        .map(|s| &s.callee),
+                )
+                .filter_map(|callee| index.get(callee).copied())
+                .collect();
+            dsts.sort_unstable();
+            dsts.dedup();
+            for &v_idx in &dsts {
+                rev_edges[v_idx].push(u_idx);
+            }
+            edges[u_idx] = dsts;
+        }
+        // Compute nodes that reach any `#[diverges]` or uncancellable definition.
+        let mut reaches_any_div = vec![false; names.len()];
+        let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+        for (i, n) in names.iter().enumerate() {
+            let id = fn_id(&n.0, &n.1);
+            if self.diverges_defs.contains(id.0.as_str())
+                || self.reaches_uncancellable_diverges.contains(id.0.as_str())
+                || self.diverges_has_cancel.contains(id.0.as_str())
+            {
+                reaches_any_div[i] = true;
+                queue.push_back(i);
+            }
+        }
+        while let Some(v) = queue.pop_front() {
+            for &u in &rev_edges[v] {
+                if !reaches_any_div[u] {
+                    reaches_any_div[u] = true;
+                    queue.push_back(u);
+                }
+            }
+        }
+        let sccs = crate::core::strongly_connected(&edges);
+        let mut scc_of = vec![0usize; names.len()];
+        for (sid, scc) in sccs.iter().enumerate() {
+            for &m in scc {
+                scc_of[m] = sid;
+            }
+        }
+        let mut warned_keys: HashSet<String> = HashSet::new();
+        for (sid, members) in sccs.iter().enumerate() {
+            let scc_cands: Vec<&RedundantDivergesCandidate> = members
+                .iter()
+                .filter_map(|&m| cand_by_unit.get(&names[m]).copied())
+                .collect();
+            if scc_cands.is_empty() {
+                continue;
+            }
+            // Do not warn if any edge leaves the SCC to a `#[diverges]` or
+            // `reaches_uncancellable_diverges` function outside the SCC.
+            let calls_external_div = members.iter().any(|&u| {
+                edges[u]
+                    .iter()
+                    .any(|&v| scc_of[v] != sid && reaches_any_div[v])
+            });
+            if calls_external_div {
+                continue;
+            }
+            if !scc_cands.iter().all(|c| c.self_ok) {
+                continue;
+            }
+            let needs_scc_sct = members.len() > 1
+                || (members.len() == 1 && self.propagated_self_cycles.contains(&names[members[0]]));
+            if needs_scc_sct {
+                let all_have_calls = scc_cands.iter().all(|c| c.calls.is_some());
+                if !all_have_calls {
+                    continue;
+                }
+                if self
+                    .verify_scc_sct(members, &names, &|key| {
+                        if let Some(c) = cand_by_unit.get(key) {
+                            c.calls.as_deref().map(|sites| (c.arity, sites))
+                        } else {
+                            self.runtime_call_sites
+                                .get(key)
+                                .map(|(arity, sites)| (*arity, sites.as_slice()))
+                        }
+                    })
+                    .is_err()
+                {
+                    continue;
+                }
+            }
+            for cand in scc_cands {
+                warned_keys.insert(cand.key.clone());
+            }
+        }
+        for cand in &candidates {
+            if !warned_keys.contains(&cand.key) {
+                continue;
+            }
+            let mut lint_targets = vec![
+                cand.module.clone(),
+                crate::meta_tables::qualified_meta_symbol(&cand.module, &cand.name),
+                cand.name.clone(),
+            ];
+            if cand.unit_key.0 != cand.module {
+                lint_targets.push(cand.unit_key.0.clone());
+                lint_targets.push(crate::meta_tables::qualified_meta_symbol(
+                    &cand.unit_key.0,
+                    &cand.unit_key.1,
+                ));
+            }
+            let is_allowed = self
+                .meta_state
+                .allow_lints
+                .contains(&("redundant-diverges".into(), None))
+                || lint_targets.iter().any(|lt| {
+                    self.meta_state
+                        .allow_lints
+                        .contains(&("redundant-diverges".into(), Some(lt.clone())))
+                });
+            if is_allowed {
+                continue;
+            }
+            let is_denied = self
+                .meta_state
+                .deny_lints
+                .contains(&("redundant-diverges".into(), None))
+                || lint_targets.iter().any(|lt| {
+                    self.meta_state
+                        .deny_lints
+                        .contains(&("redundant-diverges".into(), Some(lt.clone())))
+                });
+            let msg = format!(
+                "`#[diverges]` on `{}` in `{}` is redundant: `{}` is proved terminating without `#[diverges]`",
+                cand.name, cand.module, cand.name
+            );
+            if is_denied || cand.deny_warnings {
+                return Err(Error::at(
+                    cand.span,
+                    format!(
+                        "{msg} (denied by `#[deny-warnings]`/`warn # error`: a warning in scope is a compile error)"
+                    ),
+                ));
+            }
+            self.diags.push(Diagnostic {
+                code: "redundant-diverges",
+                message: msg,
+                span: cand.span,
+                informational: false,
+            });
+        }
         Ok(())
     }
 
@@ -14556,19 +14738,124 @@ impl Checker {
                 span,
             )
         }
+        fn collect_pat_vars_shallow(pat: &ast::Pat, out: &mut Vec<String>) {
+            match pat {
+                ast::Pat::Var(n, _) => out.push(n.text.clone()),
+                ast::Pat::Con(_, subs, _)
+                | ast::Pat::Tuple(subs, _)
+                | ast::Pat::List(subs, _) => {
+                    for s in subs {
+                        collect_pat_vars_shallow(s, out);
+                    }
+                }
+                ast::Pat::Cons(a, b, _) => {
+                    collect_pat_vars_shallow(a, out);
+                    collect_pat_vars_shallow(b, out);
+                }
+                ast::Pat::Record { fields, .. } => {
+                    for f in fields {
+                        if let ast::PatRecordField::Field(n, p) = f {
+                            if let Some(sub) = p {
+                                collect_pat_vars_shallow(sub, out);
+                            } else {
+                                out.push(n.text.clone());
+                            }
+                        }
+                    }
+                }
+                ast::Pat::As(n, inner, _) => {
+                    out.push(n.text.clone());
+                    collect_pat_vars_shallow(inner, out);
+                }
+                _ => {}
+            }
+        }
+        fn expand_let_term(
+            t: &ast::Term,
+            let_map: &HashMap<String, ast::Term>,
+            depth: usize,
+        ) -> ast::Term {
+            if depth == 0 {
+                return t.clone();
+            }
+            match t {
+                ast::Term::Var(p) if p.quals.is_empty() => {
+                    if let Some(rhs) = let_map.get(p.name.text.as_str()) {
+                        expand_let_term(rhs, let_map, depth - 1)
+                    } else {
+                        t.clone()
+                    }
+                }
+                ast::Term::Infix(terms, ops, sp) => ast::Term::Infix(
+                    terms.iter().map(|x| expand_let_term(x, let_map, depth - 1)).collect(),
+                    ops.clone(),
+                    *sp,
+                ),
+                ast::Term::App(f, args, sp) => ast::Term::App(
+                    f.clone(),
+                    args.iter().map(|x| expand_let_term(x, let_map, depth - 1)).collect(),
+                    *sp,
+                ),
+                ast::Term::Neg(inner, sp) => {
+                    ast::Term::Neg(Box::new(expand_let_term(inner, let_map, depth - 1)), *sp)
+                }
+                ast::Term::Ann(inner, ty, sp) => {
+                    ast::Term::Ann(Box::new(expand_let_term(inner, let_map, depth - 1)), ty.clone(), *sp)
+                }
+                _ => t.clone(),
+            }
+        }
+        fn collect_term_params(t: &ast::Term, params: &HashSet<String>, out: &mut Vec<String>) {
+            match t {
+                ast::Term::Var(p) if p.quals.is_empty() => {
+                    if params.contains(p.name.text.as_str()) && !out.contains(&p.name.text) {
+                        out.push(p.name.text.clone());
+                    }
+                }
+                ast::Term::App(_, args, _) | ast::Term::Infix(args, _, _) | ast::Term::Tuple(args, _) => {
+                    for a in args {
+                        collect_term_params(a, params, out);
+                    }
+                }
+                ast::Term::Neg(inner, _) | ast::Term::Ann(inner, _, _) => {
+                    collect_term_params(inner, params, out);
+                }
+                _ => {}
+            }
+        }
+        fn is_int_lit(t: &ast::Term) -> bool {
+            matches!(t, ast::Term::Int(..))
+                || matches!(t, ast::Term::Neg(inner, _) if matches!(inner.as_ref(), ast::Term::Int(..)))
+        }
         #[crate::grows_stack]
-        fn visit(t: &ast::Term, params: &HashSet<String>, out: &mut Vec<ast::Term>) {
+        fn visit(
+            t: &ast::Term,
+            params: &HashSet<String>,
+            let_map: &HashMap<String, ast::Term>,
+            out: &mut Vec<ast::Term>,
+        ) {
             let mut cmp = |a: &ast::Term, op: &str, b: &ast::Term, span: ast::Span| {
-                // `i == 0` is the other spelling of a countdown's exit test
-                // (`if eq-u64 i 0 then acc else f (dec i)`), so a parameter
-                // compared for equality with a literal is a counter too.
-                if matches!(op, "==" | "eq") {
+                // `i == 0` and `i /= 0` (and `let q = div v 16 in q /= 0`) identify
+                // counter variables against literals.
+                if matches!(op, "==" | "eq" | "!=" | "/=" | "ne") {
                     for (side, other) in [(a, b), (b, a)] {
-                        if let (Some(n), ast::Term::Int(..)) = (var_name(side), other) {
-                            if params.contains(n) {
+                        let other_exp = expand_let_term(other, let_map, 4);
+                        if is_int_lit(other) || is_int_lit(&other_exp) {
+                            if let Some(n) = var_name(side) {
+                                if params.contains(n) {
+                                    out.push(ast::Term::Var(ast::VarPath {
+                                        quals: Vec::new(),
+                                        name: ast::Name::new(n, span),
+                                    }));
+                                }
+                            }
+                            let side_exp = expand_let_term(side, let_map, 4);
+                            let mut fp = Vec::new();
+                            collect_term_params(&side_exp, params, &mut fp);
+                            for p in fp {
                                 out.push(ast::Term::Var(ast::VarPath {
                                     quals: Vec::new(),
-                                    name: ast::Name::new(n, span),
+                                    name: ast::Name::new(&p, span),
                                 }));
                             }
                         }
@@ -14582,42 +14869,46 @@ impl Checker {
                     ">=" | "ge" => (b, a, true),
                     _ => return,
                 };
-                // `lo < hi` states a gap between the two sides, and either
-                // side may be the one that moves: a loop that ascends `lo`
-                // toward `hi` decreases `hi - lo`, and one that descends `hi`
-                // toward `lo` decreases `lo - hi`. The recursion may sit under
-                // the guard or under its negation (`if lo > hi then Nil else
-                // recur (lo + 1)` is the exit-guard spelling of the ascending
-                // loop, whose negated fact is `lo <= hi`), so both
-                // orientations are offered. Each is offered in both the strict
-                // (`hi - lo`) and inclusive (`hi + 1 - lo`) reading, because
-                // which one is non-negative at every call depends on that
-                // polarity: the ascending loop runs while `lo <= hi`, where
-                // only `hi + 1 - lo` stays non-negative at `lo = hi`. The
-                // verifier keeps the candidate that is well founded and
-                // strictly decreasing at every recursive call; a candidate the
-                // branch facts do not justify fails there, exactly as a
-                // written `#[decreases(...)]` would.
                 let mut push_gap = |moving: &ast::Term, bound: &ast::Term| {
                     if var_name(moving).is_some_and(|n| params.contains(n)) {
                         out.push(sub(bound, moving, span));
                         out.push(sub(&add_one(bound, span), moving, span));
                     }
+                    let bound_exp = expand_let_term(bound, let_map, 4);
+                    if var_name(moving).is_some_and(|n| params.contains(n)) {
+                        out.push(sub(&bound_exp, moving, span));
+                        out.push(sub(&add_one(&bound_exp, span), moving, span));
+                    } else if let Some(mn) = var_name(moving) {
+                        if let_map.contains_key(mn) {
+                            let moving_exp = expand_let_term(moving, let_map, 4);
+                            let mut fp = Vec::new();
+                            collect_term_params(&moving_exp, params, &mut fp);
+                            for p in fp {
+                                let pv = ast::Term::Var(ast::VarPath {
+                                    quals: Vec::new(),
+                                    name: ast::Name::new(&p, span),
+                                });
+                                out.push(sub(&bound_exp, &pv, span));
+                                out.push(sub(&add_one(&bound_exp, span), &pv, span));
+                                if is_int_lit(&bound_exp) {
+                                    out.push(pv);
+                                }
+                            }
+                        }
+                    }
                 };
                 push_gap(lo, hi);
                 push_gap(hi, lo);
-                // A counter compared against a constant counts down to it
-                // (`if n < 1 then 0 else f (n - 1)`), so the counter itself is
-                // a candidate measure: `n` is well founded by its sort and the
-                // step strictly decreases it. The gap against the constant
-                // (`1 - n`) is not the measure such a loop needs.
                 for (side, other) in [(a, b), (b, a)] {
-                    if let (Some(n), ast::Term::Int(..)) = (var_name(side), other) {
-                        if params.contains(n) {
-                            out.push(ast::Term::Var(ast::VarPath {
-                                quals: Vec::new(),
-                                name: ast::Name::new(n, span),
-                            }));
+                    let other_exp = expand_let_term(other, let_map, 4);
+                    if is_int_lit(other) || is_int_lit(&other_exp) {
+                        if let Some(n) = var_name(side) {
+                            if params.contains(n) {
+                                out.push(ast::Term::Var(ast::VarPath {
+                                    quals: Vec::new(),
+                                    name: ast::Name::new(n, span),
+                                }));
+                            }
                         }
                     }
                 }
@@ -14628,8 +14919,6 @@ impl Checker {
                 }
                 ast::Term::App(head, args, span) if args.len() == 2 => {
                     if let ast::Term::Var(p) = head.as_ref() {
-                        // A resolved operator (`(<) a b`) or a machine
-                        // comparison (`lt-u64 a b`, `ge-i64 a b`, ...).
                         let f = p.name.text.as_str();
                         let op = f.split_once('-').map_or(f, |(op, _)| op);
                         cmp(&args[0], op, &args[1], *span);
@@ -14639,54 +14928,95 @@ impl Checker {
             }
             match t {
                 ast::Term::If { cond, then, els, .. } => {
-                    visit(cond, params, out);
-                    visit(then, params, out);
-                    visit(els, params, out);
+                    visit(cond, params, let_map, out);
+                    visit(then, params, let_map, out);
+                    visit(els, params, let_map, out);
                 }
                 ast::Term::Case(scrut, alts, _) => {
-                    visit(scrut, params, out);
+                    visit(scrut, params, let_map, out);
                     for alt in alts {
                         if let ast::Alt::Arm(arm) = alt {
-                            if let Some(g) = &arm.guard {
-                                visit(g, params, out);
+                            let mut arm_map = let_map.clone();
+                            let mut bound = Vec::new();
+                            collect_pat_vars_shallow(&arm.pat, &mut bound);
+                            for b in bound {
+                                arm_map.remove(&b);
                             }
-                            visit(&arm.body, params, out);
+                            if let Some(g) = &arm.guard {
+                                visit(g, params, &arm_map, out);
+                            }
+                            visit(&arm.body, params, &arm_map, out);
                         }
                     }
                 }
                 ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                    let mut inner_map = let_map.clone();
                     for d in decls {
                         match d {
-                            ast::LocalDecl::Eq { body, .. }
-                            | ast::LocalDecl::Bind { body, .. }
-                            | ast::LocalDecl::Lazy { body, .. } => visit(body, params, out),
+                            ast::LocalDecl::Eq { name, pats, body: rhs, .. } => {
+                                visit(rhs, params, &inner_map, out);
+                                if pats.is_empty() {
+                                    inner_map.insert(name.text.clone(), rhs.clone());
+                                } else {
+                                    inner_map.remove(&name.text);
+                                }
+                            }
+                            ast::LocalDecl::Bind { pat, body: rhs, .. }
+                            | ast::LocalDecl::Lazy { pat, body: rhs, .. } => {
+                                visit(rhs, params, &inner_map, out);
+                                if let ast::Pat::Var(vn, _) = pat {
+                                    inner_map.insert(vn.text.clone(), rhs.clone());
+                                } else {
+                                    let mut bound = Vec::new();
+                                    collect_pat_vars_shallow(pat, &mut bound);
+                                    for b in bound {
+                                        inner_map.remove(&b);
+                                    }
+                                }
+                            }
                             ast::LocalDecl::Sig { .. } => {}
                         }
                     }
-                    visit(body, params, out);
+                    visit(body, params, &inner_map, out);
                 }
                 ast::Term::Infix(terms, _, _) | ast::Term::Tuple(terms, _) => {
                     for x in terms {
-                        visit(x, params, out);
+                        visit(x, params, let_map, out);
                     }
                 }
                 ast::Term::App(head, args, _) => {
-                    visit(head, params, out);
+                    visit(head, params, let_map, out);
                     for x in args {
-                        visit(x, params, out);
+                        visit(x, params, let_map, out);
                     }
                 }
-                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => visit(inner, params, out),
+                ast::Term::Ann(inner, _, _) | ast::Term::Neg(inner, _) => {
+                    visit(inner, params, let_map, out);
+                }
                 _ => {}
             }
         }
         let params = param_names(eqs);
         let mut out = Vec::new();
         for eq in eqs {
-            if let Some(g) = &eq.guard {
-                visit(g, &params, &mut out);
+            let mut eq_map = HashMap::new();
+            for d in &eq.locals {
+                match d {
+                    ast::LocalDecl::Eq { name, pats, body: rhs, .. } if pats.is_empty() => {
+                        visit(rhs, &params, &eq_map, &mut out);
+                        eq_map.insert(name.text.clone(), rhs.clone());
+                    }
+                    ast::LocalDecl::Bind { pat: ast::Pat::Var(vn, _), body: rhs, .. } => {
+                        visit(rhs, &params, &eq_map, &mut out);
+                        eq_map.insert(vn.text.clone(), rhs.clone());
+                    }
+                    _ => {}
+                }
             }
-            visit(&eq.body, &params, &mut out);
+            if let Some(g) = &eq.guard {
+                visit(g, &params, &eq_map, &mut out);
+            }
+            visit(&eq.body, &params, &eq_map, &mut out);
         }
         let mut seen = HashSet::new();
         out.retain(|t| seen.insert(format!("{t:?}")));
@@ -14732,14 +15062,6 @@ impl Checker {
         }
 
         impl<'a> Rd<'a> {
-            /// The same scope with another equation's bound names.
-            fn with_locals<'b>(self, locals: &'b std::collections::HashSet<String>) -> Rd<'b>
-            where
-                'a: 'b,
-            {
-                Rd { checker: self.checker, module: self.module, locals, measure: self.measure }
-            }
-
             /// The canonical vocabulary name an unqualified head resolves to,
             /// or `None` for an ordinary function.
             fn vocab(self, p: &ast::VarPath) -> Option<&'static str> {
@@ -15045,7 +15367,7 @@ impl Checker {
                     // the quotient is too. Signed shifts are deliberately
                     // absent: their operand may be negative, where the
                     // quotient is not below it.
-                    if steps {
+                    if steps || name != "/" {
                         if let Some(divisor) = division_step(name, &args[1]) {
                             let lhs = term_to_iterm_with(&args[0], sides, steps, rd)?;
                             return Some(ITerm::App(Box::new(ITerm::Fn("<builtin>.div".into())), vec![lhs, divisor]));
@@ -15074,19 +15396,26 @@ impl Checker {
                 }),
                 _ => None,
             };
-            match name {
-                // `x >> k` is `x / 2^k`; the stdlib's only shift steps are
-                // halvings (`wrapping-shr-u64 n 1`), and `2^k` for a literal
-                // `k` is a literal.
-                "wrapping-shr-u64" | "shr-u64" => match rhs {
+            let shift_lit = |max_shift: u32| -> Option<ITerm> {
+                match rhs {
                     ast::Term::Int(d, _) => d
                         .parse::<u32>()
                         .ok()
-                        .filter(|k| *k >= 1 && *k < 63)
+                        .filter(|k| *k >= 1 && *k <= max_shift)
                         .map(|k| ITerm::Num((1i128 << k).to_string().into())),
                     _ => None,
-                },
-                "nat-div" | "div-u64" | "raw-div-u64" | "/" => literal(rhs),
+                }
+            };
+            match name {
+                "wrapping-shr-u64" | "shr-u64" => shift_lit(62),
+                "wrapping-shr-u32" | "shr-u32" => shift_lit(31),
+                "wrapping-shr-u16" | "shr-u16" => shift_lit(15),
+                "wrapping-shr-u8" | "shr-u8" => shift_lit(7),
+                "wrapping-shr-usize" => shift_lit(30),
+                "nat-div" | "div-u64" | "raw-div-u64" | "div-u32" | "raw-div-u32"
+                | "div-u16" | "raw-div-u16" | "div-u8" | "raw-div-u8" | "div-usize" | "/" => {
+                    literal(rhs)
+                }
                 _ => None,
             }
         }
@@ -15140,8 +15469,12 @@ impl Checker {
                 return None;
             }
             let checker = rd.checker;
-            let eqs = checker.top_eqs_by_module.get(rd.module)?;
-            let &group = eqs.by_name.get(name)?;
+            let (target_mod, target_name) = match checker.resolve_call_head(rd.module, name) {
+                Some(v) if matches!(v.kind, crate::check::ValueKind::TopFn) => (v.module, v.name),
+                _ => (rd.module.to_string(), name.to_string()),
+            };
+            let eqs = checker.top_eqs_by_module.get(&target_mod)?;
+            let &group = eqs.by_name.get(&target_name)?;
             let positions = eqs.groups.get(group)?;
             if positions.len() != 1 {
                 return None;
@@ -15161,15 +15494,11 @@ impl Checker {
             for (formal, actual) in formals.iter().zip(args) {
                 formal_map.insert(formal.clone(), actual.clone());
             }
-            // The helper's own formals and `where`-bound locals. A chained
-            // call inside its body whose head is one of these is a *local*
-            // function (`inc w step = step w` applies its parameter), so the
-            // top-level definition of that name is not what runs and must not
-            // be inlined.
             let mut locals: std::collections::HashSet<String> = formals.iter().cloned().collect();
             collect_local_decl_names(&eq.locals, &mut locals);
             let mut local_sides: Vec<PTerm> = Vec::new();
-            let body = helper_body(rd.with_locals(&locals), &eq.body, &mut local_sides, depth + 1)?;
+            let helper_rd = Rd { checker, module: &target_mod, locals: &locals, measure: rd.measure };
+            let body = helper_body(helper_rd, &eq.body, &mut local_sides, depth + 1)?;
             // The helper's body *and every side condition its reading
             // collected* must mention nothing but its formals. A free variable
             // in the body would be captured by a same-named name at the call;
@@ -15253,7 +15582,10 @@ impl Checker {
                 return Some(it);
             }
             let (head, args) = flatten_term_app(rhs)?;
-            if !head.quals.is_empty() || rd.locals.contains(head.name.text.as_str()) {
+            if !head.quals.is_empty()
+                || rd.locals.contains(head.name.text.as_str())
+                || rd.vocab(head).is_some()
+            {
                 return None;
             }
             let mut actuals = Vec::with_capacity(args.len());
@@ -15404,11 +15736,114 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
+        fn push_div_bounds_in_iterm(
+            it: &ITerm,
+            alias_var: Option<&str>,
+            hyps: &mut Vec<PTerm>,
+            sorts: &crate::types::Sorts,
+        ) {
+            match it {
+                ITerm::App(head, args)
+                    if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 =>
+                {
+                    let lhs = &args[0];
+                    push_div_bounds_in_iterm(lhs, None, hyps, sorts);
+                    if let ITerm::Num(ks) = &args[1] {
+                        if let Ok(k) = ks.parse::<i128>() {
+                            if k >= 2
+                                && (nonneg_by_sort(lhs, sorts)
+                                    || omega_entails(
+                                        hyps,
+                                        &PTerm::Cmp(
+                                            IdxCmp::Ge,
+                                            Box::new(lhs.clone()),
+                                            Box::new(ITerm::Num("0".into())),
+                                        ),
+                                        sorts,
+                                    )
+                                    .is_some())
+                            {
+                                let push_for = |q: ITerm, hyps: &mut Vec<PTerm>| {
+                                    hyps.push(PTerm::Cmp(
+                                        IdxCmp::Ge,
+                                        Box::new(q.clone()),
+                                        Box::new(ITerm::Num("0".into())),
+                                    ));
+                                    let kq = ITerm::Bin(
+                                        crate::types::IdxOp::Mul,
+                                        Box::new(ITerm::num(k)),
+                                        Box::new(q.clone()),
+                                    );
+                                    hyps.push(PTerm::Cmp(
+                                        IdxCmp::Le,
+                                        Box::new(kq.clone()),
+                                        Box::new(lhs.clone()),
+                                    ));
+                                    let kq_rem = ITerm::Bin(
+                                        crate::types::IdxOp::Add,
+                                        Box::new(kq),
+                                        Box::new(ITerm::num(k - 1)),
+                                    );
+                                    hyps.push(PTerm::Cmp(
+                                        IdxCmp::Le,
+                                        Box::new(lhs.clone()),
+                                        Box::new(kq_rem),
+                                    ));
+                                };
+                                push_for(it.clone(), hyps);
+                                if let Some(av) = alias_var {
+                                    push_for(ITerm::Var(av.to_string().into()), hyps);
+                                }
+                            }
+                        }
+                    }
+                }
+                ITerm::App(f, args) => {
+                    push_div_bounds_in_iterm(f, None, hyps, sorts);
+                    for a in args {
+                        push_div_bounds_in_iterm(a, None, hyps, sorts);
+                    }
+                }
+                ITerm::Bin(_, a, b) => {
+                    push_div_bounds_in_iterm(a, None, hyps, sorts);
+                    push_div_bounds_in_iterm(b, None, hyps, sorts);
+                }
+                _ => {}
+            }
+        }
+
+        #[crate::grows_stack]
+        fn push_div_bounds_in_pterm(
+            p: &PTerm,
+            hyps: &mut Vec<PTerm>,
+            sorts: &crate::types::Sorts,
+        ) {
+            match p {
+                PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+                    push_div_bounds_in_iterm(a, None, hyps, sorts);
+                    push_div_bounds_in_iterm(b, None, hyps, sorts);
+                }
+                PTerm::And(a, b) | PTerm::Or(a, b) => {
+                    push_div_bounds_in_pterm(a, hyps, sorts);
+                    push_div_bounds_in_pterm(b, hyps, sorts);
+                }
+                PTerm::Not(a) => push_div_bounds_in_pterm(a, hyps, sorts),
+                PTerm::Pred(_, a) => push_div_bounds_in_iterm(a, None, hyps, sorts),
+                _ => {}
+            }
+        }
+
         /// The facts a condition establishes in the branch where it evaluated
         /// to `holds`, and the ranges of the `bytes-len-i64` counts it reads.
-        fn cond_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, out: &mut Vec<PTerm>) {
+        fn cond_facts(t: &ast::Term, holds: bool, rd: Rd<'_>, sorts: &crate::types::Sorts, out: &mut Vec<PTerm>) {
+            let start = out.len();
             polarity_facts(t, holds, rd, out);
             i64_length_ranges(t, rd, out);
+            let added = out[start..].to_vec();
+            for p in &added {
+                push_div_bounds_in_pterm(p, out, sorts);
+            }
         }
 
         /// A true `A && B` and a false `A || B` state each side on its own,
@@ -15659,6 +16094,7 @@ impl Checker {
             hyps: Vec<PTerm>,
             subterms: HashMap<String, String>,
             sorts: crate::types::Sorts,
+            var_tys: HashMap<String, Ty>,
         }
 
         impl DecEnv {
@@ -15674,6 +16110,7 @@ impl Checker {
                     || self.hyps.iter().any(|p| pterm_mentions(p, name))
                     || self.subterms.iter().any(|(k, v)| k == name || v == name)
                     || self.sorts.vars.iter().any(|(v, _)| v == name)
+                    || self.var_tys.contains_key(name)
                     // The alias equations and their exactness sides are read
                     // by the step resolution, so a rebinding must rewrite them
                     // too (`shadow_var`); a `let n = ...` that left the old
@@ -15734,6 +16171,9 @@ impl Checker {
                     if v == name {
                         *v = fresh.clone();
                     }
+                }
+                if let Some(vt) = self.var_tys.remove(name) {
+                    self.var_tys.insert(fresh.clone(), vt);
                 }
                 // The alias equations and their exactness sides name the same
                 // variable the hypothesis does, so a rebinding rewrites them
@@ -15844,6 +16284,97 @@ impl Checker {
             }
         }
 
+        #[crate::grows_stack]
+        fn baked_lengths(p: &PTerm) -> PTerm {
+            #[crate::grows_stack]
+            fn term(t: &ITerm) -> ITerm {
+                match t {
+                    ITerm::App(f, args) => {
+                        let head = match f.as_ref() {
+                            ITerm::Fn(k) if k == crate::types::BYTE_LENGTH_INDEX => {
+                                ITerm::Fn("<builtin>.length".into())
+                            }
+                            other => term(other),
+                        };
+                        ITerm::App(Box::new(head), args.iter().map(term).collect())
+                    }
+                    ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(term(a)), Box::new(term(b))),
+                    other => other.clone(),
+                }
+            }
+            match p {
+                PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(term(a)), Box::new(term(b))),
+                PTerm::Eq(a, b) => PTerm::Eq(Box::new(term(a)), Box::new(term(b))),
+                PTerm::And(a, b) => PTerm::And(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                PTerm::Or(a, b) => PTerm::Or(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
+                PTerm::Not(a) => PTerm::Not(Box::new(baked_lengths(a))),
+                other => other.clone(),
+            }
+        }
+
+        #[crate::grows_stack]
+        fn record_pat_types(
+            checker: &Checker,
+            module: &str,
+            pat: &ast::Pat,
+            ty: &Ty,
+            param_subst: &[(String, String)],
+            env: &mut DecEnv,
+        ) {
+            let tz = checker.uni.zonk(ty);
+            let base_ty = match checker.refine_view(&tz) {
+                Some(rv) => rv.base.as_ref().map(|b| checker.uni.zonk(b)).unwrap_or_else(|| tz.clone()),
+                None => tz.clone(),
+            };
+            match pat {
+                ast::Pat::Var(v, _) => {
+                    if !env.sorts.vars.iter().any(|(n, _)| n == &v.text) {
+                        let sort_opt = match &base_ty {
+                            Ty::Nat
+                            | Ty::Prim(
+                                Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128,
+                            ) => Some(crate::types::IntSort::Nat),
+                            Ty::Int
+                            | Ty::Prim(
+                                Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128,
+                            ) => Some(crate::types::IntSort::Int),
+                            _ => None,
+                        };
+                        if let Some(sort) = sort_opt {
+                            env.sorts.vars.push((v.text.clone(), sort));
+                            push_machine_scalar_range(&v.text, &base_ty, &mut env.hyps);
+                        }
+                    }
+                    if let Some(rv) = checker.refine_view(&tz) {
+                        let mut pred = rv.pred;
+                        for (formal, actual) in param_subst {
+                            if formal != &rv.binder {
+                                pred = pred.subst(formal, &ITerm::Var(actual.clone().into()));
+                            }
+                        }
+                        pred = pred.subst(&rv.binder, &ITerm::Var(v.text.clone().into()));
+                        env.hyps.push(baked_lengths(&pred));
+                    }
+                    env.var_tys.insert(v.text.clone(), tz);
+                }
+                ast::Pat::Tuple(subpats, _) => {
+                    if let Ty::Tuple(elem_tys) = &base_ty {
+                        for (sp, ety) in subpats.iter().zip(elem_tys.iter()) {
+                            record_pat_types(checker, module, sp, ety, param_subst, env);
+                        }
+                    }
+                }
+                ast::Pat::Con(ctor, subpats, _) => {
+                    if let Some(field_tys) = checker.ctor_field_types(module, ctor, &base_ty) {
+                        for (sp, fty) in subpats.iter().zip(field_tys.iter()) {
+                            record_pat_types(checker, module, sp, fty, param_subst, env);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
         fn callee_reaches_caller(
             checker: &Checker,
             module: &str,
@@ -15920,38 +16451,6 @@ impl Checker {
                     env.hyps.push(baked_lengths(&pred));
                 }
             }
-            /// A declaration states a byte string's length as the checked
-            /// `bytes-len` index (`bytes-len-i64: (b: Bytes) -> { r: I64 | r ==
-            /// bytes-len b }`), and this reader reads `bytes-len b` as its
-            /// baked length measure. Both are the byte count, so a callee's
-            /// fact is restated in the reader's vocabulary.
-            #[crate::grows_stack]
-            fn baked_lengths(p: &PTerm) -> PTerm {
-                #[crate::grows_stack]
-                fn term(t: &ITerm) -> ITerm {
-                    match t {
-                        ITerm::App(f, args) => {
-                            let head = match f.as_ref() {
-                                ITerm::Fn(k) if k == crate::types::BYTE_LENGTH_INDEX => {
-                                    ITerm::Fn("<builtin>.length".into())
-                                }
-                                other => term(other),
-                            };
-                            ITerm::App(Box::new(head), args.iter().map(term).collect())
-                        }
-                        ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(term(a)), Box::new(term(b))),
-                        other => other.clone(),
-                    }
-                }
-                match p {
-                    PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(term(a)), Box::new(term(b))),
-                    PTerm::Eq(a, b) => PTerm::Eq(Box::new(term(a)), Box::new(term(b))),
-                    PTerm::And(a, b) => PTerm::And(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
-                    PTerm::Or(a, b) => PTerm::Or(Box::new(baked_lengths(a)), Box::new(baked_lengths(b))),
-                    PTerm::Not(a) => PTerm::Not(Box::new(baked_lengths(a))),
-                    other => other.clone(),
-                }
-            }
             /// The sort and machine range a call's declared result type gives
             /// the value a `let` binds: `let n = rune-size b i` binds a `Nat`,
             /// so `n /= 0` is `n >= 1`, and `let n = bytes-len-i64 s` binds an
@@ -15986,11 +16485,150 @@ impl Checker {
                 env.sorts.vars.push((bound.to_string(), sort));
                 push_machine_scalar_range(bound, &result, &mut env.hyps);
             }
-            // Every lazy binding of this group is in scope for every sibling
-            // body, including its own (hygiene allocates all the memo cells
-            // before elaborating any strict body, ast.rs `hyg_locals`). Record
-            // them all first, so a lazy value named for an arithmetic form is
-            // not read through the name table by a body that runs "before" it.
+            fn bind_local_value(
+                checker: &Checker,
+                module: &str,
+                bound_name: &str,
+                rhs: &ast::Term,
+                env: &mut DecEnv,
+                shadow_seq: &mut usize,
+            ) -> Option<String> {
+                let rd = Rd { checker, module, locals: &env.bound_names, measure: false };
+                let mut alias_sides = Vec::new();
+                let mut rhs_it = local_binding_iterm_sided(rd, rhs, &mut alias_sides);
+                let mut if_branch_info = if let ast::Term::If { cond, then, els, .. } = rhs {
+                    let c_opt = cond_prop(cond, rd);
+                    let mut then_sides = Vec::new();
+                    let then_it = local_binding_iterm_sided(rd, then, &mut then_sides);
+                    let mut els_sides = Vec::new();
+                    let els_it = local_binding_iterm_sided(rd, els, &mut els_sides);
+                    let sides_hold = |extra: Option<&PTerm>, sides: &[PTerm]| {
+                        let mut branch_hyps = env.hyps.clone();
+                        if let Some(ep) = extra {
+                            push_pterm_hyps(ep, &mut branch_hyps);
+                        }
+                        sides.iter().all(|s| omega_entails(&branch_hyps, s, &env.sorts).is_some())
+                    };
+                    match (then_it, els_it) {
+                        (Some(ti), Some(ei)) => {
+                            let (then_ok, els_ok) = if let Some(ref cp) = c_opt {
+                                (
+                                    sides_hold(Some(cp), &then_sides),
+                                    sides_hold(Some(&PTerm::Not(Box::new(cp.clone()))), &els_sides),
+                                )
+                            } else {
+                                (sides_hold(None, &then_sides), sides_hold(None, &els_sides))
+                            };
+                            if then_ok && els_ok {
+                                Some((c_opt, ti, ei))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
+                    vp.quals.is_empty().then(|| vp.name.text.clone())
+                } else {
+                    None
+                };
+                let rhs_raw_ty = match rhs {
+                    ast::Term::Var(vp) if vp.quals.is_empty() => env.var_tys.get(&vp.name.text).cloned(),
+                    other => {
+                        let inner = match other {
+                            ast::Term::Ann(i, _, _) => i.as_ref(),
+                            x => x,
+                        };
+                        flatten_term_app(inner).and_then(|(f, args)| {
+                            if f.quals.is_empty() && !env.bound_names.contains(f.name.text.as_str()) {
+                                checker.call_result_type_raw(module, &f.name.text, args.len())
+                            } else {
+                                None
+                            }
+                        })
+                    }
+                };
+                let fresh = env.shadow_var(bound_name, shadow_seq);
+                let fresh_it = ITerm::Var(fresh.clone().into());
+                if let Some(it) = &mut rhs_it {
+                    *it = it.subst(bound_name, &fresh_it);
+                }
+                if let Some((ref mut c_opt, ref mut ti, ref mut ei)) = if_branch_info {
+                    if let Some(c) = c_opt {
+                        *c = c.subst(bound_name, &fresh_it);
+                    }
+                    *ti = ti.subst(bound_name, &fresh_it);
+                    *ei = ei.subst(bound_name, &fresh_it);
+                }
+                push_call_result_sort(checker, module, rhs, bound_name, env);
+                if let Some(it) = &rhs_it {
+                    env.record_sort_from(bound_name, it);
+                }
+                if let Some(rt) = rhs_raw_ty {
+                    env.var_tys.insert(bound_name.to_string(), rt);
+                }
+                if rhs_vp.as_deref() == Some(bound_name) {
+                    rhs_vp = Some(fresh.clone());
+                }
+                if !alias_sides.is_empty()
+                    && alias_sides
+                        .iter()
+                        .all(|s| omega_entails(&env.hyps, s, &env.sorts).is_some())
+                {
+                    alias_sides.clear();
+                }
+                if let Some(it) = rhs_it {
+                    env.local_eqs.push((bound_name.to_string(), it.clone()));
+                    if alias_sides.is_empty() {
+                        env.hyps.push(PTerm::Eq(
+                            Box::new(ITerm::Var(bound_name.to_string().into())),
+                            Box::new(it.clone()),
+                        ));
+                        push_div_bounds_in_iterm(&it, Some(bound_name), &mut env.hyps, &env.sorts);
+                    }
+                }
+                if let Some((c_opt, ti, ei)) = if_branch_info {
+                    if !env.sorts.vars.iter().any(|(v, _)| v == bound_name) {
+                        if nonneg_by_sort(&ti, &env.sorts) && nonneg_by_sort(&ei, &env.sorts) {
+                            env.sorts.vars.push((bound_name.to_string(), crate::types::IntSort::Nat));
+                        } else if let (Some(st), Some(se)) = (env.sorts.term(&ti), env.sorts.term(&ei)) {
+                            let sort = if st == se { st } else { crate::types::IntSort::Int };
+                            env.sorts.vars.push((bound_name.to_string(), sort));
+                        }
+                    }
+                    let bv = Box::new(ITerm::Var(bound_name.to_string().into()));
+                    let disj = if let Some(c) = c_opt {
+                        PTerm::Or(
+                            Box::new(PTerm::And(
+                                Box::new(c.clone()),
+                                Box::new(PTerm::Eq(bv.clone(), Box::new(ti))),
+                            )),
+                            Box::new(PTerm::And(
+                                Box::new(PTerm::Not(Box::new(c))),
+                                Box::new(PTerm::Eq(bv, Box::new(ei))),
+                            )),
+                        )
+                    } else {
+                        PTerm::Or(
+                            Box::new(PTerm::Eq(bv.clone(), Box::new(ti))),
+                            Box::new(PTerm::Eq(bv, Box::new(ei))),
+                        )
+                    };
+                    env.hyps.push(disj);
+                }
+                if !alias_sides.is_empty() {
+                    let renamed: Vec<PTerm> = alias_sides
+                        .iter()
+                        .map(|side| side.subst(bound_name, &fresh_it))
+                        .collect();
+                    env.alias_sides.push((bound_name.to_string(), renamed));
+                }
+                push_call_refinement(checker, module, rhs, bound_name, &fresh_it, env);
+                rhs_vp
+            }
             {
                 let mut lazy_env = env.clone();
                 for l in decls {
@@ -16022,77 +16660,7 @@ impl Checker {
                         let mut bound = Vec::new();
                         collect_pat_bound_vars(pat, &mut bound);
                         if let ast::Pat::Var(vn, _) = pat {
-                            // The right-hand side may be a step spelled
-                            // through a helper (`let j = dec i`), so the
-                            // alias records the arithmetic the helper
-                            // performs, not an opaque call.
-                            let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
-                            let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
-                                if vp.quals.is_empty() {
-                                    Some(vp.name.text.clone())
-                                } else {
-                                    None
-                                }
-                            } else {
-                                None
-                            };
-                            let fresh = env.shadow_var(&vn.text, shadow_seq);
-                            let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(it) = &mut rhs_it {
-                                *it = it.subst(&vn.text, &fresh_it);
-                            }
-                            // The callee's declared result type gives the
-                            // binding its sort; failing that, the binding's own
-                            // arithmetic value does (`let m = n + 1` over a
-                            // `Nat` binds a `Nat`), and a measure over the alias
-                            // reads it. Both are recorded after the rebinding,
-                            // which moves every fact about the name to the outer
-                            // binding.
-                            push_call_result_sort(checker, module, rhs, &vn.text, env);
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&vn.text, it);
-                            }
-                            if rhs_vp.as_deref() == Some(vn.text.as_str()) {
-                                rhs_vp = Some(fresh);
-                            }
-                            if let Some(it) = rhs_it {
-                                env.local_eqs.push((vn.text.clone(), it.clone()));
-                                // The equation is a fact only when the reading
-                                // it came from assumed nothing. A wrapping or
-                                // clamping step's value *is* the arithmetic
-                                // under its side conditions, and asserting
-                                // `j == i - 3` unconditionally would let the
-                                // equation discharge its own side: `f 1` would
-                                // then look like it descends when it wraps to
-                                // the maximum word. Such an alias is kept for
-                                // substitution only, and its sides are charged
-                                // at the use that reads it as a step.
-                                if alias_sides.is_empty() {
-                                    env.hyps.push(PTerm::Eq(
-                                        Box::new(ITerm::Var(vn.text.clone().into())),
-                                        Box::new(it),
-                                    ));
-                                }
-                            }
-                            // The sides are stated over the *outer* binding of
-                            // the alias's name; after the rebinding they must
-                            // speak of the fresh variable the body reads, or
-                            // the proof would discharge them against the wrong
-                            // value (`let b = a - b in f b c` reading the old
-                            // `b`).
-                            if !alias_sides.is_empty() {
-                                let renamed: Vec<PTerm> = alias_sides
-                                    .iter()
-                                    .map(|side| side.subst(&vn.text, &fresh_it))
-                                    .collect();
-                                // Keyed like `local_eqs` (the surface name)
-                                // but stated over the fresh variable the
-                                // substituted value carries.
-                                env.alias_sides.push((vn.text.clone(), renamed));
-                            }
-                            push_call_refinement(checker, module, rhs, &vn.text, &fresh_it, env);
-                            if let Some(parent) = rhs_vp {
+                            if let Some(parent) = bind_local_value(checker, module, &vn.text, rhs, env, shadow_seq) {
                                 let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
                                 env.subterms.insert(vn.text.clone(), anc);
                             }
@@ -16123,48 +16691,8 @@ impl Checker {
                             shadow_seq,
                             dec_span,
                         )?;
-                        // A nullary local equation is a value binding in the
-                        // other surface shape (`let m = n - 1 in ...`), so it
-                        // records the same alias, sort, and equation a `Bind`
-                        // does. Without this a measure over `m` sees an
-                        // opaque name.
                         if pats.is_empty() {
-                            let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
-                            let fresh = env.shadow_var(&name.text, shadow_seq);
-                            let fresh_it = ITerm::Var(fresh.clone().into());
-                            if let Some(it) = &mut rhs_it {
-                                *it = it.subst(&name.text, &fresh_it);
-                            }
-                            // Recorded after the rebinding, declared type
-                            // first, as for `Bind`.
-                            push_call_result_sort(checker, module, rhs, &name.text, env);
-                            if let Some(it) = &rhs_it {
-                                env.record_sort_from(&name.text, it);
-                            }
-                            if let Some(it) = rhs_it {
-                                env.local_eqs.push((name.text.clone(), it.clone()));
-                                // Same rule as the `Bind` shape: an alias whose
-                                // reading assumed a side condition is not an
-                                // unconditional equation.
-                                if alias_sides.is_empty() {
-                                    env.hyps.push(PTerm::Eq(
-                                        Box::new(ITerm::Var(name.text.clone().into())),
-                                        Box::new(it),
-                                    ));
-                                }
-                            }
-                            if !alias_sides.is_empty() {
-                                let renamed: Vec<PTerm> = alias_sides
-                                    .iter()
-                                    .map(|side| side.subst(&name.text, &fresh_it))
-                                    .collect();
-                                // Keyed like `local_eqs` (the surface name)
-                                // but stated over the fresh variable the
-                                // substituted value carries.
-                                env.alias_sides.push((name.text.clone(), renamed));
-                            }
-                            push_call_refinement(checker, module, rhs, &name.text, &fresh_it, env);
+                            bind_local_value(checker, module, &name.text, rhs, env, shadow_seq);
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
                         }
@@ -16210,15 +16738,10 @@ impl Checker {
         ) -> Result<()> {
             // Check if this term is a call to `self_name`, a syntactic group peer, or a mutual SCC peer.
             if let Some((head_path, call_args)) = flatten_term_app(term) {
-                let same_mod_head = head_path.quals.is_empty()
-                    || head_path
-                        .quals
-                        .iter()
-                        .map(|q| q.text.as_str())
-                        .collect::<Vec<_>>()
-                        .join("/")
-                        == module;
                 let callee_name = head_path.name.text.as_str();
+                let is_local_head = head_path.quals.is_empty() && env.bound_names.contains(callee_name);
+                let same_mod_head = !is_local_head
+                    && checker.resolve_same_module_head(module, &head_path.quals, callee_name);
                 let in_syntactic_group =
                     same_mod_head && (callee_name == self_name || group.contains(callee_name));
                 let in_runtime_scc = !in_syntactic_group
@@ -16280,8 +16803,15 @@ impl Checker {
                                 }
                             }
                         }
+                        let mut c_locals_vec: Vec<String> = Vec::new();
+                        for eq in &c_eqs {
+                            for p in &eq.pats {
+                                collect_pat_bound_vars(p, &mut c_locals_vec);
+                            }
+                        }
+                        let c_locals: std::collections::HashSet<String> = c_locals_vec.into_iter().collect();
                         let c_iterms =
-                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect();
+                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &c_locals, measure: true })).collect();
                         (c_pnames, c_measures.clone(), c_iterms)
                     };
 
@@ -16327,7 +16857,11 @@ impl Checker {
                             // the branch never had to discharge.
                             let mut helper_sides = Vec::new();
                             let helper_read = flatten_term_app(call_args[idx]).and_then(|(head, hargs)| {
-                                if !head.quals.is_empty() || head.name.text.as_str() == self_name {
+                                let arg_rd = Rd { checker, module, locals: &env.bound_names, measure: false };
+                                if !head.quals.is_empty()
+                                    || head.name.text.as_str() == self_name
+                                    || arg_rd.vocab(head).is_some()
+                                {
                                     return None;
                                 }
                                 // A parameter, `let`, lambda, or case binder
@@ -16558,13 +17092,13 @@ impl Checker {
                     // branch. Without this the guard contributes nothing and
                     // a measure bound it states cannot be proved.
                     let mut then_env = env.clone();
-                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut then_env.hyps);
+                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &then_env.sorts, &mut then_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, then, &then_env, shadow_seq, dec_span,
                     )?;
                     let mut else_env = env.clone();
-                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut else_env.hyps);
+                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &else_env.sorts, &mut else_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, els, &else_env, shadow_seq, dec_span,
@@ -16579,16 +17113,20 @@ impl Checker {
                         ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
                         _ => None,
                     };
-                    // An arm's pattern excludes the earlier arms' patterns
-                    // (matching is first-match). A catch-all after a literal
-                    // is the literal's negation, which is the branch fact a
-                    // countdown written `case n of 0 -> ...; k -> ...` states
-                    // for its `k` arm: `k /= 0`, and with `k == n` that is
-                    // `n /= 0`. Without it the `n - 1` step in that arm has
-                    // no guard and the measure cannot be proved. A guarded
-                    // literal arm excludes nothing: when its guard fails the
-                    // scrutinee falls through with the literal's value, so
-                    // `0 | stop n -> ...; k -> f (k - 1)` reaches `k` at `0`.
+                    let scrut_ty = match scrut.as_ref() {
+                        ast::Term::Var(p) if p.quals.is_empty() => env.var_tys.get(&p.name.text).cloned().or_else(|| {
+                            (!env.bound_names.contains(p.name.text.as_str()))
+                                .then(|| checker.call_result_type_raw(module, &p.name.text, 0))
+                                .flatten()
+                        }),
+                        other => flatten_term_app(other).and_then(|(f, args)| {
+                            if f.quals.is_empty() && !env.bound_names.contains(f.name.text.as_str()) {
+                                checker.call_result_type_raw(module, &f.name.text, args.len())
+                            } else {
+                                None
+                            }
+                        }),
+                    };
                     let mut excluded: Vec<PTerm> = Vec::new();
                     for a in alts {
                         if let ast::Alt::Arm(arm) = a {
@@ -16597,6 +17135,9 @@ impl Checker {
                                 alt_env.hyps.push(fact.clone());
                             }
                             record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
+                            if let Some(sty) = &scrut_ty {
+                                record_pat_types(checker, module, &arm.pat, sty, &[], &mut alt_env);
+                            }
                             if let (Some(sn), None) = (scrut_name, &arm.guard) {
                                 if let ast::Pat::Int(k, _) = &arm.pat {
                                     if let Ok(v) = k.parse::<i128>() {
@@ -16607,14 +17148,11 @@ impl Checker {
                                     }
                                 }
                             }
-                            // `case c of True -> .. ; False -> ..` on a
-                            // condition carries `c` (or its negation) into
-                            // the arm, as `if` does.
                             if let ast::Pat::Con(c, args, _) = &arm.pat {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
-                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
-                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
+                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &alt_env.sorts, &mut alt_env.hyps),
+                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &alt_env.sorts, &mut alt_env.hyps),
                                         _ => {}
                                     }
                                 }
@@ -16624,7 +17162,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names, measure: false }, &mut alt_env.hyps);
+                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names, measure: false }, &alt_env.sorts, &mut alt_env.hyps);
                             }
                             walk_decreases(
                                 checker, module, self_name, group, param_names,
@@ -17067,16 +17605,10 @@ impl Checker {
                     }
                 }
                 ast::Term::Var(head_path) => {
-                    // Unapplied bare recursive reference (`let f = self` / higher-order pass)
-                    let same_mod_head = head_path.quals.is_empty()
-                        || head_path
-                            .quals
-                            .iter()
-                            .map(|q| q.text.as_str())
-                            .collect::<Vec<_>>()
-                            .join("/")
-                            == module;
                     let callee_name = head_path.name.text.as_str();
+                    let is_local_head = head_path.quals.is_empty() && env.bound_names.contains(callee_name);
+                    let same_mod_head = !is_local_head
+                        && checker.resolve_same_module_head(module, &head_path.quals, callee_name);
                     let is_rec_ref = same_mod_head
                         && (callee_name == self_name
                             || group.contains(callee_name)
@@ -17170,45 +17702,56 @@ impl Checker {
                 hyps: Vec::new(),
                 subterms: HashMap::new(),
                 sorts: crate::types::Sorts::default(),
+                var_tys: HashMap::new(),
             };
+            let mut param_subst: Vec<(String, String)> = Vec::new();
+            let mut scheme_preds: Vec<PTerm> = Vec::new();
+            if let Some(scheme) = self.top_schemes.get(&(module.to_string(), name.to_string())) {
+                let mut cur_ty = &scheme.ty;
+                let mut idx = 0usize;
+                loop {
+                    match cur_ty {
+                        Ty::Pi { var, cod, .. } => {
+                            if let Some(ast::Pat::Var(pn, _)) = eq.pats.get(idx) {
+                                param_subst.push((var.to_string(), pn.text.clone()));
+                                param_subst.push((format!("$a{idx}"), pn.text.clone()));
+                            }
+                            idx += 1;
+                            cur_ty = cod.as_ref();
+                        }
+                        Ty::Fun(_, _, _, cod) => {
+                            if let Some(ast::Pat::Var(pn, _)) = eq.pats.get(idx) {
+                                param_subst.push((format!("$a{idx}"), pn.text.clone()));
+                            }
+                            idx += 1;
+                            cur_ty = cod.as_ref();
+                        }
+                        _ => break,
+                    }
+                }
+                for ob in &scheme.obligs {
+                    if let PropOblig::Pred(p) = ob {
+                        scheme_preds.push(p.clone());
+                    }
+                }
+            }
             let mut param_names: Vec<Option<String>> = Vec::with_capacity(eq.pats.len());
             for (i, pat) in eq.pats.iter().enumerate() {
                 let pname = match pat {
                     ast::Pat::Var(n, _) => Some(n.text.clone()),
                     _ => None,
                 };
-                if let Some(ref pn) = pname {
-                    if let Some(dty) = doms.get(i) {
-                        let dz = self.uni.zonk(dty);
-                        if matches!(
-                            dz,
-                            Ty::Nat
-                                | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128)
-                        ) {
-                            env.sorts.vars.push((pn.clone(), crate::types::IntSort::Nat));
-                            // The index sort says the carrier is non-negative
-                            // and exact; it does not say how wide it is, and a
-                            // wrapping step's no-wrap obligation needs the
-                            // width. The parameter's own type states it, so it
-                            // joins the branch facts.
-                            push_machine_scalar_range(pn, &dz, &mut env.hyps);
-                        } else if matches!(
-                            dz,
-                            Ty::Int
-                                | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128)
-                        ) {
-                            env.sorts.vars.push((pn.clone(), crate::types::IntSort::Int));
-                            // A signed carrier's *lower* bound is as load-bearing
-                            // as its upper one: `wrapping-add-i64` underflows to
-                            // the maximum word, and `wrapping-sub-i64` overflows
-                            // to the minimum, so both ends of the range have to
-                            // be branch facts.
-                            push_machine_scalar_range(pn, &dz, &mut env.hyps);
-                        }
-                    }
+                if let Some(dty) = doms.get(i) {
+                    record_pat_types(self, module, pat, dty, &param_subst, &mut env);
                 }
                 record_pat_constraints(pat, pname.as_deref(), &mut env, &mut shadow_seq, false);
                 param_names.push(pname);
+            }
+            for mut sp in scheme_preds {
+                for (formal, actual) in &param_subst {
+                    sp = sp.subst(formal, &ITerm::Var(actual.clone().into()));
+                }
+                env.hyps.push(baked_lengths(&sp));
             }
             // Walk equation-local `where` bindings (`eq.locals`) before `eq.guard` and `eq.body`
             // (matching elaboration order in `check_decls.rs:12877`).
@@ -17239,7 +17782,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names, measure: false }, &mut env.hyps);
+                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names, measure: false }, &env.sorts, &mut env.hyps);
             }
             walk_decreases(
                 self,
@@ -19219,6 +19762,8 @@ impl Checker {
             // specification section 10); preparing it here binds the
             // predicate's names at the definition's parameter domains.
             self.prepare_definition_recurrences(&module, name, eqs, &doms_safety, eqs[0].span)?;
+            let is_corec = self.corec.contains(&(module.clone(), name.to_string()))
+                || self.corec_proofs.contains(&(module.clone(), name.to_string()));
             if is_diverges {
                 if jpl_here {
                     let attrs_here = self.safety_attrs.get(id.0.as_str()).cloned().unwrap_or_default();
@@ -19231,6 +19776,85 @@ impl Checker {
                                 "`#[profile \"jpl\"]` forbids plain `#[diverges]` on `{name}`: JPL Rule 2 permits `#[diverges]` only with `#[recursion \"tail\"]` and `#[stack \"constant\"]` where all tick callees terminate (or are cancellation-guarded)"
                             ),
                         ));
+                    }
+                }
+                if !logical && !is_corec && !name.starts_with('$') {
+                    if let Some((owner, member)) = id.0.rsplit_once('.') {
+                        let (term_params, term_body) = if param_ids.is_empty() {
+                            peel_ecore_lams(&body)
+                        } else {
+                            (param_ids.clone(), &body)
+                        };
+                        let mut eager_self_cycle = false;
+                        if term_params.is_empty() && n_pats == 0 {
+                            let mut edges = Vec::new();
+                            top_rec_walk(&body, 0, 0, &mut edges);
+                            if edges.iter().any(|(_, target, guarded)| !guarded && target == id) {
+                                eager_self_cycle = true;
+                            }
+                        }
+                        let mut self_ok = false;
+                        let mut probe_calls: Option<Vec<LogicalCallSite>> = None;
+                        if !eager_self_cycle {
+                            if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
+                                if self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span).is_ok()
+                                    && self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span).is_ok()
+                                {
+                                    self_ok = true;
+                                }
+                            } else {
+                                match self.check_termination_with_group(id, &term_params, term_body, eqs[0].span, name, false, &local_rec_members) {
+                                    Ok(calls) => {
+                                        if self.check_local_recursion_group(
+                                            id, name, term_params.len(), &calls, &local_rec_members, eqs[0].span,
+                                        ).is_ok() {
+                                            self_ok = true;
+                                            probe_calls = Some(calls);
+                                        }
+                                    }
+                                    Err(_) => {
+                                        let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
+                                        let display = format!("{module}.{name}");
+                                        let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
+                                            || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
+                                            || Self::guard_measure_candidates(eqs).iter().any(|m| {
+                                                self.verify_decreases_attribute(
+                                                    &module,
+                                                    name,
+                                                    eqs,
+                                                    &doms_safety,
+                                                    std::slice::from_ref(m),
+                                                    eqs[0].span,
+                                                )
+                                                .is_ok()
+                                            });
+                                        if fallback_ok
+                                            && self.verify_local_cycles_after_self_proof(id, name, &term_params, term_body, &local_rec_members, eqs[0].span).is_ok()
+                                        {
+                                            self_ok = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let div_span = self
+                            .safety_attrs
+                            .get(id.0.as_str())
+                            .and_then(|a| a.diverges)
+                            .unwrap_or(eqs[0].span);
+                        if !self.redundant_diverges_candidates.iter().any(|c| c.key == id.0.as_str()) {
+                            self.redundant_diverges_candidates.push(RedundantDivergesCandidate {
+                                key: id.0.to_string(),
+                                unit_key: (owner.to_owned(), member.to_owned()),
+                                module: module.clone(),
+                                name: name.to_string(),
+                                span: div_span,
+                                deny_warnings: self.deny_live(),
+                                self_ok,
+                                arity: term_params.len(),
+                                calls: probe_calls,
+                            });
+                        }
                     }
                 }
             } else {
@@ -19251,8 +19875,6 @@ impl Checker {
                         ));
                     }
                 }
-                let is_corec = self.corec.contains(&(module.clone(), name.to_string()))
-                    || self.corec_proofs.contains(&(module.clone(), name.to_string()));
                 if !logical && !is_corec && !name.starts_with('$') {
                     // A definition bound to a lambda (`va = \n -> ...`) is
                     // that lambda: its calls apply the lambda's parameters,
@@ -33374,7 +33996,17 @@ fn division_descends(
     let non_negative = matches!(
         sorts.term(cur),
         Some(crate::types::IntSort::Nat | crate::types::IntSort::WideUnsigned)
-    ) || nonneg_by_sort(cur, sorts);
+    ) || nonneg_by_sort(cur, sorts)
+        || crate::omega::omega_entails(
+            hyps,
+            &PTerm::Cmp(
+                crate::types::IdxCmp::Ge,
+                Box::new(cur.clone()),
+                Box::new(ITerm::Num("0".into())),
+            ),
+            sorts,
+        )
+        .is_some();
     if !non_negative {
         return false;
     }
@@ -40038,7 +40670,7 @@ pub(crate) fn check_program_with_interface_hashes(
         module_preludes,
     )?;
     for d in &diags {
-        if d.code == "proof-todo" || (d.informational && d.code == "meta-wrap") {
+        if d.code == "proof-todo" || d.code == "redundant-diverges" || (d.informational && d.code == "meta-wrap") {
             eprintln!("warning: {}", d.message);
         }
     }
@@ -40075,7 +40707,7 @@ pub(crate) fn check_program_with_interface_hashes_owned(
     finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
     contract_facts(&safety_records, &mut program);
     for d in &diags {
-        if d.code == "proof-todo" || (d.informational && d.code == "meta-wrap") {
+        if d.code == "proof-todo" || d.code == "redundant-diverges" || (d.informational && d.code == "meta-wrap") {
             eprintln!("warning: {}", d.message);
         }
     }
@@ -40099,7 +40731,7 @@ pub(crate) fn check_program_with_interface_hashes_source(
             scx, wit, profile, None, None, module_preludes, true)?;
     let checked = finish_prepared_source(prepared, &interfaces.interfaces, &mut report)?;
     for diagnostic in diagnostics {
-        if diagnostic.code == "proof-todo" {
+        if diagnostic.code == "proof-todo" || diagnostic.code == "redundant-diverges" {
             eprintln!("warning: {}", diagnostic.message);
         }
     }
@@ -40890,7 +41522,7 @@ fn split_base_entry(payload: &[u8]) -> Option<(&[u8], &[u8])> {
 
 /// Version of the [`BaseCheckpoint`] layout and the entry framing, in the
 /// cache key alongside the compiler's identity.
-pub(crate) const BASE_CHECKPOINT_FORMAT: u32 = 2;
+pub(crate) const BASE_CHECKPOINT_FORMAT: u32 = 3;
 
 /// The inputs, besides the base sources and the compiler, that change how
 /// the base is checked in a program check. Each is a value the checker
@@ -42164,6 +42796,7 @@ fn check_program_multi_full_prepared_core(
     c.check_logical_cycles()?;
     c.emit_unit_wrappers()?;
     c.propagate_uncancellable_diverges()?;
+    c.check_redundant_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {
         if std::env::var_os("CINCH_MEM_PROFILE").is_some() {

@@ -167,7 +167,6 @@ meta-forward input at end =
   else forward-tail input at limit 2
 
 -- | Finish a backwards matching block or short prefix without reading before its start.
-#[diverges]
 backward-tail: Bytes -> I64 -> I64 -> U8 -> I64
 backward-tail input end original mode =
   if 0 < end && end <= bytes-len-i64 input then
@@ -518,7 +517,6 @@ in-ranges char ranges = case ranges of
   Cons pair rest -> case pair of (low, high) -> if le-u32 low char && le-u32 char high then True else in-ranges char rest
 
 -- | Compare exact literal intervals in complete sixteen-byte blocks before the scalar tail.
-#[diverges]
 equal-literal: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bool
 equal-literal left right li ri remaining =
   if 16 <= remaining && 0 <= li && 0 <= ri then

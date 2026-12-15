@@ -15,7 +15,7 @@ import cinch/type (scheme-body)
 import cinch/contracts (expr-references)
 import algebra/semigroup
 
-export specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-runtime-sct-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason
+export specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-runtime-sct-reason, check-runtime-sct-scc-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason
 
 specification-names: List Decl -> List String
 specification-names declarations = case declarations of
@@ -55,7 +55,7 @@ logical-strictify xs = case xs of
 
 -- Core specification SCT over `CoreDefinition` / `CoreTerm`.
 data SpecCtorOrigin
-  | SpecCtorOrigin: String -> List Nat -> List (Nat, Bool) -> SpecCtorOrigin
+  | SpecCtorOrigin: String -> CorePattern -> List (Nat, Bool) -> SpecCtorOrigin
 
 spec-lookup-origin: Nat -> List (Nat, List (Nat, Bool)) -> List (Nat, Bool)
 spec-lookup-origin id locals = case locals of
@@ -88,10 +88,7 @@ spec-pattern-ctors: CorePattern -> List (Nat, Bool) -> List SpecCtorOrigin -> Li
 spec-pattern-ctors pattern base ctors = case pattern of
   CPAs sp ty id name body -> spec-pattern-ctors body base ctors
   CPConstructor sp ty symbol args result fields ->
-    let direct = case spec-field-ids fields of
-          Some ids -> [SpecCtorOrigin symbol ids base]
-          None -> [] in
-    direct <> spec-pattern-ctors fields (logical-strictify base) ctors
+    (SpecCtorOrigin symbol fields base) : spec-pattern-ctors fields (logical-strictify base) ctors
   CPTuple sp ty fields -> spec-pattern-ctors fields (logical-strictify base) ctors
   CPField sp field rest -> spec-pattern-ctors field base (spec-pattern-ctors rest base ctors)
   other -> ctors
@@ -124,19 +121,51 @@ spec-unwind-apply-mode allow-eff term args = case term of
 spec-unwind-apply: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
 spec-unwind-apply term args = spec-unwind-apply-mode False term args
 
-spec-args-match-ids: List CoreTerm -> List Nat -> List (Nat, List (Nat, Bool)) -> Bool
-spec-args-match-ids args ids locals = case (args, ids) of
-  ([], []) -> True
-  (CLocal _ _ arg-id _ _ : more-args, fid : more-ids) ->
-    (arg-id == fid || (let ao = spec-lookup-origin arg-id locals in let fo = spec-lookup-origin fid locals in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
-      && spec-args-match-ids more-args more-ids locals
+spec-local-matches-id: Nat -> Nat -> List (Nat, List (Nat, Bool)) -> Bool
+spec-local-matches-id arg-id fid locals =
+  arg-id == fid || (let ao = spec-lookup-origin arg-id locals in let fo = spec-lookup-origin fid locals in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False)
+
+spec-ctor-head-symbol: CoreTerm -> Option String
+spec-ctor-head-symbol hd = case hd of
+  CUse _ _ symbol role _ ->
+    if role == "constructor" then Some symbol
+    else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then Some global-data-core-cons
+    else None
+  CQualifiedUse _ _ symbol role _ _ ->
+    if role == "constructor" then Some symbol
+    else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then Some global-data-core-cons
+    else None
+  other -> None
+
+#[diverges]
+spec-term-matches-pat: CoreTerm -> CorePattern -> List (Nat, List (Nat, Bool)) -> Bool
+spec-term-matches-pat term pat locals = case pat of
+  CPVar _ _ fid _ -> (case spec-unwrap-value term of
+    CLocal _ _ arg-id _ _ -> spec-local-matches-id arg-id fid locals
+    other -> False)
+  CPAs _ _ fid _ inner ->
+    (case spec-unwrap-value term of
+      CLocal _ _ arg-id _ _ -> spec-local-matches-id arg-id fid locals
+      other -> False) || spec-term-matches-pat term inner locals
+  CPConstructor _ _ csym _ _ cfields -> (case spec-unwind-apply (spec-unwrap-value term) [] of
+    (hd, cargs) -> case spec-ctor-head-symbol hd of
+      Some symbol -> symbol == csym && spec-fields-match-pat cargs cfields locals
+      None -> False)
+  other -> False
+
+#[diverges]
+spec-fields-match-pat: List CoreTerm -> CorePattern -> List (Nat, List (Nat, Bool)) -> Bool
+spec-fields-match-pat args fields locals = case (args, fields) of
+  ([], CPDone _) -> True
+  (arg : more-args, CPField _ fpat frest) ->
+    spec-term-matches-pat arg fpat locals && spec-fields-match-pat more-args frest locals
   other -> False
 
 spec-ctor-match: String -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, Bool)
 spec-ctor-match symbol args locals ctors = case ctors of
   [] -> []
-  (SpecCtorOrigin cname ids cols) : rest ->
-    if cname == symbol && spec-args-match-ids args ids locals then cols
+  (SpecCtorOrigin cname fields cols) : rest ->
+    if cname == symbol && spec-fields-match-pat args fields locals then cols
     else spec-ctor-match symbol args locals rest
 
 #[diverges]
@@ -346,12 +375,24 @@ spec-term-origins st locals ctors pos-vars term = case spec-nat-arith-op st term
     else []
   None -> case spec-unwrap-value term of
     CLocal sp ty id name actuals -> spec-lookup-origin id locals
+    CUse _ _ symbol role _ ->
+      if role == "constructor" then spec-ctor-match symbol [] locals ctors else []
+    CCase _ _ scrut (CAlternative _ pat body (CAlternativesEnd _)) ->
+      let scrut-o = spec-term-origins st locals ctors pos-vars scrut in
+      (case scrut-o of
+        [] -> []
+        _ : _ ->
+          let next-locals = spec-remember pat scrut-o locals in
+          let next-ctors = spec-pattern-ctors pat scrut-o ctors in
+          spec-term-origins st next-locals next-ctors pos-vars body)
+    CLet _ _ id _ _ val body ->
+      let vo = spec-term-origins st locals ctors pos-vars val in
+      let next-locals = case vo of [] -> locals; _ : _ -> (id, vo) : locals in
+      spec-term-origins st next-locals ctors pos-vars body
     CApply _ _ _ _ -> case spec-unwind-apply (spec-unwrap-value term) [] of
-      (CUse _ _ symbol role _, args) ->
-        if role == "constructor" then spec-ctor-match symbol args locals ctors
-        else if symbol == "data/list.:" || symbol == interface-global "data/list.:" then spec-ctor-match global-data-core-cons args locals ctors
-        else []
-      other -> []
+      (hd, args) -> case spec-ctor-head-symbol hd of
+        Some symbol -> spec-ctor-match symbol args locals ctors
+        None -> []
     other -> []
 
 spec-add-arg-edges: Nat -> List (Nat, Bool) -> List SGEdge -> List SGEdge
@@ -379,13 +420,27 @@ spec-mentions-callee callees term = case term of
   CQualifiedUse _ _ symbol _ _ _ -> case callees symbol of Some _ -> True; None -> False
   other -> spec-any-mentions callees (term-children other)
 
+spec-lookup-alias: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
+spec-lookup-alias id aliases = case aliases of
+  [] -> None
+  (k, v) : rest -> if id == k then Some v else spec-lookup-alias id rest
+
+spec-unwind-apply-aliased: Nat -> Bool -> List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+spec-unwind-apply-aliased fuel allow-eff aliases term args =
+  if fuel == 0 then (term, args) else
+  case spec-unwind-apply-mode allow-eff term args of
+    (CLocal sp ty id name actuals, more-args) -> case spec-lookup-alias id aliases of
+      Some rhs -> spec-unwind-apply-aliased (fuel - 1) allow-eff aliases rhs more-args
+      None -> (CLocal sp ty id name actuals, more-args)
+    res -> res
+
 #[diverges]
-spec-collect-terms-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List CoreTerm -> Option (List SizeGraph)
-spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars terms = case terms of
+spec-collect-terms-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List (Nat, CoreTerm) -> List CoreTerm -> Option (List SizeGraph)
+spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases terms = case terms of
   [] -> Some []
-  first : rest -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars first of
+  first : rest -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases first of
     None -> None
-    Some g1 -> case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars rest of
+    Some g1 -> case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases rest of
       None -> None
       Some g2 -> Some (g1 <> g2)
 spec-pat-is-zero: CorePattern -> Bool
@@ -455,8 +510,8 @@ spec-ctors-slot pat sl ctors = case (pat, sl) of
   _ -> ctors
 
 #[diverges]
-spec-collect-alternatives-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> Option Nat -> List (Nat, Bool) -> Option SpecScrutSlot -> CoreTerm -> Option (List SizeGraph)
-spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars scrut-id val-origins scrut-slot arms = case arms of
+spec-collect-alternatives-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List (Nat, CoreTerm) -> Option Nat -> List (Nat, Bool) -> Option SpecScrutSlot -> CoreTerm -> Option (List SizeGraph)
+spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases scrut-id val-origins scrut-slot arms = case arms of
   CAlternativesEnd sp -> Some []
   CAlternative sp pattern body rest ->
     let base-locals = case val-origins of [] -> locals; _ : _ -> spec-remember pattern val-origins locals in
@@ -464,9 +519,9 @@ spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ct
     let next-locals = case scrut-slot of Some sl -> spec-remember-slot pattern sl base-locals; None -> base-locals in
     let next-ctors = case scrut-slot of Some sl -> spec-ctors-slot pattern sl base-ctors; None -> base-ctors in
     let rest-pos = if spec-pat-is-zero pattern then (case scrut-id of Some id -> id : pos-vars; None -> pos-vars) else pos-vars in
-    (case spec-collect-term-mode allow-eff st callees self-idx src-arity next-locals next-ctors slots pos-vars body of
+    (case spec-collect-term-mode allow-eff st callees self-idx src-arity next-locals next-ctors slots pos-vars aliases body of
       None -> None
-      Some g1 -> case spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots rest-pos scrut-id val-origins scrut-slot rest of
+      Some g1 -> case spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots rest-pos aliases scrut-id val-origins scrut-slot rest of
         None -> None
         Some g2 -> Some (g1 <> g2))
   other -> None
@@ -489,6 +544,7 @@ spec-ho-kind head = case spec-head-sym head of
     else if sym == "foldl" || sym == "data/list.foldl" || sym == "data/list.foldl" || sym == interface-global "data/list.foldl"
       || sym == "array-foldl" || sym == "data/array.array-foldl" || string-ends-with ".array-foldl" sym
       || string-ends-with ".foldl" sym then Some "foldl"
+    else if sym == "bind" || string-ends-with "Sequencing$2ebind" sym || string-ends-with ".bind" sym then Some "bind"
     else None
   None -> None
 spec-last-three: List CoreTerm -> Option (CoreTerm, CoreTerm, CoreTerm)
@@ -498,8 +554,8 @@ spec-last-three xs = case xs of
   other -> None
 
 #[diverges]
-spec-try-ho-call: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> List CoreTerm -> Option (Option (List SizeGraph))
-spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-vars head args = case spec-ho-kind head of
+spec-try-ho-call: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> Option (Option (List SizeGraph))
+spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases head args = case spec-ho-kind head of
   None -> None
   Some kind ->
     if kind == "map" then
@@ -513,18 +569,18 @@ spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-
               case spec-unwrap-value func-arg of
                 CLambda _ _ pat body ->
                   let lam-locals = spec-remember pat elem-o locals in
-                  Some (case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars xs-arg of
+                  Some (case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases xs-arg of
                     None -> None
-                    Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars body of
+                    Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars aliases body of
                       None -> None
                       Some g2 -> Some (g1 <> g2))
                 other -> case spec-unwind-apply-mode allow-eff other [] of
                   (f-head, f-args) -> case spec-head-callee callees f-head of
                     Some (dst-idx, dst-arity) ->
                       if list-length f-args + 1 == dst-arity then
-                        Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars f-args of
+                        Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases f-args of
                           None -> None
-                          Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars xs-arg of
+                          Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases xs-arg of
                             None -> None
                             Some g2 ->
                               let base-edges = spec-build-edges st 0 f-args locals ctors pos-vars [] in
@@ -540,9 +596,9 @@ spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-
           (case (xs-origins, spec-unwrap-value func-arg) of
             (_ : _, CLambda _ _ elem-pat body) ->
               let lam-locals = spec-remember elem-pat (logical-strictify xs-origins) locals in
-              Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars [z-arg, xs-arg] of
+              Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases [z-arg, xs-arg] of
                 None -> None
-                Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars body of
+                Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars aliases body of
                   None -> None
                   Some g2 -> Some (g1 <> g2))
             other -> None)
@@ -554,9 +610,21 @@ spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-
           (case (xs-origins, spec-unwrap-value func-arg) of
             (_ : _, CLambda _ _ acc-pat (CLambda _ _ elem-pat body)) ->
               let lam-locals = spec-remember elem-pat (logical-strictify xs-origins) locals in
-              Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars [z-arg, xs-arg] of
+              Some (case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases [z-arg, xs-arg] of
                 None -> None
-                Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars body of
+                Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity lam-locals ctors slots pos-vars aliases body of
+                  None -> None
+                  Some g2 -> Some (g1 <> g2))
+            other -> None)
+        None -> None)
+    else if kind == "bind" then
+      (case spec-last-two args of
+        Some (scrut-arg, cont-arg) ->
+          (case spec-unwrap-value cont-arg of
+            CLambda _ _ _ body ->
+              Some (case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases scrut-arg of
+                None -> None
+                Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases body of
                   None -> None
                   Some g2 -> Some (g1 <> g2))
             other -> None)
@@ -564,30 +632,30 @@ spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-
     else None
 
 #[diverges]
-spec-handle-apply: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> Option (List SizeGraph)
-spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars term =
-  case spec-unwind-apply-mode allow-eff term [] of
-    (head, args) -> case spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-vars head args of
+spec-handle-apply: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List (Nat, CoreTerm) -> CoreTerm -> Option (List SizeGraph)
+spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term =
+  case spec-unwind-apply-aliased 16 allow-eff aliases term [] of
+    (head, args) -> case spec-try-ho-call allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases head args of
       Some res -> res
       None -> case spec-head-callee callees head of
         Some (dst-idx, dst-arity) ->
           if list-length args == dst-arity then
-            case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars args of
+            case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases args of
               None -> None
               Some arg-graphs ->
                 let edges = spec-build-edges st 0 args locals ctors pos-vars [] in
                 Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : arg-graphs)
           else None
         None ->
-          case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars head of
+          case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases head of
             None -> None
-            Some g1 -> case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars args of
+            Some g1 -> case spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases args of
               None -> None
               Some g2 -> Some (g1 <> g2)
 
 #[diverges]
-spec-collect-term-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> CoreTerm -> Option (List SizeGraph)
-spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars term = case term of
+spec-collect-term-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, SpecScrutSlot) -> List Nat -> List (Nat, CoreTerm) -> CoreTerm -> Option (List SizeGraph)
+spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term = case term of
   CUse sp ty symbol role actuals -> case callees symbol of
     Some (dst-idx, dst-arity) ->
       if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
@@ -596,49 +664,52 @@ spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slot
     Some (dst-idx, dst-arity) ->
       if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
     None -> Some []
-  CApply sp ty f x -> spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars term
+  CApply sp ty f x -> spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term
   CApplyEff sp ty row f x ->
-    if allow-eff then spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars term else None
+    if allow-eff then spec-handle-apply allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases term else None
   CLambda sp ty pat body ->
     if allow-eff then (if spec-mentions-callee callees body then None else Some [])
-    else spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars body
+    else spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases body
   CRecursiveFunctions sp ty members body ->
     if allow-eff && not (spec-mentions-callee callees term) then Some [] else None
   CRecursiveValues sp ty region members body ->
     if allow-eff && not (spec-mentions-callee callees term) then Some [] else None
   CIf sp ty cond yes no ->
-    case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars cond of
+    case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases cond of
       None -> None
       Some g0 ->
         let (pt, pf) = spec-nat-guards cond in
-        (case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots (pt <> pos-vars) yes of
+        (case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots (pt <> pos-vars) aliases yes of
           None -> None
-          Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots (pf <> pos-vars) no of
+          Some g1 -> case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots (pf <> pos-vars) aliases no of
             None -> None
             Some g2 -> Some (g0 <> g1 <> g2))
   CCase sp ty value arms ->
-    case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars value of
+    case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases value of
       None -> None
       Some g1 ->
         let val-origins = spec-term-origins st locals ctors pos-vars value in
         let scrut-id = spec-local-id value in
         let scrut-slot = spec-scrut-slot st locals ctors slots pos-vars value in
-        (case spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars scrut-id val-origins scrut-slot arms of
+        (case spec-collect-alternatives-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases scrut-id val-origins scrut-slot arms of
           None -> None
           Some g2 -> Some (g1 <> g2))
   CLet sp ty id source scheme value body ->
-    case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars value of
-      None -> None
-      Some g1 ->
-        let val-origins = spec-term-origins st locals ctors pos-vars value in
-        let next-locals = case val-origins of [] -> locals; _ : _ -> (id, val-origins) : locals in
-        let next-slots = case spec-scrut-slot st locals ctors slots pos-vars value of
-              Some sl -> (id, sl) : slots
-              None -> slots in
-        (case spec-collect-term-mode allow-eff st callees self-idx src-arity next-locals ctors next-slots pos-vars body of
-          None -> None
-          Some g2 -> Some (g1 <> g2))
-  other -> spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars (term-children term)
+    if source == "#argument-function" || source == "#dependent-function" then
+      spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars ((id, value) : aliases) body
+    else
+      case spec-collect-term-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases value of
+        None -> None
+        Some g1 ->
+          let val-origins = spec-term-origins st locals ctors pos-vars value in
+          let next-locals = case val-origins of [] -> locals; _ : _ -> (id, val-origins) : locals in
+          let next-slots = case spec-scrut-slot st locals ctors slots pos-vars value of
+                Some sl -> (id, sl) : slots
+                None -> slots in
+          (case spec-collect-term-mode allow-eff st callees self-idx src-arity next-locals ctors next-slots pos-vars aliases body of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
+  other -> spec-collect-terms-mode allow-eff st callees self-idx src-arity locals ctors slots pos-vars aliases (term-children term)
 
 pure-signature: UType -> Bool
 pure-signature ty = case ty of
@@ -666,7 +737,7 @@ spec-collect-clauses-mode allow-eff st callees self-idx arity clauses = case cla
   CoreClause sp patterns body : rest ->
     let locals = spec-parameters patterns 0 in
     let ctors = spec-parameter-ctors patterns 0 in
-    case spec-collect-term-mode allow-eff st callees self-idx arity locals ctors [] [] body of
+    case spec-collect-term-mode allow-eff st callees self-idx arity locals ctors [] [] [] body of
       None -> None
       Some g1 -> case spec-collect-clauses-mode allow-eff st callees self-idx arity rest of
         None -> None
@@ -687,16 +758,38 @@ spec-lookup-callee entries name = case entries of
   (k, v) : rest -> if k == name then Some v else spec-lookup-callee rest name
 
 spec-collect-defs: Store -> (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
-spec-collect-defs st callees defs = case defs of
+spec-collect-defs st callees defs = spec-collect-defs-mode False st callees defs
+
+spec-collect-defs-mode: Bool -> Store -> (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
+spec-collect-defs-mode allow-eff st callees defs = case defs of
   [] -> Some []
   CoreDefinition sp name sc openings givens private clauses : rest ->
     case callees name of
       None -> None
-      Some (self-idx, arity) -> case spec-collect-clauses-mode False st callees self-idx arity clauses of
+      Some (self-idx, arity) -> case spec-collect-clauses-mode allow-eff st callees self-idx arity clauses of
         None -> None
-        Some g1 -> case spec-collect-defs st callees rest of
+        Some g1 -> case spec-collect-defs-mode allow-eff st callees rest of
           None -> None
           Some g2 -> Some (g1 <> g2)
+
+spec-index-runtime-defs: List CoreDefinition -> Nat -> List (String, (Nat, Nat)) -> List Nat -> Option (List (String, (Nat, Nat)), List Nat)
+spec-index-runtime-defs defs idx entries arities = case defs of
+  [] -> Some (entries, reverse arities)
+  CoreDefinition sp name sc openings givens private clauses : rest ->
+    case spec-def-arity clauses of
+      None -> None
+      Some arity -> spec-index-runtime-defs rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities)
+
+check-runtime-sct-scc-reason: Store -> List CoreDefinition -> Option String
+check-runtime-sct-scc-reason st defs = case spec-index-runtime-defs defs 0 [] [] of
+  None -> Some ""
+  Some (entries, arities) ->
+    let callees = \name -> spec-lookup-callee entries name in
+    (case spec-collect-defs-mode True st callees defs of
+      None -> Some ""
+      Some graphs -> case sct-verify-witness arities graphs of
+        SctOk -> None
+        err -> Some (sct-describe-failure (spec-def-names defs) err))
 
 spec-def-names: List CoreDefinition -> List String
 spec-def-names defs = case defs of

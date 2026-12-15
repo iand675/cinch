@@ -295,7 +295,6 @@ round p mode x = case x of
     else rounded mode p positive (abs-int (scale u k)) 0 1
 
 -- `n` divided by `10^j`, one numeral division per digit.
-#[diverges]
 int-div-pow10: Int -> Int -> Int
 int-div-pow10 n j = if j <= 0 then n else int-div-pow10 (int-div n 10) (int-sub j 1)
 

@@ -486,7 +486,6 @@ string-repeat n s =
 -- | Double the initialized repetition prefix, copying only the final remaining fringe.
 -- The private result is both source and destination of the checked bulk copy;
 -- its initialized prefix remains immutable until each non-overlapping copy ends.
-#[diverges]
 repeat-double: Bytes -> Nat -> Unit
 repeat-double out filled =
   if filled > 0 && filled < bytes-len out then
@@ -705,7 +704,6 @@ string-count-eight-or-tail raw at end total =
   else string-count-tail raw at end total
 
 -- | Count only the final available bytes after all complete packed blocks.
-#[diverges]
 string-count-tail: Bytes -> I64 -> I64 -> I64 -> I64
 string-count-tail raw at end total =
   if 0 <= at && at < bytes-len-i64 raw && string-count-more at end then

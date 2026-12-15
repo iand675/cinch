@@ -58,7 +58,6 @@ instance Eq Vector
   (/=) a b = (f32-bits <$> a.coords) /= (f32-bits <$> b.coords)
 
 -- | Read `rem` IEEE-754 big-endian `F32` elements from `cell` starting at byte `off`.
-#[diverges]
 read-vec-f32s: WireCell -> I64 -> U16 -> U64 -> List F32 -> Result DecodeError (Array F32)
 read-vec-f32s cell off rem col rev-acc =
   if rem == 0 then Ok (array-from-list (reverse rev-acc))

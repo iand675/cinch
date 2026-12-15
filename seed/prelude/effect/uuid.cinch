@@ -34,7 +34,6 @@ uuid-v7-generator = Generator (mvar-new uuid-v7-initial)
 -- A whole-second clock rollback resets the ordering constraint. Same-second
 -- rollback and equal timestamps advance the logical fraction monotonically.
 -- Checked clock refusals restore the old state before returning an error.
-#[diverges]
 uuid-new-v7: forall (r: Region). UuidV7Generator -> [MVar, IO r] Result UuidError Uuid
 uuid-new-v7 generator = case generator of
   Generator cell ->

@@ -45,7 +45,6 @@ data LoadError
 instance Eq LoadError
   (==) (LoadError a) (LoadError b) = a == b
   (/=) a b = not (a == b)
-#[diverges]
 fetch: forall r. Request -> [IO r] Result LoadError Bytes
 fetch (Request n) = case ioRead (u64-to-nat n) of
   None -> Err (LoadError 1)
@@ -55,7 +54,6 @@ fetch (Request n) = case ioRead (u64-to-nat n) of
 -- cancelling the sibling on `Err` and returning both results on `Ok`.
 -- Unlike pure `parBoth`, `par-both-scope` admits `{MVar}`, `{STM}`, and
 -- `{IO r}` and runs on the Tokio/Go work-stealing fiber scheduler.
-#[diverges]
 par-both-scope: forall r a b err e. (Concurrent e) => ( [..e] Result err a) %1 -> ( [..e] Result err b) %1 -> [Async r, IO r, Cancel r, ..e] Result err (a, b)
 par-both-scope f g = withScope (\s ->
   let h1 = spawn s f in

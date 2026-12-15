@@ -45,7 +45,6 @@ lru-capacity: forall k v. ConcurrentLru k v -> Nat
 lru-capacity (MkConcurrentLru cap _ _ _ _) = cap
 
 -- | Return the current number of cached entries in O(1).
-#[diverges]
 lru-size: forall k v. ConcurrentLru k v -> [MVar] Nat
 lru-size (MkConcurrentLru _ _ _ cnt _) =
   case checked-nat-from-i64 (atomic-i64-load cnt Relaxed) of
@@ -54,7 +53,6 @@ lru-size (MkConcurrentLru _ _ _ cnt _) =
 
 -- | Look up `key`, refreshing its access timestamp on a hit without taking
 -- a global write lock or performing an atomic RMW on the shared clock.
-#[diverges]
 lru-get: forall k v. (h: Hash k, eq: Eq k) => ConcurrentLru k v -> k -> [MVar] Option v
 lru-get (MkConcurrentLru _ _ clk _ tbl) key =
   case cmap-get tbl key of
@@ -110,7 +108,6 @@ lru-insert (MkConcurrentLru cap cap-i64 clk cnt tbl) key val =
         else ()
 
 -- | Remove `key`, returning its previous cached value if present.
-#[diverges]
 lru-remove: forall k v. (h: Hash k, eq: Eq k) => ConcurrentLru k v -> k -> [MVar] Option v
 lru-remove (MkConcurrentLru _ _ _ cnt tbl) key =
   case cmap-remove tbl key of
@@ -120,7 +117,6 @@ lru-remove (MkConcurrentLru _ _ _ cnt tbl) key =
       Some val
 
 -- | Remove all entries from the cache.
-#[diverges]
 lru-clear: forall k v. ConcurrentLru k v -> [MVar] Unit
 lru-clear (MkConcurrentLru _ _ _ cnt tbl) =
   case cmap-clear tbl of

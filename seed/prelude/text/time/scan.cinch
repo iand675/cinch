@@ -113,7 +113,6 @@ scan-is-space c = c == 32 || (c >= 9 && c <= 13)
 scan-digits: Bytes -> I64 -> I64 -> I64
 scan-digits b i n = if n < 1 || n > 18 then -1 else digits-loop b i n 0
 
-#[diverges]
 digits-loop: Bytes -> I64 -> I64 -> I64 -> I64
 digits-loop b i n acc =
   if n <= 0 then acc
@@ -126,7 +125,6 @@ digits-loop b i n acc =
 scan-count-digits: Bytes -> I64 -> I64 -> I64
 scan-count-digits b i limit = count-loop b i limit 0
 
-#[diverges]
 count-loop: Bytes -> I64 -> I64 -> I64 -> I64
 count-loop b i limit k =
   if k >= limit then k

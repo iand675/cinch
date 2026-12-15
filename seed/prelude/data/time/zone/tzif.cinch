@@ -157,7 +157,6 @@ slice-bytes b start stop =
   else None
 
 -- The first index in `[i, stop)` holding byte `c`, or -1.
-#[diverges]
 find-byte: Bytes -> I64 -> I64 -> I64 -> I64
 find-byte b c i stop =
   if ge-i64 i stop then -1

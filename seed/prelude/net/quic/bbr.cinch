@@ -328,7 +328,6 @@ b-off-win-rnd = 336
 b-off-win-valid = 416
 
 #[no-alloc]
-#[diverges]
 clear-bw-window: U64 -> U32 -> [MVar] Unit
 clear-bw-window base i =
   if ge-u32 i 10 then ()
@@ -465,7 +464,6 @@ bbr-filled-pipe st = ne-u8 (raw-load-u8 (addr-at st.bbr-base b-off-filled)) 0
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 scan-max-bw: U64 -> U64 -> U32 -> U64 -> [MVar] U64
 scan-max-bw base cur-round i best =
   if ge-u32 i 10 then best

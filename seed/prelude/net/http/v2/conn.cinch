@@ -934,7 +934,6 @@ apply-settings-loop conn base rx-addr pos end =
 
 -- Scan decoded `HpackHeader` list for empty header names (CVE-2019-9516).
 #[no-alloc]
-#[diverges]
 has-empty-header-name: I64 -> U32 -> U32 -> [MVar] Bool
 has-empty-header-name hdrs-addr i count =
   if ge-u32 i count then b-false
