@@ -262,7 +262,6 @@ sub-node-addr hub sub-idx =
 -- 2. Lifecycle: Create & Destroy
 -- =========================================================================
 
-#[diverges]
 init-topics-loop: I64 -> U32 -> U32 -> [MVar] Unit
 init-topics-loop base i max-topics =
   if ge-u32 i max-topics then ()

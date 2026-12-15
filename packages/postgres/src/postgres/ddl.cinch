@@ -88,7 +88,6 @@ empty-schema-bundle = PgSchemaBundle {
 -- 2. Identifier Case Conversions & SQL-to-Cinch Type Mapping
 -- =========================================================================
 
-#[diverges]
 ascii-lower-bytes: Bytes -> Nat -> List U8 -> List U8
 ascii-lower-bytes bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -104,7 +103,6 @@ lower-ascii s =
     Some out -> out
     None -> s
 
-#[diverges]
 kebab-loop: Bytes -> Nat -> List U8 -> List U8
 kebab-loop bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -124,7 +122,6 @@ snake-to-kebab s =
       else out
     None -> s
 
-#[diverges]
 pascal-loop: Bytes -> Nat -> Bool -> List U8 -> List U8
 pascal-loop bs idx cap-next rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -205,7 +202,6 @@ has-array-brackets s =
       bytes-get-u8 bs i1 == 91 && bytes-get-u8 bs i2 == 93
     else False
 
-#[diverges]
 take-n-bytes: Bytes -> Nat -> Nat -> List U8 -> String
 take-n-bytes bs idx lim rev-acc =
   if idx >= lim || idx >= bytes-len bs then
@@ -219,7 +215,6 @@ strip-brackets s =
   let bs = string-to-bytes s in
   take-n-bytes bs 0 (saturating-sub (bytes-len bs) 2) Nil
 
-#[diverges]
 has-space-loop: Bytes -> Nat -> Bool
 has-space-loop bs idx =
   if idx >= bytes-len bs then False
@@ -229,13 +224,11 @@ wrap-parens-if-app: String -> String
 wrap-parens-if-app s =
   if has-space-loop (string-to-bytes s) 0 then "(" <> s <> ")" else s
 
-#[diverges]
 find-enum-by-name: List PgEnumSpec -> String -> Option PgEnumSpec
 find-enum-by-name es wanted = case es of
   Nil -> None
   e : rest -> if lower-ascii e.enum-name == wanted then Some e else find-enum-by-name rest wanted
 
-#[diverges]
 find-domain-by-name: List PgDomainSpec -> String -> Option PgDomainSpec
 find-domain-by-name ds wanted = case ds of
   Nil -> None
@@ -254,7 +247,6 @@ is-serial-type: String -> Bool
 is-serial-type t =
   t == "serial" || t == "bigserial" || t == "smallserial"
 
-#[diverges]
 inspect-col-constraints: List PgColConstraint -> (Bool, Bool, Bool, Bool, Bool)
 inspect-col-constraints cs = case cs of
   Nil -> (False, False, False, False, False)
@@ -270,13 +262,11 @@ inspect-col-constraints cs = case cs of
       ColGenerated (GenIdentity _) -> (True, pk, uq, True, False)
       _ -> (nn, pk, uq, def, virt)
 
-#[diverges]
 str-mem: String -> List String -> Bool
 str-mem x xs = case xs of
   Nil -> False
   h : t -> x == h || str-mem x t
 
-#[diverges]
 extract-table-pks: List PgTableConstraintSpec -> List String
 extract-table-pks cs = case cs of
   Nil -> Nil
@@ -285,7 +275,6 @@ extract-table-pks cs = case cs of
       TblPrimaryKey _ cols _ -> (lower-ascii <$> cols) <> extract-table-pks rest
       _ -> extract-table-pks rest
 
-#[diverges]
 extract-table-uniques: List PgTableConstraintSpec -> List (List String)
 extract-table-uniques cs = case cs of
   Nil -> Nil
@@ -294,7 +283,6 @@ extract-table-uniques cs = case cs of
       TblUnique _ cols _ -> (lower-ascii <$> cols) : extract-table-uniques rest
       _ -> extract-table-uniques rest
 
-#[diverges]
 lower-create-cols: List String -> List PgColumnSpec -> (List CatalogColumn, List String, List (List String))
 lower-create-cols tbl-pks specs = case specs of
   Nil -> (Nil, Nil, Nil)
@@ -317,7 +305,6 @@ lower-create-cols tbl-pks specs = case specs of
       uqs1 = if c-uq then [cname] : more-uqs else more-uqs
     in (col-rec : more-cols, pks1, uqs1)
 
-#[diverges]
 upsert-table: CatalogTable -> List CatalogTable -> List CatalogTable
 upsert-table new-t ts = case ts of
   Nil -> [new-t]
@@ -326,7 +313,6 @@ upsert-table new-t ts = case ts of
       new-t : rest
     else t : upsert-table new-t rest
 
-#[diverges]
 remove-tables-named: List PgQualName -> List CatalogTable -> List CatalogTable
 remove-tables-named qns ts = case ts of
   Nil -> Nil
@@ -334,7 +320,6 @@ remove-tables-named qns ts = case ts of
     if matches-any-qname t qns then remove-tables-named qns rest
     else t : remove-tables-named qns rest
 
-#[diverges]
 matches-any-qname: CatalogTable -> List PgQualName -> Bool
 matches-any-qname tbl qns = case qns of
   Nil -> False
@@ -344,7 +329,6 @@ matches-any-qname tbl qns = case qns of
       s-ok = case q.schema of { None -> True; Some s -> lower-ascii tbl.schema-name == lower-ascii s }
     in (n-ok && s-ok) || matches-any-qname tbl rest
 
-#[diverges]
 apply-alter-actions: CatalogTable -> List PgAlterAction -> CatalogTable
 apply-alter-actions tbl acts = case acts of
   Nil -> tbl
@@ -376,7 +360,6 @@ apply-alter-actions tbl acts = case acts of
           _ -> tbl
     in apply-alter-actions tbl1 rest
 
-#[diverges]
 filter-out-col: String -> List CatalogColumn -> List CatalogColumn
 filter-out-col unwanted cols = case cols of
   Nil -> Nil
@@ -384,7 +367,6 @@ filter-out-col unwanted cols = case cols of
     if lower-ascii c.name == unwanted then filter-out-col unwanted rest
     else c : filter-out-col unwanted rest
 
-#[diverges]
 set-col-nullability: String -> Bool -> List CatalogColumn -> List CatalogColumn
 set-col-nullability target nn cols = case cols of
   Nil -> Nil
@@ -392,7 +374,6 @@ set-col-nullability target nn cols = case cols of
     let c1 = if lower-ascii c.name == target then CatalogColumn { ..c, not-null = nn } else c in
     c1 : set-col-nullability target nn rest
 
-#[diverges]
 alter-matching-table: PgQualName -> List PgAlterAction -> List CatalogTable -> List CatalogTable
 alter-matching-table qn acts ts = case ts of
   Nil -> Nil
@@ -400,7 +381,6 @@ alter-matching-table qn acts ts = case ts of
     if matches-any-qname t [qn] then apply-alter-actions t acts : rest
     else t : alter-matching-table qn acts rest
 
-#[diverges]
 apply-ddl-stmt: PgSchemaBundle -> PgStmt -> PgSchemaBundle
 apply-ddl-stmt b stmt = case stmt of
   StmtCreateExtension ext ->
@@ -468,7 +448,6 @@ apply-ddl-stmt b stmt = case stmt of
     else b
   _ -> b
 
-#[diverges]
 apply-ddl-stmts: PgSchemaBundle -> List PgStmt -> PgSchemaBundle
 apply-ddl-stmts b stmts = case stmts of
   Nil -> b
@@ -492,13 +471,11 @@ catalog-from-ddl ddl-sql =
 -- 4. DB-First Codegen: `PgSchemaBundle` -> Idiomatic Draft-0.3 Cinch Source
 -- =========================================================================
 
-#[diverges]
 emit-enum-ctors: List String -> String
 emit-enum-ctors labels = case labels of
   Nil -> ""
   l : rest -> "  | " <> snake-to-pascal l <> "\n" <> emit-enum-ctors rest
 
-#[diverges]
 emit-enum-decls: List PgEnumSpec -> String
 emit-enum-decls enums = case enums of
   Nil -> ""
@@ -592,7 +569,6 @@ emit-col-ddl c =
     nn = if c.not-null then " NOT NULL" else ""
   in pg-q c.name <> " " <> c.sql-type <> nn
 
-#[diverges]
 join-csv-strs: List String -> String
 join-csv-strs xs = case xs of
   Nil -> ""
@@ -600,7 +576,6 @@ join-csv-strs xs = case xs of
   x : rest -> x <> ", " <> join-csv-strs rest
 
 -- | Emit `CREATE TABLE` PostgreSQL 19 DDL for a `CatalogTable`.
-#[diverges]
 emit-create-table-ddl: CatalogTable -> String
 emit-create-table-ddl tbl =
   let
@@ -612,7 +587,6 @@ emit-create-table-ddl tbl =
     items = col-defs <> pk-def <> uq-defs
   in "CREATE TABLE " <> qual-tbl-sql tbl <> " (" <> join-csv-strs items <> ")"
 
-#[diverges]
 find-cat-table: List CatalogTable -> String -> String -> Option CatalogTable
 find-cat-table ts sch nm = case ts of
   Nil -> None
@@ -620,13 +594,11 @@ find-cat-table ts sch nm = case ts of
     if lower-ascii t.schema-name == lower-ascii sch && lower-ascii t.table-name == lower-ascii nm then Some t
     else find-cat-table rest sch nm
 
-#[diverges]
 find-cat-col: List CatalogColumn -> String -> Option CatalogColumn
 find-cat-col cs nm = case cs of
   Nil -> None
   c : rest -> if lower-ascii c.name == lower-ascii nm then Some c else find-cat-col rest nm
 
-#[diverges]
 diff-extensions: List String -> List String -> (List String, List String)
 diff-extensions cur-exts des-exts =
   let
@@ -635,7 +607,6 @@ diff-extensions cur-exts des-exts =
     down = (\e -> "DROP EXTENSION IF EXISTS " <> pg-q e) <$> reverse added
   in (up, down)
 
-#[diverges]
 filter-missing-str: List String -> List String -> List String
 filter-missing-str existing candidates = case candidates of
   Nil -> Nil
@@ -643,7 +614,6 @@ filter-missing-str existing candidates = case candidates of
     if str-mem (lower-ascii x) (lower-ascii <$> existing) then filter-missing-str existing rest
     else x : filter-missing-str existing rest
 
-#[diverges]
 diff-table-columns: CatalogTable -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
 diff-table-columns des-tbl cur-cols des-cols =
   let
@@ -652,7 +622,6 @@ diff-table-columns des-tbl cur-cols des-cols =
     (drop-up, drop-down) = diff-dropped-cols qname des-cols cur-cols
   in (add-up <> drop-up, drop-down <> add-down)
 
-#[diverges]
 diff-added-cols: String -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
 diff-added-cols qname cur-cols des-cols = case des-cols of
   Nil -> (Nil, Nil)
@@ -672,7 +641,6 @@ diff-added-cols qname cur-cols des-cols = case des-cols of
           in (u : ru, rd <> [d])
         else (ru, rd)
 
-#[diverges]
 diff-dropped-cols: String -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
 diff-dropped-cols qname des-cols cur-cols = case cur-cols of
   Nil -> (Nil, Nil)
@@ -686,7 +654,6 @@ diff-dropped-cols qname des-cols cur-cols = case cur-cols of
           d = "ALTER TABLE " <> qname <> " ADD COLUMN " <> emit-col-ddl cc
         in (u : ru, rd <> [d])
 
-#[diverges]
 diff-desired-tables: List CatalogTable -> List CatalogTable -> (List String, List String)
 diff-desired-tables cur-ts des-ts = case des-ts of
   Nil -> (Nil, Nil)
@@ -702,7 +669,6 @@ diff-desired-tables cur-ts des-ts = case des-ts of
         let (cu, cd) = diff-table-columns dt ct.columns dt.columns in
         (cu <> ru, rd <> cd)
 
-#[diverges]
 diff-dropped-tables: List CatalogTable -> List CatalogTable -> (List String, List String)
 diff-dropped-tables des-ts cur-ts = case cur-ts of
   Nil -> (Nil, Nil)
@@ -718,7 +684,6 @@ diff-dropped-tables des-ts cur-ts = case cur-ts of
 
 -- | Diff `current` vs `desired` `PgSchemaCatalog` snapshots into deterministic
 -- forward (`up-sql`) and reversible (`down-sql`) PostgreSQL 19 DDL migrations.
-#[diverges]
 diff-schema-catalogs: PgSchemaCatalog -> PgSchemaCatalog -> SchemaDiff
 diff-schema-catalogs current desired =
   let
@@ -744,7 +709,6 @@ data RawCatAttrRow = {
   is-generated: Bool,
 }
 
-#[diverges]
 group-attr-rows: List RawCatAttrRow -> List CatalogTable -> List CatalogTable
 group-attr-rows rows acc = case rows of
   Nil -> acc
@@ -759,7 +723,6 @@ group-attr-rows rows acc = case rows of
       }
     in group-attr-rows rest (append-col-to-table r.schema-name r.table-name col acc)
 
-#[diverges]
 append-col-to-table: String -> String -> CatalogColumn -> List CatalogTable -> List CatalogTable
 append-col-to-table sch tbl col ts = case ts of
   Nil ->
@@ -829,7 +792,6 @@ introspect-live-catalog conn =
 --    (Produces the canonical JSON bundle consumed by `snapshot db = "..."`)
 -- =========================================================================
 
-#[diverges]
 json-esc-bytes: Bytes -> Nat -> List U8 -> List U8
 json-esc-bytes bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -857,7 +819,6 @@ json-str s =
 json-bool: Bool -> String
 json-bool b = if b then "true" else "false"
 
-#[diverges]
 join-json-items: List String -> String
 join-json-items xs = case xs of
   Nil -> ""

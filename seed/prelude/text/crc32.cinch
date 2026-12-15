@@ -42,7 +42,6 @@ crc32-table poly = do
   CrcTable storage (bit-not checksum) poly
 
 -- | Populate base table 0 (entries 0..255) and compute its IEEE checkpoint fingerprint.
-#[diverges]
 fill-table: Bytes -> U32 -> Nat -> U32 -> U32
 fill-table storage poly index acc =
   let pos = index * 4 in

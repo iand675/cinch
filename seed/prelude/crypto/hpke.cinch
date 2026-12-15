@@ -237,7 +237,6 @@ pad key c = do
   out
 
 -- | Pad bytes i onwards.
-#[diverges]
 pad-from: Bytes -> Nat -> Bytes -> Nat -> Unit
 pad-from key c out i = if i >= 128 then ()
   else do
@@ -688,7 +687,6 @@ nonce-for base seq = do
   out
 
 -- | XOR bytes i onwards.
-#[diverges]
 xor-into: Bytes -> Bytes -> Bytes -> Nat -> Unit
 xor-into out a b i = if i >= bytes-len out then ()
   else do

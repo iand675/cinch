@@ -412,7 +412,6 @@ data PgNumeric = {
 } deriving (Eq)
 
 -- | Decode `rem` base-`10000` digits from `ByteView` into a contiguous `Array U16`.
-#[diverges]
 read-num-digits: ByteView -> I64 -> U16 -> U64 -> List U16 -> Result DecodeError (Array U16)
 read-num-digits v off rem col rev-acc =
   if rem == 0 then Ok (array-from-list (reverse rev-acc))
@@ -525,7 +524,6 @@ push-one-array-elem bb opt = case opt of
     in bb-push-bytes (bb-push-u32-be bb elen) ebytes
 
 -- | Decode `rem` elements from a 1-D PostgreSQL binary `ARRAY` payload into `Array (Option a)`.
-#[diverges]
 decode-array-elems:
   forall a.
   SqlCodec Postgres a =>
@@ -787,7 +785,6 @@ encode-pg-composite rec bb =
   in array-foldl push-one-comp-field (bb-push-u32-be bb nf) fs
 
 -- | Parse `rem` `(field_oid: U32, len: I32, data)` cells from a PostgreSQL binary `record_send` payload into `Array WireCell`.
-#[diverges]
 read-comp-cells: ByteView -> I64 -> U32 -> U64 -> List WireCell -> Result DecodeError (Array WireCell)
 read-comp-cells v pos rem col rev-acc =
   if rem == 0 then Ok (array-from-list (reverse rev-acc))
@@ -808,7 +805,6 @@ read-comp-cells v pos rem col rev-acc =
       _ -> Err (MalformedPayload col "truncated pg composite field header")
 
 -- | Decode a `PgComposite` value from PostgreSQL's binary `record_recv` wire payload.
-#[diverges]
 decode-pg-composite: forall rec. PgComposite rec => U64 -> WireCell -> Result DecodeError rec
 decode-pg-composite col cell =
   if cell.view.len < 4 then Err (MalformedPayload col "pg composite header < 4 bytes")

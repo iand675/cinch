@@ -350,7 +350,6 @@ be64: Bytes -> U64 -> U64 -> Unit
 be64 out o v = be-from out (wrapping-add-u64 o 7) v 8
 
 -- | Store the low bytes of v from position p backwards, k of them.
-#[diverges]
 be-from: Bytes -> U64 -> U64 -> U64 -> Unit
 be-from out p v k = if eq-u64 k 0 then ()
   else
@@ -366,7 +365,6 @@ read-be64: Bytes -> U64 -> U64
 read-be64 b o = read-be-from b o 8 0
 
 -- | Accumulate k big-endian bytes from o.
-#[diverges]
 read-be-from: Bytes -> U64 -> U64 -> U64 -> U64
 read-be-from b o k acc = if eq-u64 k 0 then acc
   else

@@ -716,7 +716,6 @@ conn-uuidv7 conn =
 -- | Capture the primary's current write WAL position via `pg_current_wal_lsn()::text`!
 -- Statically requires `PgWritable access` because PostgreSQL rejects `pg_current_wal_lsn()` during recovery on replicas!
 -- | Parse a PostgreSQL `"HI/LO"` hex `pg_lsn` string (e.g. `"0/16B3748"`) into its 64-bit numeric `U64` LSN!
-#[diverges]
 parse-hex-seg-u64: Bytes -> I64 -> U64 -> (U64, I64)
 parse-hex-seg-u64 b pos acc =
   let n = bytes-len-i64 b in
@@ -732,7 +731,6 @@ parse-hex-seg-u64 b pos acc =
     else (acc, pos)
 
 -- | Construct a `CausalToken Postgres` with both 64-bit `lsn` (for monotone comparison) and `"HI/LO"` string.
-#[diverges]
 mk-pg-causal-token: String -> CausalToken Postgres
 mk-pg-causal-token s =
   let

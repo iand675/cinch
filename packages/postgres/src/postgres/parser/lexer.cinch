@@ -107,7 +107,6 @@ byte-at b idx =
   if 0 <= idx && idx < n then bytes-get-u8-at b idx else 0
 
 -- | Copy `len` bytes from `src[start..]` into `dst[di..]`.
-#[diverges]
 slice-copy-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 slice-copy-loop src start dst di len =
   if di >= len then ()
@@ -122,7 +121,6 @@ slice-copy-loop src start dst di len =
     else ()
 
 -- | Extract `src[start .. end)` as a `String`.
-#[diverges]
 slice-str: Bytes -> I64 -> I64 -> String
 slice-str src start end =
   let len = wrapping-sub-i64 end start in
@@ -226,7 +224,6 @@ ascii-lower: U8 -> U8
 ascii-lower c = if c >= 65 && c <= 90 then wrapping-add-u8 c 32 else c
 
 -- | Skip `--` line comment to newline or EOF.
-#[diverges]
 skip-line-comment: Bytes -> I64 -> I64
 skip-line-comment src pos =
   let n = bytes-len-i64 src in
@@ -425,7 +422,6 @@ scan-esc-string src open-pos pos rev-acc =
       scan-esc-string src open-pos (wrapping-add-i64 pos 1) (c : rev-acc)
 
 -- | Scan `"..."` double-quoted identifier (`""` -> `"`).
-#[diverges]
 scan-dquote-ident: Bytes -> I64 -> I64 -> List U8 -> Result PgParseError (String, I64)
 scan-dquote-ident src open-pos pos rev-acc =
   let n = bytes-len-i64 src in
@@ -445,7 +441,6 @@ scan-dquote-ident src open-pos pos rev-acc =
       scan-dquote-ident src open-pos (wrapping-add-i64 pos 1) (c : rev-acc)
 
 -- | Scan optional dollar-quote tag after leading `$`: returns `Some tag_end_inclusive` when `$tag$` matches.
-#[diverges]
 scan-dolq-tag-end: Bytes -> I64 -> Option I64
 scan-dolq-tag-end src pos =
   let n = bytes-len-i64 src in
@@ -457,7 +452,6 @@ scan-dolq-tag-end src pos =
     else None
 
 -- | Check whether `src[pos .. pos + rem_len)` equals `src[tag_start .. tag_start + rem_len)`.
-#[diverges]
 match-slice-at: Bytes -> I64 -> I64 -> I64 -> Bool
 match-slice-at src tag-start pos rem-len =
   if rem-len <= 0 then True
@@ -467,7 +461,6 @@ match-slice-at src tag-start pos rem-len =
   else False
 
 -- | Scan body of `$tag$...$tag$` starting after opening delimiter `[open_pos .. body_start)`.
-#[diverges]
 scan-dolq-body: Bytes -> I64 -> I64 -> I64 -> Result PgParseError (String, I64)
 scan-dolq-body src open-pos body-start pos =
   let
@@ -481,7 +474,6 @@ scan-dolq-body src open-pos body-start pos =
     scan-dolq-body src open-pos body-start (wrapping-add-i64 pos 1)
 
 -- | Scan contiguous ASCII decimal digits `[0-9]+` returning end offset.
-#[diverges]
 scan-digits-end: Bytes -> I64 -> I64
 scan-digits-end src pos =
   let n = bytes-len-i64 src in
@@ -490,7 +482,6 @@ scan-digits-end src pos =
   else pos
 
 -- | Parse non-negative decimal `I64` across `src[start .. end)`, returning `None` on overflow.
-#[diverges]
 parse-dec-i64: Bytes -> I64 -> I64 -> I64 -> Option I64
 parse-dec-i64 src pos end acc =
   if pos >= end then Some acc
@@ -517,7 +508,6 @@ digit-in-base c base =
       None -> None
 
 -- | Scan underscore-grouped digits `(_?{digit})*` returning `(end_offset, trailing_underscore_error)`.
-#[diverges]
 scan-grouped-digits: Bytes -> I64 -> I64 -> Bool -> (I64, Bool)
 scan-grouped-digits src pos base saw-digit =
   let n = bytes-len-i64 src in
@@ -537,7 +527,6 @@ scan-grouped-digits src pos base saw-digit =
         else (pos, not saw-digit)
 
 -- | Parse integer in `base` (`2`, `8`, `10`, `16`) ignoring `_`, returning `Some I32` iff `<= 2147483647`.
-#[diverges]
 parse-i32-in-base: Bytes -> I64 -> I64 -> I64 -> I64 -> Option I32
 parse-i32-in-base src pos end base acc =
   if pos >= end then Some (wrapping-i64-to-i32 acc)
@@ -552,7 +541,6 @@ parse-i32-in-base src pos end base acc =
         else parse-i32-in-base src (wrapping-add-i64 pos 1) end base next
 
 -- | Classify a scanned integer slice `[start .. end)` into `ICONST` or `FCONST` (`scan.l:1370`).
-#[diverges]
 make-int-token: Bytes -> I64 -> I64 -> I64 -> I64 -> PgToken
 make-int-token src start digit-start end base =
   let
@@ -563,7 +551,6 @@ make-int-token src start digit-start end base =
     None -> PgToken { sym = sym-fconst, payload = FloatPayload raw, span = sp }
 
 -- | Scan numeric/integer literal starting at `start` (`is-digit (byte-at src start)` or `.digit`).
-#[diverges]
 scan-number: Bytes -> I64 -> Result PgParseError (PgToken, I64)
 scan-number src start =
   let
@@ -636,7 +623,6 @@ scan-number src start =
           Ok (make-int-token src start start int-end 10, int-end)
 
 -- | Scan maximal `op_chars+` stopping before embedded `/*` or `--` (`scan.l:907-920`).
-#[diverges]
 scan-op-raw-end: Bytes -> I64 -> I64
 scan-op-raw-end src pos =
   let n = bytes-len-i64 src in
@@ -650,7 +636,6 @@ scan-op-raw-end src pos =
     else scan-op-raw-end src (wrapping-add-i64 pos 1)
 
 -- | Check whether any byte in `src[start .. end)` satisfies `is-qualifying-op-char`.
-#[diverges]
 has-qualifying-op: Bytes -> I64 -> I64 -> Bool
 has-qualifying-op src pos end =
   if pos >= end then False
@@ -703,7 +688,6 @@ scan-operator kw-tbl src start =
     Ok (PgToken { sym = sym-op, payload = OpPayload txt, span = sp }, end)
 
 -- | Scan an unquoted identifier `[start .. end)`, lowercasing ASCII and truncating at 63 bytes (`NAMEDATALEN - 1` - genuine PG identifier cap, not fuel!).
-#[diverges]
 scan-ident-bytes: Bytes -> I64 -> List U8 -> Nat -> (String, I64)
 scan-ident-bytes src pos rev-acc kept =
   let n = bytes-len-i64 src in

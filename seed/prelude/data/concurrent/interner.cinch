@@ -29,7 +29,6 @@ interner-new =
   MkConcurrentInterner fwd rev seq
 
 -- | Intern `value`, returning its canonical `Nat` ID.
-#[diverges]
 interner-intern: forall a. (h: Hash a, eq: Eq a) => ConcurrentInterner a -> a -> [MVar] Nat
 interner-intern (MkConcurrentInterner fwd rev seq) value =
   cmap-get-or-insert fwd value (
@@ -39,13 +38,11 @@ interner-intern (MkConcurrentInterner fwd rev seq) value =
       _ -> raw-id)
 
 -- | Resolve an interned `Nat` ID back to its stored value.
-#[diverges]
 interner-resolve: forall a. ConcurrentInterner a -> Nat -> [MVar] Option a
 interner-resolve (MkConcurrentInterner fwd rev seq) id =
   cmap-get rev id
 
 -- | Approximate number of distinct interned values.
-#[diverges]
 interner-len: forall a. ConcurrentInterner a -> [MVar] Nat
 interner-len (MkConcurrentInterner fwd rev seq) =
   cmap-size fwd

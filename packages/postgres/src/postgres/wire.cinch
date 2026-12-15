@@ -524,13 +524,11 @@ encode-copy-binary-trailer: BytesBuilder %1 -> BytesBuilder
 encode-copy-binary-trailer bb = bb-push-u16-be bb 65535
 
 -- | Copy `[start .. end)` out of `src` into a fresh `Bytes`.
-#[diverges]
 copy-range-new: Bytes -> I64 -> I64 -> Bytes
 copy-range-new src start end =
   byte-view-to-bytes (byte-view-slice src start (wrapping-sub-i64 end start))
 
 -- | Scan for NUL terminator `0` inside `src[pos .. limit)`.
-#[diverges]
 find-nul: Bytes -> I64 -> I64 -> Option I64
 find-nul src pos limit =
   if pos >= limit then None
@@ -538,7 +536,6 @@ find-nul src pos limit =
   else find-nul src (wrapping-add-i64 pos 1) limit
 
 -- | Read a NUL-terminated UTF-8 string from `src[pos .. limit)`, returning `(str, pos_after_nul)`.
-#[diverges]
 read-cstr: Bytes -> I64 -> I64 -> Result String (String, I64)
 read-cstr src pos limit =
   case find-nul src pos limit of
@@ -561,7 +558,6 @@ read-cstr-list src pos limit rev-acc =
       Ok (s, next-p) -> read-cstr-list src next-p limit (s : rev-acc)
 
 -- | Parse decimal `I32` from ASCII digits (used for `ErrorResponse` `'P'` error position).
-#[diverges]
 parse-pos-i32-loop: Bytes -> I64 -> I32 -> Option I32
 parse-pos-i32-loop b idx acc =
   let n = bytes-len-i64 b in
@@ -601,7 +597,6 @@ decode-error-fields src pos limit cur =
         in decode-error-fields src next-p limit updated
 
 -- | Decode `'t'` `ParameterDescription` OID list.
-#[diverges]
 decode-oid-list: Bytes -> I64 -> I64 -> U16 -> List U32 -> Result String (List U32)
 decode-oid-list src pos limit rem rev-acc =
   if rem == 0 then Ok (reverse rev-acc)
@@ -610,7 +605,6 @@ decode-oid-list src pos limit rem rev-acc =
     decode-oid-list src (wrapping-add-i64 pos 4) limit (wrapping-sub-u16 rem 1) (be-u32 src pos : rev-acc)
 
 -- | Decode `'T'` `RowDescription` column descriptors.
-#[diverges]
 decode-row-desc-fields: Bytes -> I64 -> I64 -> U16 -> List PgFieldDesc -> Result String (List PgFieldDesc)
 decode-row-desc-fields src pos limit rem rev-acc =
   if rem == 0 then Ok (reverse rev-acc)
@@ -640,7 +634,6 @@ decode-row-desc-fields src pos limit rem rev-acc =
           in decode-row-desc-fields src (wrapping-add-i64 p1 18) limit (wrapping-sub-u16 rem 1) (fd : rev-acc)
 
 -- | Decode `'D'` `DataRow` cells as zero-copy `Option ByteView` windows into `src`!
-#[diverges]
 decode-data-row-cells: Bytes -> I64 -> I64 -> U16 -> List (Option ByteView) -> Result String (List (Option ByteView))
 decode-data-row-cells src pos limit rem rev-acc =
   if rem == 0 then Ok (reverse rev-acc)
@@ -663,7 +656,6 @@ decode-data-row-cells src pos limit rem rev-acc =
         decode-data-row-cells src next-p limit (wrapping-sub-u16 rem 1) (Some view : rev-acc)
 
 -- | Decode `'G'` / `'H'` `CopyInResponse` / `CopyOutResponse` format codes.
-#[diverges]
 decode-copy-formats: Bytes -> I64 -> I64 -> U16 -> List WireFormat -> Result String (List WireFormat)
 decode-copy-formats src pos limit rem rev-acc =
   if rem == 0 then Ok (reverse rev-acc)
@@ -673,7 +665,6 @@ decode-copy-formats src pos limit rem rev-acc =
     decode-copy-formats src (wrapping-add-i64 pos 2) limit (wrapping-sub-u16 rem 1) (fmt : rev-acc)
 
 -- | Decode `'v'` `NegotiateProtocolVersion` unrecognized option names (`count` C-strings).
-#[diverges]
 decode-neg-opts: Bytes -> I64 -> I64 -> I32 -> List String -> Result String (List String)
 decode-neg-opts src pos limit rem rev-acc =
   if rem <= 0 || pos >= limit then Ok (reverse rev-acc)
@@ -917,7 +908,6 @@ decode-copy-tuples-loop buf pos limit rev-rows =
         Ok (cells, next-p) -> decode-copy-tuples-loop buf next-p limit (cells : rev-rows)
 
 -- | Decode `rem` fields of one binary `COPY` tuple.
-#[diverges]
 decode-copy-one-tuple:
   Bytes ->
   I64 ->

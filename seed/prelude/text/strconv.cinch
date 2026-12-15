@@ -241,7 +241,6 @@ underscore-ok-range buf start end =
 
 -- | Tail-recursive state machine validating numeric underscores.
 -- State `saw`: 94 ('^') start, 48 ('0') digit/prefix, 95 ('_') underscore, 33 ('!') other.
-#[diverges]
 underscore-ok-loop: Bytes -> Nat -> Nat -> Nat -> Bool -> Bool
 underscore-ok-loop buf i end saw hex =
   if i >= end || i >= bytes-len buf then saw /= 95
@@ -324,7 +323,6 @@ underscore-ok-str s start end =
     underscore-ok-str-loop s s1 end 94 False
 
 -- | Tail-recursive state machine validating numeric underscores directly on a `String`.
-#[diverges]
 underscore-ok-str-loop: String -> I64 -> I64 -> U8 -> Bool -> Bool
 underscore-ok-str-loop s i end saw hex =
   if ge-i64 i end then ne-u8 saw 95
@@ -384,7 +382,6 @@ parse-uint-dec-fast s orig-start i end base0 max-val acc saw-us =
     parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us
 
 -- | Scalar base-10 unsigned tail/fallback loop using unboxed `U8`/`I64`/`U64` arithmetic.
-#[diverges]
 parse-uint-dec-scalar: String -> I64 -> I64 -> I64 -> Bool -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
 parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us =
   if ge-i64 i end then
@@ -405,7 +402,6 @@ parse-uint-dec-scalar s orig-start i end base0 max-val acc saw-us =
     else (0, Some StrconvSyntax)
 
 -- | General base (2..36) unsigned digit accumulation loop directly over a `String` slice.
-#[diverges]
 parse-uint-base-loop: String -> I64 -> I64 -> I64 -> Bool -> U8 -> U64 -> U64 -> U64 -> U64 -> Bool -> (U64, Option StrconvError)
 parse-uint-base-loop s orig-start i end base0 eff-base-u8 b64 cutoff max-val acc saw-us =
   if ge-i64 i end then
@@ -534,7 +530,6 @@ format-uint-bytes u base neg =
     else bytes-new 0
 
 -- | Fill base-b digits backward into a scratch buffer using unboxed `I64`/`U64` arithmetic, returning the starting index.
-#[diverges]
 format-uint-fill: (b64 /= 0) => Bytes -> I64 -> U64 -> (b64: U64) -> I64
 format-uint-fill buf pos u b64 =
   if le-i64 pos 0 then 0
@@ -1323,7 +1318,6 @@ fmt-f-frac digs dp prec b1 =
   else b1
 
 -- | Append `prec` fractional digits starting at decimal offset `dp`.
-#[diverges]
 append-frac-digits: Bytes -> Int -> Nat -> Nat -> Builder -> Builder
 append-frac-digits digs dp i prec acc =
   if i >= prec then acc
@@ -1425,7 +1419,6 @@ scan-float-token buf start end =
           scan-dec-float buf start pos-i end-i 0 0 0 flags0
 
 -- | Scan hexadecimal mantissa digits for a hex float literal.
-#[diverges]
 scan-hex-float: Bytes -> Nat -> Nat -> Nat -> Bool -> U64 -> I64 -> I64 -> I64 -> Bool -> Bool -> Bool -> Bool -> Option FloatToken
 scan-hex-float buf orig-start i end neg mant nd nd-mant dp saw-dot saw-digits trunc saw-us =
   if i < end && i < bytes-len buf then
@@ -1482,7 +1475,6 @@ finish-hex-float buf orig-start i end neg mant nd nd-mant dp0 saw-dot saw-digits
                     Some (TokHex neg mant exp trunc fin)
 
 -- | Scan unsigned decimal exponent digits (clamping magnitude at 100000 to prevent overflow).
-#[diverges]
 scan-exp-digits: Bytes -> Nat -> Nat -> I64 -> Bool -> (I64, Nat, Bool)
 scan-exp-digits buf i end acc saw-us =
   if i >= end || i >= bytes-len buf then (acc, i, saw-us)
@@ -1511,7 +1503,6 @@ scan-dec-exp-i64 buf i end-i acc saw-us clamped =
 
 -- | Single-pass unboxed scanner for decimal floating-point literals: captures up to 19 significant
 -- digits in a U64 mantissa, decimal exponent q, and packed flags (bit 0: neg, 1: saw-dot, 2: saw-digits, 3: trunc, 4: saw-us).
-#[diverges]
 scan-dec-float: Bytes -> Nat -> I64 -> I64 -> U64 -> I64 -> I64 -> U32 -> Option FloatToken
 scan-dec-float buf orig-start i end-i mant sig frac-exp flags =
   if 0 <= i && i < end-i && i < bytes-len-i64 buf then
@@ -1609,7 +1600,6 @@ hex-atof-shift-down mant exp limit =
     hex-atof-shift-down shifted (wrapping-add-i64 exp 1) limit
 
 -- | Denormalize a hex float mantissa while exp < min-exp - 2, preserving sticky bit.
-#[diverges]
 hex-atof-denorm: U64 -> I64 -> I64 -> (U64, I64)
 hex-atof-denorm mant exp min-limit =
   if le-u64 mant 1 || ge-i64 exp min-limit then (mant, exp)
@@ -1657,7 +1647,6 @@ strip-dec-bytes buf start end drop-sign =
   strip-dec-loop buf s1 end Nil
 
 -- | Collect non-underscore bytes into a fresh buffer.
-#[diverges]
 strip-dec-loop: Bytes -> Nat -> Nat -> List (InRange 0 255 Nat) -> Bytes
 strip-dec-loop buf i end acc =
   if i >= end || i >= bytes-len buf then bytes-from-list (reverse acc)
@@ -1671,7 +1660,6 @@ parse-exact-dec-unsigned: Bytes -> ExactDec
 parse-exact-dec-unsigned buf = parse-exact-dec-loop buf 0 False 0 0 Nil
 
 -- | Collect significant digits and decimal point from a clean unsigned decimal string.
-#[diverges]
 parse-exact-dec-loop: Bytes -> Nat -> Bool -> Int -> Int -> List (InRange 0 255 Nat) -> ExactDec
 parse-exact-dec-loop buf i saw-dot nd dp acc =
   if i >= bytes-len buf then
@@ -1703,7 +1691,6 @@ parse-bounded-sci-exp buf i =
     if neg then 0 - nat-to-int mag else nat-to-int mag
 
 -- | Accumulate bounded unsigned exponent digits up to 100000.
-#[diverges]
 parse-bounded-exp-loop: Bytes -> Nat -> Nat -> Nat
 parse-bounded-exp-loop buf i acc =
   if i >= bytes-len buf then acc
@@ -2559,7 +2546,6 @@ unquote-char s quote-ch =
             None -> Err StrconvSyntax
 
 -- | Find the first occurrence of byte `needle` in `buf` at or after `i`.
-#[diverges]
 find-byte-from: Bytes -> Nat -> Nat -> Option Nat
 find-byte-from buf i needle =
   if i >= bytes-len buf then None
@@ -2567,7 +2553,6 @@ find-byte-from buf i needle =
   else find-byte-from buf (i + 1) needle
 
 -- | Copy bytes in [start, end) while stripping carriage returns ('\r').
-#[diverges]
 strip-cr-loop: Bytes -> Nat -> Nat -> Builder -> Bytes
 strip-cr-loop buf i end acc =
   if i >= end || i >= bytes-len buf then builder-bytes acc

@@ -831,7 +831,6 @@ bad-mask16 chunk mode =
     simd-u8x16-movemask (bit-or-u128 lg ae)
 
 -- | Traverse complete classified sixteen-byte SIMD blocks and stop at the exact failing lane.
-#[diverges]
 skip-blocks: Bytes -> I64 -> I64 -> U32 -> I64
 skip-blocks input start at mode =
   let n = bytes-len-i64 input in

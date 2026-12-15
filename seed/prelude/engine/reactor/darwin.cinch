@@ -590,7 +590,6 @@ darwin-store-completion base-addr idx cqe =
 
 -- | Translate `n` reaped `DarwinKevent` records into 16B `Completion` records
 -- in caller's DMA buffer at `cqe-out-addr`. Zero heap allocations.
-#[diverges]
 translate-kevents: I64 -> I64 -> I32 -> I32 -> I32 -> [MVar] I32
 translate-kevents ev-base out-base i n out-i =
   if ge-i32 i n then out-i

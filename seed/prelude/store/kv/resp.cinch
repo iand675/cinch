@@ -968,7 +968,6 @@ data IntParseRes = {
 -- | Accumulate unsigned digits in `[pos, end)` checking against `limit` (9223372036854775807
 -- for positive or 9223372036854775808 for negative).
 #[no-alloc]
-#[diverges]
 parse-u64-bounded: I64 -> U32 -> U32 -> U64 -> U64 -> U8 -> [MVar] IntParseRes
 parse-u64-bounded base pos end acc max-div10 max-last =
   if ge-u32 pos end then IntParseRes resp-ok 0 0 0 (wrapping-u64-to-i64 acc)
@@ -1007,7 +1006,6 @@ parse-resp-i64 base start end =
 
 -- | Check that `[pos, end)` consists exclusively of ASCII digits `'0'..'9'`.
 #[no-alloc]
-#[diverges]
 all-ascii-digits: I64 -> U32 -> U32 -> [MVar] Bool
 all-ascii-digits base pos end =
   if ge-u32 pos end then b-true
@@ -1139,7 +1137,6 @@ validate-bignum-line base start end =
     else all-ascii-digits base s end
 
 #[no-alloc]
-#[diverges]
 skip-digits: I64 -> U32 -> U32 -> [MVar] U32
 skip-digits base pos end =
   if ge-u32 pos end then pos
@@ -1270,7 +1267,6 @@ is-inline-ws: U8 -> Bool
 is-inline-ws b = either (eq-u8 b 32) (eq-u8 b 9)
 
 #[no-alloc]
-#[diverges]
 skip-inline-ws: I64 -> U32 -> U32 -> [MVar] U32
 skip-inline-ws base pos end =
   if ge-u32 pos end then pos
@@ -1279,7 +1275,6 @@ skip-inline-ws base pos end =
   else pos
 
 #[no-alloc]
-#[diverges]
 scan-inline-word: I64 -> U32 -> U32 -> [MVar] U32
 scan-inline-word base pos end =
   if ge-u32 pos end then pos
@@ -1579,7 +1574,6 @@ find-cand-cmd-simd rx-base cur limit rx-end =
 
 -- | 128-bit pointer-stepping leftward compaction of Stream B's `ByteSpan` arg slots.
 #[no-alloc]
-#[diverges]
 compact-dual-args-ptr: I64 -> I64 -> U32 -> [MVar] Unit
 compact-dual-args-ptr dst-p src-p rem =
   if eq-u32 rem 0 then ()
@@ -1589,7 +1583,6 @@ compact-dual-args-ptr dst-p src-p rem =
 
 -- | Pointer-stepping in-place `rc-arg-offset` fixup for Stream B's `RespCmdView` slots.
 #[no-alloc]
-#[diverges]
 fixup-dual-cmds-ptr: I64 -> U32 -> U32 -> [MVar] Unit
 fixup-dual-cmds-ptr aoff-p rem arg-delta =
   if eq-u32 rem 0 then ()
@@ -1602,7 +1595,6 @@ fixup-dual-cmds-ptr aoff-p rem arg-delta =
 -- `u32-to-u64 arg-delta` from the packed 64-bit `(rc-arg-offset | (rc-consumed << 32))` word
 -- never borrows into `rc-consumed`.
 #[no-alloc]
-#[diverges]
 compact-dual-cmds-ptr: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 compact-dual-cmds-ptr dp sp rem arg-delta =
   if eq-u32 rem 0 then ()
@@ -2121,7 +2113,6 @@ u64-dec-digits v =
   else 20
 
 #[no-alloc]
-#[diverges]
 write-u64-dec-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-dec-back base end-pos v rem =
   if eq-u32 rem 0 then ()

@@ -368,7 +368,6 @@ conn-slot-addr p bid slot =
   addr-at p.up-base (wrapping-add-u64 soff (wrapping-mul-u64 flat conn-slot-stride))
 
 #[no-alloc]
-#[diverges]
 init-backend-slots: I64 -> U32 -> U32 -> [MVar] Unit
 init-backend-slots sbase i max-c =
   if ge-u32 i max-c then ()
@@ -384,7 +383,6 @@ init-backend-slots sbase i max-c =
     init-backend-slots sbase next max-c
 
 #[no-alloc]
-#[diverges]
 init-backends-loop: U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-backends-loop base boff soff i max-b max-c =
   if ge-u32 i max-b then ()

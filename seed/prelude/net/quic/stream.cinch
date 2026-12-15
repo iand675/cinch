@@ -486,7 +486,6 @@ quic-stream-table-set-peer-limits tbl max-data sd-bidi-local sd-bidi-remote sd-u
 -- Copy `len` bytes from flat `src-addr` into power-of-two ring `ring-base`
 -- starting at logical byte offset `byte-off`.
 #[no-alloc]
-#[diverges]
 ring-write-loop: U64 -> U64 -> I64 -> U64 -> U32 -> [MVar] Unit
 ring-write-loop ring-base mask src-addr byte-off rem =
   if eq-u32 rem 0 then ()
@@ -499,7 +498,6 @@ ring-write-loop ring-base mask src-addr byte-off rem =
 -- Copy `len` bytes from power-of-two ring `ring-base` starting at logical
 -- byte offset `byte-off` into flat `dst-addr`.
 #[no-alloc]
-#[diverges]
 ring-read-loop: U64 -> U64 -> I64 -> U64 -> U32 -> [MVar] Unit
 ring-read-loop ring-base mask dst-addr byte-off rem =
   if eq-u32 rem 0 then ()
@@ -523,7 +521,6 @@ seg-store arr i s e =
 
 -- Shift segments left: `arr[dst..dst+len) = arr[src..src+len)` where `dst < src`.
 #[no-alloc]
-#[diverges]
 seg-shift-left: U64 -> U32 -> U32 -> U32 -> [MVar] Unit
 seg-shift-left arr dst src count =
   if ge-u32 src count then ()
@@ -533,7 +530,6 @@ seg-shift-left arr dst src count =
 
 -- Shift segments right by 1 from `idx` up to `count - 1` (backwards from `last`).
 #[no-alloc]
-#[diverges]
 seg-shift-right1: U64 -> U32 -> U32 -> [MVar] Unit
 seg-shift-right1 arr idx cur =
   if lt-u32 cur idx then ()
@@ -544,7 +540,6 @@ seg-shift-right1 arr idx cur =
 
 -- Find first index `i` where `seg-end arr i >= new-s` (so `i` may overlap/touch or lie after `[new-s, new-e)`).
 #[no-alloc]
-#[diverges]
 seg-find-first: U64 -> U32 -> U32 -> U64 -> [MVar] U32
 seg-find-first arr i count new-s =
   if ge-u32 i count then count
@@ -553,7 +548,6 @@ seg-find-first arr i count new-s =
 
 -- Find first index `i >= start-i` where `seg-start arr i > new-e` (strictly past merge region).
 #[no-alloc]
-#[diverges]
 seg-find-after: U64 -> U32 -> U32 -> U64 -> [MVar] U32
 seg-find-after arr i count new-e =
   if ge-u32 i count then count
@@ -652,7 +646,6 @@ seg-remove-loop arr cnt-addr i rem-s rem-e =
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 find-slot-loop: U64 -> U32 -> U32 -> U64 -> [MVar] U32
 find-slot-loop base i max-slots sid-raw =
   if ge-u32 i max-slots then stream-slot-none
@@ -663,7 +656,6 @@ find-slot-loop base i max-slots sid-raw =
     else find-slot-loop base (wrapping-add-u32 i 1) max-slots sid-raw
 
 #[no-alloc]
-#[diverges]
 find-free-slot-loop: U64 -> U32 -> U32 -> [MVar] U32
 find-free-slot-loop base i max-slots =
   if ge-u32 i max-slots then stream-slot-none
@@ -1114,7 +1106,6 @@ try-poll-slot-tx base slot max-len =
         else quic-stream-tx-chunk-empty ()
 
 #[no-alloc]
-#[diverges]
 poll-tx-rr-loop: U64 -> U32 -> U32 -> U32 -> U32 -> [MVar] QuicStreamTxChunk
 poll-tx-rr-loop base start tried max-slots max-len =
   if ge-u32 tried max-slots then quic-stream-tx-chunk-empty ()
@@ -1231,7 +1222,6 @@ quic-stream-mark-lost tbl slot offset len fin =
 -- | Re-queue the oldest unacknowledged range on any active stream for a PTO probe
 -- when `rtx-segs` is empty, preventing tail-loss stalls.
 #[no-alloc]
-#[diverges]
 requeue-probe-loop: U64 -> U32 -> U32 -> [MVar] U8
 requeue-probe-loop base i max-slots =
   if ge-u32 i max-slots then 0
@@ -1270,7 +1260,6 @@ quic-stream-requeue-unacked-probe tbl =
 -- =========================================================================
 
 #[no-alloc]
-#[diverges]
 poll-slot-fc-loop: U64 -> U32 -> U32 -> [MVar] QuicFlowCtrlUpdate
 poll-slot-fc-loop base i max-slots =
   if ge-u32 i max-slots then quic-flow-ctrl-none ()
@@ -1325,7 +1314,6 @@ quic-stream-mark-reset-pending tbl slot =
   else raw-store-u8 (addr-at (slot-base base slot) s-off-reset-pend) 1
 
 #[no-alloc]
-#[diverges]
 has-pending-tx-loop: U64 -> U32 -> U32 -> [MVar] U8
 has-pending-tx-loop base i max-slots =
   if ge-u32 i max-slots then 0

@@ -176,7 +176,6 @@ canonical-byte upper byte = if upper && byte >= 97 && byte <= 122 then byte - 32
   else if not upper && byte >= 65 && byte <= 90 then byte + 32 else byte
 
 -- | Canonicalize ASCII letters after proving each destination byte index.
-#[diverges]
 canonical-fill: Bytes -> Bytes -> Nat -> Bool -> Unit
 canonical-fill out input at upper = if at < bytes-len input && at < bytes-len out then
   let byte = bytes-get input at in
@@ -340,7 +339,6 @@ escape-end-at input i =
   else escape-end-tail input i
 
 -- | Scalar tail for disposition bytes that need no escaping.
-#[diverges]
 escape-end-tail: Bytes -> I64 -> I64
 escape-end-tail input i =
   if 0 <= i && i < bytes-len-i64 input then
@@ -372,7 +370,6 @@ find-byte-at input i needle =
   else find-byte-tail input i needle
 
 -- | Scalar tail for finding one exact byte at or after i, returning the buffer length when absent.
-#[diverges]
 find-byte-tail: Bytes -> I64 -> U8 -> I64
 find-byte-tail input i needle =
   if 0 <= i && i < bytes-len-i64 input then
@@ -394,7 +391,6 @@ multipart-find-byte: Bytes -> Nat -> U8 -> Nat
 multipart-find-byte input start needle = if start <= bytes-len input then find-byte input start needle else bytes-len input
 
 -- | Compare proved eight-byte words before the exact scalar prefix fringe.
-#[diverges]
 prefix-at: Bytes -> Nat -> Bytes -> Nat -> Bool
 prefix-at input at prefix index =
   let off = at + index in

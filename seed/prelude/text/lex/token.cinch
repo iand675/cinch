@@ -134,7 +134,6 @@ lt-token t = case t of
   LTok s v k -> k
 
 -- Byte equality of two buffers from byte offset `i` on.
-#[diverges]
 bytes-eq: Bytes -> Bytes -> I64 -> Bool
 bytes-eq x y i =
   let lx = bytes-len-i64 x in

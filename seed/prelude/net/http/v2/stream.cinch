@@ -394,7 +394,6 @@ hash-sid sid mask =
   bit-and-u32 (bit-xor-u32 x1 (wrapping-shr-u32 x1 16)) mask
 
 #[no-alloc]
-#[diverges]
 init-freelist: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-freelist base free-off i cap =
   if ge-u32 i cap then ()
@@ -917,7 +916,6 @@ h2-stream-credit-recv-window tbl slot inc =
 -- with `h2-err-flow-control-error`. Signed `I64` permits temporary negative
 -- send windows when `SETTINGS_INITIAL_WINDOW_SIZE` decreases.
 #[no-alloc]
-#[diverges]
 adjust-all-loop: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U32
 adjust-all-loop base slots-off i cap delta =
   if ge-u32 i cap then h2-err-no-error

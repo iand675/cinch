@@ -153,7 +153,6 @@ node-size node shift = case node of
       let last-child = slots-read children (dec count) in
       wrapping-add-u64 full (node-size last-child (wrapping-sub-u64 shift vec-bits))
 
-#[diverges]
 find-relaxed-slot: Array U64 -> U64 -> U64 -> U64 -> U64
 find-relaxed-slot sizes idx i count =
   if lt-u64 i count then
@@ -300,7 +299,6 @@ vector-replicate count x =
   else
     push-rep-loop Empty 0 count x
 
-#[diverges]
 fill-leaf-rep: forall a. Array a -> U64 -> U64 -> a -> Unit
 fill-leaf-rep s i n x =
   if lt-u64 i n then
@@ -324,7 +322,6 @@ vector-tabulate count f =
   else
     push-tab-loop Empty 0 count f
 
-#[diverges]
 fill-leaf-tab: forall a. Array a -> U64 -> U64 -> (U64 -> a) -> Unit
 fill-leaf-tab s i n f =
   if lt-u64 i n then
@@ -1427,7 +1424,6 @@ vector-foldl f acc v = case v of
       NoBuf -> acc2
       HasBuf t -> leaf-foldl f acc2 t 0 tlen
 
-#[diverges]
 leaf-foldl: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
 leaf-foldl f acc elems i end =
   if lt-u64 i end then leaf-foldl f (f acc (slots-read elems i)) elems (inc i) end
@@ -1458,7 +1454,6 @@ vector-foldr f acc v = case v of
       NoBuf -> acc2
       HasBuf h -> leaf-foldr f acc2 h (vec-head-first-slot hlen) vec-branch
 
-#[diverges]
 leaf-foldr: forall a b. (Nonempty b) => (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
 leaf-foldr f acc elems lo hi =
   if le-u64 hi lo then acc
@@ -1503,7 +1498,6 @@ vector-map f v = case v of
         HasBuf ot) in
     Tree len shift out-head hlen (node-map f root) out-tail tlen
 
-#[diverges]
 map-leaf: forall a b. (a -> b) -> Array a -> Array b -> U64 -> U64 -> Unit
 map-leaf f src dst i end =
   if lt-u64 i end then
@@ -1559,7 +1553,6 @@ vector-map-in-place f v = case v of
         HasBuf t2) in
     Tree len shift out-head hlen (node-map-inplace f root) out-tail tlen
 
-#[diverges]
 map-leaf-inplace: forall a. (a -> a) -> Array a -> U64 -> U64 -> Unit
 map-leaf-inplace f s i end =
   if lt-u64 i end then
@@ -1608,7 +1601,6 @@ vector-reverse v = case v of
   other ->
     vector-foldr (\x acc -> vector-push acc x) Empty other
 
-#[diverges]
 rev-small-slots: forall a. Array a -> U64 -> U64 -> Unit
 rev-small-slots s lo hi =
   if lt-u64 lo hi then

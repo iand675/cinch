@@ -163,7 +163,6 @@ byte-width-u64 bound =
     u32-to-u64 (wrapping-shr-u32 (wrapping-add-u32 bits 7) 3)
 
 -- | Fill `out` with two lowercase hexadecimal bytes per input byte starting at `i` / `oi`.
-#[diverges]
 hex-fill: Bytes -> I64 -> Bytes -> I64 -> Unit
 hex-fill b i out oi =
   if 0 <= i && i < bytes-len-i64 b && 0 <= oi && oi < bytes-len-i64 out then

@@ -161,7 +161,6 @@ get128 b o =
   else tail128 b o 0 (0: U128)
 
 -- | The bytes from o + i onwards (below the buffer end and o + 16) placed into an accumulator.
-#[diverges]
 tail128: Bytes -> Nat -> Nat -> U128 -> U128
 tail128 b o i acc =
   if i >= 16 || o + i >= bytes-len b then acc
@@ -179,7 +178,6 @@ put128 b o v n =
   else put-bytes b o v 0 n
 
 -- | Store bytes i onwards (below n) of a U128 one at a time.
-#[diverges]
 put-bytes: Bytes -> Nat -> U128 -> Nat -> Nat -> Unit
 put-bytes b o v i n = if i >= n || i >= 16 then ()
   else do
@@ -320,7 +318,8 @@ chacha4-finalize-bytes k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0
 -- | Diagonal round for stream B of the 2x4-way transposed ChaCha20 kernel.
 #[inline(always)]
 #[no-alloc]
-c8-diag-b: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U32 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
+#[decreases(rem, 0)]
+c8-diag-b: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => { r: U32 | 1 <= r } -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 c8-diag-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (chacha-xor-v4 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (chacha-xor-v4 v5 g2) 12 in
   let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (chacha-xor-v4 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (chacha-xor-v4 f1 g2b) 7 in
@@ -335,8 +334,8 @@ c8-diag-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o x0 x1 x2 x3
 -- | Diagonal round for stream A of the 2x4-way transposed ChaCha20 kernel.
 #[inline(always)]
 #[no-alloc]
-#[diverges]
-c8-diag-a: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U32 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
+#[decreases(rem, 1)]
+c8-diag-a: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => { r: U32 | 1 <= r } -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 c8-diag-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
   let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (chacha-xor-v4 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (chacha-xor-v4 v5 g2) 12 in
   let e0b = simd-u32x4-add e0 f1 in let h3b = simd-u32x4-rotl (chacha-xor-v4 h3 e0b) 8 in let g2b = simd-u32x4-add g2 h3b in let f1b = simd-u32x4-rotl (chacha-xor-v4 f1 g2b) 7 in
@@ -351,7 +350,8 @@ c8-diag-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3
 -- | Column round for stream B of the 2x4-way transposed ChaCha20 kernel.
 #[inline(always)]
 #[no-alloc]
-c8-col-b: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U32 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
+#[decreases(rem, 2)]
+c8-col-b: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => { r: U32 | 1 <= r } -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 c8-col-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (chacha-xor-v4 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (chacha-xor-v4 v4 c0) 12 in
   let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (chacha-xor-v4 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (chacha-xor-v4 b0 c0b) 7 in
@@ -367,12 +367,10 @@ c8-col-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o x0 x1 x2 x3 
 #[inline(always)]
 #[no-alloc]
 #[unroll(0)]
+#[decreases(rem, 3)]
 c8-col-a: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U32 -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 c8-col-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
-  if eq-u32 rem 0 then
-    let f0 = chacha4-finalize-bytes k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 in
-    chacha4-finalize-bytes k0l k0h k1l k1h n0 n1 n2 (wrapping-add-u32 ctr 4) input out lim16-n lim16 (wrapping-add-i64 o 256) y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
-  else
+  if 1 <= rem then
     let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (chacha-xor-v4 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (chacha-xor-v4 v4 c0) 12 in
     let a0b = simd-u32x4-add a0 b0 in let d0b = simd-u32x4-rotl (chacha-xor-v4 d0 a0b) 8 in let c0b = simd-u32x4-add c0 d0b in let b0b = simd-u32x4-rotl (chacha-xor-v4 b0 c0b) 7 in
     let a1 = simd-u32x4-add v1 v5 in let d1 = simd-u32x4-rotl (chacha-xor-v4 v13 a1) 16 in let c1 = simd-u32x4-add v9 d1 in let b1 = simd-u32x4-rotl (chacha-xor-v4 v5 c1) 12 in
@@ -382,6 +380,9 @@ c8-col-a rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 
     let a3 = simd-u32x4-add v3 v7 in let d3 = simd-u32x4-rotl (chacha-xor-v4 v15 a3) 16 in let c3 = simd-u32x4-add v11 d3 in let b3 = simd-u32x4-rotl (chacha-xor-v4 v7 c3) 12 in
     let a3b = simd-u32x4-add a3 b3 in let d3b = simd-u32x4-rotl (chacha-xor-v4 d3 a3b) 8 in let c3b = simd-u32x4-add c3 d3b in let b3b = simd-u32x4-rotl (chacha-xor-v4 b3 c3b) 7 in
     c8-col-b rem k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o a0b a1b a2b a3b b0b b1b b2b b3b c0b c1b c2b c3b d0b d1b d2b d3b y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
+  else
+    let f0 = chacha4-finalize-bytes k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 o v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 in
+    chacha4-finalize-bytes k0l k0h k1l k1h n0 n1 n2 (wrapping-add-u32 ctr 4) input out lim16-n lim16 (wrapping-add-i64 o 256) y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15
 
 -- | 2x4-way transposed pure-NEON ChaCha20 loop (512 bytes/iter, 32 active NEON regs, zero spills).
 #[inline(never)]
@@ -422,6 +423,7 @@ xor-blocks-x8 k0l k0h k1l k1h n0 n1 n2 ctr input out lim16-n lim16 lim512 o end 
 -- | Pure-NEON 64-byte ChaCha20 block loop with fully unrolled 20-round straight-line <4 x i32> core
 -- split across 4+4+2 `#[inline(always)]` stages (zero inner-loop i128 phis, zero spills).
 #[inline(never)]
+#[decreases(lim16 + 64 - o, 2)]
 xor-blocks-fast: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out) => U128 -> U128 -> U128 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> Unit
 xor-blocks-fast k0 k1 i3 input out lim16-n lim16 o end =
   let o1 = wrapping-add-i64 o 16 in
@@ -464,6 +466,7 @@ xor-blocks-fast k0 k1 i3 input out lim16-n lim16 o end =
 
 -- | Second stage (double rounds 5 through 8) of the unrolled ChaCha20 full-block loop.
 #[inline(always)]
+#[decreases(lim16 + 64 - o, 1)]
 xor-blocks-s2: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out, 0 <= o, o <= lim16, 0 <= o1, o1 <= lim16, 0 <= o2, o2 <= lim16, 0 <= o3, o3 <= lim16) => U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> (o: I64) -> (o1: I64) -> (o2: I64) -> (o3: I64) -> I64 -> Unit
 xor-blocks-s2 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
   -- Double round 5
@@ -498,7 +501,7 @@ xor-blocks-s2 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
 
 -- | Final stage (double rounds 9 through 10, feed-forward, and 64-byte XOR store) of the ChaCha20 full-block loop.
 #[inline(always)]
-#[diverges]
+#[decreases(lim16 + 64 - o, 0)]
 xor-blocks-s3: (lim16-n + 16 <= bytes-len input, lim16-n + 16 <= bytes-len out, 0 <= o, o <= lim16, 0 <= o1, o1 <= lim16, 0 <= o2, o2 <= lim16, 0 <= o3, o3 <= lim16) => U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> (input: Bytes) -> (out: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> (o: I64) -> (o1: I64) -> (o2: I64) -> (o3: I64) -> I64 -> Unit
 xor-blocks-s3 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
   -- Double round 9
@@ -524,7 +527,7 @@ xor-blocks-s3 k0 k1 i3 a b c d input out lim16-n lim16 o o1 o2 o3 end =
   let w1 = bytes-store-u128-at out o1 (chacha-xor-v4 (bytes-load-u128-at input o1) s1) in
   let w2 = bytes-store-u128-at out o2 (chacha-xor-v4 (bytes-load-u128-at input o2) s2) in
   let w3 = bytes-store-u128-at out o3 (chacha-xor-v4 (bytes-load-u128-at input o3) s3) in
-  xor-blocks-fast k0 k1 (bump i3) input out lim16-n lim16 (wrapping-add-i64 o 64) end
+  if le-i64 o 9223372036854775743 then xor-blocks-fast k0 k1 (bump i3) input out lim16-n lim16 (wrapping-add-i64 o 64) end else ()
 
 -- | Pure-NEON 20-round straight-line ChaCha20 tail block (1..63 bytes), zero vector spills.
 #[inline(never)]
@@ -630,7 +633,6 @@ chacha-xor-tail-write input out o end s0 s1 s2 s3 =
     xor-row-i64 input out (o + 48) end s3 0
 
 -- | XOR up to 16 bytes of one keystream row into `out` at unboxed I64 offset `o`.
-#[diverges]
 xor-row-i64: Bytes -> Bytes -> I64 -> I64 -> U128 -> I64 -> Unit
 xor-row-i64 input out o end ks i =
   if i >= 16 then ()

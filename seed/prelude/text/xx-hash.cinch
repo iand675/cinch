@@ -79,7 +79,6 @@ xxh32-tail4 buf pos n h =
     else h
   else h
 
-#[diverges]
 xxh32-tail1: Bytes -> I64 -> I64 -> U32 -> U32
 xxh32-tail1 buf pos n h =
   if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then
@@ -310,7 +309,6 @@ xxh64-tail8 buf pos n h =
     else (h, pos)
   else (h, pos)
 
-#[diverges]
 xxh64-tail1: Bytes -> I64 -> I64 -> U64 -> U64
 xxh64-tail1 buf pos n h =
   if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then

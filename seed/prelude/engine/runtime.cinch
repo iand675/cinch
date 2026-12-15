@@ -1173,7 +1173,6 @@ runtime-compute-wait-ns ws requested-wait drained-msgs queued-cqes next-timer-ms
           time-ns-of (if lt-u64 delta-ns req-ns then delta-ns else req-ns)
 
 -- | Drain up to `budget` inbound SPSC messages from one peer `src-id`.
-#[diverges]
 drain-peer-loop: forall (r: Region). WorkerState -> TickHandler r -> CoreId -> U32 -> U32 -> [IO r, Mut r, MVar] U32
 drain-peer-loop ws hdl src-id done budget =
   if ge-u32 done budget then done
@@ -1219,7 +1218,6 @@ runtime-phase-drain-mesh ws hdl =
     drained
 
 -- | Pop up to `budget` completions from `ReactorOps r` and dispatch each to `tick-on-cqe`.
-#[diverges]
 reap-cqes-loop: forall (r: Region). (rx: ReactorOps r) => WorkerState -> TickHandler r -> U32 -> U32 -> [IO r, Mut r, MVar] U32
 reap-cqes-loop ws hdl reaped budget =
   if ge-u32 reaped budget then reaped
@@ -1244,7 +1242,6 @@ runtime-phase-reap-cqes ws hdl requested-wait drained-msgs =
   reaped
 
 -- | Dispatch all staged expired `IoToken`s from `ws-slab` to `hdl.tick-on-timer`.
-#[diverges]
 dispatch-expired-loop: forall (r: Region). WorkerState -> TickHandler r -> U32 -> U32 -> [IO r, Mut r, MVar] Unit
 dispatch-expired-loop ws hdl i count =
   if ge-u32 i count then ()
@@ -1279,7 +1276,6 @@ runtime-phase-timers-clock ws hdl =
 -- SPSC rings, compacting any full-ring deferred envelopes to the front.
 -- Zero heap allocation (`#[no-alloc]`).
 #[no-alloc]
-#[diverges]
 flush-outbound-mesh-loop: WorkerState -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 flush-outbound-mesh-loop ws i total sent kept =
   if ge-u32 i total then
@@ -1405,7 +1401,6 @@ runtime-run-ops rx-ops clk-ops ws hdl max-ticks =
 -- =========================================================================
 
 -- | Drain up to `budget` inbound SPSC messages from one peer in raw `{IO, MVar}` mode.
-#[diverges]
 drain-raw-peer-loop: WorkerState -> RawTickHandler -> CoreId -> U32 -> U32 -> [IO, MVar] U32
 drain-raw-peer-loop ws hdl src-id done budget =
   if ge-u32 done budget then done
@@ -1435,7 +1430,6 @@ drain-raw-all-peers ws hdl start-idx offset drained budget =
       drain-raw-all-peers ws hdl start-idx (wrapping-add-u32 offset 1) (wrapping-add-u32 drained got) budget
 
 -- | Dispatch staged expired `IoToken`s in raw `{IO, MVar}` mode.
-#[diverges]
 dispatch-raw-expired: WorkerState -> RawTickHandler -> U32 -> U32 -> [IO, MVar] Unit
 dispatch-raw-expired ws hdl i count =
   if ge-u32 i count then ()
@@ -1538,7 +1532,6 @@ align-page-u64: U64 -> U64
 align-page-u64 v = bit-and-u64 (wrapping-add-u64 v 4095) (bit-not-u64 4095)
 
 -- | Initialize `WorkerBootSlot[0..count)` before spawning worker threads.
-#[diverges]
 init-boot-slots: I64 -> U32 -> U32 -> [MVar] Unit
 init-boot-slots ctrl i count =
   if ge-u32 i count then ()
@@ -1552,7 +1545,6 @@ init-boot-slots ctrl i count =
     init-boot-slots ctrl (wrapping-add-u32 i 1) count
 
 -- | Join worker threads `0..limit` during normal shutdown or spawn-failure cleanup.
-#[diverges]
 join-workers-loop: I64 -> U32 -> U32 -> I64 -> [IO, MVar] I64
 join-workers-loop ctrl i count first-err =
   if ge-u32 i count then first-err
@@ -1570,7 +1562,6 @@ join-workers-loop ctrl i count first-err =
       join-workers-loop ctrl (wrapping-add-u32 i 1) count next-err
 
 -- | Spawn pinned OS workers `i..count` via `engine-spawn-pinned`.
-#[diverges]
 spawn-workers-loop: I64 -> U64 -> U32 -> U32 -> [IO, MVar] Bool
 spawn-workers-loop ctrl entry-closure i count =
   if ge-u32 i count then True
@@ -1670,7 +1661,6 @@ runtime-done-count rt =
   else wrapping-i64-to-u32 (atomic-load-acquire-i64 (wrapping-add-i64 rt.rt-ctrl-addr ctrl-off-done))
 
 -- | Spin-wait helper for `runtime-wait-all-ready`.
-#[diverges]
 wait-ready-loop: RuntimeHandle -> U64 -> [MVar] Bool
 wait-ready-loop rt rem =
   if ge-u32 (runtime-ready-count rt) rt.rt-worker-count then True

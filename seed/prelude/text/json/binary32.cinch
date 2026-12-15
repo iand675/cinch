@@ -46,7 +46,6 @@ binary32-midpoint lower =
   binary-decimal (coefficient * 2 + 1) (if exponent == 0 then (0 - 150) else nat-to-int exponent - 151)
 
 -- | Find the first nonzero digit after an optional decimal sign has been removed.
-#[diverges]
 decimal-leading: Bytes -> Nat -> Nat
 decimal-leading digits at = if at < bytes-len digits && bytes-get digits at == 48 then decimal-leading digits (at + 1) else at
 
@@ -128,7 +127,6 @@ binary32-exact bits =
   binary-decimal (if exponent == 0 then (fraction: Nat) else fraction + 8388608) (if exponent == 0 then (0 - 149) else nat-to-int exponent - 150)
 
 -- | Read at most nine leading decimal digits into a bounded exact coefficient.
-#[diverges]
 decimal-prefix: Bytes -> Nat -> Nat -> Nat -> Nat
 decimal-prefix digits at end value = if at < end && end <= bytes-len digits then decimal-prefix digits (at + 1) end (value * 10 + (let digit = bytes-get digits at in if digit >= 48 then digit - 48 else 0)) else value
 

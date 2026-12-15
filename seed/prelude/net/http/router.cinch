@@ -409,7 +409,6 @@ next-pow2-u32 cap want-cap =
 
 -- Zero-fill `len` bytes (multiple of 8 or arbitrary) in DMA at startup.
 #[no-alloc]
-#[diverges]
 zero-dma-tail: I64 -> U64 -> [MVar] Unit
 zero-dma-tail dst rem =
   if eq-u64 rem 0 then ()
@@ -418,7 +417,6 @@ zero-dma-tail dst rem =
     zero-dma-tail (wrapping-add-i64 dst 1) (wrapping-sub-u64 rem 1)
 
 #[no-alloc]
-#[diverges]
 zero-dma: I64 -> U64 -> [MVar] Unit
 zero-dma dst rem =
   if ge-u64 rem 16 then
@@ -459,7 +457,6 @@ static-hash-long want-lo w0 w1 w-last =
 
 -- Long byte-range equality (`rem >= 16` or general tail), 16B SIMD + overlapping tail.
 #[no-alloc]
-#[diverges]
 prefix-eq-tail: I64 -> I64 -> U32 -> [MVar] Bool
 prefix-eq-tail a b rem =
   if eq-u32 rem 0 then bool-true
@@ -467,7 +464,6 @@ prefix-eq-tail a b rem =
   else prefix-eq-tail (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
 
 #[no-alloc]
-#[diverges]
 prefix-eq-swar: I64 -> I64 -> U32 -> [MVar] Bool
 prefix-eq-swar a b rem =
   if ge-u32 rem 16 then
@@ -1411,7 +1407,6 @@ byte-at b pos =
   if 0 <= pos && pos < bytes-len-i64 b then bytes-get-u8-at b pos else 0
 
 -- Longest common byte prefix length of `a` and `b`.
-#[diverges]
 common-prefix-from: Bytes -> Bytes -> I64 -> I64 -> I64
 common-prefix-from a b pos limit =
   if ge-i64 pos limit then pos
@@ -1433,7 +1428,6 @@ rev-segs-acc xs acc = case xs of
   Cons h t -> rev-segs-acc t (Cons h acc)
 
 -- Scan `:param` name ending at `'/'` or end of buffer.
-#[diverges]
 scan-param-end: Bytes -> I64 -> I64 -> Result String I64
 scan-param-end b i n =
   if ge-i64 i n then Ok i
@@ -1445,7 +1439,6 @@ scan-param-end b i n =
     else scan-param-end b (wrapping-add-i64 i 1) n
 
 -- Scan `*wildcard` name to end of buffer (must be final segment).
-#[diverges]
 scan-wild-end: Bytes -> I64 -> I64 -> Result String I64
 scan-wild-end b i n =
   if ge-i64 i n then Ok i
@@ -1457,7 +1450,6 @@ scan-wild-end b i n =
     else scan-wild-end b (wrapping-add-i64 i 1) n
 
 -- Scan static run `[seg-start .. i)` until `:`, `*`, or end of buffer.
-#[diverges]
 parse-static-run: Bytes -> I64 -> I64 -> I64 -> U32 -> List RouteSeg -> Result String (List RouteSeg)
 parse-static-run b seg-start i n pcount acc =
   if ge-i64 i n then
@@ -1829,7 +1821,6 @@ count-pool n = case n of
     let p3 = wrapping-add-u64 p2 (count-pool pc) in
     wrapping-add-u64 p3 (count-pool wc)
 
-#[diverges]
 copy-bytes-to-dma: U64 -> Bytes -> I64 -> I64 -> [MVar] Unit
 copy-bytes-to-dma dst-base src idx len =
   if ge-i64 idx len then ()

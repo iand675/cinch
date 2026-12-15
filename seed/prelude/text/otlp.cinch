@@ -113,7 +113,6 @@ hex2-val b i = case hex-digit-val (bytes-get b i) of
 id-valid: (start + len <= bytes-len b) => (b: Bytes) -> (start: Nat) -> (len: Nat) -> Bool
 id-valid b start len = id-scan b start (start + len) False
 
-#[diverges]
 id-scan: (end <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (end: Nat) -> Bool -> Bool
 id-scan b i end nonzero =
   if i >= end then nonzero

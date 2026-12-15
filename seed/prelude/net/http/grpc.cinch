@@ -740,7 +740,6 @@ timeout-unit-max-val u =
   else 99999999              -- max 8-digit value fits in U64 for M/S/m/u/n
 
 #[no-alloc]
-#[diverges]
 parse-timeout-digits: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 parse-timeout-digits addr i n acc =
   if ge-u32 i n then acc
@@ -789,7 +788,6 @@ count-u64-digits v =
   else 9
 
 #[no-alloc]
-#[diverges]
 write-u64-digits-rev: I64 -> U32 -> U64 -> [MVar] Unit
 write-u64-digits-rev dst end-idx v =
   let d = wrapping-add-u8 48 (wrapping-u64-to-u8 (rem-u64 v 10)) in
@@ -887,7 +885,6 @@ hex-decode-nibble b =
   else 255
 
 #[no-alloc]
-#[diverges]
 msg-encoded-len-loop: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 msg-encoded-len-loop src i len acc =
   if ge-u32 i len then acc
@@ -904,7 +901,6 @@ grpc-message-encoded-len-dma src src-len =
   else msg-encoded-len-loop src 0 src-len 0
 
 #[no-alloc]
-#[diverges]
 msg-encode-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] GrpcCodecResult
 msg-encode-loop src i src-len dst pos cap start-pos =
   if ge-u32 i src-len then
@@ -1104,7 +1100,6 @@ grpc-validate-content-type-dma addr len =
       else grpc-ct-invalid
 
 #[no-alloc]
-#[diverges]
 scan-path-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U64
 scan-path-loop addr i len slash2 last-dot =
   if ge-u32 i len then
@@ -1232,7 +1227,6 @@ parse-http-status-u16 addr len =
     else 0
 
 #[no-alloc]
-#[diverges]
 validate-req-loop: I64 -> I64 -> U32 -> U32
   -> U8 -> U8 -> U8 -> U8 -> U8
   -> U32 -> U32 -> U64
@@ -1309,7 +1303,6 @@ grpc-validate-request-headers hdrs-addr text-addr hdr-count =
     validate-req-loop hdrs-addr text-addr 0 hdr-count 0 grpc-ct-invalid 0 0 0 0 0 0
 
 #[no-alloc]
-#[diverges]
 parse-resp-loop: I64 -> I64 -> U32 -> U32
   -> U16 -> U8 -> U8 -> U8 -> U8 -> U8 -> U32 -> U32
   -> [MVar] GrpcResponseMeta

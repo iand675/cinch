@@ -159,7 +159,6 @@ find-byte b i end needle =
   else end
 
 -- | Find the last occurrence of a byte in `[0, len)`, or `None` if absent.
-#[diverges]
 rfind-byte: Bytes -> I64 -> U8 -> Option I64
 rfind-byte b pos needle =
   if pos <= 0 then None
@@ -855,7 +854,6 @@ find-longest-zero-run: U128 -> (U64, U64)
 find-longest-zero-run v = scan-zero-runs v 0 0 0 8 8
 
 -- | Tail-recursive scan over the 8 groups of an IPv6 address for RFC 5952 zero compression.
-#[diverges]
 scan-zero-runs: U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64)
 scan-zero-runs v i cur-start cur-len best-start best-end =
   if ge-u64 i 8 then

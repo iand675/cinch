@@ -1787,7 +1787,6 @@ write-entity builder c =
   else bb-push-u16-le (bb-push-u32-le builder 0x6f757126) 0x3b74 -- &quot;
 
 -- | Search for the first escapable byte in a checked source interval.
-#[diverges]
 escape-tail: Bytes -> I64 -> Bool -> I64
 escape-tail b i attribute =
   if 0 <= i && i < bytes-len-i64 b then
@@ -1797,7 +1796,6 @@ escape-tail b i attribute =
   else i
 
 -- | The serializer's SIMD scan for characters requiring entity escaping.
-#[diverges]
 escape-scan: Bytes -> I64 -> Bool -> I64
 escape-scan b i attribute =
   let len = bytes-len-i64 b in

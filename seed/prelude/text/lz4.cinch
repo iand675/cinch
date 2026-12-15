@@ -209,14 +209,12 @@ match-len-fast src lim8-n lim8 p1 p2 match-limit acc =
   else
     match-len-tail src p1 p2 match-limit acc
 
-#[diverges]
 match-len-tail: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 match-len-tail src p1 p2 match-limit acc =
   if lt-i64 p2 match-limit && eq-u8 (get-u8-safe src p1) (get-u8-safe src p2) then
     match-len-tail src (wrapping-add-i64 p1 1) (wrapping-add-i64 p2 1) match-limit (wrapping-add-i64 acc 1)
   else acc
 
-#[diverges]
 write-extra-len: Bytes -> I64 -> I64 -> I64
 write-extra-len out op rem =
   if ge-i64 rem 255 then
@@ -440,7 +438,6 @@ lz4-block-compress-hc level src =
 -- Fast LZ4 Block Decompressor (supports 64 KiB prefix dictionary + 8-byte copies)
 -- ---------------------------------------------------------------------------
 
-#[diverges]
 copy-match-word-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> Unit
 copy-match-word-loop out lim8-n lim8 dst src rem =
   if ge-i64 rem 8 && 0 <= src && src <= lim8 && 0 <= dst && dst <= lim8 then
@@ -450,7 +447,6 @@ copy-match-word-loop out lim8-n lim8 dst src rem =
   else
     copy-match-byte-loop out dst src rem
 
-#[diverges]
 copy-match-splat-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> U8 -> I64 -> Unit
 copy-match-splat-loop out lim8-n lim8 dst w8 b rem =
   if ge-i64 rem 8 && 0 <= dst && dst <= lim8 then
@@ -492,7 +488,6 @@ copy-match-fast out op offset len =
   else
     copy-match-byte-loop out op src len
 
-#[diverges]
 read-extra-len: Bytes -> I64 -> I64 -> I64 -> Result Lz4Error (I64, I64)
 read-extra-len src ip in-end acc =
   if ge-i64 ip in-end then Err Lz4Truncated

@@ -126,7 +126,6 @@ bitset-count b =
   let w = words-of b in
   count-from w 0 (slots-len w) 0
 
-#[diverges]
 count-from: Array U64 -> U64 -> U64 -> U64 -> U64
 count-from w i n acc =
   if lt-u64 i n then count-from w (inc i) n (wrapping-add-u64 acc (u32-to-u64 (count-ones-u64 (slots-read w i)))) else acc
@@ -136,7 +135,6 @@ bitset-is-empty b =
   let w = words-of b in
   empty-from w 0 (slots-len w)
 
-#[diverges]
 empty-from: Array U64 -> U64 -> U64 -> Bool
 empty-from w i n = if lt-u64 i n then (if eq-u64 (slots-read w i) 0 then empty-from w (inc i) n else False) else True
 
@@ -209,7 +207,6 @@ bitset-union-with a b =
   let wa = if eq-u64 nb 0 then words-of a else room-for a (wrapping-sub-u64 nb 1) in
   combine-or wa wb 0 nb
 
-#[diverges]
 combine-or: Array U64 -> Array U64 -> U64 -> U64 -> Unit
 combine-or wa wb i n =
   if lt-u64 i n then
@@ -224,7 +221,6 @@ bitset-intersect-with a b =
   let wb = words-of b in
   combine-and wa wb 0 (slots-len wa) (slots-len wb)
 
-#[diverges]
 combine-and: Array U64 -> Array U64 -> U64 -> U64 -> U64 -> Unit
 combine-and wa wb i na nb =
   if lt-u64 i na then
@@ -242,7 +238,6 @@ bitset-difference-with a b =
   let nb = slots-len wb in
   combine-andnot wa wb 0 (if lt-u64 na nb then na else nb)
 
-#[diverges]
 combine-andnot: Array U64 -> Array U64 -> U64 -> U64 -> Unit
 combine-andnot wa wb i n =
   if lt-u64 i n then

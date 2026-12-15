@@ -1,0 +1,1221 @@
+-- Arithmetic, refinement, guard-condition, and #[decreases(...)] measure
+-- extraction over checked Core terms for termination verification.
+
+import algebra/semigroup
+import data/bool
+import data/char (char-code, is-ascii-digit, is-ascii-alpha)
+import data/list (map, reverse)
+import data/nat (nat-from-int, nat-to-int)
+import data/option (Option, Some, None)
+import data/result (Result, Ok, Err)
+import data/string (pack, string-length, string-slice, string-concat-all, unpack)
+import text/lex (Span)
+import text/scan (string-drop, string-ends-with, string-index-of, string-starts-with, string-strip, string-take)
+import text/show (nat-to-string)
+import cinch/index (IndexTerm, IBound, IInteger, IRigid, IAdd, ISubtract, IMultiply)
+import cinch/proof (AArgument, AArgumentsEnd, ACall, AInteger, AMinus, APlus, ATimes, AVariable, Arithmetic, AtLeast, AtMost, Comparison, Equal, Greater, Less, PBoth, PCompare, PEither, PFalsehood, PNegate, PTruth, Proposition, Unequal)
+import cinch/type/syntax (KType, Store, UApp, UBound, UCompare, UCon, UFun, UFunEff, UIndex, UIndexForget, UIndexMath, UIndexPromote, UPi, UProofFun, UPropAnd, UPropApp, UPropLit, UPropNonNegative, UPropNonZero, UPropNot, UPropPositive, URefine, URequire, URigid, UType, UUsageArrow)
+import cinch/type/subst (refinement-view)
+import cinch/type (Requirement, Scheme, scheme-body, scheme-requirements)
+import cinch/export-type (diagnostic-member-name, export-global)
+import cinch/core/syntax (CApply, CApplyEff, CArgument, CArgumentsEnd, CCast, CDecision, CDischarge, CEInstance, CErasedApply, CForget, CGuard, CIf, CInt, CLet, CLocal, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPVar, CPolyElim, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualifiedUse, CRefine, CRefineProof, CRequire, CUnit, CUse, CoreConstructor, CoreData, CorePattern, CoreTerm, core-data-constructors, core-data-name, core-type, term-children)
+import cinch/core/grind/graph (grind-la-proves-fast, grind-la-proves-omega)
+
+export MeasureExpr, MLit, MVar, MBytesLen, MStringLen, MArrayLen, MVectorLen, MListLen, MNeg, MAdd, MSub, MMul
+export TermEnv, empty-term-env, with-hyp, prove-omega, prove-unsat
+export arith-var, short-global-name, decode-global-name, unwrap-app, unwrap-wrappers, lookup-let-rhs, resolve-local-id
+export parse-decreases-measures, eval-measure-at
+export type-bounds-for-var, refinement-prop, pattern-entry-facts, scheme-param-facts
+export term-cond, term-arith, arg-arith-with-facts, bind-let-facts, case-arm-facts, guard-measures-in-term
+export cond-branch-facts, has-diverge-effect
+
+data MeasureExpr
+  | MLit: Int -> MeasureExpr
+  | MVar: String -> MeasureExpr
+  | MBytesLen: String -> MeasureExpr
+  | MStringLen: String -> MeasureExpr
+  | MArrayLen: String -> MeasureExpr
+  | MVectorLen: String -> MeasureExpr
+  | MListLen: String -> MeasureExpr
+  | MNeg: MeasureExpr -> MeasureExpr
+  | MAdd: MeasureExpr -> MeasureExpr -> MeasureExpr
+  | MSub: MeasureExpr -> MeasureExpr -> MeasureExpr
+  | MMul: MeasureExpr -> MeasureExpr -> MeasureExpr
+
+data TermEnv = {
+  te-hyps: List Proposition,
+  te-var-tys: List (Nat, UType),
+  te-let-map: List (Nat, CoreTerm),
+  te-nonneg: List Nat,
+}
+
+empty-term-env: TermEnv
+empty-term-env = TermEnv [] [] [] []
+
+with-hyp: Proposition -> TermEnv -> TermEnv
+with-hyp p env = TermEnv (p : env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg)
+
+arith-var: Nat -> Arithmetic
+arith-var id = AVariable ("#v:" <> nat-to-string id)
+
+bytes-len-var: Nat -> Arithmetic
+bytes-len-var id = AVariable ("#bytes-length:" <> nat-to-string id)
+
+string-len-var: Nat -> Arithmetic
+string-len-var id = AVariable ("#string-length:" <> nat-to-string id)
+
+array-len-var: Nat -> Arithmetic
+array-len-var id = AVariable ("#array-length:" <> nat-to-string id)
+
+vector-len-var: Nat -> Arithmetic
+vector-len-var id = AVariable ("#vector-length:" <> nat-to-string id)
+
+list-len-var: Nat -> Arithmetic
+list-len-var id = AVariable ("#list-length:" <> nat-to-string id)
+
+flatten-hyp: Nat -> Proposition -> List Proposition
+flatten-hyp fuel p =
+  if fuel == 0 then [p] else
+  case p of
+    PBoth a b -> flatten-hyp (fuel - 1) a <> flatten-hyp (fuel - 1) b
+    other -> [p]
+
+flatten-hyps: Nat -> List Proposition -> List Proposition
+flatten-hyps fuel hyps = case hyps of
+  [] -> []
+  p : rest -> flatten-hyp fuel p <> flatten-hyps fuel rest
+
+split-first-either: List Proposition -> Option (Proposition, Proposition, List Proposition)
+split-first-either hyps = case hyps of
+  [] -> None
+  p : rest -> case p of
+    PEither a b -> Some (a, b, rest)
+    other -> case split-first-either rest of
+      Some (a, b, tail) -> Some (a, b, p : tail)
+      None -> None
+
+prove-omega-f: Nat -> List Proposition -> Proposition -> Bool
+prove-omega-f fuel hyps goal =
+  let flat = flatten-hyps 16 hyps in
+  if grind-la-proves-fast flat goal || grind-la-proves-omega flat goal then True
+  else if fuel == 0 then False
+  else case split-first-either flat of
+    Some (a, b, rest) -> prove-omega-f (fuel - 1) (a : rest) goal && prove-omega-f (fuel - 1) (b : rest) goal
+    None -> False
+
+prove-omega: List Proposition -> Proposition -> Bool
+prove-omega hyps goal = prove-omega-f 3 hyps goal
+
+prove-unsat: List Proposition -> Bool
+prove-unsat hyps = prove-omega hyps PFalsehood
+
+-- ---------------------------------------------------------------------------
+-- Naming helpers & wrapper unwrapping
+
+last-dot-drop: List Char -> List Char -> List Char
+last-dot-drop chars cur = case chars of
+  [] -> reverse cur
+  ch : rest -> if char-code ch == 46 then last-dot-drop rest [] else last-dot-drop rest (ch : cur)
+
+decode-global-name: String -> String
+decode-global-name raw = case export-global raw of
+  Ok clean -> clean
+  Err _ -> raw
+
+short-global-name: String -> String
+short-global-name raw =
+  let decoded = diagnostic-member-name raw in
+  if decoded /= raw then decoded
+  else case string-index-of "/" raw of
+    Some _ -> pack (last-dot-drop (unpack raw) [])
+    None -> if string-starts-with "i." raw || string-starts-with "m." raw || string-starts-with "cinch." raw then pack (last-dot-drop (unpack raw) []) else raw
+
+ends-with-any: String -> List String -> Bool
+ends-with-any s pats = case pats of
+  [] -> False
+  p : rest -> s == p || string-ends-with ("." <> p) s || ends-with-any s rest
+
+unwrap-wrappers: CoreTerm -> CoreTerm
+unwrap-wrappers term = case term of
+  CCast _ _ inner -> unwrap-wrappers inner
+  CForget _ _ inner -> unwrap-wrappers inner
+  CRefine _ _ _ inner -> unwrap-wrappers inner
+  CProved _ _ _ inner -> unwrap-wrappers inner
+  CRefineProof _ _ _ inner -> unwrap-wrappers inner
+  CRequire _ _ inner -> unwrap-wrappers inner
+  CDischarge _ _ _ _ inner -> unwrap-wrappers inner
+  CGuard _ _ _ inner -> unwrap-wrappers inner
+  CDecision _ _ _ inner -> unwrap-wrappers inner
+  CPolyElim _ _ inner _ -> unwrap-wrappers inner
+  CQualElim _ _ inner _ -> unwrap-wrappers inner
+  other -> other
+
+unwrap-app-acc: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+unwrap-app-acc term args = case term of
+  CForget _ _ inner -> unwrap-app-acc inner args
+  CCast _ _ inner -> unwrap-app-acc inner args
+  CProved _ _ _ inner -> unwrap-app-acc inner args
+  CRefine _ _ _ inner -> unwrap-app-acc inner args
+  CRefineProof _ _ _ inner -> unwrap-app-acc inner args
+  CRequire _ _ inner -> unwrap-app-acc inner args
+  CDischarge _ _ _ _ inner -> unwrap-app-acc inner args
+  CGuard _ _ _ inner -> unwrap-app-acc inner args
+  CDecision _ _ _ inner -> unwrap-app-acc inner args
+  CPolyElim _ _ inner _ -> unwrap-app-acc inner args
+  CQualElim _ _ inner _ -> unwrap-app-acc inner args
+  CApply _ _ f arg -> unwrap-app-acc f (arg : args)
+  CApplyEff _ _ _ f arg -> unwrap-app-acc f (arg : args)
+  CErasedApply _ _ _ f _ -> unwrap-app-acc f args
+  other -> (other, args)
+
+unwrap-app-env-acc: Nat -> TermEnv -> CoreTerm -> List CoreTerm -> (TermEnv, CoreTerm, List CoreTerm)
+unwrap-app-env-acc fuel env term args =
+  if fuel == 0 then (env, unwrap-wrappers term, args) else
+  let f1 = fuel - 1 in
+  case term of
+    CForget _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CCast _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CProved _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CRefine _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CRefineProof _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CRequire _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CDischarge _ _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CGuard _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CDecision _ _ _ inner -> unwrap-app-env-acc f1 env inner args
+    CPolyElim _ _ inner _ -> unwrap-app-env-acc f1 env inner args
+    CQualElim _ _ inner _ -> unwrap-app-env-acc f1 env inner args
+    CApply _ _ f arg -> unwrap-app-env-acc f1 env f (arg : args)
+    CApplyEff _ _ _ f arg -> unwrap-app-env-acc f1 env f (arg : args)
+    CErasedApply _ _ _ f _ -> unwrap-app-env-acc f1 env f args
+    CLet _ _ id lnm sc rhs body ->
+      (case args of
+        _ : _ ->
+          let next =
+                if string-starts-with "#dependent-function" lnm || string-starts-with "#argument-function" lnm then
+                  TermEnv (env.te-hyps) (env.te-var-tys) ((id, rhs) : env.te-let-map) (env.te-nonneg)
+                else bind-let-facts f1 id sc rhs env in
+          unwrap-app-env-acc f1 next body args
+        [] -> (env, term, args))
+    CLocal _ _ id _ _ ->
+      (case lookup-let-rhs id (env.te-let-map) of
+        Some rhs -> unwrap-app-env-acc f1 env rhs args
+        None -> (env, term, args))
+    other -> (env, other, args)
+
+unwrap-app: CoreTerm -> (CoreTerm, List CoreTerm)
+unwrap-app term = unwrap-app-acc term []
+
+unwrap-app-env: Nat -> TermEnv -> CoreTerm -> (TermEnv, CoreTerm, List CoreTerm)
+unwrap-app-env fuel env term = unwrap-app-env-acc fuel env term []
+
+args-list: CoreTerm -> List CoreTerm
+args-list term = case term of
+  CArgument _ v rest -> v : args-list rest
+  other -> []
+
+has-diverge-effect: UType -> Bool
+has-diverge-effect ty = case ty of
+  UCon name _ -> ends-with-any name ["Diverge"]
+  UApp f x -> has-diverge-effect f || has-diverge-effect x
+  UFun _ b -> has-diverge-effect b
+  UFunEff _ r b -> has-diverge-effect r || has-diverge-effect b
+  UPi _ _ _ r b -> has-diverge-effect r || has-diverge-effect b
+  UUsageArrow _ inner -> has-diverge-effect inner
+  other -> False
+
+-- ---------------------------------------------------------------------------
+-- Integer & carrier bounds
+
+signed-type-bounds: String -> Option (Int, Int)
+signed-type-bounds name =
+  let i64-min = 0 - 9223372036854775807 - 1 in
+  if name == "I8" then Some (0 - 128, 127)
+  else if name == "I16" then Some (0 - 32768, 32767)
+  else if name == "I32" then Some (0 - 2147483648, 2147483647)
+  else if name == "I64" then Some (i64-min, 9223372036854775807)
+  else None
+
+unsigned-upper-bound: String -> Option Int
+unsigned-upper-bound name =
+  if name == "U8" then Some 255
+  else if name == "U16" then Some 65535
+  else if name == "U32" then Some 4294967295
+  else None
+
+is-nonneg-type-name: String -> Bool
+is-nonneg-type-name name =
+  name == "Nat" || name == "U64" || name == "U32" || name == "U16" || name == "U8" || name == "Usize"
+
+is-signed-width-type-name: String -> Bool
+is-signed-width-type-name name =
+  name == "I64" || name == "I32" || name == "I16" || name == "I8" || name == "Isize" || name == "Int"
+
+unwrap-carrier-f: Nat -> UType -> UType
+unwrap-carrier-f fuel ty =
+  if fuel == 0 then ty else
+  case refinement-view ty of
+    URefine _ _ base _ -> unwrap-carrier-f (fuel - 1) base
+    other -> case ty of
+      URequire _ inner -> unwrap-carrier-f (fuel - 1) inner
+      other2 -> ty
+
+unwrap-carrier: UType -> UType
+unwrap-carrier ty = unwrap-carrier-f 64 ty
+
+type-bounds-for-var: Arithmetic -> UType -> List Proposition
+type-bounds-for-var var ty = case unwrap-carrier ty of
+  UCon name KType ->
+    let low = if is-nonneg-type-name name then [PCompare AtLeast var (AInteger 0)] else [] in
+    let high = case unsigned-upper-bound name of Some hi -> [PCompare AtMost var (AInteger hi)]; None -> [] in
+    let sb = case signed-type-bounds name of
+          Some (lo, hi) -> [PCompare AtLeast var (AInteger lo), PCompare AtMost var (AInteger hi)]
+          None -> [] in
+    low <> high <> sb
+  other -> []
+
+parse-dec-digits: List Char -> Int -> Option Int
+parse-dec-digits cs acc = case cs of
+  [] -> Some acc
+  ch : rest ->
+    let code = char-code ch in
+    if 48 <= code && code <= 57 then parse-dec-digits rest (acc * 10 + nat-to-int (code - 48))
+    else None
+
+parse-int-literal: String -> Option Int
+parse-int-literal raw =
+  let s = string-strip raw in
+  case unpack s of
+    [] -> None
+    ch : rest ->
+      if char-code ch == 45 then (case rest of [] -> None; _ -> case parse-dec-digits rest 0 of Some n -> Some (0 - n); None -> None)
+      else parse-dec-digits (ch : rest) 0
+
+pow2-nat: Nat -> Option Int
+pow2-nat k =
+  if k == 0 then Some 1
+  else if k > 30 then None
+  else case pow2-nat (k - 1) of
+    Some half -> Some (half * 2)
+    None -> None
+
+-- ---------------------------------------------------------------------------
+-- CoreTerm -> Arithmetic & Propositions
+
+lookup-let-rhs: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
+lookup-let-rhs id pairs = case pairs of
+  [] -> None
+  (k, v) : rest -> if k == id then Some v else lookup-let-rhs id rest
+
+lookup-var-ty: Nat -> List (Nat, UType) -> Option UType
+lookup-var-ty id pairs = case pairs of
+  [] -> None
+  (k, t) : rest -> if k == id then Some t else lookup-var-ty id rest
+
+has-nat-id: Nat -> List Nat -> Bool
+has-nat-id id ids = case ids of
+  [] -> False
+  k : rest -> k == id || has-nat-id id rest
+
+decode-method-arith-op: String -> Option String
+decode-method-arith-op name =
+  let short = short-global-name name in
+  if short == "+" || short == "add-u64" || short == "add-u32" || short == "add-u16" || short == "add-u8" || short == "add-usize"
+     || short == "add-i64" || short == "add-i32" || short == "add-i16" || short == "add-i8" || short == "add-isize" || short == "nat-add" || short == "int-add"
+     || string-starts-with "i.algebra$2farithmetic$2eAdd$2e$2b" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Add_Nat:0" name || string-ends-with "Add_Int:0" name)) then Some "+"
+  else if short == "-" || short == "sub-u64" || short == "sub-u32" || short == "sub-u16" || short == "sub-u8" || short == "sub-usize"
+     || short == "sub-i64" || short == "sub-i32" || short == "sub-i16" || short == "sub-i8" || short == "sub-isize" || short == "nat-sub" || short == "int-sub"
+     || string-starts-with "i.algebra$2farithmetic$2eSub$2e$2d" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Sub_Nat:0" name || string-ends-with "Sub_Int:0" name)) then Some "-"
+  else if short == "*" || short == "mul-u64" || short == "mul-u32" || short == "mul-u16" || short == "mul-u8" || short == "mul-usize"
+     || short == "mul-i64" || short == "mul-i32" || short == "mul-i16" || short == "mul-i8" || short == "mul-isize" || short == "nat-mul" || short == "int-mul"
+     || string-starts-with "i.algebra$2farithmetic$2eMul$2e$2a" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Mul_Nat:0" name || string-ends-with "Mul_Int:0" name)) then Some "*"
+  else None
+
+decode-cmp-op: String -> Option Comparison
+decode-cmp-op name =
+  let short = short-global-name name in
+  if short == "<" || string-starts-with "lt-u" short || string-starts-with "lt-i" short || short == "nat-lt" || short == "int-lt"
+     || (string-starts-with "i.relation$2ford$2eOrd$2e$3c" name && not (string-starts-with "i.relation$2ford$2eOrd$2e$3c$3d" name))
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Ord_Nat:0" name || string-ends-with "Ord_Int:0" name)) then Some Less
+  else if short == "<=" || string-starts-with "le-u" short || string-starts-with "le-i" short || short == "nat-le" || short == "int-le"
+     || string-starts-with "i.relation$2ford$2eOrd$2e$3c$3d" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Ord_Nat:1" name || string-ends-with "Ord_Int:1" name)) then Some AtMost
+  else if short == ">" || string-starts-with "gt-u" short || string-starts-with "gt-i" short || short == "nat-gt" || short == "int-gt"
+     || (string-starts-with "i.relation$2ford$2eOrd$2e$3e" name && not (string-starts-with "i.relation$2ford$2eOrd$2e$3e$3d" name))
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Ord_Nat:2" name || string-ends-with "Ord_Int:2" name)) then Some Greater
+  else if short == ">=" || string-starts-with "ge-u" short || string-starts-with "ge-i" short || short == "nat-ge" || short == "int-ge"
+     || string-starts-with "i.relation$2ford$2eOrd$2e$3e$3d" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Ord_Nat:3" name || string-ends-with "Ord_Int:3" name)) then Some AtLeast
+  else if short == "==" || string-starts-with "eq-u" short || string-starts-with "eq-i" short || short == "nat-eq" || short == "int-eq"
+     || string-starts-with "i.relation$2feq$2eEq$2e$3d$3d" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Eq_Nat:0" name || string-ends-with "Eq_Int:0" name)) then Some Equal
+  else if short == "/=" || short == "!=" || short == "ne" || string-starts-with "ne-u" short || string-starts-with "ne-i" short || short == "nat-ne" || short == "int-ne"
+     || string-starts-with "i.relation$2feq$2eEq$2e$2f$3d" name
+     || (string-starts-with "#instance-method:" name && (string-ends-with "Eq_Nat:1" name || string-ends-with "Eq_Int:1" name)) then Some Unequal
+  else None
+
+is-base-module-symbol: String -> Bool
+is-base-module-symbol raw =
+  let dec = decode-global-name raw in
+  string-starts-with "data/" dec || string-starts-with "base/data/" dec
+    || string-starts-with "prim/" dec || string-starts-with "base/prim/" dec
+    || string-starts-with "algebra/" dec || string-starts-with "base/algebra/" dec
+    || string-starts-with "relation/" dec || string-starts-with "base/relation/" dec
+    || string-starts-with "cinch.runtime." raw || string-starts-with "cinch.prim." raw
+    || string-starts-with "b." raw
+
+is-builtin-arith-dict: String -> Bool
+is-builtin-arith-dict dict =
+  is-base-module-symbol dict &&
+    (let ds = short-global-name dict in
+     ds == "Add_Nat" || ds == "Add_Int" || ds == "Sub_Nat" || ds == "Sub_Int" || ds == "Mul_Nat" || ds == "Mul_Int")
+
+is-builtin-cmp-dict: String -> Bool
+is-builtin-cmp-dict dict =
+  is-base-module-symbol dict &&
+    (let ds = short-global-name dict in
+     string-starts-with "Ord_" ds || string-starts-with "Eq_" ds)
+
+head-name: CoreTerm -> Option String
+head-name term = case unwrap-wrappers term of
+  CUse _ _ name role _ -> if role == "constructor" then None else Some name
+  CQualifiedUse _ _ name role _ _ -> if role == "constructor" then None else Some name
+  CMethod _ _ name _ _ _ evidence ->
+    (case evidence of
+      (CEInstance _ _ dict _ _) : _ ->
+        let mshort = short-global-name name in
+        if mshort == "+" || mshort == "-" || mshort == "*" then
+          if is-builtin-arith-dict dict then Some name else None
+        else if is-builtin-cmp-dict dict then Some name else None
+      other -> None)
+  other -> None
+
+head-is-base-len: CoreTerm -> Bool
+head-is-base-len term = case unwrap-wrappers term of
+  CUse _ _ name role _ -> role == "intrinsic" || is-base-module-symbol name
+  CQualifiedUse _ _ name role _ _ -> role == "intrinsic" || is-base-module-symbol name
+  other -> False
+
+is-untrusted-foreign-ref: String -> String -> Bool
+is-untrusted-foreign-ref sym role =
+  role == "foreign" && not (string-starts-with "cinch.runtime." sym || string-starts-with "cinch.prim." sym)
+
+term-calls-untrusted-foreign: Nat -> CoreTerm -> Bool
+term-calls-untrusted-foreign fuel term =
+  if fuel == 0 then True else
+  case term of
+    CUse _ _ sym role _ -> is-untrusted-foreign-ref sym role
+    CQualifiedUse _ _ sym role _ _ -> is-untrusted-foreign-ref sym role
+    other -> terms-call-untrusted-foreign (fuel - 1) (term-children other)
+
+terms-call-untrusted-foreign: Nat -> List CoreTerm -> Bool
+terms-call-untrusted-foreign fuel ts =
+  if fuel == 0 then True else
+  case ts of
+    [] -> False
+    t : rest -> term-calls-untrusted-foreign (fuel - 1) t || terms-call-untrusted-foreign (fuel - 1) rest
+
+is-wrapping-unsigned-add: String -> Bool
+is-wrapping-unsigned-add short =
+  short == "wrapping-add-u64" || short == "wrapping-add-u32" || short == "wrapping-add-u16" || short == "wrapping-add-u8" || short == "wrapping-add-usize"
+
+is-wrapping-unsigned-sub: String -> Bool
+is-wrapping-unsigned-sub short =
+  short == "wrapping-sub-u64" || short == "wrapping-sub-u32" || short == "wrapping-sub-u16" || short == "wrapping-sub-u8" || short == "wrapping-sub-usize"
+
+is-wrapping-signed-add: String -> Bool
+is-wrapping-signed-add short =
+  short == "wrapping-add-i64" || short == "wrapping-add-i32" || short == "wrapping-add-i16" || short == "wrapping-add-i8" || short == "wrapping-add-isize"
+
+is-wrapping-signed-sub: String -> Bool
+is-wrapping-signed-sub short =
+  short == "wrapping-sub-i64" || short == "wrapping-sub-i32" || short == "wrapping-sub-i16" || short == "wrapping-sub-i8" || short == "wrapping-sub-isize"
+
+is-unsigned-shr: String -> Bool
+is-unsigned-shr short =
+  short == "wrapping-shr-u64" || short == "wrapping-shr-u32" || short == "wrapping-shr-u16" || short == "wrapping-shr-u8" || short == "wrapping-shr-usize"
+    || short == "shr-u64" || short == "shr-u32" || short == "shr-u16" || short == "shr-u8" || short == "shr-usize"
+
+is-unsigned-div: String -> Bool
+is-unsigned-div short =
+  short == "raw-div-u64" || short == "raw-div-u32" || short == "raw-div-u16" || short == "raw-div-u8"
+    || short == "div-u64" || short == "div-u32" || short == "div-u16" || short == "div-u8" || short == "div-usize"
+    || short == "nat-div" || short == "natDiv"
+
+resolve-local-id: Nat -> TermEnv -> Nat -> Nat
+resolve-local-id fuel env id =
+  if fuel == 0 then id else
+  case lookup-let-rhs id (env.te-let-map) of
+    Some rhs -> (case unwrap-wrappers rhs of
+      CLocal _ _ next-id _ _ -> resolve-local-id (fuel - 1) env next-id
+      other -> id)
+    None -> id
+
+extract-len-var: TermEnv -> String -> CoreTerm -> Option Arithmetic
+extract-len-var env short arg = case unwrap-wrappers arg of
+  CLocal _ _ raw-id _ _ ->
+    let id = resolve-local-id 8 env raw-id in
+    if short == "bytes-len" || short == "bytesLen" || short == "bytes-len-i64" || short == "bytesLenI64" then Some (bytes-len-var id)
+    else if short == "string-length" || short == "stringLen" then Some (string-len-var id)
+    else if short == "array-length" || short == "arrayLen" then Some (array-len-var id)
+    else if short == "vector-len" || short == "vectorLen" then Some (vector-len-var id)
+    else if short == "list-length" then Some (list-len-var id)
+    else None
+  other -> None
+
+unsigned-max-for-short: String -> Int
+unsigned-max-for-short short =
+  if string-ends-with "-u8" short then 255
+  else if string-ends-with "-u16" short then 65535
+  else if string-ends-with "-u32" short then 4294967295
+  else 9223372036854775807
+
+signed-bounds-for-short: String -> (Int, Int)
+signed-bounds-for-short short =
+  let i64-min = 0 - 9223372036854775807 - 1 in
+  if string-ends-with "-i8" short then (0 - 128, 127)
+  else if string-ends-with "-i16" short then (0 - 32768, 32767)
+  else if string-ends-with "-i32" short then (0 - 2147483648, 2147483647)
+  else (i64-min, 9223372036854775807)
+
+prim-arith: Nat -> TermEnv -> String -> List CoreTerm -> Option Arithmetic
+prim-arith f env op arg-ts = case arg-ts of
+  [a] ->
+    if op == "negate" then
+      case term-arith f env a of
+        Some x -> Some (AMinus (AInteger 0) x)
+        None -> None
+    else None
+  [a, b] ->
+    (case (term-arith f env a, term-arith f env b) of
+      (Some x, Some y) ->
+        if op == "+" then Some (APlus x y)
+        else if op == "-" then Some (AMinus x y)
+        else if op == "*" then mul-arith-const x y
+        else None
+      other -> None)
+  other -> None
+
+mul-arith-const: Arithmetic -> Arithmetic -> Option Arithmetic
+mul-arith-const x y = case x of
+  AInteger _ -> Some (ATimes x y)
+  other -> case y of
+    AInteger _ -> Some (ATimes x y)
+    other2 -> None
+
+app-arith: Nat -> TermEnv -> UType -> String -> List CoreTerm -> Option Arithmetic
+app-arith f env res-ty fn-name sp =
+  let short = short-global-name fn-name in
+  case sp of
+    [a] ->
+      (case extract-len-var env short a of
+        Some av -> Some av
+        None -> if short == "nat-from-i64" || short == "natFromI64" || short == "nat-to-i64" || short == "natToI64" || short == "nat-from-int" || short == "intToNat" || short == "nat-to-int" || short == "intFromNat" || short == "int-to-i64" || short == "intToI64" || short == "u32-to-nat" || short == "checked-u64-to-i64" || short == "checked-i64-to-u64" || short == "u64-to-nat" || short == "nat-to-u64" then
+            term-arith f env a
+          else if short == "inc" then (case term-arith f env a of Some x -> Some (APlus x (AInteger 1)); None -> None)
+          else if short == "dec" then
+            (case term-arith f env a of
+              Some x -> if prove-omega (env.te-hyps) (PCompare AtLeast x (AInteger 1)) then Some (AMinus x (AInteger 1)) else None
+              None -> None)
+          else if short == "negate" then (case term-arith f env a of Some x -> Some (AMinus (AInteger 0) x); None -> None)
+          else None)
+    [a, b] ->
+      (case decode-method-arith-op fn-name of
+        Some "+" -> (case (term-arith f env a, term-arith f env b) of (Some x, Some y) -> Some (APlus x y); other -> None)
+        Some "-" -> (case (term-arith f env a, term-arith f env b) of
+          (Some x, Some y) ->
+            if is-nonneg-type-name (carrier-name res-ty) then
+              if prove-omega (env.te-hyps) (PCompare AtLeast x y) then Some (AMinus x y) else None
+            else Some (AMinus x y)
+          other -> None)
+        Some "*" -> (case (term-arith f env a, term-arith f env b) of (Some x, Some y) -> mul-arith-const x y; other -> None)
+        None ->
+          if short == "saturating-sub" then
+            (case (term-arith f env a, term-arith f env b) of
+              (Some x, Some y) -> if prove-omega (env.te-hyps) (PCompare AtLeast x y) then Some (AMinus x y) else None
+              other3 -> None)
+          else if is-wrapping-unsigned-add short then
+            (case (term-arith f env a, term-arith f env b) of
+              (Some x, Some y) ->
+                let mx = unsigned-max-for-short short in
+                if prove-omega (env.te-hyps) (PCompare AtMost (APlus x y) (AInteger mx)) then Some (APlus x y) else None
+              other3 -> None)
+          else if is-wrapping-unsigned-sub short then
+            (case (term-arith f env a, term-arith f env b) of
+              (Some x, Some y) -> if prove-omega (env.te-hyps) (PCompare AtLeast x y) then Some (AMinus x y) else None
+              other3 -> None)
+          else if is-wrapping-signed-add short then
+            (case (term-arith f env a, term-arith f env b) of
+              (Some x, Some y) ->
+                let (smin, smax) = signed-bounds-for-short short in
+                let sum = APlus x y in
+                if prove-omega (env.te-hyps) (PCompare AtLeast sum (AInteger smin))
+                   && prove-omega (env.te-hyps) (PCompare AtMost sum (AInteger smax)) then Some sum
+                else None
+              other3 -> None)
+          else if is-wrapping-signed-sub short then
+            (case (term-arith f env a, term-arith f env b) of
+              (Some x, Some y) ->
+                let (smin, smax) = signed-bounds-for-short short in
+                let diff = AMinus x y in
+                if prove-omega (env.te-hyps) (PCompare AtLeast diff (AInteger smin))
+                   && prove-omega (env.te-hyps) (PCompare AtMost diff (AInteger smax)) then Some diff
+                else None
+              other3 -> None)
+          else None
+        other2 -> None)
+    other -> None
+
+subst-arith-var: Nat -> Arithmetic -> Arithmetic -> Arithmetic
+subst-arith-var id rep a = case a of
+  AInteger n -> AInteger n
+  AVariable s -> if s == ("#v:" <> nat-to-string id) then rep else a
+  APlus x y -> APlus (subst-arith-var id rep x) (subst-arith-var id rep y)
+  AMinus x y -> AMinus (subst-arith-var id rep x) (subst-arith-var id rep y)
+  ATimes x y -> ATimes (subst-arith-var id rep x) (subst-arith-var id rep y)
+  other -> a
+
+subst-arith-prop: Nat -> Arithmetic -> Proposition -> Proposition
+subst-arith-prop id rep p = case p of
+  PTruth -> PTruth
+  PFalsehood -> PFalsehood
+  PCompare rel x y -> PCompare rel (subst-arith-var id rep x) (subst-arith-var id rep y)
+  PBoth a b -> PBoth (subst-arith-prop id rep a) (subst-arith-prop id rep b)
+  PEither a b -> PEither (subst-arith-prop id rep a) (subst-arith-prop id rep b)
+  PNegate a -> PNegate (subst-arith-prop id rep a)
+
+subst-arith-list: Nat -> Arithmetic -> List Arithmetic -> List Arithmetic
+subst-arith-list id rep ms = case ms of
+  [] -> []
+  m : rest -> subst-arith-var id rep m : subst-arith-list id rep rest
+
+term-arith: Nat -> TermEnv -> CoreTerm -> Option Arithmetic
+term-arith fuel env term =
+  if fuel == 0 then None else
+  let f = fuel - 1 in
+  case unwrap-wrappers term of
+    CInt _ _ txt -> (case parse-int-literal txt of Some n -> Some (AInteger n); None -> None)
+    CLocal _ _ id _ _ -> Some (arith-var id)
+    CLet _ _ id _ sc rhs body ->
+      let next = bind-let-facts f id sc rhs env in
+      (case (term-arith f env rhs, term-arith f next body) of
+        (Some rv, Some bv) -> Some (subst-arith-var id rv bv)
+        (None, Some bv) -> Some bv
+        other -> None)
+    CPrimitive _ _ op args -> prim-arith f env op (args-list args)
+    other ->
+      let (env1, hd, sp) = unwrap-app-env f env other in
+      case head-name hd of
+        Some fn-name ->
+          let short = short-global-name fn-name in
+          if (short == "bytes-len" || short == "bytesLen" || short == "bytes-len-i64" || short == "bytesLenI64" || short == "string-length" || short == "stringLen" || short == "array-length" || short == "arrayLen" || short == "vector-len" || short == "vectorLen" || short == "list-length") && not (head-is-base-len hd) then None
+          else app-arith f env1 (core-type term) fn-name sp
+        None -> None
+
+carrier-name: UType -> String
+carrier-name ty = case unwrap-carrier ty of
+  UCon name _ -> name
+  other -> ""
+
+term-const-int: Nat -> TermEnv -> CoreTerm -> Option Int
+term-const-int fuel env term =
+  if fuel == 0 then None else
+  case unwrap-wrappers term of
+    CInt _ _ txt -> parse-int-literal txt
+    CLocal _ _ id _ _ ->
+      (case lookup-let-rhs id (env.te-let-map) of
+        Some rhs -> term-const-int (fuel - 1) env rhs
+        None -> None)
+    other -> None
+
+-- Extract (lhs-arith, divisor >= 2) if `term` is unsigned shr by const k > 0 or div by const d >= 2
+div-step-parts: Nat -> TermEnv -> CoreTerm -> Option (Arithmetic, Int)
+div-step-parts fuel env term =
+  if fuel == 0 then None else
+  let f = fuel - 1 in
+  case unwrap-wrappers term of
+    CLet _ _ id _ sc rhs body ->
+      let next = bind-let-facts f id sc rhs env in
+      (case div-step-parts f next body of
+        Some (lhs, d) ->
+          (case term-arith f env rhs of
+            Some rv -> Some (subst-arith-var id rv lhs, d)
+            None -> Some (lhs, d))
+        None -> None)
+    other ->
+      let (env1, hd, sp) = unwrap-app-env f env other in
+      case (head-name hd, sp) of
+        (Some fn-name, [a, b]) ->
+          let short = short-global-name fn-name in
+          if is-unsigned-shr short then
+            (case (term-arith f env1 a, term-const-int f env1 b) of
+              (Some lhs, Some shift) ->
+                if shift > 0 then (case pow2-nat (nat-from-int shift) of Some d -> Some (lhs, d); None -> None) else None
+              other2 -> None)
+          else if is-unsigned-div short then
+            (case (term-arith f env1 a, term-const-int f env1 b) of
+              (Some lhs, Some d) -> if d >= 2 then Some (lhs, d) else None
+              other2 -> None)
+          else None
+        (Some _, _) -> None
+        (None, _) -> None
+
+arg-arith-with-facts: Nat -> TermEnv -> CoreTerm -> (TermEnv, Option Arithmetic)
+arg-arith-with-facts idx env term =
+  case term-arith 12 env term of
+    Some av -> (env, Some av)
+    None -> case div-step-parts 12 env term of
+      Some (lhs, d) ->
+        let x = AVariable ("#div-arg:" <> nat-to-string idx) in
+        if prove-omega (env.te-hyps) (PCompare AtLeast lhs (AInteger 0)) then
+          let extra =
+                [PCompare AtLeast x (AInteger 0),
+                 PCompare AtMost (ATimes (AInteger d) x) lhs,
+                 PCompare AtMost lhs (APlus (ATimes (AInteger d) x) (AInteger (d - 1)))] in
+          (TermEnv (extra <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg), Some x)
+        else (env, None)
+      None -> (env, None)
+
+prim-cond: Nat -> TermEnv -> String -> List CoreTerm -> Option Proposition
+prim-cond f env op arg-ts = case arg-ts of
+  [a, b] -> (case (decode-cmp-op op, term-arith f env a, term-arith f env b) of (Some rel, Some x, Some y) -> Some (PCompare rel x y); other -> None)
+  other -> if op == "decision-true" then Some PTruth else if op == "decision-false" then Some PFalsehood else None
+
+app-cond: Nat -> TermEnv -> String -> List CoreTerm -> Option Proposition
+app-cond f env fn-name sp = case sp of
+  [a] ->
+    let short = short-global-name fn-name in
+    if short == "not" then (case term-cond f env a of Some p -> Some (PNegate p); None -> None) else None
+  [a, b] ->
+    (case (decode-cmp-op fn-name, term-arith f env a, term-arith f env b) of
+      (Some rel, Some x, Some y) -> Some (PCompare rel x y)
+      other2 -> None)
+  other -> None
+
+term-cond: Nat -> TermEnv -> CoreTerm -> Option Proposition
+term-cond fuel env term =
+  if fuel == 0 then None else
+  let f = fuel - 1 in
+  case unwrap-wrappers term of
+    CUse _ _ name role _ ->
+      if role == "constructor" then
+        if ends-with-any name ["True"] then Some PTruth
+        else if ends-with-any name ["False"] then Some PFalsehood
+        else None
+      else None
+    CLocal _ _ id _ _ ->
+      (case lookup-let-rhs id (env.te-let-map) of
+        Some rhs -> term-cond f env rhs
+        None -> None)
+    CLet _ _ id _ sc rhs body ->
+      let next = bind-let-facts f id sc rhs env in
+      (case (term-arith f env rhs, term-cond f next body) of
+        (Some rv, Some bp) -> Some (subst-arith-prop id rv bp)
+        (None, Some bp) -> Some bp
+        other -> None)
+    CPrimitive _ _ op args -> prim-cond f env op (args-list args)
+    CIf _ _ c y n ->
+      (case (term-bool-lit y, term-bool-lit n) of
+        (Some True, Some False) -> term-cond f env c
+        (Some True, _) ->
+          (case (term-cond f env c, term-cond f env n) of
+            (Some cp, Some np) -> Some (PEither cp np)
+            other -> None)
+        (_, Some False) ->
+          (case term-cond f env c of
+            Some cp ->
+              (case term-cond f (with-hyp cp env) y of
+                Some yp -> Some (PBoth cp yp)
+                None -> None)
+            None -> None)
+        other ->
+          (case term-cond f env c of
+            Some cp -> (case (term-cond f (with-hyp cp env) y, term-cond f (with-hyp (negate-prop cp) env) n) of
+              (Some yp, Some np) -> Some (PEither (PBoth cp yp) (PBoth (negate-prop cp) np))
+              other2 -> None)
+            None -> None))
+    other ->
+      let (env1, hd, sp) = unwrap-app-env f env other in
+      case head-name hd of
+        Some fn-name -> app-cond f env1 fn-name sp
+        None -> None
+
+term-bool-lit: CoreTerm -> Option Bool
+term-bool-lit term = case unwrap-wrappers term of
+  CUse _ _ name role _ ->
+    if role == "constructor" then
+      if ends-with-any name ["True"] then Some True
+      else if ends-with-any name ["False"] then Some False
+      else None
+    else None
+  other -> None
+
+negate-prop: Proposition -> Proposition
+negate-prop p = case p of
+  PTruth -> PFalsehood
+  PFalsehood -> PTruth
+  PCompare Less x y -> PCompare AtLeast x y
+  PCompare AtMost x y -> PCompare Greater x y
+  PCompare Greater x y -> PCompare AtMost x y
+  PCompare AtLeast x y -> PCompare Less x y
+  PCompare Equal x y -> PCompare Unequal x y
+  PCompare Unequal x y -> PCompare Equal x y
+  PBoth a b -> PEither (negate-prop a) (negate-prop b)
+  PEither a b -> PBoth (negate-prop a) (negate-prop b)
+  PNegate inner -> inner
+  other -> PNegate p
+
+cond-branch-facts: Nat -> TermEnv -> CoreTerm -> Bool -> List Proposition
+cond-branch-facts fuel env cond truth =
+  if fuel == 0 then [] else
+  let f = fuel - 1 in
+  case unwrap-wrappers cond of
+    CIf _ _ c y n ->
+      (case (term-bool-lit y, term-bool-lit n, truth) of
+        (Some True, Some False, _) -> cond-branch-facts f env c truth
+        (Some True, _, False) ->
+          let hc = cond-branch-facts f env c False in
+          let env1 = TermEnv (hc <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+          hc <> cond-branch-facts f env1 n False
+        (_, Some False, True) ->
+          let hc = cond-branch-facts f env c True in
+          let env1 = TermEnv (hc <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+          hc <> cond-branch-facts f env1 y True
+        other ->
+          case term-cond f env cond of
+            Some p -> [if truth then p else negate-prop p]
+            None -> [])
+    CLet _ _ id _ sc rhs body ->
+      let next = bind-let-facts f id sc rhs env in
+      let hyps = cond-branch-facts f next body truth in
+      (case term-arith f env rhs of
+        Some rv -> map (\p -> subst-arith-prop id rv p) hyps
+        None -> [])
+    other ->
+      let (env1, hd, sp) = unwrap-app-env f env other in
+      case (head-name hd, sp) of
+        (Some fn-name, [inner]) | short-global-name fn-name == "not" ->
+          cond-branch-facts f env1 inner (not truth)
+        other2 ->
+          case term-cond f env cond of
+            Some p -> [if truth then p else negate-prop p]
+            None -> []
+
+-- ---------------------------------------------------------------------------
+-- Let-binding & parameter / pattern facts
+
+let-div-facts: Nat -> TermEnv -> Nat -> CoreTerm -> List Proposition
+let-div-facts fuel env id rhs = case div-step-parts fuel env rhs of
+  Some (lhs, d) ->
+    let x = arith-var id in
+    if prove-omega (env.te-hyps) (PCompare AtLeast lhs (AInteger 0)) then
+      [PCompare AtLeast x (AInteger 0),
+       PCompare AtMost (ATimes (AInteger d) x) lhs,
+       PCompare AtMost lhs (APlus (ATimes (AInteger d) x) (AInteger (d - 1)))]
+    else []
+  None -> []
+
+bind-let-facts: Nat -> Nat -> Scheme -> CoreTerm -> TermEnv -> TermEnv
+bind-let-facts fuel id sc rhs env =
+  let ty = core-type rhs in
+  let x = arith-var id in
+  let ty-facts = type-bounds-for-var x ty <> type-bounds-for-var x (scheme-body sc) in
+  let trusted-ref = not (term-calls-untrusted-foreign 32 rhs) in
+  let ref-facts = if trusted-ref then refinement-prop x ty <> refinement-prop x (scheme-body sc) else [] in
+  let base-env = TermEnv (ty-facts <> ref-facts <> env.te-hyps) ((id, ty) : env.te-var-tys) ((id, rhs) : env.te-let-map) env.te-nonneg in
+  let extra = case unwrap-wrappers rhs of
+        CIf _ _ c a b ->
+          (case term-cond fuel env c of
+            Some cp ->
+              let ncp = negate-prop cp in
+              (case (term-arith fuel (with-hyp cp env) a, term-arith fuel (with-hyp ncp env) b) of
+                (Some av, Some bv) -> [PEither (PBoth cp (PCompare Equal x av)) (PBoth ncp (PCompare Equal x bv))]
+                other -> [])
+            None -> [])
+        other ->
+          (case term-arith fuel env rhs of
+            Some rv -> [PCompare Equal x rv]
+            None -> let-div-facts fuel env id rhs) in
+  TermEnv (extra <> base-env.te-hyps) (base-env.te-var-tys) (base-env.te-let-map) (base-env.te-nonneg)
+
+index-to-arith: Nat -> Option Arithmetic -> IndexTerm -> Option Arithmetic
+index-to-arith var-id var-opt idx = case idx of
+  IInteger n -> Some (AInteger n)
+  IBound id _ -> (case var-opt of Some v | id == var-id -> Some v; other -> Some (arith-var id))
+  IRigid id _ _ -> Some (arith-var id)
+  IAdd a b -> (case (index-to-arith var-id var-opt a, index-to-arith var-id var-opt b) of (Some x, Some y) -> Some (APlus x y); other -> None)
+  ISubtract a b -> (case (index-to-arith var-id var-opt a, index-to-arith var-id var-opt b) of (Some x, Some y) -> Some (AMinus x y); other -> None)
+  IMultiply a b -> (case (index-to-arith var-id var-opt a, index-to-arith var-id var-opt b) of (Some (AInteger k), Some y) -> Some (ATimes (AInteger k) y); (Some x, Some (AInteger k)) -> Some (ATimes x (AInteger k)); other -> None)
+  other -> None
+
+decode-ucompare-rel: String -> Option Comparison
+decode-ucompare-rel rel =
+  if rel == "Lt" then Some Less
+  else if rel == "Le" then Some AtMost
+  else if rel == "Gt" then Some Greater
+  else if rel == "Ge" then Some AtLeast
+  else if rel == "Eq" then Some Equal
+  else if rel == "Ne" then Some Unequal
+  else decode-cmp-op rel
+
+utype-to-arith: Nat -> Option Arithmetic -> UType -> Option Arithmetic
+utype-to-arith self-id var-opt ty = case ty of
+  UBound id _ _ -> (case var-opt of Some v | id == self-id -> Some v; other -> Some (arith-var id))
+  URigid id _ _ _ -> Some (arith-var id)
+  UIndex _ idx -> index-to-arith self-id var-opt idx
+  UIndexForget inner -> utype-to-arith self-id var-opt inner
+  UIndexPromote inner -> utype-to-arith self-id var-opt inner
+  UIndexMath op left right ->
+    (case (utype-to-arith self-id var-opt left, utype-to-arith self-id var-opt right) of
+      (Some x, Some y) ->
+        if op == "+" then Some (APlus x y)
+        else if op == "-" then Some (AMinus x y)
+        else if op == "*" then mul-arith-const x y
+        else None
+      other -> None)
+  other -> None
+
+ref-pred-to-props: Nat -> Option Arithmetic -> UType -> List Proposition
+ref-pred-to-props self-id var-opt pred = case pred of
+  UPropLit True -> [PTruth]
+  UPropLit False -> [PFalsehood]
+  UPropNonNegative x -> (case utype-to-arith self-id var-opt x of Some a -> [PCompare AtLeast a (AInteger 0)]; None -> [])
+  UPropPositive x -> (case utype-to-arith self-id var-opt x of Some a -> [PCompare Greater a (AInteger 0)]; None -> [])
+  UPropNonZero x -> (case utype-to-arith self-id var-opt x of Some a -> [PCompare Unequal a (AInteger 0)]; None -> [])
+  UPropAnd a b -> ref-pred-to-props self-id var-opt a <> ref-pred-to-props self-id var-opt b
+  UCompare rel a b ->
+    (case (decode-ucompare-rel rel, utype-to-arith self-id var-opt a, utype-to-arith self-id var-opt b) of
+      (Some c, Some x, Some y) -> [PCompare c x y]
+      other -> [])
+  other -> []
+
+refinement-prop-f: Nat -> Arithmetic -> UType -> List Proposition
+refinement-prop-f fuel var ty =
+  if fuel == 0 then [] else
+  case refinement-view ty of
+    URefine self-id _ base pred -> ref-pred-to-props self-id (Some var) pred <> refinement-prop-f (fuel - 1) var base
+    other -> case ty of
+      URequire req inner -> ref-pred-to-props 0 (Some var) req <> refinement-prop-f (fuel - 1) var inner
+      other2 -> []
+
+refinement-prop: Arithmetic -> UType -> List Proposition
+refinement-prop var ty = refinement-prop-f 64 var ty
+
+container-len-bounds: Nat -> UType -> List Proposition
+container-len-bounds id ty = case unwrap-carrier ty of
+  UCon name KType ->
+    if name == "Bytes" then [PCompare AtLeast (bytes-len-var id) (AInteger 0), PCompare AtMost (bytes-len-var id) (AInteger 9223372036854775807)]
+    else if name == "String" then [PCompare AtLeast (string-len-var id) (AInteger 0)]
+    else []
+  UApp head _ -> case head of
+    UCon name _ ->
+      if name == "Array" then [PCompare AtLeast (array-len-var id) (AInteger 0)]
+      else if name == "Vector" then [PCompare AtLeast (vector-len-var id) (AInteger 0)]
+      else if name == "List" then [PCompare AtLeast (list-len-var id) (AInteger 0)]
+      else []
+    other -> []
+  other -> []
+
+pattern-facts-one: CorePattern -> (List Proposition, List (Nat, UType))
+pattern-facts-one pat = case pat of
+  CPVar _ ty id _ ->
+    let x = arith-var id in
+    (type-bounds-for-var x ty <> container-len-bounds id ty <> refinement-prop x ty, [(id, ty)])
+  CPErasedValue _ ty id _ ->
+    let x = arith-var id in
+    (type-bounds-for-var x ty <> container-len-bounds id ty <> refinement-prop x ty, [(id, ty)])
+  CPAs _ ty id _ inner ->
+    let x = arith-var id in
+    let (h1, vt1) = pattern-facts-one inner in
+    (type-bounds-for-var x ty <> container-len-bounds id ty <> refinement-prop x ty <> h1, (id, ty) : vt1)
+  CPConstructor _ _ _ _ _ inner -> pattern-facts-one inner
+  CPTuple _ _ fields -> pattern-facts-one fields
+  CPField _ field rest ->
+    let (h1, vt1) = pattern-facts-one field in
+    let (h2, vt2) = pattern-facts-one rest in
+    (h1 <> h2, vt1 <> vt2)
+  other -> ([], [])
+
+pattern-entry-facts: List CorePattern -> TermEnv -> TermEnv
+pattern-entry-facts pats env = case pats of
+  [] -> env
+  p : rest ->
+    let (hs, vts) = pattern-facts-one p in
+    let next = TermEnv (hs <> env.te-hyps) (vts <> env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+    pattern-entry-facts rest next
+
+scheme-reqs-props: List Requirement -> List Proposition
+scheme-reqs-props reqs = case reqs of
+  [] -> []
+  r : rest -> ref-pred-to-props 0 None (r.ty) <> scheme-reqs-props rest
+
+scheme-param-facts: Scheme -> TermEnv -> TermEnv
+scheme-param-facts sc env =
+  let hs = scheme-reqs-props (scheme-requirements sc) in
+  TermEnv (hs <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg)
+
+case-arm-facts: TermEnv -> CoreTerm -> CorePattern -> TermEnv
+case-arm-facts env scrut pat =
+  let (hs, vts) = pattern-facts-one pat in
+  let extra = case (unwrap-wrappers scrut, pat) of
+        (s, CPConstructor _ _ cname _ _ _) ->
+          let cond-opt = term-cond 16 env s in
+          (case cond-opt of
+            Some cp -> if ends-with-any cname ["True"] then [cp] else if ends-with-any cname ["False"] then [PNegate cp] else []
+            None -> [])
+        (CLocal _ _ sid _ _, CPInt _ _ itxt) ->
+          (case parse-int-literal itxt of Some iv -> [PCompare Equal (arith-var sid) (AInteger iv)]; None -> [])
+        other -> [] in
+  TermEnv (extra <> hs <> env.te-hyps) (vts <> env.te-var-tys) (env.te-let-map) (env.te-nonneg)
+
+-- ---------------------------------------------------------------------------
+-- #[decreases(...)] measure expression parser & evaluator
+
+split-top-commas-loop: List Char -> Nat -> List Char -> List String -> List String
+split-top-commas-loop chars depth cur acc = case chars of
+  [] -> reverse (string-strip (pack (reverse cur)) : acc)
+  ch : rest ->
+    let code = char-code ch in
+    if code == 40 then split-top-commas-loop rest (depth + 1) (ch : cur) acc
+    else if code == 41 then split-top-commas-loop rest (if depth > 0 then depth - 1 else 0) (ch : cur) acc
+    else if code == 44 && depth == 0 then split-top-commas-loop rest 0 [] (string-strip (pack (reverse cur)) : acc)
+    else split-top-commas-loop rest depth (ch : cur) acc
+
+tokenize-measure-ident: List Char -> List Char -> (String, List Char)
+tokenize-measure-ident chars acc = case chars of
+  [] -> (pack (reverse acc), [])
+  ch : rest ->
+    let c = char-code ch in
+    if is-ascii-alpha ch || is-ascii-digit ch || c == 45 || c == 95 || c == 39 || c == 47 || c == 46 then
+      tokenize-measure-ident rest (ch : acc)
+    else (pack (reverse acc), chars)
+
+-- Simple recursive-descent expression parser (bounded by fuel)
+parse-m-atom: Nat -> List Char -> Option (MeasureExpr, List Char)
+parse-m-atom fuel chars =
+  if fuel == 0 then None else
+  let rest = unpack (string-strip (pack chars)) in
+  case rest of
+    [] -> None
+    ch : tail ->
+      let c = char-code ch in
+      if c == 40 then
+        (case parse-m-add (fuel - 1) tail of
+          Some (e, r1) ->
+            let r2 = unpack (string-strip (pack r1)) in
+            (case r2 of
+              close : r3 | char-code close == 41 -> Some (e, r3)
+              other -> None)
+          None -> None)
+      else if c == 45 then
+        (case parse-m-atom (fuel - 1) tail of
+          Some (e, r1) -> Some (MNeg e, r1)
+          None -> None)
+      else if is-ascii-digit ch then
+        let (num-str, r1) = tokenize-measure-digits rest [] in
+        (case parse-int-literal num-str of Some n -> Some (MLit n, r1); None -> None)
+      else if is-ascii-alpha ch || c == 95 then
+        let (ident, r1) = tokenize-measure-ident rest [] in
+        if ident == "bytes-len" || ident == "string-length" || ident == "array-length" || ident == "vector-len" || ident == "list-length" then
+          let r2 = unpack (string-strip (pack r1)) in
+          (case r2 of
+            c1 : _ | is-ascii-alpha c1 || char-code c1 == 95 ->
+              let (arg, r3) = tokenize-measure-ident r2 [] in
+              let m = if ident == "bytes-len" then MBytesLen arg
+                      else if ident == "string-length" then MStringLen arg
+                      else if ident == "array-length" then MArrayLen arg
+                      else if ident == "vector-len" then MVectorLen arg
+                      else MListLen arg in
+              Some (m, r3)
+            other -> Some (MVar ident, r1))
+        else Some (MVar ident, r1)
+      else None
+
+tokenize-measure-digits: List Char -> List Char -> (String, List Char)
+tokenize-measure-digits chars acc = case chars of
+  [] -> (pack (reverse acc), [])
+  ch : rest -> if is-ascii-digit ch then tokenize-measure-digits rest (ch : acc) else (pack (reverse acc), chars)
+
+parse-m-mul-tail: Nat -> MeasureExpr -> List Char -> Option (MeasureExpr, List Char)
+parse-m-mul-tail fuel lhs chars =
+  if fuel == 0 then None else
+  let r = unpack (string-strip (pack chars)) in
+  case r of
+    ch : rest | char-code ch == 42 ->
+      (case parse-m-atom (fuel - 1) rest of
+        Some (rhs, r1) -> parse-m-mul-tail (fuel - 1) (MMul lhs rhs) r1
+        None -> None)
+    other -> Some (lhs, r)
+
+parse-m-mul: Nat -> List Char -> Option (MeasureExpr, List Char)
+parse-m-mul fuel chars =
+  if fuel == 0 then None else
+  case parse-m-atom (fuel - 1) chars of
+    Some (lhs, r1) -> parse-m-mul-tail (fuel - 1) lhs r1
+    None -> None
+
+parse-m-add-tail: Nat -> MeasureExpr -> List Char -> Option (MeasureExpr, List Char)
+parse-m-add-tail fuel lhs chars =
+  if fuel == 0 then None else
+  let r = unpack (string-strip (pack chars)) in
+  case r of
+    ch : rest | char-code ch == 43 ->
+      (case parse-m-mul (fuel - 1) rest of
+        Some (rhs, r1) -> parse-m-add-tail (fuel - 1) (MAdd lhs rhs) r1
+        None -> None)
+    ch : rest | char-code ch == 45 && (case rest of next : _ -> not (char-code next == 62); [] -> True) ->
+      -- Check if `lhs` actually ended at a subtraction operator (only treat `a - b` with spaces or digit/paren)
+      (case parse-m-mul (fuel - 1) rest of
+        Some (rhs, r1) -> parse-m-add-tail (fuel - 1) (MSub lhs rhs) r1
+        None -> None)
+    other -> Some (lhs, r)
+
+parse-m-add: Nat -> List Char -> Option (MeasureExpr, List Char)
+parse-m-add fuel chars =
+  if fuel == 0 then None else
+  case parse-m-mul (fuel - 1) chars of
+    Some (lhs, r1) -> parse-m-add-tail (fuel - 1) lhs r1
+    None -> None
+
+parse-measure-one: String -> Option MeasureExpr
+parse-measure-one raw = case parse-m-add 128 (unpack raw) of
+  Some (m, rest) -> if string-strip (pack rest) == "" then Some m else None
+  None -> None
+
+parse-measure-list: List String -> Option (List MeasureExpr)
+parse-measure-list items = case items of
+  [] -> Some []
+  first : rest ->
+    if first == "" then None
+    else case (parse-measure-one first, parse-measure-list rest) of
+      (Some m, Some ms) -> Some (m : ms)
+      other -> None
+
+parse-decreases-measures: String -> Option (List MeasureExpr)
+parse-decreases-measures raw =
+  let parts = split-top-commas-loop (unpack (string-strip raw)) 0 [] [] in
+  case parts of
+    [] -> None
+    _ -> parse-measure-list parts
+
+lookup-named-arith: String -> List (String, Arithmetic) -> Option Arithmetic
+lookup-named-arith name pairs = case pairs of
+  [] -> None
+  (k, v) : rest -> if k == name then Some v else lookup-named-arith name rest
+
+eval-measure-at: MeasureExpr -> List (String, Arithmetic) -> Option Arithmetic
+eval-measure-at expr subst = case expr of
+  MLit n -> Some (AInteger n)
+  MVar name -> lookup-named-arith name subst
+  MBytesLen name -> (case lookup-named-arith ("#bytes:" <> name) subst of Some a -> Some a; None -> None)
+  MStringLen name -> (case lookup-named-arith ("#string:" <> name) subst of Some a -> Some a; None -> None)
+  MArrayLen name -> (case lookup-named-arith ("#array:" <> name) subst of Some a -> Some a; None -> None)
+  MVectorLen name -> (case lookup-named-arith ("#vector:" <> name) subst of Some a -> Some a; None -> None)
+  MListLen name -> (case lookup-named-arith ("#list:" <> name) subst of Some a -> Some a; None -> None)
+  MNeg inner -> (case eval-measure-at inner subst of Some a -> Some (AMinus (AInteger 0) a); None -> None)
+  MAdd a b -> (case (eval-measure-at a subst, eval-measure-at b subst) of (Some x, Some y) -> Some (APlus x y); other -> None)
+  MSub a b -> (case (eval-measure-at a subst, eval-measure-at b subst) of (Some x, Some y) -> Some (AMinus x y); other -> None)
+  MMul a b -> (case (eval-measure-at a subst, eval-measure-at b subst) of (Some (AInteger k), Some y) -> Some (ATimes (AInteger k) y); (Some x, Some (AInteger k)) -> Some (ATimes x (AInteger k)); other -> None)
+
+-- ---------------------------------------------------------------------------
+-- Guard measure synthesis (with let-expanded guard targets & limits)
+
+resolve-let-guard: Nat -> TermEnv -> CoreTerm -> CoreTerm
+resolve-let-guard fuel env term =
+  if fuel == 0 then unwrap-wrappers term else
+  case unwrap-wrappers term of
+    CLocal _ _ id _ _ ->
+      (case lookup-let-rhs id (env.te-let-map) of
+        Some rhs -> resolve-let-guard (fuel - 1) env rhs
+        None -> term)
+    other -> other
+
+synth-from-cond: Nat -> TermEnv -> CoreTerm -> List Arithmetic
+synth-from-cond fuel env cond =
+  if fuel == 0 then [] else
+  let f = fuel - 1 in
+  let resolved = resolve-let-guard 8 env cond in
+  case resolved of
+    CLet _ _ id _ sc rhs body ->
+      let next = bind-let-facts 12 id sc rhs env in
+      let ms = synth-from-cond f next body in
+      (case term-arith 12 env rhs of
+        Some rv -> subst-arith-list id rv ms
+        None -> ms)
+    CIf _ _ c y n ->
+      let hc = cond-branch-facts 12 env c True in
+      let hnc = cond-branch-facts 12 env c False in
+      let env-t = TermEnv (hc <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+      let env-f = TermEnv (hnc <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+      synth-from-cond f env c <> synth-from-cond f env-t y <> synth-from-cond f env-f n
+    other ->
+      let (env1, hd, sp) = unwrap-app-env f env resolved in
+      case (head-name hd, sp) of
+        (Some fn-name, [inner]) | short-global-name fn-name == "not" -> synth-from-cond f env1 inner
+        (Some fn-name, [a, b]) -> synth-from-cmp fn-name env1 a b
+        other2 -> case resolved of
+          CPrimitive _ _ op args -> (case args-list args of [a, b] -> synth-from-cmp op env1 a b; other3 -> [])
+          other3 -> []
+
+synth-from-cmp: String -> TermEnv -> CoreTerm -> CoreTerm -> List Arithmetic
+synth-from-cmp op env a b =
+  let x-opt = term-arith 12 env a in
+  let y-opt = term-arith 12 env b in
+  case (decode-cmp-op op, x-opt, y-opt) of
+    (Some Less, Some x, Some y) -> [AMinus y x, APlus (AMinus x y) (AInteger 1)]
+    (Some AtMost, Some x, Some y) -> [APlus (AMinus y x) (AInteger 1), AMinus x y]
+    (Some Greater, Some x, Some y) -> [AMinus x y, APlus (AMinus y x) (AInteger 1)]
+    (Some AtLeast, Some x, Some y) -> [APlus (AMinus x y) (AInteger 1), AMinus y x]
+    (Some Unequal, Some x, Some (AInteger 0)) ->
+      if prove-omega (env.te-hyps) (PCompare AtLeast x (AInteger 0)) then [x] else []
+    (Some Unequal, Some (AInteger 0), Some y) ->
+      if prove-omega (env.te-hyps) (PCompare AtLeast y (AInteger 0)) then [y] else []
+    (Some Unequal, Some x, Some y) -> [AMinus x y, AMinus y x]
+    other -> []
+
+guard-measures-in-term: Nat -> TermEnv -> CoreTerm -> List Arithmetic
+guard-measures-in-term fuel env term =
+  if fuel == 0 then [] else
+  let f = fuel - 1 in
+  case term of
+    CLet _ _ id _ sc rhs body ->
+      let m1 = guard-measures-in-term f env rhs in
+      let next = bind-let-facts f id sc rhs env in
+      let m2 = guard-measures-in-term f next body in
+      let m2s = case term-arith 12 env rhs of
+                  Some rv -> subst-arith-list id rv m2
+                  None -> m2 in
+      m1 <> m2s
+    CIf _ _ cond yes no ->
+      let m0 = synth-from-cond 12 env cond in
+      let hyps-t = cond-branch-facts 12 env cond True in
+      let hyps-f = cond-branch-facts 12 env cond False in
+      let env-t = TermEnv (hyps-t <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+      let env-f = TermEnv (hyps-f <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+      m0 <> guard-measures-in-term f env-t yes <> guard-measures-in-term f env-f no
+    CCase _ _ scrut alts ->
+      guard-measures-in-term f env scrut <> guard-measures-alts f env scrut alts
+    CGuard _ _ cond body ->
+      let m0 = synth-from-cond 12 env cond in
+      let ht = cond-branch-facts 12 env cond True in
+      let env-t = TermEnv (ht <> env.te-hyps) (env.te-var-tys) (env.te-let-map) (env.te-nonneg) in
+      m0 <> guard-measures-in-term f env cond <> guard-measures-in-term f env-t body
+    other -> guard-measures-list f env (term-children other)
+
+guard-measures-alts: Nat -> TermEnv -> CoreTerm -> CoreTerm -> List Arithmetic
+guard-measures-alts fuel env scrut alts =
+  if fuel == 0 then [] else
+  case alts of
+    CAlternative _ pat body rest ->
+      let env-arm = case-arm-facts env scrut pat in
+      guard-measures-in-term (fuel - 1) env-arm body <> guard-measures-alts (fuel - 1) env scrut rest
+    other -> []
+
+guard-measures-list: Nat -> TermEnv -> List CoreTerm -> List Arithmetic
+guard-measures-list fuel env terms =
+  if fuel == 0 then [] else
+  case terms of
+    [] -> []
+    t : rest -> guard-measures-in-term (fuel - 1) env t <> guard-measures-list (fuel - 1) env rest

@@ -83,7 +83,6 @@ data MigrationReport = {
   newly-applied: List I64,
 } deriving (Eq)
 
-#[diverges]
 fnv64-bytes-loop: Bytes -> Nat -> U64 -> U64
 fnv64-bytes-loop bs idx h =
   if idx >= bytes-len bs then h
@@ -102,7 +101,6 @@ hex-u8 nib =
   if v < 10 then wrapping-u64-to-u8 (wrapping-add-u64 48 v)
   else wrapping-u64-to-u8 (wrapping-add-u64 87 v)
 
-#[diverges]
 hex16-loop: U64 -> Nat -> List U8 -> List U8
 hex16-loop w rem rev-acc =
   if rem == 0 then rev-acc
@@ -151,13 +149,11 @@ mk-non-tx-migration ver nm up down = PgMigration {
 -- 2. Advisory-Lock Checksummed Migration Runner (`run-pg-migrations`)
 -- =========================================================================
 
-#[diverges]
 find-applied-version: I64 -> List AppliedMigration -> Option AppliedMigration
 find-applied-version ver xs = case xs of
   Nil -> None
   a : rest -> if a.version == ver then Some a else find-applied-version ver rest
 
-#[diverges]
 verify-and-partition-migrations:
   List AppliedMigration ->
   List PgMigration ->
@@ -304,7 +300,6 @@ data PgLintFinding = {
   remediation: String,
 } deriving (Eq)
 
-#[diverges]
 lower-str-loop: Bytes -> Nat -> List U8 -> List U8
 lower-str-loop bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -320,7 +315,6 @@ low-str s =
     Some out -> out
     None -> s
 
-#[diverges]
 find-tbl: List CatalogTable -> String -> String -> Option CatalogTable
 find-tbl ts sch nm = case ts of
   Nil -> None
@@ -328,13 +322,11 @@ find-tbl ts sch nm = case ts of
     if low-str t.schema-name == low-str sch && low-str t.table-name == low-str nm then Some t
     else find-tbl rest sch nm
 
-#[diverges]
 find-col: List CatalogColumn -> String -> Option CatalogColumn
 find-col cs nm = case cs of
   Nil -> None
   c : rest -> if low-str c.name == low-str nm then Some c else find-col rest nm
 
-#[diverges]
 drift-check-cols: String -> List CatalogColumn -> List CatalogColumn -> List PgLintFinding
 drift-check-cols tname actual-cols expected-cols = case expected-cols of
   Nil -> Nil
@@ -370,7 +362,6 @@ drift-check-cols tname actual-cols expected-cols = case expected-cols of
             else Nil
         in ty-f <> nn-f <> more
 
-#[diverges]
 drift-check-tables: List CatalogTable -> List CatalogTable -> List PgLintFinding
 drift-check-tables actual-ts expected-ts = case expected-ts of
   Nil -> Nil
@@ -389,12 +380,10 @@ drift-check-tables actual-ts expected-ts = case expected-ts of
 
 -- | `pg-schema-drift` lint: verify every table, column type, and `NOT NULL` guarantee
 -- expected by Cinch code (`expected`) holds in the database snapshot (`actual`).
-#[diverges]
 lint-schema-drift: PgSchemaCatalog -> PgSchemaCatalog -> List PgLintFinding
 lint-schema-drift expected actual =
   drift-check-tables actual.tables expected.tables
 
-#[diverges]
 col-has-default-or-gen: List PgColConstraint -> Bool
 col-has-default-or-gen cs = case cs of
   Nil -> False
@@ -405,7 +394,6 @@ col-has-default-or-gen cs = case cs of
           _ -> False
     in ok || col-has-default-or-gen rest
 
-#[diverges]
 col-is-not-null: List PgColConstraint -> Bool
 col-is-not-null cs = case cs of
   Nil -> False
@@ -416,7 +404,6 @@ col-is-not-null cs = case cs of
           _ -> False
     in nn || col-is-not-null rest
 
-#[diverges]
 lint-alter-actions: String -> List PgAlterAction -> List PgLintFinding
 lint-alter-actions tname acts = case acts of
   Nil -> Nil
@@ -457,7 +444,6 @@ lint-alter-actions tname acts = case acts of
         _ -> Nil
     in here <> more
 
-#[diverges]
 lint-one-migration-stmt: PgStmt -> List PgLintFinding
 lint-one-migration-stmt stmt = case stmt of
   StmtCreateIndex idx ->
@@ -489,7 +475,6 @@ lint-one-migration-stmt stmt = case stmt of
     else Nil
   _ -> Nil
 
-#[diverges]
 lint-migration-stmts: List PgStmt -> List PgLintFinding
 lint-migration-stmts stmts = case stmts of
   Nil -> Nil
@@ -525,7 +510,6 @@ lint-unsafe-migration scripts =
 
 -- | `pg-n-plus-one` lint: given `(call_site_label, inside_loop_or_fold)` call-graph pairs,
 -- flag every database round-trip inside an iterative loop (`mapM`, `forM`, `foldM`, recursive loop).
-#[diverges]
 lint-n-plus-one: List (String, Bool) -> List PgLintFinding
 lint-n-plus-one sites = case sites of
   Nil -> Nil

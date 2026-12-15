@@ -2,7 +2,7 @@
 import cinch/ast (Program, Module, module-decls, module-name-index, Decl, DClass, strip-test-declarations)
 import cinch/check (CheckedProgram, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check-dynamic, with-generated)
 import cinch/core-body (dense-claims-verified)
-import cinch/elaboration (elaboration-class-context, elaboration-core, elaboration-instances, elaboration-proof-todos, elaboration-repr-sites)
+import cinch/elaboration (elaboration-class-context, elaboration-core, elaboration-instances, elaboration-proof-todos, elaboration-redundant-diverges, elaboration-repr-sites)
 import cinch/instance (CoreClass, CoreClassContext, CoreClassMethod, CoreDictionaryField, CoreInstance, class-method-name, class-method-slot)
 import cinch/type (Scheme, scheme-body)
 import cinch/type/syntax (UApp, UCon, UType)
@@ -72,7 +72,7 @@ export compile-source-with-manifest, compile-source-with-manifest-mode, compile-
 export compile-source-with-object, compile-source-with-object-interfaces, complete-build-interfaces-hashed
 export declares-signature, dense-bodies-document, effective-inlining, emit-admitted-object-client
 export emit-admitted-object-client-tuned, emit-object-client, emit-object-client-tuned
-export emit-object-client-using, emit-object-client-using-tuned, emit-proof-todo-warnings
+export emit-object-client-using, emit-object-client-using-tuned, emit-proof-todo-warnings, emit-redundant-diverges-warnings
 export emit-source-interfaces-tuned, emit-target-program-tuned, failure-output, finish-check
 export four-words, has-signature-overlay, ignore-artifact-outcome, incremental-target-key
 export interface-output-conflict, interface-output-path, invalidate-interface-package, load-object-client
@@ -751,19 +751,21 @@ after-object-client-hashed-tuned tuning profile inlining debug reclaim publish a
 after-object-client-hashed-tuned-with-view: forall r. CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> Program -> (Program -> Result String CheckedProgram) -> CheckedProgram -> String -> Result String (List (String, String, Json)) -> Path -> [IO r] Int
 after-object-client-hashed-tuned-with-view tuning profile inlining debug reclaim publish admitted provider view recheck checked entry exported ir =
   let emit-ir = \c -> emit-target-program-tuned tuning profile inlining debug reclaim c (Some provider) in
-  case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
+  case emit-redundant-diverges-warnings (elaboration-redundant-diverges (checked.elaboration)) of
     _ ->
-      if not publish then write-runtime-module ir (emit-with-on-demand-instantiation view recheck emit-ir checked)
-      else case exported of
-        Err message -> write-failure ir ("bootstrap.export: " <> message) pipeline-emit-refused
-        Ok rows -> case write-interface-output-hashed ir (Ok rows) of
-          0 -> case write-runtime-module ir (emit-with-on-demand-instantiation view recheck emit-ir checked) of
-            0 -> (case fs-write (build-manifest-path ir)
-                (canonical-bytes (attach-specialization-sites (elaboration-repr-sites (checked.elaboration)) (build-generated-manifest-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) entry (manifest-target profile) admitted rows))) of
-              Ok written -> pipeline-ok
-              Err error -> write-failure ir "bootstrap.export: cannot write build manifest" pipeline-write-failed)
-            code -> code
-          code -> code
+      (case write-proof-cache-entries profile (checked-proof-cache-entries checked) of
+        _ ->
+          if not publish then write-runtime-module ir (emit-with-on-demand-instantiation view recheck emit-ir checked)
+          else case exported of
+            Err message -> write-failure ir ("bootstrap.export: " <> message) pipeline-emit-refused
+            Ok rows -> case write-interface-output-hashed ir (Ok rows) of
+              0 -> case write-runtime-module ir (emit-with-on-demand-instantiation view recheck emit-ir checked) of
+                0 -> (case fs-write (build-manifest-path ir)
+                    (canonical-bytes (attach-specialization-sites (elaboration-repr-sites (checked.elaboration)) (build-generated-manifest-hashed (checked.generated) (checked-primitive-rows checked) (checked-temporal-rows checked) entry (manifest-target profile) admitted rows))) of
+                  Ok written -> pipeline-ok
+                  Err error -> write-failure ir "bootstrap.export: cannot write build manifest" pipeline-write-failed)
+                code -> code
+              code -> code)
 
 profile-tuning: TargetProfile -> CompileTuning -> CompileTuning
 profile-tuning profile tuning =
@@ -1146,6 +1148,12 @@ emit-proof-todo-warnings items = case items of
   (_, entry) : rest -> case ioWrite (string-to-bytes ("warning: unfinished proof (`by todo`): " <> entry <> " (assumed, not proved)\n")) of
     _ -> emit-proof-todo-warnings rest
 
+emit-redundant-diverges-warnings: forall r. List (String, String) -> [IO r] Unit
+emit-redundant-diverges-warnings items = case items of
+  [] -> ()
+  (_, entry) : rest -> case ioWrite (string-to-bytes ("warning: " <> entry <> "\n")) of
+    _ -> emit-redundant-diverges-warnings rest
+
 serialize-exported-hashed: forall r. CheckedProgram -> TargetProfile -> String -> List LoadedInterface -> List (String, String, Json) -> Result String (List (String, String, Json)) -> [IO r] Unit
 serialize-exported-hashed checked profile entry admitted replaced exported =
   case emit-proof-todo-warnings (elaboration-proof-todos (checked.elaboration)) of
@@ -1297,20 +1305,23 @@ emit-core-summary prog =
   in emit-core-instances classes (elaboration-instances elab) <> emit-core-defs (elaboration-core elab)
 
 after-check-tuned tuning profile inlining reclaim mode src result ir exe report = case result of
-  Ok prog -> case mode of
-    TypesOnly -> finish-check ir
-    CheckOnly -> finish-check ir
-    EmitCore -> case fs-write ir (string-to-bytes (emit-core-summary prog)) of
-      Ok written -> pipeline-ok
-      Err e -> pipeline-write-failed
-    BodiesOnly -> case dense-bodies-document prog of
-      Some doc -> (case fs-write ir (canonical-bytes doc) of
-        Ok written -> pipeline-ok
-        Err e -> pipeline-write-failed)
-      None -> write-failure ir "dense body document does not round trip" pipeline-emit-refused
-    IrOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining False reclaim prog None)
-    EmitOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining False reclaim prog None)
-    other -> after-emit mode (emit-checked-diagnostics prog) prog ir exe report
+  Ok prog ->
+    case emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration)) of
+      _ ->
+        (case mode of
+          TypesOnly -> finish-check ir
+          CheckOnly -> finish-check ir
+          EmitCore -> case fs-write ir (string-to-bytes (emit-core-summary prog)) of
+            Ok written -> pipeline-ok
+            Err e -> pipeline-write-failed
+          BodiesOnly -> case dense-bodies-document prog of
+            Some doc -> (case fs-write ir (canonical-bytes doc) of
+              Ok written -> pipeline-ok
+              Err e -> pipeline-write-failed)
+            None -> write-failure ir "dense body document does not round trip" pipeline-emit-refused
+          IrOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining False reclaim prog None)
+          EmitOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining False reclaim prog None)
+          other -> after-emit mode (emit-checked-diagnostics prog) prog ir exe report)
   Err found -> write-failure ir (render-source-diagnostics src found) pipeline-check-refused
 
 after-emit: forall r. PipelineMode -> List Diagnostic -> CheckedProgram -> Path -> Path -> Path -> [IO r] Int
@@ -1370,7 +1381,9 @@ compile-object-lss-stats-tuned tuning inlining debug reclaim selection mode mani
             Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
             Ok src -> case checked-object-bytes profile (\name bytes -> parse-for-tuning tuning name bytes headers) (\bytes program -> check-object-client-tuned tuning profile bytes program checked) source src of
               Err (message, code) -> write-failure ir message code
-              Ok (_, prog) -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim prog (Some provider))) in
+              Ok (_, prog) ->
+                case emit-redundant-diverges-warnings (elaboration-redundant-diverges (prog.elaboration)) of
+                  _ -> write-runtime-module-with-stats ir (emit-runtime-program-for-profile-tuned-with-stats tuning profile (effective-inlining tuning inlining) debug reclaim prog (Some provider))) in
     case arena-leave arena of _ -> status
 
 compile-source-lss-stats-tuned: forall r. CompileTuning -> Bool -> Bool -> Result String TargetProfile -> String -> Path -> [IO r] Int

@@ -35,7 +35,6 @@ scheme-end: Bytes -> Nat
 scheme-end input = url-scheme-colon input
 
 -- | Lowercase a bounded ASCII scheme into independently owned bytes.
-#[diverges]
 lower-from: Bytes -> Bytes -> Nat -> Bytes
 lower-from input out at = if at < bytes-len input && at < bytes-len out then
   let byte = bytes-get input at in let lower = if byte >= 65 && byte <= 90 then byte + 32 else byte in

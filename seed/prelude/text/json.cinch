@@ -956,7 +956,6 @@ plain-string-stop-mask16 chunk =
   simd-u8x16-movemask (bit-or-u128 (bit-or-u128 low high) (bit-or-u128 quote slash))
 
 -- Scan remaining scalar bytes for the closing quote of a plain ASCII JSON string.
-#[diverges]
 fast-string-end-tail: Bytes -> I64 -> I64
 fast-string-end-tail src at =
   if 0 <= at && at < bytes-len-i64 src then
@@ -967,7 +966,6 @@ fast-string-end-tail src at =
   else 0
 
 -- Scan complete sixteen-byte SIMD blocks for the closing quote of a plain ASCII JSON string.
-#[diverges]
 fast-string-end-blocks: Bytes -> I64 -> I64
 fast-string-end-blocks src at =
   let n = bytes-len-i64 src in

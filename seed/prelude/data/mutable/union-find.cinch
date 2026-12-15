@@ -69,7 +69,6 @@ union-find-new n =
   let added = add-many uf safe-n in
   uf
 
-#[diverges]
 add-many: forall r. UnionFind r -> U64 -> Unit
 add-many uf n = if eq-u64 n 0 then () else let a = add-one uf in add-many uf (dec n)
 

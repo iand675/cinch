@@ -34,7 +34,6 @@ b-at b idx =
   if 0 <= idx && idx < n then bytes-get-u8-at b idx else 0
 
 -- | Copy `len` bytes from `src[start..]` into `dst[di..]`.
-#[diverges]
 copy-sub: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 copy-sub src start dst di len =
   if di >= len then ()
@@ -49,7 +48,6 @@ copy-sub src start dst di len =
     else ()
 
 -- | Slice `src[start .. end)` as UTF-8 `String`.
-#[diverges]
 sub-str: Bytes -> I64 -> I64 -> String
 sub-str src start end =
   let len = wrapping-sub-i64 end start in
@@ -64,7 +62,6 @@ sub-str src start end =
       None -> ""
 
 -- | Advance to end of line (`\n`) or EOF.
-#[diverges]
 skip-to-eol: Bytes -> I64 -> I64
 skip-to-eol b pos =
   let n = bytes-len-i64 b in
@@ -73,7 +70,6 @@ skip-to-eol b pos =
   else skip-to-eol b (wrapping-add-i64 pos 1)
 
 -- | Check if line at `pos` starts (after horizontal spaces) with `\` (`psql` meta-command) or `\.` (`COPY` terminator).
-#[diverges]
 is-psql-backslash-line: Bytes -> I64 -> Bool
 is-psql-backslash-line b pos =
   let n = bytes-len-i64 b in
@@ -194,7 +190,6 @@ skip-dquote b pos =
   else skip-dquote b (wrapping-add-i64 pos 1)
 
 -- | Skip `$tag$...$tag$` if `b[pos..]` starts a valid dollar-quote tag.
-#[diverges]
 try-skip-dolq: Bytes -> I64 -> Option I64
 try-skip-dolq b pos =
   let
@@ -211,7 +206,6 @@ try-skip-dolq b pos =
       Some body-start -> Some (find-dolq-close b pos body-start body-start)
 
 -- | Find closing `$` of `$tag$`.
-#[diverges]
 find-tag-dollar: Bytes -> I64 -> Option I64
 find-tag-dollar b pos =
   let n = bytes-len-i64 b in
@@ -225,7 +219,6 @@ find-tag-dollar b pos =
     else None
 
 -- | Match `b[a .. a + len) == b[p .. p + len)`.
-#[diverges]
 eq-sub: Bytes -> I64 -> I64 -> I64 -> Bool
 eq-sub b a p rem =
   if rem <= 0 then True
@@ -234,7 +227,6 @@ eq-sub b a p rem =
   else False
 
 -- | Find closing `$tag$` matching `b[open .. body_start)`.
-#[diverges]
 find-dolq-close: Bytes -> I64 -> I64 -> I64 -> I64
 find-dolq-close b open body-start pos =
   let

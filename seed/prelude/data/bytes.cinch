@@ -371,7 +371,6 @@ bytes-eq-at a oa b ob len =
     bytes-eq-loop8 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
   else bytes-eq-tail a oa b ob len
 
-#[diverges]
 bytes-eq-loop16: (lima-n + 16 <= bytes-len a, limb-n + 16 <= bytes-len b) => (a: Bytes) -> (lima-n: Nat) -> (lima: { r: I64 | r == lima-n }) -> (b: Bytes) -> (limb-n: Nat) -> (limb: { r: I64 | r == limb-n }) -> I64 -> I64 -> I64 -> Bool
 bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
   if ge-i64 rem 16 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
@@ -380,7 +379,6 @@ bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
     else False
   else bytes-eq-tail a oa b ob rem
 
-#[diverges]
 bytes-eq-loop8: (lima-n + 8 <= bytes-len a, limb-n + 8 <= bytes-len b) => (a: Bytes) -> (lima-n: Nat) -> (lima: { r: I64 | r == lima-n }) -> (b: Bytes) -> (limb-n: Nat) -> (limb: { r: I64 | r == limb-n }) -> I64 -> I64 -> I64 -> Bool
 bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
   if ge-i64 rem 8 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
@@ -390,7 +388,6 @@ bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
   else bytes-eq-tail a oa b ob rem
 
 #[inline(never)]
-#[diverges]
 bytes-eq-tail: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 bytes-eq-tail a oa b ob rem =
   if le-i64 rem 0 then True
@@ -451,7 +448,6 @@ find-byte-loop16 buf lim16-n lim16 i end needle =
   else find-byte-tail buf i end needle
 
 #[inline(never)]
-#[diverges]
 find-byte-tail: Bytes -> I64 -> I64 -> U8 -> I64
 find-byte-tail buf i end needle =
   if 0 <= i && i < bytes-len-i64 buf && lt-i64 i end then
@@ -521,7 +517,6 @@ mula-check-mask hay base mask needle mid-len =
       mula-check-mask hay base next-mask needle mid-len
 
 #[inline(never)]
-#[diverges]
 mula-tail: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
 mula-tail hay i max-pos needle last-off mid-len first last =
   if le-i64 i max-pos && 0 <= i && i < bytes-len-i64 hay then

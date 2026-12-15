@@ -185,7 +185,6 @@ quads out s d o n done =
     quads out s (d + 16) (o + 16) n (done + 4)
 
 -- | Combine single pixels from x to x1.
-#[diverges]
 pixels: Raster -> Bytes -> List (Nat, Nat, Nat, Nat) -> Source -> Option Raster -> DrawOp -> Nat -> Nat -> Nat -> (Nat, Nat) -> (Nat, Nat) -> Unit
 pixels dst out palette src mask op x x1 y sp mp =
   if x >= x1 then ()
@@ -341,7 +340,6 @@ zeros: Nat -> List (Int, Int, Int, Int)
 zeros n = if n == 0 then Nil else Cons (0, 0, 0, 0) (zeros (n - 1))
 
 -- | Rows from y; errs holds this row's propagated errors for positions 0 .. w + 1 (pixel x reads x + 1).
-#[diverges]
 dither-rows: Raster -> Bytes -> List (Nat, Nat, Nat, Nat) -> Raster -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat) -> List (Int, Int, Int, Int) -> Unit
 dither-rows dst out palette src x0 w y y1 sp errs =
   if y >= y1 then ()
@@ -356,7 +354,6 @@ dither-rows dst out palette src x0 w y y1 sp errs =
 
 -- | One row as a state machine: cur is this pixel's propagated error, rest the errors after it, and n0, n1, n2 the
 -- partial errors for the next row below-left, below and below-right; finished next-row errors gather in reverse.
-#[diverges]
 dither-row: Raster -> Bytes -> List (Nat, Nat, Nat, Nat) -> Raster -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat) -> (Int, Int, Int, Int) -> List (Int, Int, Int, Int) -> (Int, Int, Int, Int) -> (Int, Int, Int, Int) -> (Int, Int, Int, Int) -> List (Int, Int, Int, Int) -> List (Int, Int, Int, Int)
 dither-row dst out palette src x0 w y x sp cur rest n0 n1 n2 done =
   if x >= w then reverse (Cons n1 (Cons n0 done))

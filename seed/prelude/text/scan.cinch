@@ -373,7 +373,6 @@ advance-scalars sb i slen rem =
     advance-scalars-loop sb lim16-n lim16 i slen rem
   else advance-scalars-one sb i slen rem
 
-#[diverges]
 advance-scalars-loop: (lim16-n + 16 <= bytes-len sb) => (sb: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> I64
 advance-scalars-loop sb lim16-n lim16 i slen rem =
   if eq-u64 rem 0 || ge-i64 i slen then i
@@ -386,7 +385,6 @@ advance-scalars-loop sb lim16-n lim16 i slen rem =
       advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i w) slen (wrapping-sub-u64 rem 1)
   else advance-scalars-one sb i slen rem
 
-#[diverges]
 advance-scalars-one: Bytes -> I64 -> I64 -> U64 -> I64
 advance-scalars-one sb i slen rem =
   if eq-u64 rem 0 then i
@@ -505,7 +503,6 @@ string-drop-while p s =
 -- Trimming and case (ASCII, 16-byte SIMD + `%1`-linear output).
 -- -----------------------------------------------------------------
 
-#[diverges]
 scan-ws-left: Bytes -> I64 -> I64 -> I64
 scan-ws-left sb i slen =
   if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
@@ -625,7 +622,6 @@ case-loop16-lin src lim16-n lim16 i len base out =
   else case-tail-lin src i len base out
 
 #[inline(never)]
-#[diverges]
 case-tail-lin: Bytes -> I64 -> I64 -> U8 -> Bytes %1 -> Bytes
 case-tail-lin src i len base out =
   if 0 <= i && i < bytes-len-i64 src && lt-i64 i len then
@@ -767,7 +763,6 @@ fmt-push-seg tb seg-start end acc =
 fmt-u64: I64 -> U64
 fmt-u64 x = if 0 <= x then wrapping-i64-to-u64 x else 0
 
-#[diverges]
 fmt-bytes-loop: Bytes -> I64 -> I64 -> I64 -> I64 -> List String -> I64 -> List String -> Result FormatError String
 fmt-bytes-loop tb i seg-start tlen pos args used acc =
   if ge-i64 i tlen then

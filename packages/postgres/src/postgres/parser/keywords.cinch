@@ -344,7 +344,6 @@ ascii-char-sym tbl ch =
   else read-u16-le tbl.ascii-syms (wrapping-mul-i64 (u8-to-i64 ch) 2)
 
 -- | Lexicographically compare lowercase `ident` against `words[woff .. woff + wlen)`.
-#[diverges]
 cmp-kw-slice: Bytes -> Bytes -> I64 -> I64 -> I64 -> Ordering
 cmp-kw-slice ident words woff wlen idx =
   let ilen = bytes-len-i64 ident in

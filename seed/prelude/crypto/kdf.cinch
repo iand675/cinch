@@ -108,7 +108,6 @@ iterate-block prf password iterations done previous total =
     iterate-block prf password iterations (done + 1) digest total
   else Ok total
 
-#[diverges]
 mix: Bytes -> Bytes -> Nat -> Unit
 mix total digest at =
   if at < bytes-len total && at < bytes-len digest then do

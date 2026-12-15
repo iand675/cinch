@@ -133,7 +133,6 @@ append-bytes a b =
   else bb-finish (bb-push-bytes (bb-push-bytes (bb-new ()) a) b)
 
 -- | Slice `[start .. start + len)` out of `b`.
-#[diverges]
 slice-bytes: Bytes -> I64 -> I64 -> Bytes
 slice-bytes b start len =
   byte-view-to-bytes (ByteView { buf = b, offset = start, len = len })
@@ -324,7 +323,6 @@ raw-server-param conn key =
   lookup key (tvar-read-io conn.server-params)
 
 -- | Parse leading decimal digits from `b[pos..]` returning `(value, next_pos)`.
-#[diverges]
 scan-ver-num: Bytes -> I64 -> Nat -> (Nat, I64)
 scan-ver-num b pos acc =
   let n = bytes-len-i64 b in
@@ -338,7 +336,6 @@ scan-ver-num b pos acc =
 
 -- | Parse PostgreSQL `"server_version"` text (e.g. `"19.0"`, `"18.2 (Debian)"`, `"17.10"`, `"14.12"`)
 -- into canonical `server_version_num` (`major * 10000 + minor`, e.g. `190000`, `180002`, `170010`).
-#[diverges]
 parse-pg-server-version: String -> Nat
 parse-pg-server-version s =
   let
@@ -448,7 +445,6 @@ recv-next-msg conn =
             recv-next-msg conn
 
 -- | Perform `SSLRequest` handshake when `ssl-mode /= SslDisable`.
-#[diverges]
 negotiate-ssl:
   forall (r: Region).
   PgConnectConfig r ->

@@ -182,7 +182,6 @@ encode-ek t rho k =
   in out
 
 -- | Encode `k` contiguous polynomials from `t` into `out` (384 bytes each).
-#[diverges]
 encode12-vec-into: Bytes -> Bytes -> Nat -> Nat -> Unit
 encode12-vec-into t out i k =
   if i >= k then ()
@@ -191,7 +190,6 @@ encode12-vec-into t out i k =
     encode12-vec-into t out (i + 1) k
 
 -- | Decode and range-check `k` 12-bit polynomials from `b` directly into contiguous `t` (`k * 512` bytes).
-#[diverges]
 decode12-vec-into: Bytes -> Bytes -> Nat -> Nat -> Bool
 decode12-vec-into b t i k =
   if i >= k then True
@@ -595,7 +593,6 @@ put16 out i v =
   else ()
 
 -- | Encode 32 lanes (12 bytes each) of polynomial `p[p-off..p-off+512)` into `out[out-off..out-off+384)`.
-#[diverges]
 encode12-loop: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 encode12-loop p p-off out out-off v =
   if v < 32 && p-off + 16 * v + 16 <= bytes-len p then
@@ -607,7 +604,6 @@ encode12-loop p p-off out out-off v =
   else ()
 
 -- | Unpack and range-check 32 lanes (12 bytes each) from `b[b-off..]` into `out[out-off..]`.
-#[diverges]
 decode12-loop: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
 decode12-loop b b-off out out-off v =
   if v >= 32 then True
@@ -629,7 +625,6 @@ compress-poly-into: Nat -> Bytes -> Bytes -> Nat -> Unit
 compress-poly-into d p out off = compress-loop d p out off 0
 
 -- | Compress 32 lanes (d bytes each) directly into `out`.
-#[diverges]
 compress-loop: Nat -> Bytes -> Bytes -> Nat -> Nat -> Unit
 compress-loop d p out off v =
   if v < 32 && 16 * v + 16 <= bytes-len p then
@@ -706,7 +701,6 @@ decompress-poly d b off =
   in out
 
 -- | Decompress 32 lanes directly into `out[out-off..out-off+512)`.
-#[diverges]
 decompress-loop: Nat -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 decompress-loop d b off out out-off v =
   if v < 32 && out-off + 16 * v + 16 <= bytes-len out then

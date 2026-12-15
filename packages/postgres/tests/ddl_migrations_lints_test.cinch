@@ -45,7 +45,6 @@ find-sub hb nb pos =
   else if eq-sub hb nb pos 0 then True
   else find-sub hb nb (pos + 1)
 
-#[diverges]
 eq-sub: Bytes -> Bytes -> Nat -> Nat -> Bool
 eq-sub hb nb hp np =
   if np >= bytes-len nb then True

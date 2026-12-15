@@ -78,7 +78,6 @@ data MigrationArtifact = {
   checksum: String,
 } deriving (Eq)
 
-#[diverges]
 contains-space-loop: Bytes -> Nat -> Bool
 contains-space-loop bs idx =
   if idx >= bytes-len bs then False
@@ -113,7 +112,6 @@ render-row-fields doms enums cols = case cols of
     "  " <> snake-to-kebab c.name <> ": " <> analyzed-col-cinch-type doms enums c <> ",\n"
       <> render-row-fields doms enums rest
 
-#[diverges]
 render-row-decoder-expr: String -> Nat -> List AnalyzedColumn -> String
 render-row-decoder-expr rec-name idx cols = case cols of
   Nil -> "pure (" <> rec-name <> " {})"
@@ -123,7 +121,6 @@ render-row-decoder-expr rec-name idx cols = case cols of
   _ ->
     render-multi-col-decoder rec-name cols
 
-#[diverges]
 render-lambda-binders: Nat -> Nat -> String
 render-lambda-binders cur total =
   if cur >= total then ""
@@ -131,7 +128,6 @@ render-lambda-binders cur total =
     let sep = if cur + 1 >= total then "" else " " in
     "f" <> nat-to-string cur <> sep <> render-lambda-binders (cur + 1) total
 
-#[diverges]
 render-record-inits: Nat -> List AnalyzedColumn -> String
 render-record-inits idx cols = case cols of
   Nil -> ""
@@ -139,7 +135,6 @@ render-record-inits idx cols = case cols of
   c : rest ->
     snake-to-kebab c.name <> " = f" <> nat-to-string idx <> ", " <> render-record-inits (idx + 1) rest
 
-#[diverges]
 render-applicative-chain: Nat -> List AnalyzedColumn -> String
 render-applicative-chain idx cols = case cols of
   Nil -> ""
@@ -149,7 +144,6 @@ render-applicative-chain idx cols = case cols of
       dec-fn = if c.nullity == NotNull then "decode-col " else "decode-nullable-col "
     in op <> dec-fn <> nat-to-string idx <> render-applicative-chain (idx + 1) rest
 
-#[diverges]
 render-multi-col-decoder: String -> List AnalyzedColumn -> String
 render-multi-col-decoder rec-name cols =
   let n = list-length cols in
@@ -161,7 +155,6 @@ render-hole-param-types: List PgDomainSpec -> List PgEnumSpec -> Nat -> List Ana
 render-hole-param-types doms enums hole-cnt holes =
   render-hole-types-loop doms enums 0 hole-cnt holes
 
-#[diverges]
 find-hole-at: Nat -> List AnalyzedHole -> Option AnalyzedHole
 find-hole-at idx hs = case hs of
   Nil -> None
@@ -178,13 +171,11 @@ render-hole-types-loop doms enums cur total holes =
         None -> "PgParam"
     in hty <> " -> " <> render-hole-types-loop doms enums (cur + 1) total holes
 
-#[diverges]
 render-hole-binders: Nat -> Nat -> String
 render-hole-binders cur total =
   if cur >= total then ""
   else " h" <> nat-to-string cur <> render-hole-binders (cur + 1) total
 
-#[diverges]
 render-hole-params-list: Nat -> Nat -> String
 render-hole-params-list cur total =
   if cur >= total then ""
@@ -200,7 +191,6 @@ access-constraint-prefix acc card = case acc of
     else "PgReadable access => PgWritable access => "
   RequiresReadable -> "PgReadable access => "
 
-#[diverges]
 escape-cinch-str-bytes: Bytes -> Nat -> List U8 -> List U8
 escape-cinch-str-bytes bs idx rev-acc =
   if idx >= bytes-len bs then rev-acc
@@ -293,7 +283,6 @@ synthesize-sql-island-with tbl bundle fn-name parts =
     Err e -> Err e
     Ok an -> Ok (synthesize-sql-island-decls fn-name hole-cnt bundle.domains bundle.enums an)
 
-#[diverges]
 join-sql-script: List String -> String
 join-sql-script stmts = case stmts of
   Nil -> ""
@@ -302,7 +291,6 @@ join-sql-script stmts = case stmts of
 
 -- | Synthesize deterministic `up.sql` / `down.sql` `MigrationArtifact`s from a
 -- `SchemaDiff` for emission into `compiler/Artifact`.
-#[diverges]
 synthesize-migration-artifacts: String -> Nat -> String -> SchemaDiff -> Option MigrationArtifact
 synthesize-migration-artifacts dir-prefix ver-num slug diff =
   if list-length diff.up-sql == 0 then None

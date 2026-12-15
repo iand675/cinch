@@ -289,7 +289,6 @@ maglev-table-epoch t =
   else 0
 
 #[no-alloc]
-#[diverges]
 fill-empty-table-loop: I64 -> U32 -> U32 -> [MVar] Unit
 fill-empty-table-loop tbl-addr i m =
   if ge-u32 i m then ()
@@ -298,7 +297,6 @@ fill-empty-table-loop tbl-addr i m =
     fill-empty-table-loop tbl-addr (wrapping-add-u32 i 1) m
 
 #[no-alloc]
-#[diverges]
 init-health-words: I64 -> U32 -> U32 -> [MVar] Unit
 init-health-words h-addr i words =
   if ge-u32 i words then ()
@@ -402,7 +400,6 @@ maglev-remove-backend t id =
     b-true
 
 #[no-alloc]
-#[diverges]
 clear-backends-loop: I64 -> U32 -> U32 -> [MVar] Unit
 clear-backends-loop b-base i cap =
   if ge-u32 i cap then ()
@@ -468,7 +465,6 @@ maglev-set-health-mask-u64 t mask =
 
 -- Initialize `(cur = offset, skip)` for every active backend before greedy fill.
 #[no-alloc]
-#[diverges]
 prep-permutations-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 prep-permutations-loop b-base i cap m active-seen =
   if ge-u32 i cap then active-seen
@@ -587,7 +583,6 @@ maglev-lookup t key-hash =
 
 -- Deterministic probe loop skipping unhealthy backends in the lookup table.
 #[no-alloc]
-#[diverges]
 probe-healthy-loop: MaglevTable -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U16
 probe-healthy-loop t tbl-addr cur step m rem-probes =
   if eq-u32 rem-probes 0 then maglev-empty-slot
@@ -598,7 +593,6 @@ probe-healthy-loop t tbl-addr cur step m rem-probes =
 
 -- Fallback linear scan over configured active+healthy backends if bounded probes miss.
 #[no-alloc]
-#[diverges]
 scan-healthy-backend: MaglevTable -> I64 -> U32 -> U32 -> U32 -> [MVar] U16
 scan-healthy-backend t b-base start i cap =
   if ge-u32 i cap then maglev-empty-slot
@@ -641,7 +635,6 @@ mask64-healthy mask id =
   else ne-u64 (bit-and-u64 mask (wrapping-shl-u64 1 (u16-to-u32 id))) 0
 
 #[no-alloc]
-#[diverges]
 probe-mask-loop: I64 -> U64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U16
 probe-mask-loop tbl-addr mask cur step m rem-probes =
   if eq-u32 rem-probes 0 then maglev-empty-slot

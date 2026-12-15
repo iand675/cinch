@@ -734,7 +734,6 @@ fold-node f z ns ks vs x =
   let n = count-of ns x in
   if is-leaf ns x then fold-keys f z ks vs x 0 n else fold-inner f z ns ks vs x 0 n
 
-#[diverges]
 fold-keys: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 fold-keys f z ks vs x i n =
   if lt-u64 i n then fold-keys f (f z (slots-read ks (kat x i)) (slots-read vs (kat x i))) ks vs x (inc i) n else z
@@ -766,7 +765,6 @@ range-node f z lo hi ns ks vs x =
   let i = lower-bound ks x n lo in
   if is-leaf ns x then range-keys f z hi ks vs x i n else range-inner f z lo hi ns ks vs x i n
 
-#[diverges]
 range-keys: forall k v b. (o: Ord k, Nonempty b) => (b -> k -> v -> b) -> b -> k -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 range-keys f z hi ks vs x i n =
   if lt-u64 i n then
@@ -800,7 +798,6 @@ list-node ns ks vs x acc =
   let n = count-of ns x in
   if is-leaf ns x then list-keys ks vs x n acc else list-inner ns ks vs x n acc
 
-#[diverges]
 list-keys: forall k v. Array k -> Array v -> U64 -> U64 -> List (k, v) -> List (k, v)
 list-keys ks vs x i acc =
   if eq-u64 i 0 then acc

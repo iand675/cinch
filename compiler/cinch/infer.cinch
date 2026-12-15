@@ -72,6 +72,7 @@ import cinch/infer/alloc (checked-export-declarations, find-core-definition, ind
 import cinch/infer/laws (ElaborationImports, InstanceBodyPlans, SourceBodyRun, SourceModuleRun, codata-cycle-member, collect-defs-proof-todos, data-graph, imported-families, native-source-headers)
 import cinch/infer/temporal (check-bodies, check-global-core, check-global-core-retaining, checked-nominal-data, collect-body-work, collect-usage, complete-runtime-data, conditional-declarations, finish-bindings, has-imported-method-body, instance-exports, module-has-jpl-profile, source-body-definition-order, source-check-declarations, source-complete-native, source-module-core, source-module-families)
 import cinch/infer/driver (LawSampling, PreparedContracts, PreparedModule, check-data-closed, check-imported-instance-laws, check-law-instances, check-source-laws, check-source-rewrites, check-upgrade-declarations, codata-cycle-index, collect-instances-proof-todos, core-args-list, core-max-nat, ctor-list-has, decl-callee-alloc-bound, ends-with-text, index-contract-nominals, index-nominal-plans, parse-alloc-bounded-hint, prepare-contract-usage, prepare-module-with-goals, prepared-usage-read, projected-nominals, source-native-proof-bounds, source-native-proof-type, unwrap-core-app)
+import cinch/infer/termination (check-termination-and-redundant-diverges)
 
 export elaborate-for-lsp, elaborate-program, elaborate-with-admitted-interfaces, elaborate-with-admitted-interfaces-tuned, elaborate-with-interfaces, elaborate-with-interfaces-tuned, infer-program, inspect-program-machines, prepare-admitted-elaboration, prepare-admitted-elaboration-dynamic, prepare-admitted-elaboration-tuned
 
@@ -937,14 +938,17 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
   let (proof-todo-rows, todo-store) = case store-errors verified of
         [] -> check-proof-todos tuning home ds raw-todos verified
         other -> ([], verified) in
-  let retained-classes = (case (retain, store-error-count todo-store) of
+  let (redundant-div-rows, term-store) = case store-errors verified of
+        [] -> check-termination-and-redundant-diverges tuning home ds datas specs core todo-store
+        other -> ([], todo-store) in
+  let retained-classes = (case (retain, store-error-count term-store) of
     (True, 0) -> checked-imported-classes ordered-classes rows classes linked-kinds descriptions (reference-index (map (\r -> (r: CoreClass).name) descriptions))
     (True, other) -> descriptions
     other -> []) in
   let (temporal-rows, machine-reports, trace-result, temporal-store) = (case inspect-models of
-        True -> (case inspect-machine-declarations home classes linked-kinds families env ds core datas instances todo-store of
+        True -> (case inspect-machine-declarations home classes linked-kinds families env ds core datas instances term-store of
           (reps, tres, mst) -> ([], reps, tres, mst))
-        False -> (case check-temporal-contracts home classes linked-kinds families env ds core datas instances todo-store of
+        False -> (case check-temporal-contracts home classes linked-kinds families env ds core datas instances term-store of
           (trows, tst) -> (trows, [], None, tst))) in
   let upgrade-store = case (inspect-models, store-errors temporal-store) of
         (False, []) -> check-upgrade-declarations linked-kinds env ds temporal-store
@@ -959,7 +963,8 @@ finish-module-context-native-inner inspect-models tuning imports retain home (Pr
     other -> (core, [])) in
   let encoded-repr-sites = map (\pair -> case pair of (u, k) -> ("#repr-site:" <> u, k)) repr-sites in
   let encoded-repr-assumps = map (\pair -> case pair of (m, e) -> ("#repr-assump:" <> m, e)) repr-assumps in
-  let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites in
+  let encoded-redundant-divs = map (\pair -> case pair of (m, msg) -> ("#redundant-diverges:" <> m, msg)) redundant-div-rows in
+  let all-proof-rows = proof-todo-rows <> encoded-repr-assumps <> encoded-repr-sites <> encoded-redundant-divs in
   let (mutation-laws, mutation-store) = if retain && store-error-count export-store == 0 then
         retain-mutation-laws classes linked-kinds families env rows ds retained-classes instances export-store
         else ([], export-store) in

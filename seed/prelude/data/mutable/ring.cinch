@@ -207,7 +207,6 @@ ring-retained-length: forall r a. Ring r a -> [Mut r] U64
 ring-retained-length ring = case canonical ring of (arena, index) -> used-of arena
 
 -- | Advance a bounded distance within one canonical arena.
-#[diverges]
 walk: forall a. RingArena a -> U64 -> U64 -> U64 -> U64
 walk arena index direction count = if eq-u64 count 0 then index else
   walk arena (node-link (node-at arena index) direction) direction (predecessor count)
@@ -387,7 +386,6 @@ reverse-values: forall a. List a -> List a -> List a
 reverse-values values reversed = case values of Nil -> reversed; Cons first rest -> reverse-values rest (Cons first reversed)
 
 -- | Read exactly one canonical cycle while keeping its arena owner alive.
-#[diverges]
 collect-values: forall a. RingArena a -> U64 -> U64 -> List a -> List a
 collect-values arena index remaining reversed = if eq-u64 remaining 0 then reverse-values reversed Nil else
   let node = node-at arena index in

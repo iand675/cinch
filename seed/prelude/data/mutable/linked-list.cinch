@@ -387,7 +387,6 @@ list-move-after list element marker = case membership-error list element of
 -- | Copy a bounded original sequence directly into owned nodes without constructing unused element handles.
 -- Read the next original link before insertion can change it, including when
 -- both roots alias and the copied endpoint gains a new neighbor.
-#[diverges]
 copy-members: forall r s a. LinkedList r a -> LinkedList s a -> Bool -> U64 -> U64 -> [Mut r, Mut s] Result LinkedListError Unit
 copy-members destination source front index remaining = if eq-u64 remaining 0 then Ok () else
   let node = node-at source index in

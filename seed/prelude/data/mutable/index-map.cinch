@@ -609,7 +609,6 @@ fold-dense: forall k v b. (b -> k -> v -> b) -> b -> Dense k v -> U64 -> U64 -> 
 fold-dense f z dn i n = case dn of
   Dense ks vs hs -> fold-from f z ks vs i n
 
-#[diverges]
 fold-from: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> b
 fold-from f z ks vs i n =
   if lt-u64 i n then fold-from f (f z (slots-read ks i) (slots-read vs i)) ks vs (inc i) n else z
@@ -624,7 +623,6 @@ list-dense: forall k v. Dense k v -> U64 -> List (k, v)
 list-dense dn n = case dn of
   Dense ks vs hs -> list-down ks vs n Nil
 
-#[diverges]
 list-down: forall k v. Array k -> Array v -> U64 -> List (k, v) -> List (k, v)
 list-down ks vs i acc =
   if eq-u64 i 0 then acc

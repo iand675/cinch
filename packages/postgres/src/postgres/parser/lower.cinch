@@ -1026,7 +1026,6 @@ collect-domain-checks xs = case xs of
     else collect-domain-checks rest
 
 -- | Lower `CreateDomainStmt` into `PgCreateDomainAst`.
-#[diverges]
 extract-ddl-obj-name: PgCst -> PgQualName
 extract-ddl-obj-name node =
   case find-first-nt "any_name" node of
@@ -1188,7 +1187,6 @@ lower-alter-table node =
   })
 
 -- | Lower any top-level statement nonterminal inside `stmt` into `PgStmt`.
-#[diverges]
 unwrap-stmt-node: PgCst -> PgCst
 unwrap-stmt-node r = case r of
   CstRule _ _ "toplevel_stmt" _ (Cons inner _) -> unwrap-stmt-node inner

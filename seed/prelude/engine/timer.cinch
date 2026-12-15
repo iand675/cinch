@@ -337,7 +337,6 @@ find-next-wake base now =
 -- 3. TimerWheel lifecycle & public operations
 -- =========================================================================
 
-#[diverges]
 init-buckets-loop: U64 -> U32 -> [MVar] Unit
 init-buckets-loop base b =
   if ge-u32 b 1024 then ()
@@ -346,7 +345,6 @@ init-buckets-loop base b =
     let _ = raw-store-u32 (bucket-tail-addr base b) nil-idx in
     init-buckets-loop base (wrapping-add-u32 b 1)
 
-#[diverges]
 init-nodes-loop: U64 -> U32 -> U32 -> [MVar] Unit
 init-nodes-loop base i cap =
   if ge-u32 i cap then ()
@@ -759,7 +757,6 @@ coarse-date-refresh cache unix-sec =
     let _ = raw-store-u64 (addr-at base ccc-off-valid) 1 in
     eq-u32 0 0
 
-#[diverges]
 copy-date-loop: CoarseClockCache -> Bytes -> I64 -> [MVar] Unit
 copy-date-loop cache dst i =
   if i >= 29 then ()

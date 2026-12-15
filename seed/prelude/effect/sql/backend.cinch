@@ -547,7 +547,6 @@ bump-schema-epoch pool =
       (stm-pure next-ep))
 
 -- | Close a list of evicted prepared statements on `conn`, ignoring transport errors during teardown.
-#[diverges]
 close-prepared-list:
   forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
   BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
@@ -968,7 +967,6 @@ data MultiResultCursor (r: Region) exec_meta srv_err = {
 }
 
 -- | Advance to the next zero-copy `WireRow` within the active result set (`Ok None` at end of current set).
-#[diverges]
 next-row:
   forall r exec_meta srv_err.
   MultiResultCursor r exec_meta srv_err ->
@@ -976,7 +974,6 @@ next-row:
 next-row cur = cur.pull-row
 
 -- | Advance to the next result set in a multi-result response (`Ok None` when no further sets remain).
-#[diverges]
 next-result-set:
   forall r exec_meta srv_err.
   MultiResultCursor r exec_meta srv_err ->
@@ -984,7 +981,6 @@ next-result-set:
 next-result-set cur = cur.pull-set
 
 -- | Close a multi-resultset cursor and drain/release its underlying stream.
-#[diverges]
 close-cursor:
   forall r exec_meta srv_err.
   MultiResultCursor r exec_meta srv_err ->

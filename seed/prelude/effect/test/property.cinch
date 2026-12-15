@@ -361,7 +361,6 @@ gen-triple ga gb gc = gen-pair ga (gen-pair gb gc)
 gen-list: forall a. U64 -> Gen a -> Gen (List a)
 gen-list max-len ga = gen-list-loop max-len ga Nil
 
-#[diverges]
 gen-list-loop: forall a. U64 -> Gen a -> List a -> Gen (List a)
 gen-list-loop rem ga acc =
   if eq-u64 rem 0 then gen-pure (reverse acc)
@@ -670,7 +669,6 @@ prop-loop gen prop max-trials max-choices max-shrinks done g =
 -- Each step draws `continue? :: Bool` and an action index, then draws the action's parameter(s).
 -- Because choices are recorded linearly, deleting a step slice or shrinking a parameter draw
 -- shrinks the entire failing trace automatically.
-#[diverges]
 gen-trace-loop: forall s. U64 -> List (StepAction s) -> (s -> Bool) -> s -> List (String, s) -> Gen (List (String, s), s, Bool)
 gen-trace-loop rem actions inv cur rev-trace =
   if not (inv cur) then gen-pure (reverse rev-trace, cur, False)

@@ -155,7 +155,6 @@ ewkb-read-f64 v is-le off =
     _ -> None
 
 -- | Read `rem` `Coord2D` points starting at `off` into a contiguous `Array Coord2D`.
-#[diverges]
 read-coords2d: ByteView -> Bool -> I64 -> U32 -> U64 -> List Coord2D -> Result DecodeError (Array Coord2D, I64)
 read-coords2d v is-le off rem col rev-acc =
   if rem == 0 then Ok (array-from-list (reverse rev-acc), off)
@@ -166,7 +165,6 @@ read-coords2d v is-le off rem col rev-acc =
       _ -> Err (MalformedPayload col "truncated EWKB 2D coordinate")
 
 -- | Read `rem` polygon rings starting at `off` into `Array (Array Coord2D)`.
-#[diverges]
 read-poly-rings: ByteView -> Bool -> I64 -> U32 -> U64 -> List (Array Coord2D) -> Result DecodeError (Array (Array Coord2D), I64)
 read-poly-rings v is-le off rem col rev-acc =
   if rem == 0 then Ok (array-from-list (reverse rev-acc), off)

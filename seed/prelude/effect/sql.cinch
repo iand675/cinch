@@ -65,7 +65,6 @@ data SqlDriverRows r
     SqlDriverRows r
 
 -- | Construct a driver row cursor from its callbacks.
-#[diverges]
 sql-driver-rows: forall r.
   ( [IO r, STM] List String) ->
   ( [IO r, STM] List SqlColumnType) ->
@@ -75,25 +74,21 @@ sql-driver-rows: forall r.
 sql-driver-rows cols col-types next close = MkSqlDriverRows cols col-types next close
 
 -- | Fetch column names from a driver row cursor.
-#[diverges]
 driver-rows-columns: forall r. SqlDriverRows r -> [IO r, STM] List String
 driver-rows-columns r = case r of
   MkSqlDriverRows cols _ _ _ -> cols
 
 -- | Fetch column metadata from a driver row cursor.
-#[diverges]
 driver-rows-column-types: forall r. SqlDriverRows r -> [IO r, STM] List SqlColumnType
 driver-rows-column-types r = case r of
   MkSqlDriverRows _ col-types _ _ -> col-types
 
 -- | Advance a driver row cursor to the next row, returning `Ok None` at end of set.
-#[diverges]
 driver-rows-next: forall r. SqlDriverRows r -> [IO r, STM] Result SqlError (Option (List SqlValue))
 driver-rows-next r = case r of
   MkSqlDriverRows _ _ next _ -> next
 
 -- | Close a driver row cursor.
-#[diverges]
 driver-rows-close: forall r. SqlDriverRows r -> [IO r, STM] Result SqlError Unit
 driver-rows-close r = case r of
   MkSqlDriverRows _ _ _ close -> close
@@ -109,7 +104,6 @@ data SqlDriverStmt r
     SqlDriverStmt r
 
 -- | Construct a driver prepared statement.
-#[diverges]
 sql-driver-stmt: forall r.
   (List SqlNamedArg -> [IO r, STM] Result SqlError SqlExecResult) ->
   (List SqlNamedArg -> [IO r, STM] Result SqlError (SqlDriverRows r)) ->
@@ -119,25 +113,21 @@ sql-driver-stmt: forall r.
 sql-driver-stmt exec query close num-input = MkSqlDriverStmt exec query close num-input
 
 -- | Execute a driver prepared statement without returning rows.
-#[diverges]
 driver-stmt-exec: forall r. SqlDriverStmt r -> List SqlNamedArg -> [IO r, STM] Result SqlError SqlExecResult
 driver-stmt-exec s args = case s of
   MkSqlDriverStmt exec _ _ _ -> exec args
 
 -- | Execute a driver prepared statement that returns rows.
-#[diverges]
 driver-stmt-query: forall r. SqlDriverStmt r -> List SqlNamedArg -> [IO r, STM] Result SqlError (SqlDriverRows r)
 driver-stmt-query s args = case s of
   MkSqlDriverStmt _ query _ _ -> query args
 
 -- | Close a driver prepared statement.
-#[diverges]
 driver-stmt-close: forall r. SqlDriverStmt r -> [IO r, STM] Result SqlError Unit
 driver-stmt-close s = case s of
   MkSqlDriverStmt _ _ close _ -> close
 
 -- | Return the expected placeholder count for a driver statement (`-1` if unknown).
-#[diverges]
 driver-stmt-num-input: forall (r: Region). SqlDriverStmt r -> I64
 driver-stmt-num-input s = case s of
   MkSqlDriverStmt _ _ _ n -> n
@@ -151,7 +141,6 @@ data SqlDriverTx r
     SqlDriverTx r
 
 -- | Construct a driver transaction handle.
-#[diverges]
 sql-driver-tx: forall r.
   ( [IO r, STM] Result SqlError Unit) ->
   ( [IO r, STM] Result SqlError Unit) ->
@@ -159,13 +148,11 @@ sql-driver-tx: forall r.
 sql-driver-tx commit rollback = MkSqlDriverTx commit rollback
 
 -- | Commit a driver transaction.
-#[diverges]
 driver-tx-commit: forall r. SqlDriverTx r -> [IO r, STM] Result SqlError Unit
 driver-tx-commit tx = case tx of
   MkSqlDriverTx commit _ -> commit
 
 -- | Roll back a driver transaction.
-#[diverges]
 driver-tx-rollback: forall r. SqlDriverTx r -> [IO r, STM] Result SqlError Unit
 driver-tx-rollback tx = case tx of
   MkSqlDriverTx _ rollback -> rollback
@@ -183,7 +170,6 @@ data SqlDriverConn r
     SqlDriverConn r
 
 -- | Construct a driver connection from its operation callbacks.
-#[diverges]
 sql-driver-conn: forall r.
   ( [IO r, STM] Result SqlError Unit) ->
   (String -> List SqlNamedArg -> [IO r, STM] Result SqlError SqlExecResult) ->
@@ -196,37 +182,31 @@ sql-driver-conn ping exec query prepare begin close =
   MkSqlDriverConn ping exec query prepare begin close
 
 -- | Verify that a driver connection is alive.
-#[diverges]
 driver-conn-ping: forall r. SqlDriverConn r -> [IO r, STM] Result SqlError Unit
 driver-conn-ping c = case c of
   MkSqlDriverConn ping _ _ _ _ _ -> ping
 
 -- | Execute a non-query statement directly on a driver connection.
-#[diverges]
 driver-conn-exec: forall r. SqlDriverConn r -> String -> List SqlNamedArg -> [IO r, STM] Result SqlError SqlExecResult
 driver-conn-exec c q args = case c of
   MkSqlDriverConn _ exec _ _ _ _ -> exec q args
 
 -- | Execute a row-returning query directly on a driver connection.
-#[diverges]
 driver-conn-query: forall r. SqlDriverConn r -> String -> List SqlNamedArg -> [IO r, STM] Result SqlError (SqlDriverRows r)
 driver-conn-query c q args = case c of
   MkSqlDriverConn _ _ query _ _ _ -> query q args
 
 -- | Prepare a statement on a driver connection.
-#[diverges]
 driver-conn-prepare: forall r. SqlDriverConn r -> String -> [IO r, STM] Result SqlError (SqlDriverStmt r)
 driver-conn-prepare c q = case c of
   MkSqlDriverConn _ _ _ prepare _ _ -> prepare q
 
 -- | Start a transaction on a driver connection.
-#[diverges]
 driver-conn-begin: forall r. SqlDriverConn r -> SqlTxOptions -> [IO r, STM] Result SqlError (SqlDriverTx r)
 driver-conn-begin c opts = case c of
   MkSqlDriverConn _ _ _ _ begin _ -> begin opts
 
 -- | Close a driver connection and release its backend resources.
-#[diverges]
 driver-conn-close: forall r. SqlDriverConn r -> [IO r, STM] Result SqlError Unit
 driver-conn-close c = case c of
   MkSqlDriverConn _ _ _ _ _ close -> close
@@ -237,12 +217,10 @@ data SqlDriver r
   | MkSqlDriver: (String -> [IO r, STM] Result SqlError (SqlDriverConn r)) -> SqlDriver r
 
 -- | Construct a database driver from its connection-opening callback.
-#[diverges]
 sql-driver: forall r. (String -> [IO r, STM] Result SqlError (SqlDriverConn r)) -> SqlDriver r
 sql-driver open-fn = MkSqlDriver open-fn
 
 -- | Open one fresh connection using a driver and DSN string.
-#[diverges]
 driver-open: forall r. SqlDriver r -> String -> [IO r, STM] Result SqlError (SqlDriverConn r)
 driver-open drv dsn = case drv of
   MkSqlDriver open-fn -> open-fn dsn
@@ -399,7 +377,6 @@ split-keep k xs kept =
     Cons x rest -> split-keep (wrapping-sub-u64 k 1) rest (Cons x kept)
 
 -- | Close a list of driver connections, returning the first error encountered.
-#[diverges]
 close-conns: forall r. List (SqlDriverConn r) -> Result SqlError Unit -> [IO r, STM] Result SqlError Unit
 close-conns conns first-err = case conns of
   Nil -> first-err
@@ -651,7 +628,6 @@ sql-db-close db = case db of
     close-conns idle-conns (Ok ())
 
 -- | Execute a non-query statement on a single connection, falling back to prepare on `SqlErrSkip`.
-#[diverges]
 exec-on-conn: forall r. SqlDriverConn r -> String -> List SqlNamedArg -> [IO r, STM] Result SqlError SqlExecResult
 exec-on-conn conn query args =
   case driver-conn-exec conn query args of
@@ -666,7 +642,6 @@ exec-on-conn conn query args =
 
 -- | Execute a query on a single connection, falling back to prepare on `SqlErrSkip`.
 -- Returns the driver rows plus an optional fallback statement that must close with the rows.
-#[diverges]
 query-on-conn: forall r. SqlDriverConn r -> String -> List SqlNamedArg -> [IO r, STM] Result SqlError (SqlDriverRows r, Option (SqlDriverStmt r))
 query-on-conn conn query args =
   case driver-conn-query conn query args of
@@ -730,7 +705,6 @@ data SqlRows r
     SqlRows r
 
 -- | Wrap a driver row cursor with cached column names and an idempotent close hook.
-#[diverges]
 make-sql-rows: forall r.
   SqlDriverRows r ->
   (Bool -> [IO r, STM] Result SqlError Unit) ->
@@ -767,13 +741,11 @@ sql-rows-close: forall r. SqlRows r -> [IO r, STM] Result SqlError Unit
 sql-rows-close rows = close-rows-internal rows True
 
 -- | Return the column names of a result set.
-#[diverges]
 sql-rows-columns: forall r. SqlRows r -> [IO r, STM] List String
 sql-rows-columns rows = case rows of
   MkSqlRows _ cols _ _ -> cols
 
 -- | Return detailed column metadata for a result set.
-#[diverges]
 sql-rows-column-types: forall r. SqlRows r -> [IO r, STM] List SqlColumnType
 sql-rows-column-types rows = case rows of
   MkSqlRows drows _ _ _ -> driver-rows-column-types drows

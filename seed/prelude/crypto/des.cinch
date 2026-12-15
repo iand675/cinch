@@ -315,7 +315,6 @@ ctr c input out at counter =
     else tail-xor input out at (word-bytes pad) 0
 
 -- | XOR the final partial block with the leading pad bytes.
-#[diverges]
 tail-xor: Bytes -> Bytes -> Nat -> Bytes -> Nat -> Unit
 tail-xor input out at pad i =
   if at + i >= bytes-len input || i >= bytes-len pad || at + i >= bytes-len out then ()

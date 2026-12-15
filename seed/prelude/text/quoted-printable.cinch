@@ -142,7 +142,6 @@ hard-line line pos =
 
 -- | Append one escape, first emitting a soft line when three symbols do not fit.
 -- Escaping deliberately preserves the preceding text CR flag across mode changes.
-#[diverges]
 plan-escape: EncoderLine -> Nat -> InRange 0 255 Nat -> InRange 0 75 Nat -> Bool -> List (Nat, Bytes) -> EncodeWork
 plan-escape line checkpoint byte pos cr events =
   if pos <= 72 then

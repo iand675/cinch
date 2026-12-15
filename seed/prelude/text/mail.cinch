@@ -463,7 +463,6 @@ decode-fields words acc = case words of
     Ok (decoded, was) -> decode-fields rest (Cons decoded acc)
 
 -- | Split on spaces and tabs, dropping empty fields; fields gather in reverse and are returned in order.
-#[diverges]
 fields: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 fields text start i acc =
   if i >= bytes-len text then reverse (if i > start then Cons (slice text start i) acc else acc)
@@ -471,7 +470,6 @@ fields text start i acc =
   else fields text start (i + 1) acc
 
 -- | Skip spaces and tabs.
-#[diverges]
 skip-space: Bytes -> Nat -> Nat
 skip-space s i = if i < bytes-len s && wsp (at s i) then skip-space s (i + 1) else i
 
@@ -489,7 +487,6 @@ comment: Bytes -> Nat -> Option (Bytes, Nat)
 comment s i = comment-from s i 1 Nil
 
 -- | Comment bytes at a nesting depth; kept bytes gather in reverse.
-#[diverges]
 comment-from: Bytes -> Nat -> Nat -> List Nat -> Option (Bytes, Nat)
 comment-from s i depth kept =
   if depth == 0 then Some (bytes-from-list-nat (reverse kept), i)
@@ -545,7 +542,6 @@ last-at: Bytes -> Nat -> Nat
 last-at s i = if i == 0 then bytes-len s else if at s (i - 1) == 64 then i - 1 else last-at s (i - 1)
 
 -- | Whether a local part must be quoted: some character is not atext, other than a dot between two non-dots.
-#[diverges]
 needs-quote: Bytes -> Nat -> Bool
 needs-quote local i =
   if i >= bytes-len local then False
@@ -560,7 +556,6 @@ quote: Bytes -> Bytes
 quote text = bytes-concat [bytes-from-u8s [34], bytes-from-list-nat (quote-bytes text 0 Nil), bytes-from-u8s [34]]
 
 -- | Quoted bytes in reverse, reversed at the end.
-#[diverges]
 quote-bytes: Bytes -> Nat -> List Nat -> List Nat
 quote-bytes text i acc =
   if i >= bytes-len text then reverse acc
@@ -571,17 +566,14 @@ quote-bytes text i acc =
     else quote-bytes text (i + 1) acc
 
 -- | Whether every byte is printable ASCII or white space.
-#[diverges]
 all-printable: Bytes -> Nat -> Bool
 all-printable n i = if i >= bytes-len n then True else let b = at n i in if b < 128 && (vchar b || wsp b) then all-printable n (i + 1) else False
 
 -- | Whether any byte of text is one of the given bytes.
-#[diverges]
 any-of: Bytes -> Bytes -> Nat -> Bool
 any-of text set i = if i >= bytes-len text then False else if member set (at text i) 0 then True else any-of text set (i + 1)
 
 -- | Whether a byte occurs in a set.
-#[diverges]
 member: Bytes -> Nat -> Nat -> Bool
 member set b i = if i >= bytes-len set then False else if at set i == b then True else member set b (i + 1)
 
@@ -601,7 +593,6 @@ mail-parse-date text =
     Err error -> Err (MailDateSyntax error)
 
 -- | The bytes without CR LF pairs, in order.
-#[diverges]
 unfold: Bytes -> Nat -> List Nat -> List Nat
 unfold s i acc =
   if i >= bytes-len s then reverse acc
@@ -661,7 +652,6 @@ continued input i parts start fields =
       else header-lines input i (header-add fields key (trim-left (slice line (colon + 1) (bytes-len line)) 0))
 
 -- | The offset of the line feed ending a line, or the input length.
-#[diverges]
 line-end: Bytes -> Nat -> Nat
 line-end input i = if i >= bytes-len input || at input i == 10 then i else line-end input (i + 1)
 
@@ -674,7 +664,6 @@ next-line: Bytes -> Nat -> Nat
 next-line input end = if end < bytes-len input then end + 1 else end
 
 -- | The offset of the first colon, or the length.
-#[diverges]
 first-colon: Bytes -> Nat -> Nat
 first-colon line i = if i >= bytes-len line || at line i == 58 then i else first-colon line (i + 1)
 
@@ -683,7 +672,6 @@ trim: Bytes -> Bytes
 trim b = let start = trim-start b 0 in slice b start (trim-end b (bytes-len b) start)
 
 -- | The first offset that is not a blank.
-#[diverges]
 trim-start: Bytes -> Nat -> Nat
 trim-start b i = if i < bytes-len b && blank (at b i) then trim-start b (i + 1) else i
 
@@ -692,7 +680,6 @@ trim-end: Bytes -> Nat -> Nat -> Nat
 trim-end b end start = if end > start && blank (at b (end - 1)) then trim-end b (end - 1) start else end
 
 -- | Remove leading spaces and tabs.
-#[diverges]
 trim-left: Bytes -> Nat -> Bytes
 trim-left b i = if i < bytes-len b && wsp (at b i) then trim-left b (i + 1) else slice b i (bytes-len b)
 
@@ -772,7 +759,6 @@ all-atext: Bytes -> Bool
 all-atext b = all-atext-from b 0
 
 -- | All-atext from an offset.
-#[diverges]
 all-atext-from: Bytes -> Nat -> Bool
 all-atext-from b i = if i >= bytes-len b then True else let c = at b i in if c >= 128 || atext c True then all-atext-from b (i + 1) else False
 
@@ -871,7 +857,6 @@ qtext-span-end s i =
   else qtext-span-tail s i
 
 -- | Scalar tail for ASCII quoted-string text bytes (qtext, space or tab).
-#[diverges]
 qtext-span-tail: Bytes -> I64 -> I64
 qtext-span-tail s i =
   if 0 <= i && i < bytes-len-i64 s then
