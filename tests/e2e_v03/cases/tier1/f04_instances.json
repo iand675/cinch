@@ -1,0 +1,82 @@
+[
+  {
+    "id": "T1-F04-01",
+    "tier": 1,
+    "features": ["F04"],
+    "title": "Default-implicit unnamed Eq and Show instances resolve automatically",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import text/show\n\ndata Color\n  | Red\n  | Blue\n\ninstance Eq Color\n  (==) a b = case (a, b) of\n    (Red, Red) -> True\n    (Blue, Blue) -> True\n    _ -> False\n  (/=) a b = not (a == b)\n\ninstance Show Color\n  show c = case c of\n    Red -> \"Red\"\n    Blue -> \"Blue\"\n\nmain: Int\nmain =\n  if Red == Red && Red /= Blue && string-length (show Blue) == 4 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F04-02",
+    "tier": 1,
+    "features": ["F04", "F09"],
+    "title": "Constrained default-implicit unnamed instances with single and tuple => contexts",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Wrap a = { inner: a }\n\ninstance Eq a => Eq (Wrap a)\n  (==) x y = x.inner == y.inner\n  (/=) x y = x.inner /= y.inner\n\ndata Pair2 a b = { left: a, right: b }\n\ninstance (Eq a, Eq b) => Eq (Pair2 a b)\n  (==) p q = p.left == q.left && p.right == q.right\n  (/=) p q = not (p == q)\n\nmain: Int\nmain =\n  let w1 = Wrap { inner = 42 } in\n  let w2 = Wrap { inner = 42 } in\n  let p1 = Pair2 { left = w1, right = True } in\n  let p2 = Pair2 { left = w2, right = True } in\n  if p1 == p2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F04-03",
+    "tier": 1,
+    "features": ["F04"],
+    "title": "Explicit named instance does not pollute implicit lookup and works via with and @{}",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/compare\n\nnamed instance rev-int: Compare Int\n  compare a b = case compare b a of\n    LT -> LT\n    EQ -> EQ\n    GT -> GT\n\npick-smaller: (ord: Compare a) => a -> a -> a\npick-smaller x y = if less x y then x else y\n\nmain: Int\nmain =\n  let normal = less 1 2 in\n  let via-with = with (rev-int) in less 1 2 in\n  let via-named = pick-smaller @{ ord = rev-int } 1 2 in\n  if normal && not via-with && via-named == 2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F04-04",
+    "tier": 1,
+    "features": ["F04"],
+    "title": "Implicit default instance coexists with alternate named instance override",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/compare\n\ndata Score = { pts: Int }\n\ninstance Compare Score\n  compare a b = compare a.pts b.pts\n\nnamed instance high-first: Compare Score\n  compare a b = compare b.pts a.pts\n\nmain: Int\nmain =\n  let s1 = Score { pts = 10 } in\n  let s2 = Score { pts = 20 } in\n  let def-less = less s1 s2 in\n  let alt-less = with (high-first) in less s2 s1 in\n  if def-less && alt-less then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F04-05",
+    "tier": 1,
+    "features": ["F04"],
+    "title": "Default method implementation inherited by unnamed default-implicit instance",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "signature Render a\n  render: a -> String\n  render-len: a -> Nat\n  render-len x = string-length (render x)\n\ndata Badge = { label: String }\n\ninstance Render Badge\n  render b = b.label\n\nmain: Int\nmain =\n  if render-len (Badge { label = \"cinch\" }) == 5 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F04-06",
+    "tier": 1,
+    "features": ["F04", "F02"],
+    "title": "Cross-module unnamed instance resolution in .cinchpkg",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/f04-xmod\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"types/token\", \"path\": \"types/token.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"order\": [\"types/token\", \"main\"]\n}\n",
+      "types/token.cinch": "export Token, MkToken\n\ndata Token = MkToken { code: Nat }\n\ninstance Eq Token\n  (==) a b = a.code == b.code\n  (/=) a b = a.code /= b.code\n",
+      "main.cinch": "import types/token\n\nmain: Int\nmain =\n  if MkToken { code = 7 } == MkToken { code = 7 } then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

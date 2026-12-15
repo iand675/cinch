@@ -1,0 +1,97 @@
+[
+  {
+    "id": "T2-F11-01",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Linear %1 value consumed before <-? early short-circuit runs cleanly without leak",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data LinBox = { val: Int }\n\nconsume-lin: LinBox %1 -> Int\nconsume-lin b = case b of\n  LinBox { val = v } -> v\n\nstep-fail: Int -> Result String Int\nstep-fail _ = Err \"stop\"\n\nrun-lin: LinBox %1 -> Result String Int\nrun-lin b = do\n  let n = consume-lin b\n  k <-? step-fail n\n  Ok (n + k)\n\nmain: Int\nmain =\n  case run-lin (LinBox { val = 42 }) of\n    Err _ -> 0\n    Ok _ -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F11-02",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Short-circuit <-? on non-Result/Option type fails typecheck",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "bad-bind: Int -> Result String Int\nbad-bind x = do\n  n <-? (x + 1)\n  Ok n\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Result|Option|<-\\?|mismatch)"]
+    }
+  },
+  {
+    "id": "T2-F11-03",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Mixing Option <-? inside Result-returning do block is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "bad-mix: Option Int -> Result String Int\nbad-mix o = do\n  v <-? o\n  Ok v\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Option|Result|mismatch)"]
+    }
+  },
+  {
+    "id": "T2-F11-04",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Nested do blocks with distinct local providers resolve independently",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "nested: Option Int -> Result String Int\nnested o = do (Result)\n  let opt-res = do (Option)\n    v <- o\n    Some (v + 2)\n  x <- case opt-res of\n    None -> Err \"empty\"\n    Some k -> Ok k\n  Ok (x + 40)\n\nmain: Int\nmain =\n  let ok-hit = case nested (Some 0) of Ok v -> v == 42; Err _ -> False in\n  if ok-hit && is-err (nested None) then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F11-05",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Inline handle omits identity return clause and composes nested distinct effects",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect E1\n  op1: [E1] Int\n\neffect E2\n  op2: [E2] Int\n\nmain: Int\nmain =\n  let res = handle (handle (op1 + op2) with E1\n    op1 resume k -> k 20) with E2\n    op2 resume k -> k 22\n  in if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F11-06",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Incomplete inline handle missing an effect operation clause is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "effect TwoOps\n  op-a: [TwoOps] Int\n  op-b: [TwoOps] Int\n\nbad: Int\nbad = handle op-a with TwoOps\n  op-a resume k -> k 1\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(op-b|missing|clause|TwoOps)"]
+    }
+  },
+  {
+    "id": "T2-F11-07",
+    "tier": 2,
+    "features": ["F11"],
+    "title": "Discarding an unconsumed %1 linear value across <-? early short-circuit is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data LinHandle = { fd: Int }\n\nconsume-lin: LinHandle %1 -> Int\nconsume-lin h = case h of\n  LinHandle { fd = n } -> n\n\nstep-check: Int -> Result String Int\nstep-check x = if x > 0 then Ok x else Err \"bad\"\n\nleak-on-short-circuit: LinHandle %1 -> Int -> Result String Int\nleak-on-short-circuit h x = do\n  n <-? step-check x\n  let v = consume-lin h\n  Ok (n + v)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(linear|%1|consum|discard|drop|use|h)"]
+    }
+  }
+]

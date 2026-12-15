@@ -1,0 +1,99 @@
+{
+  "cases": [
+    {
+      "id": "T1-F19-01",
+      "tier": 1,
+      "features": ["F19"],
+      "title": "compiler/WrapFn Observe with ambient [IO r] effect and constant-folded static_meta",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-observe-io\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\"] }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (wrap)\nimport data/string (string-to-bytes)\nimport text/show (show)\n\n#[no-instrument]\nprintln: String -> [IO r] Unit\nprintln s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\nmeta attr traced (op: String) on Function\n\n#[traced \"fetch-op\"]\nfetch: Int -> [IO r] Int\nfetch x = x + 1\n\nobs-fetch: (op: String) -> %borrow Int -> [IO r] Unit\nobs-fetch op arg = println (\"enter:\" <> op <> \":\" <> show arg)\n\nmeta rule instrument-traced = do\n  t <- package/attr/traced\n  insert compiler/WrapFn (wrap/observe t.target 'main/obs-fetch |> wrap/meta t.op)\n\nmain: [IO r] Int\nmain = do\n  v <- fetch 41\n  if v == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["enter:fetch-op:41"]
+      }
+    },
+    {
+      "id": "T1-F19-02",
+      "tier": 1,
+      "features": ["F19", "F15"],
+      "title": "Observe with write-only [Telemetry] on pure function preserves purity and RewriteRule",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-observe-pure\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"otel/pure.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"otel/pure\", \"allow\": [\"wrap-observe-pure\"] }\n  ]\n}\n",
+        "otel/pure.cinch": "import meta/compiler (wrap)\nexport metered, obs-pure\n\nmeta attr metered () on Function\n\n#[no-instrument]\nemit-telemetry: String -> [Telemetry] Unit\nemit-telemetry _ = ()\n\n#[no-instrument]\nobs-pure: %borrow Int -> [Telemetry] Unit\nobs-pure _ = emit-telemetry \"compute-call\"\n\nmeta rule add-pure-obs = do\n  m <- package/attr/metered\n  insert compiler/WrapFn (wrap/observe-pure m.target 'otel/pure/obs-pure)\n",
+        "main.cinch": "import otel/pure (metered)\nimport relation/eq (Eq)\n\n#[metered]\ncompute: Int -> Int\ncompute x = x * 2\n\n#[rewrite]\nproof double-zero: Eq (compute 0) 0\nproof double-zero = refl\n\nmain: Int\nmain =\n  let r = compute 21\n  in if r == 42 && compute 0 == 0 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F19-03",
+      "tier": 1,
+      "features": ["F19"],
+      "title": "Around behavioral middleware preserves exact type, [E], %1, and refinement postcondition",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-around\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-around\"] }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (wrap)\nimport data/string (string-to-bytes)\n\n#[no-instrument]\nprintln: String -> [IO r] Unit\nprintln s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\nmeta attr audited () on Function\n\n#[audited]\ncharge: { n: Int | n > 0 } -> [IO r] { res: Int | res > 0 }\ncharge n = n + 10\n\naudit-around: ({ n: Int | n > 0 } -> [IO r] { res: Int | res > 0 }) -> { n: Int | n > 0 } -> [IO r] { res: Int | res > 0 }\naudit-around proceed n = do\n  println \"audit-before\"\n  let out = proceed n\n  println \"audit-after\"\n  out\n\nmeta rule wrap-audited = do\n  a <- package/attr/audited\n  insert compiler/WrapFn (wrap/around a.target 'main/audit-around |> wrap/priority 10)\n\nmain: [IO r] Int\nmain = do\n  v <- charge 32\n  if v == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["audit-before", "audit-after"]
+      }
+    },
+    {
+      "id": "T1-F19-04",
+      "tier": 1,
+      "features": ["F19", "F21"],
+      "title": "MockReplace active in cinch test with .cinchpkg wrap-mock capability",
+      "kind": "test_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-mock-test\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\n\nreal-db: Int -> [IO r] Int\nreal-db _ = 1\n\nfake-db: Int -> [IO r] Int\nfake-db _ = 99\n\nfact compiler/WrapFn (wrap/mock 'main/real-db 'main/fake-db)\n\n#[test]\ntest-mocked-db: [IO r] Bool\ntest-mocked-db = do\n  v <- real-db 0\n  v == 99\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F19-05",
+      "tier": 1,
+      "features": ["F19"],
+      "title": "Wrapping concrete typeclass method impl and effect handler impl with canonical priority ordering",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-impls-order\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"wrap-around\"] }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (wrap)\nimport data/string (string-to-bytes)\n\n#[no-instrument]\nprintln: String -> [IO r] Unit\nprintln s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\nsignature Render a\n  render: a -> [IO r] String\n\ndata Tag = Tag String\n\ninstance Render Tag\n  render t = case t of\n    Tag s -> s\n\neffect AuditLog\n  record-audit: String -> [AuditLog] Unit\n\nobs-p10: %borrow Tag -> [IO r] Unit\nobs-p10 _ = println \"p10-obs\"\n\naround-p20: (Tag -> [IO r] String) -> Tag -> [IO r] String\naround-p20 proceed t = do\n  println \"p20-around-enter\"\n  let out = proceed t\n  println \"p20-around-exit\"\n  out\n\nobs-handler: %borrow String -> [IO r] Unit\nobs-handler msg = println (\"handler-obs:\" <> msg)\n\nfact compiler/WrapFn (wrap/around-method 'Render 'Tag 'main/around-p20 |> wrap/priority 20)\nfact compiler/WrapFn (wrap/observe-method 'Render 'Tag 'main/obs-p10 |> wrap/priority 10)\nfact compiler/WrapFn (wrap/observe-handler 'AuditLog 'main/record-audit 'main/obs-handler |> wrap/priority 10)\n\nmain: [IO r] Int\nmain = do\n  s <- render (Tag \"ok\")\n  handle record-audit \"done\" with AuditLog\n    return x -> x\n    record-audit m resume k -> do\n      println m\n      k ()\n  if s == \"ok\" then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "stdout_regex": ["p10-obs[\\s\\S]*p20-around-enter[\\s\\S]*p20-around-exit"]
+      }
+    },
+    {
+      "id": "T1-F19-06",
+      "tier": 1,
+      "features": ["F19", "F15", "F21"],
+      "title": "Step-4 world linker wrapping of precompiled #[wrappable] dependency function",
+      "kind": "build_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-world-linker-wrap\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-svc\", \"source\": \"path\", \"path\": \"./deps/dep-svc\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"world\"] }\n  ]\n}\n",
+        "deps/dep-svc/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-svc\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"dep/svc.cinch\" }\n  ]\n}\n",
+        "deps/dep-svc/dep/svc.cinch": "export dep-call\n\n#[wrappable]\ndep-call: Int -> [IO r] Int\ndep-call x = x + 1\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport dep/svc (dep-call)\nimport meta/compiler (wrap, World)\nimport data/string (string-to-bytes)\n\n#[no-instrument]\nprintln: String -> [IO r] Unit\nprintln s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\nworld-obs: %borrow Int -> [IO r] Unit\nworld-obs _ = println \"world-hook\"\n\nfact compiler/WrapFn (wrap/observe 'dep/svc/dep-call 'main/world-obs |> wrap/scope World)\n\nmain: [IO r] Int\nmain = do\n  v <- dep-call 41\n  if v == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "file_checks": {
+          ".e2e_out_bin": {
+            "exists": true
+          }
+        }
+      }
+    }
+  ]
+}

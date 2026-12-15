@@ -1,0 +1,87 @@
+[
+  {
+    "id": "T1-F02-01",
+    "tier": 1,
+    "features": ["F02"],
+    "title": "Implicit path-derived root modules and .cinchpkg omitting redundant name fields",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/f02-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"util/math.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"order\": [\"util/math\", \"main\"]\n}\n",
+      "util/math.cinch": "add-ten: Int -> Int\nadd-ten x = x + 10\n",
+      "main.cinch": "import util/math\n\nmain: Int\nmain = if add-ten 32 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F02-02",
+    "tier": 1,
+    "features": ["F02"],
+    "title": "Single-file cinch run derives module identity from filename without module header",
+    "kind": "run_pass",
+    "files": {
+      "calc.cinch": "double: Int -> Int\ndouble x = x + x\n\nmain: Int\nmain = if double 21 == 42 then 0 else 1\n"
+    },
+    "args": ["calc.cinch"],
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F02-03",
+    "tier": 1,
+    "features": ["F02"],
+    "title": "Arbitrary-depth nested modules with canonical slash qualification",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "module bytes-util\n  module word\n    module le\n      read-pair: Int -> Int -> Int\n      read-pair a b = a * 2 + b\n\nmain: Int\nmain =\n  let v = bytes-util/word/le/read-pair 20 2 in\n  if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F02-04",
+    "tier": 1,
+    "features": ["F02", "F04"],
+    "title": "Parameterized root module and nested module functor instantiation",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/f02-param\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"bounded\", \"path\": \"bounded.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"order\": [\"bounded\", \"main\"]\n}\n",
+      "bounded.cinch": "module (limit: Int)\n\nclamp-val: Int -> Int\nclamp-val x = if x > limit then limit else x\n",
+      "main.cinch": "import data/compare\nimport bounded (42) as cap42\n\nmodule ordered (c: Compare Int)\n  pick-min: Int -> Int -> Int\n  pick-min a b = if with (c) in less a b then a else b\n\nnamed instance rev-int: Compare Int\n  compare a b = case compare b a of\n    LT -> LT\n    EQ -> EQ\n    GT -> GT\n\nimport ordered (rev-int) as rev-ord\n\nmain: Int\nmain =\n  let c = cap42/clamp-val 99 in\n  let m = rev-ord/pick-min 10 42 in\n  if c == 42 && m == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F02-05",
+    "tier": 1,
+    "features": ["F02"],
+    "title": "Inner attributes #![...] at file top and nested module start alongside outer #[...]",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "#![allow(unused)]\n\nmodule inner\n  #![allow(unused)]\n\n  #[inline(always)]\n  helper: Int -> Int\n  helper x = x + 1\n\nmain: Int\nmain = if inner/helper 41 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F02-06",
+    "tier": 1,
+    "features": ["F02"],
+    "title": "Explicit export list re-exporting nested module and individual nested items",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/f02-export\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"kit\", \"path\": \"kit.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"order\": [\"kit\", \"main\"]\n}\n",
+      "kit.cinch": "export module sub\nexport sub/pick, top-fn\n\nmodule sub\n  pick: Int -> Int\n  pick x = x + 2\n\ntop-fn: Int -> Int\ntop-fn x = x + 40\n",
+      "main.cinch": "import kit\nimport kit/sub\n\nmain: Int\nmain = if kit/top-fn 0 + kit/sub/pick 0 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

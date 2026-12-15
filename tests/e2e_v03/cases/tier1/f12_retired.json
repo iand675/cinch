@@ -1,0 +1,114 @@
+[
+  {
+    "id": "T1-F12-01",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired top-level module Foo where header is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "module Main where\n  main: Int\n  main = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(where|module|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T1-F12-02",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired :: type ascription is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "main :: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(::|error|unexpected|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T1-F12-03",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired . module qualification (List.map) is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import data/list as List\n\nmain: Int\nmain =\n  let xs = List.map (\\x -> x + 1) [1, 2] in\n  nat-to-int (list-length xs)\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(List|qualif|field|error|parse|unknown)"]
+    }
+  },
+  {
+    "id": "T1-F12-04",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired record keyword declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "record Point where\n  x: Int\n  y: Int\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(record|where|data|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T1-F12-05",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired where keyword on signature declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "signature Tagged a where\n  tag-of: a -> Int\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(where|signature|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T1-F12-06",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired using (...) => constraint syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "same?: using (eq: Eq a) => a -> a -> Bool\nsame? x y = x == y\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(using|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T1-F12-07",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired ->{E} arrow-attached brace effect row is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "effect Ping\n  ping: Unit ->{Ping} Int\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(effect|\\{|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T1-F12-08",
+    "tier": 1,
+    "features": ["F12"],
+    "title": "Retired refine (x: T) with P syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "type Positive = refine (n: Nat) with 0 < n\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(refine|with|error|parse|syntax|unknown)"]
+    }
+  }
+]

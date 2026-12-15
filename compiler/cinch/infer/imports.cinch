@@ -1209,6 +1209,7 @@ natural-index-minimum: IndexTerm -> Int
 natural-index-minimum term = case term of
   IInteger n -> n
   IAdd a b -> natural-index-minimum a + natural-index-minimum b
+  IMultiply a b -> natural-index-minimum a * natural-index-minimum b
   other -> 0
 
 coverage-index-apart: UType -> UType -> Bool

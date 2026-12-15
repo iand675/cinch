@@ -1,0 +1,101 @@
+{
+  "cases": [
+    {
+      "id": "T2-F13-01",
+      "tier": 2,
+      "features": ["F13"],
+      "title": "Case sensitivity and non-kebab module path rejection (data/HashMap -> data/hash-map)",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-case-sensitivity\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import data/HashMap\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["data/hash-map"]
+      }
+    },
+    {
+      "id": "T2-F13-02",
+      "tier": 2,
+      "features": ["F13"],
+      "title": "Non-existent data/eq prose slip rejected (canonical equality is relation/eq)",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-no-data-eq\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import data/eq (Eq)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["data/eq"]
+      }
+    },
+    {
+      "id": "T2-F13-03",
+      "tier": 2,
+      "features": ["F13"],
+      "title": "process/args rejected as standalone module import (effect/process required)",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-no-process-args\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import process/args\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["process/args"]
+      }
+    },
+    {
+      "id": "T2-F13-04",
+      "tier": 2,
+      "features": ["F13", "F02"],
+      "title": "Nested module data/bytes/word collides with sibling data/bytes/word.cinch file",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-nested-sibling-collision\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"data/bytes.cinch\" },\n    { \"path\": \"data/bytes/word.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "data/bytes.cinch": "module word\n  export tag\n  tag: Int\n  tag = 1\n",
+        "data/bytes/word.cinch": "export tag\ntag: Int\ntag = 2\n",
+        "main.cinch": "import data/bytes/word\n\nmain: Int\nmain = tag\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["data/bytes/word"]
+      }
+    },
+    {
+      "id": "T2-F13-05",
+      "tier": 2,
+      "features": ["F13", "F01"],
+      "title": "Reserved keywords allowed as leading and trailing module path segments",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-keyword-segments\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"app/type.cinch\" },\n    { \"path\": \"app/test.cinch\" },\n    { \"path\": \"app/scoped.cinch\" },\n    { \"path\": \"app/instance.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "app/type.cinch": "export Kind, Leaf\ndata Kind | Leaf\n",
+        "app/test.cinch": "export probe\nprobe: Int\nprobe = 1\n",
+        "app/scoped.cinch": "export scope-id\nscope-id: Int\nscope-id = 2\n",
+        "app/instance.cinch": "export inst-id\ninst-id: Int\ninst-id = 3\n",
+        "main.cinch": "import app/type (Kind, Leaf)\nimport app/test as t\nimport app/scoped as s\nimport app/instance as i\nimport data/list as list\n\nmain: Int\nmain =\n  let _ = Leaf\n      xs = list/map (\\x -> x + 1) [t/probe, s/scope-id, i/inst-id]\n  in if list/length xs == 3 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T2-F13-06",
+      "tier": 2,
+      "features": ["F13", "F02"],
+      "title": ".cinchpkg duplicate module identity from explicit name colliding with derived path",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-dup-pkg-module\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"domain/user.cinch\" },\n    { \"name\": \"domain/user\", \"path\": \"other.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "domain/user.cinch": "export id-a\nid-a: Int\nid-a = 1\n",
+        "other.cinch": "export id-b\nid-b: Int\nid-b = 2\n",
+        "main.cinch": "import domain/user\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["domain/user"]
+      }
+    }
+  ]
+}

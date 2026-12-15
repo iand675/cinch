@@ -1,0 +1,84 @@
+[
+  {
+    "id": "T2-F03-01",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "Signature header with missing body triggers layout/missing-body error",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "signature EmptySig a\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(missing|body|empty|signature|layout|expected)"]
+    }
+  },
+  {
+    "id": "T2-F03-02",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "Instance body aligned at or left of header column is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Tag = { v: Int }\n\ninstance Eq Tag\n(==) a b = a.v == b.v\n(/=) a b = a.v /= b.v\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(indent|body|instance|layout|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F03-03",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "Effect declaration without indented body does not swallow next top-level decl",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "effect OrphanEff\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(effect|body|indent|layout|missing)"]
+    }
+  },
+  {
+    "id": "T2-F03-04",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "Mixed nested layout combining indented module, braced signature/instance, and where",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "module mixed\n  signature Calc a { calc: a -> Int -> Int }\n  data Scale = { factor: Int }\n  instance Calc Scale {\n    calc s x = s.factor * x + bonus where bonus = 2 ;\n  }\n\nmain: Int\nmain =\n  let res = mixed/calc (mixed/Scale { factor = 4 }) 10 in\n  if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F03-05",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "prim raw LLVM IR fragment capture inside explicit SPJ { ... } block",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "prim raw-sub-i64: I64 -> I64 -> I64 {\n  llvm {\n    %r = sub i64 %0, %1\n    ret i64 %r\n  }\n}\n\nmain: Int\nmain =\n  if eq-i64 (raw-sub-i64 50 8) 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F03-06",
+    "tier": 2,
+    "features": ["F03"],
+    "title": "Unclosed explicit SPJ brace in signature layout produces syntax error",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "signature Broken a {\n  op: a -> Int\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(unclosed|expected|\\}|eof|parse|syntax)"]
+    }
+  }
+]

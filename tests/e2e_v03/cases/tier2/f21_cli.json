@@ -1,0 +1,179 @@
+[
+  {
+    "id": "T2-F21-01",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch meta query supports --format csv output with header and comma-separated rows",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"csv-query-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Metric = {\n  name: String,\n  val: Nat,\n}\n\nfact Metric { name = \"hits\", val = 42 }\nfact Metric { name = \"miss\", val = 3 }\n\nmain: Int\nmain = 0\n"
+    },
+    "args": [
+      "meta",
+      "query",
+      "do { m <- package/Metric ; guard (m.val > 10) ; yield (m.name, m.val) }",
+      "--format",
+      "csv"
+    ],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["hits,42"],
+      "stdout_not_contains": ["miss"]
+    }
+  },
+  {
+    "id": "T2-F21-02",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch meta query fails cleanly on non-existent table name",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"bad-query-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "main: Int\nmain = 0\n"
+    },
+    "args": [
+      "meta",
+      "query",
+      "do { r <- package/NoSuchTable ; yield r }"
+    ],
+    "expect": {
+      "exit_code": "nonzero",
+      "output_contains": ["NoSuchTable"]
+    }
+  },
+  {
+    "id": "T2-F21-03",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch meta graph --dot emits Graphviz DOT table-dependency graph",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dot-graph-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Seed = { fn: Symbol }\nmeta table Reach = { fn: Symbol }\n\nmeta rule seed-to-reach = do\n  s <- package/Seed\n  insert Reach { fn = s.fn }\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["meta", "graph", "--dot"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["digraph", "->", "Seed", "Reach"]
+    }
+  },
+  {
+    "id": "T2-F21-04",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch meta stats --explain-plan prints RelPlan join order and stratum stats for named rule",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"explain-plan-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Tag = { fn: Symbol }\n\nmeta attr tracked () on Function\n\n#[tracked]\nwork: Int -> Int\nwork x = x + 1\n\nmeta rule my-rule = do\n  a <- package/meta/attrs { name = \"tracked\" }\n  f <- package/meta/functions { symbol = a.target }\n  insert Tag { fn = f.symbol }\n\nmain: Int\nmain = work 1\n"
+    },
+    "args": ["meta", "stats", "--explain-plan", "my-rule"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["my-rule"],
+      "stdout_regex": ["RelPlan|join|stratum|HashJoin|Scan"]
+    }
+  },
+  {
+    "id": "T2-F21-05",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch meta diff compares converged tables and WrapFn entries across git commits",
+    "kind": "cli",
+    "git_init": true,
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"diff-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\n\nmeta table Route = { path: String }\nfact Route { path = \"/health\" }\n\nlog-call: %borrow String -> [IO r] Unit\nlog-call _ = ()\n\nhandle-ok: String -> [IO r] String\nhandle-ok s = s\n\nmain: [IO r] Int\nmain = 0\n"
+    },
+    "git_commits": [
+      {
+        "message": "add route and WrapFn observer",
+        "files": {
+          "main.cinch": "import meta/compiler (wrap)\n\nmeta table Route = { path: String }\nfact Route { path = \"/health\" }\nfact Route { path = \"/users\" }\n\nlog-call: %borrow String -> [IO r] Unit\nlog-call _ = ()\n\nhandle-ok: String -> [IO r] String\nhandle-ok s = s\n\nfact compiler/WrapFn (\n  wrap/observe 'main/handle-ok 'main/log-call\n    |> wrap/priority 10\n)\n\nmain: [IO r] Int\nmain = 0\n"
+        }
+      }
+    ],
+    "args": ["meta", "diff", "HEAD~1..HEAD"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["+", "Route", "/users", "WrapFn", "handle-ok"]
+    }
+  },
+  {
+    "id": "T2-F21-06",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch fix --strict drops unverified ill-typed suggest_edit without corrupting source",
+    "kind": "fix",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"fix-strict-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (diag, TextEdit)\n\nbad-target: Int\nbad-target = 1 + 2\n\nmeta lint bad-fix-lint = do\n  r <- package/meta/core-returns { fn = 'main/bad-target }\n  insert compiler/Diagnostic (\n    diag/warning \"bad-fix\" r.span \"bad edit test\"\n      |> diag/fix (TextEdit { span = r.span, new_text = \"\\\"bad\\\"\" })\n  )\n\nmain: Int\nmain = if bad-target == 3 then 0 else 1\n"
+    },
+    "args": ["--strict"],
+    "expect": {
+      "exit_code": [0, 1],
+      "file_checks": {
+        "main.cinch": {
+          "exists": true,
+          "contains": ["bad-target = 1 + 2"],
+          "not_contains": ["\"bad\""]
+        }
+      }
+    }
+  },
+  {
+    "id": "T2-F21-07",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch build rejects active MockReplace wrapper with E-META-MOCK-IN-PROD",
+    "kind": "build_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"mock-in-prod\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\n\nreal-charge: Int -> Int\nreal-charge x = x\n\nfake-charge: Int -> Int\nfake-charge _ = 0\n\nfact compiler/WrapFn (wrap/mock 'main/real-charge 'main/fake-charge)\n\nmain: Int\nmain = real-charge 10\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "diagnostic_codes": ["E-META-MOCK-IN-PROD"]
+    }
+  },
+  {
+    "id": "T2-F21-08",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch build emits W-META-WRAP-INLINED when world WrapFn targets cross-module inlined function",
+    "kind": "build_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"wrap-inlined-warn\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-a\", \"source\": \"path\", \"path\": \"./deps/dep-a\" },\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"./deps/dep-b\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"world\"] }\n  ]\n}\n",
+      "deps/dep-b/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-b\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depb/leaf.cinch\" }\n  ]\n}\n",
+      "deps/dep-b/depb/leaf.cinch": "export fast-leaf\n\n#[inline(always)]\nfast-leaf: Int -> [IO r] Int\nfast-leaf x = x + 1\n",
+      "deps/dep-a/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-a\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depa/caller.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"../dep-b\" }\n  ]\n}\n",
+      "deps/dep-a/depa/caller.cinch": "import depb/leaf (fast-leaf)\nexport call-leaf\n\ncall-leaf: Int -> [IO r] Int\ncall-leaf x = fast-leaf x\n",
+      "main.cinch": "import depa/caller (call-leaf)\nimport depb/leaf (fast-leaf)\nimport meta/compiler (wrap, World)\n\nlog-leaf: %borrow Int -> [IO r] Unit\nlog-leaf _ = ()\n\nfact compiler/WrapFn (\n  wrap/observe 'depb/leaf/fast-leaf 'main/log-leaf\n    |> wrap/scope World\n    |> wrap/priority 10\n)\n\nmain: [IO r] Int\nmain = do\n  v <- call-leaf 41\n  if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0,
+      "diagnostic_codes": ["W-META-WRAP-INLINED"]
+    }
+  },
+  {
+    "id": "T2-F21-09",
+    "tier": 2,
+    "features": ["F21"],
+    "title": "cinch build --preserve-wrap-hooks suppresses cross-module inlining and W-META-WRAP-INLINED",
+    "kind": "build_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"wrap-preserve-hooks\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-a\", \"source\": \"path\", \"path\": \"./deps/dep-a\" },\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"./deps/dep-b\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"world\"] }\n  ]\n}\n",
+      "deps/dep-b/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-b\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depb/leaf.cinch\" }\n  ]\n}\n",
+      "deps/dep-b/depb/leaf.cinch": "export fast-leaf\n\n#[inline(always)]\nfast-leaf: Int -> [IO r] Int\nfast-leaf x = x + 1\n",
+      "deps/dep-a/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-a\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depa/caller.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"../dep-b\" }\n  ]\n}\n",
+      "deps/dep-a/depa/caller.cinch": "import depb/leaf (fast-leaf)\nexport call-leaf\n\ncall-leaf: Int -> [IO r] Int\ncall-leaf x = fast-leaf x\n",
+      "main.cinch": "import depa/caller (call-leaf)\nimport depb/leaf (fast-leaf)\nimport meta/compiler (wrap, World)\n\nlog-leaf: %borrow Int -> [IO r] Unit\nlog-leaf _ = ()\n\nfact compiler/WrapFn (\n  wrap/observe 'depb/leaf/fast-leaf 'main/log-leaf\n    |> wrap/scope World\n    |> wrap/priority 10\n)\n\nmain: [IO r] Int\nmain = do\n  v <- call-leaf 41\n  if v == 42 then 0 else 1\n"
+    },
+    "args": ["--preserve-wrap-hooks"],
+    "expect": {
+      "exit_code": 0,
+      "output_not_contains": ["W-META-WRAP-INLINED"]
+    }
+  }
+]

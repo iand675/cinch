@@ -1,0 +1,98 @@
+{
+  "cases": [
+    {
+      "id": "T1-F13-01",
+      "tier": 1,
+      "features": ["F13", "F01"],
+      "title": "Lowercase slash stdlib imports and tight slash qualification",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-stdlib-renames\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import relation/eq as eq\nimport relation/ord (Ord, (<))\nimport data/compare (Compare, compare)\nimport data/list as list\nimport data/bytes as bytes\nimport data/path as path\nimport data/hash-map as hmap\nimport data/bytes-builder as bb\nimport data/json (JNum)\nimport text/json as json\nimport text/show (Show, show)\n\nmain: Int\nmain =\n  let xs = list/map (\\n -> n + 1) [1, 2, 3]\n      eq-ok = eq/(==) (list/length xs) 3\n      ord-ok = 1 < 2\n      cmp-ok = case compare 1 2 of\n        LT -> True\n        _ -> False\n      buf = bytes/bytes-new 4\n      len-ok = eq/(==) (bytes/bytes-len buf) 4\n      p = path/path-from-string \"tmp/demo.txt\"\n      path-ok = eq/(==) (path/path-to-string p) \"tmp/demo.txt\"\n      m = hmap/hash-map-insert-str \"k\" 7 hmap/hash-map-empty\n      map-ok = case hmap/hash-map-lookup-str \"k\" m of\n        Some v -> eq/(==) v 7\n        None -> False\n      built = bb/bb-finish (bb/bb-push-u8 (bb/bb-new ()) 65)\n      bb-ok = eq/(==) (bytes/bytes-len built) 1\n      jtxt = json/canonical-json (JNum 42)\n      json-ok = eq/(==) jtxt \"42\"\n      show-ok = eq/(==) (show 42) \"42\"\n  in if eq-ok && ord-ok && cmp-ok && len-ok && path-ok && map-ok && bb-ok && json-ok && show-ok then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F13-02",
+      "tier": 1,
+      "features": ["F13", "F09", "F11"],
+      "title": "Kept modules effect/io, effect/sequencing, and effect/process with Cinch [IO r] and <-?",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-kept-modules\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import effect/io (Config, ConfigError, read-config-bytes, parse-config)\nimport effect/sequencing (DirectSequencing)\nimport effect/process as process\nimport data/path as path\n\nload-cfg: path/Path -> [IO r] Result ConfigError Config\nload-cfg p = do\n  raw <-? read-config-bytes p\n  parse-config raw\n\nread-arg-count: [IO r] Result process/ProcessError Int\nread-arg-count = do\n  args <-? process/process-args ()\n  case args of\n    Nil -> Ok 0\n    Cons _ _ -> Ok 0\n\nmain: [IO r] Int\nmain = do\n  let _ = load-cfg (path/path-from-string \"config.bin\")\n  res <- read-arg-count\n  case res of\n    Ok n -> n\n    Err _ -> 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F13-03",
+      "tier": 1,
+      "features": ["F13"],
+      "title": "Compound-token override modules mvar, rwlock, tmvar, btree, chacha20-poly1305 plus algebra/semilattice and prelude",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-compound-tokens\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import prelude\nimport effect/concurrent/mvar (MVar, mvar-new)\nimport effect/concurrent/rwlock (RwLock, rwlock-new)\nimport effect/stm/tmvar (TMVar, tmvar-new-io)\nimport data/mutable (run-mut)\nimport data/mutable/btree (BTreeMap, btree-new, btree-size)\nimport crypto/chacha20-poly1305 (chacha-key-size)\nimport algebra/semilattice (Semilattice, is-at-least)\nimport algebra/monoid (All)\n\nuse-sync: [MVar, STM] Nat\nuse-sync = do\n  mv <- mvar-new (1: Int)\n  rw <- rwlock-new (2: Int)\n  tv <- tmvar-new-io (3: Int)\n  let _ = (mv, rw, tv)\n  chacha-key-size\n\ncheck-lattice: All -> All -> Bool\ncheck-lattice a b = is-at-least a b\n\nuse-btree: Unit -> U64\nuse-btree _ = run-mut (\\_ -> do\n  t <- (btree-new (): [Mut _] BTreeMap _ Int Int)\n  btree-size t)\n\nmain: Int\nmain =\n  let _ = use-btree ()\n      _ = check-lattice\n  in 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F13-04",
+      "tier": 1,
+      "features": ["F13", "F06", "F14"],
+      "title": "New Cinch stdlib modules optic, optic/mapped, and meta/* imports",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-new-stdlib\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import optic as optic\nimport optic/mapped as mapped\nimport meta/compiler as mc\nimport meta/ast as mast\nimport meta/lattice (BoolOr, Max, Set, Const)\nimport meta/derive as mderive\nimport meta/delegate as mdelegate\nimport meta/std as mstd\nimport meta/dataflow as mdf\nimport meta/taint as mtaint\n\ndata Box = { count: Int }\n\nmeta lattice Seen: BoolOr\nmeta lattice Peak (k: Nat): Max Nat\n\nread-count: Box -> Int\nread-count b = optic/get .count b\n\nmain: Int\nmain =\n  let b = Box { count = 0 }\n  in read-count b\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F13-05",
+      "tier": 1,
+      "features": ["F13", "F02"],
+      "title": ".cinchpkg omits redundant name matching path while retaining explicit name and facade override",
+      "kind": "build_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pkg-omit-name\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"domain/user.cinch\" },\n    { \"path\": \"service/auth.cinch\" },\n    { \"name\": \"app-facade\", \"path\": \"facade.cinch\", \"facade\": true },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "domain/user.cinch": "export User, mk-user\n\ndata User = { id: Int, name: String }\n\nmk-user: Int -> String -> User\nmk-user id name = User { id, name }\n",
+        "service/auth.cinch": "import domain/user (User)\nexport is-admin\n\nis-admin: User -> Bool\nis-admin u = u.id == 1\n",
+        "facade.cinch": "import domain/user\nimport service/auth\n\nexport module domain/user\nexport module service/auth\n",
+        "main.cinch": "import app-facade (mk-user, is-admin)\n\nmain: Int\nmain =\n  let u = mk-user 1 \"root\"\n  in if is-admin u then 0 else 1\n"
+      },
+      "args": ["main.cinch"],
+      "expect": {
+        "exit_code": 0,
+        "file_checks": {
+          ".e2e_out_bin": {
+            "exists": true
+          }
+        }
+      }
+    },
+    {
+      "id": "T1-F13-06",
+      "tier": 1,
+      "features": ["F13", "F12"],
+      "title": "Reject retired Draft 0.2 capitalized dotted module names with zero compatibility aliases",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f13-reject-old-names\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import Data.List\nimport Relation.Eq\nimport Effect.Io\nimport Text.Json\nimport Cinch.Driver\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["Data.List"]
+      }
+    }
+  ]
+}

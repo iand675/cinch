@@ -1,0 +1,413 @@
+[
+  {
+    "id": "T1-F20-01",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP initialize advertises R4 capabilities and resolves Cinch slash-qualified definition",
+    "kind": "lsp_session",
+    "files": {
+      "data/user.cinch": "import algebra/semigroup ((<>))\n\ndata User = { name: String }\n\ngreet: User -> String\ngreet u = \"hi \" <> u.name\n",
+      "main.cinch": "import data/user (User, greet)\n\nwelcome: String\nwelcome = greet (User { name = \"ada\" })\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/data/user.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import algebra/semigroup ((<>))\n\ndata User = { name: String }\n\ngreet: User -> String\ngreet u = \"hi \" <> u.name\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import data/user (User, greet)\n\nwelcome: String\nwelcome = greet (User { name = \"ada\" })\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/definition",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 3, "character": 11 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/semanticTokens/full",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "capabilities": [
+          { "path": "$.hoverProvider", "equals": true },
+          { "path": "$.completionProvider", "exists": true },
+          { "path": "$.inlayHintProvider", "exists": true },
+          { "path": "$.codeLensProvider", "exists": true },
+          { "path": "$.codeActionProvider", "exists": true },
+          { "path": "$.callHierarchyProvider", "exists": true }
+        ],
+        "diagnostics": [
+          { "uri": "{ws_uri}/data/user.cinch", "count": 0 },
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$..uri", "contains": "data/user.cinch" },
+          { "id": 3, "path": "$.result.data", "type": "list", "min_length": 1 }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-02",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP bidirectional optic autocomplete and segment-by-segment hover",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "import optic (get, set)\n\ndata Address = { city: String }\ndata User = { address: Address }\ndata Order = { user: User }\n\ncity-of: Order -> String\ncity-of o = get .user.address.city o\n\nincomplete-left: Order -> Order\nincomplete-left o = o |> set .user.\n\nincomplete-right: Order -> Order\nincomplete-right o = set .user. \"Portland\" o\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import optic (get, set)\n\ndata Address = { city: String }\ndata User = { address: Address }\ndata Order = { user: User }\n\ncity-of: Order -> String\ncity-of o = get .user.address.city o\n\nincomplete-left: Order -> Order\nincomplete-left o = o |> set .user.\n\nincomplete-right: Order -> Order\nincomplete-right o = set .user. \"Portland\" o\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 10, "character": 35 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 13, "character": 31 }
+        }
+      },
+      {
+        "id": 4,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 7, "character": 23 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "address" },
+          { "id": 3, "path": "$.result..label", "contains": "address" },
+          { "id": 4, "path": "$.result..value", "contains": "Lens" },
+          { "id": 4, "path": "$.result..value", "contains": "Address" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-03",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP hover displays canonical Scheme quantifiers (omitted vs explicit forall and inferred binders)",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "data Ref { r: Region } a = { val: a }\n\nid-auto: a -> a\nid-auto x = x\n\nflip-explicit: forall b a. a -> b -> (b, a)\nflip-explicit x y = (y, x)\n\nread-inferred: forall {r: Region} a. Ref r a -> a\nread-inferred ref = ref.val\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "data Ref { r: Region } a = { val: a }\n\nid-auto: a -> a\nid-auto x = x\n\nflip-explicit: forall b a. a -> b -> (b, a)\nflip-explicit x y = (y, x)\n\nread-inferred: forall {r: Region} a. Ref r a -> a\nread-inferred ref = ref.val\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 2, "character": 2 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 5, "character": 2 }
+        }
+      },
+      {
+        "id": 4,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 8, "character": 2 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result..value", "contains": "a -> a", "not_contains": "forall" },
+          { "id": 3, "path": "$.result..value", "contains": "forall b a." },
+          { "id": 4, "path": "$.result..value", "contains": "{r" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-04",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP inlayHint renders #[lsp-badge] lattice cells and built-in pure/effect badges",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "import data/set as set\nimport meta/lattice (Set)\n\n#[lsp-badge(\"PII\")]\nmeta lattice TouchesPii (fn: Symbol): Set String\n\nfact TouchesPii 'main/load-email = set/set-from-list [\"Email\"]\n\nload-email: String -> [IO r] String\nload-email s = s\n\npure-hash: U64 -> U64\npure-hash x = x + 1\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import data/set as set\nimport meta/lattice (Set)\n\n#[lsp-badge(\"PII\")]\nmeta lattice TouchesPii (fn: Symbol): Set String\n\nfact TouchesPii 'main/load-email = set/set-from-list [\"Email\"]\n\nload-email: String -> [IO r] String\nload-email s = s\n\npure-hash: U64 -> U64\npure-hash x = x + 1\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/inlayHint",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 12, "character": 19 }
+          }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result", "type": "list", "min_length": 1 },
+          { "id": 2, "path": "$.result..label", "contains": "PII" },
+          { "id": 2, "path": "$.result..label", "contains": "Email" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-05",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP codeLens surfaces derived types, meta table row counts, and WrapFn chains",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"codelens-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"derive\", \"wrap-observe\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\nimport text/show (Show)\nimport relation/eq (Eq)\nimport meta/derive/eq\nimport meta/derive/show\n\ndata Invoice = { id: U64 } deriving (Eq, Show)\n\nmeta table Route = { path: String }\nfact Route { path = \"/health\" }\n\nlog-call: %borrow String -> [IO r] Unit\nlog-call _ = ()\n\nhandle-req: String -> [IO r] String\nhandle-req s = s\n\nfact compiler/WrapFn (\n  wrap/observe 'main/handle-req 'main/log-call\n    |> wrap/priority 10\n)\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/compiler (wrap)\nimport text/show (Show)\nimport relation/eq (Eq)\nimport meta/derive/eq\nimport meta/derive/show\n\ndata Invoice = { id: U64 } deriving (Eq, Show)\n\nmeta table Route = { path: String }\nfact Route { path = \"/health\" }\n\nlog-call: %borrow String -> [IO r] Unit\nlog-call _ = ()\n\nhandle-req: String -> [IO r] String\nhandle-req s = s\n\nfact compiler/WrapFn (\n  wrap/observe 'main/handle-req 'main/log-call\n    |> wrap/priority 10\n)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/codeLens",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result", "type": "list", "min_length": 3 },
+          { "id": 2, "path": "$.result..title", "contains": "derived:" },
+          { "id": 2, "path": "$.result..title", "contains": "rows" },
+          { "id": 2, "path": "$.result..title", "contains": "wrapped:" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-06",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP meta/elab-info Infoview tactic state and live meta rule row-count hover",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "meta table Tag = { fn: Symbol }\n\ntarget-fn: Nat -> Nat\ntarget-fn n = n + 1\n\nadd-comm: (a: Nat) -> (b: Nat) -> a + b == b + a\nadd-comm a b = by simp\n\nmeta rule tag-target = do\n  f <- package/meta/functions\n  guard (f.name == \"target-fn\")\n  insert Tag { fn = f.symbol }\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta table Tag = { fn: Symbol }\n\ntarget-fn: Nat -> Nat\ntarget-fn n = n + 1\n\nadd-comm: (a: Nat) -> (b: Nat) -> a + b == b + a\nadd-comm a b = by simp\n\nmeta rule tag-target = do\n  f <- package/meta/functions\n  guard (f.name == \"target-fn\")\n  insert Tag { fn = f.symbol }\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "meta/elab-info",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 6, "character": 18 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 10, "character": 3 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result..goal_before", "exists": true },
+          { "id": 2, "path": "$.result..goal_after", "exists": true },
+          { "id": 3, "path": "$.result..value", "contains": "row" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T1-F20-07",
+    "tier": 1,
+    "features": ["F20"],
+    "title": "LSP meta attr completion in #[...] and O(1) prepareCallHierarchy",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "meta attr route (method: String, path: String) on Function\n\n#[route \"GET\" \"/ping\"]\ncallee-fn: Nat -> Nat\ncallee-fn x = x + 1\n\ncaller-fn: Nat -> Nat\ncaller-fn x = callee-fn x\n\n#[ro\ndraft-fn: Nat -> Nat\ndraft-fn x = x\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta attr route (method: String, path: String) on Function\n\n#[route \"GET\" \"/ping\"]\ncallee-fn: Nat -> Nat\ncallee-fn x = x + 1\n\ncaller-fn: Nat -> Nat\ncaller-fn x = callee-fn x\n\n#[ro\ndraft-fn: Nat -> Nat\ndraft-fn x = x\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 9, "character": 4 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/prepareCallHierarchy",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 3, "character": 2 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "route" },
+          { "id": 3, "path": "$.result", "type": "list", "min_length": 1 },
+          { "id": 3, "path": "$.result[0].name", "contains": "callee-fn" }
+        ]
+      }
+    }
+  }
+]

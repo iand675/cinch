@@ -1,0 +1,86 @@
+[
+  {
+    "id": "T2-F02-01",
+    "tier": 2,
+    "features": ["F02"],
+    "title": "Agda/Lean downward inheritance and non-mutating local shadowing in nested module",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "base: Int\nbase = 40\n\nmodule child\n  base: Int\n  base = 2\n\n  add-shadow: Int -> Int\n  add-shadow x = x + base\n\nmain: Int\nmain =\n  let parent-base = base in\n  let child-res = child/add-shadow parent-base in\n  if parent-base == 40 && child-res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F02-02",
+    "tier": 2,
+    "features": ["F02"],
+    "title": "Upward encapsulation prevents unqualified access to nested module item in parent",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "module secret\n  hidden-val: Int\n  hidden-val = 42\n\nmain: Int\nmain = hidden-val\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(unknown|unbound|hidden-val|not in scope)"]
+    }
+  },
+  {
+    "id": "T2-F02-03",
+    "tier": 2,
+    "features": ["F02"],
+    "title": "Duplicate module collision between nested module and sibling file is rejected",
+    "kind": "check_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/f02-dup\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"foo/bar\", \"path\": \"foo/bar.cinch\" },\n    { \"name\": \"foo\", \"path\": \"foo.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"order\": [\"foo/bar\", \"foo\", \"main\"]\n}\n",
+      "foo/bar.cinch": "x: Int\nx = 1\n",
+      "foo.cinch": "module bar\n  y: Int\n  y = 2\n",
+      "main.cinch": "import foo\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(duplicate|collision|foo/bar)"]
+    }
+  },
+  {
+    "id": "T2-F02-04",
+    "tier": 2,
+    "features": ["F02"],
+    "title": "Inner attribute #![...] placed after declarations is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "x: Int\nx = 1\n\n#![allow(unused)]\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(inner attribute|#\\!|top|start|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F02-05",
+    "tier": 2,
+    "features": ["F02", "F03"],
+    "title": "Explicit SPJ braced layout at root module level after inner attribute",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "#![allow(unused)]\n{ helper: Int -> Int\n; helper x = x + 1\n; main: Int\n; main = if helper 41 == 42 then 0 else 1\n}\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F02-06",
+    "tier": 2,
+    "features": ["F02"],
+    "title": "Qualified import aliasing and hiding with lowercase slash module paths",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/list as list\nimport data/option hiding (is-none)\n\nmain: Int\nmain =\n  let xs = list/reverse [1, 2, 3] in\n  let ok = is-some (Some 1) in\n  if list/length xs == 3 && ok then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

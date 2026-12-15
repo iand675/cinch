@@ -1,0 +1,314 @@
+[
+  {
+    "id": "T3-PAIR-22",
+    "tier": 3,
+    "features": ["F18", "F20", "F21"],
+    "title": "Parameterized meta/taint with BarrierGuard and shortest-witness emits SARIF 2.1.0 codeFlows",
+    "kind": "sarif",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-22\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"db/sql\", \"path\": \"db/sql.cinch\" },\n    { \"name\": \"security/sqli\", \"path\": \"security/sqli.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"security/sqli\", \"allow\": [\"diagnostics\", \"world\"] }\n  ]\n}\n",
+      "db/sql.cinch": "exec-raw: String -> [IO r] Unit\nexec-raw _ = ()\n\nis-valid-identifier: String -> Bool\nis-valid-identifier s = s /= \"\"\n",
+      "security/sqli.cinch": "import meta/compiler (diag)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport data/option (Some)\nimport db/sql (exec-raw, is-valid-identifier)\n\nnamed instance sql-injection-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'db/sql/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n\n  is-sanitizer _ = False\n\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'db/sql/is-valid-identifier g.cond_expr\n\nuse meta meta/taint (sql-injection-cfg) as sqli\n\nmeta rule report-sql-injection = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span \"untrusted input reaches raw SQL sink\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n  )\n",
+      "main.cinch": "import db/sql (exec-raw, is-valid-identifier)\nimport security/sqli\n\nmeta attr untrusted-input () on Function\n\n#[untrusted-input]\nread-param: String -> String\nread-param s = s\n\nunsafe-route: String -> [IO r] Unit\nunsafe-route raw = exec-raw (read-param raw)\n\nsafe-route: String -> [IO r] Unit\nsafe-route raw =\n  let name = read-param raw\n  in if is-valid-identifier name then exec-raw name else ()\n\nmain: [IO r] Int\nmain = 0\n"
+    },
+    "args": ["--format", "sarif"],
+    "expect": {
+      "exit_code": "nonzero",
+      "sarif_checks": {
+        "min_results": 1,
+        "max_results": 1,
+        "rule_ids": ["sql-injection"],
+        "has_code_flows": true,
+        "code_flow_contains": ["main.cinch", "unsafe-route"]
+      }
+    }
+  },
+  {
+    "id": "T3-PAIR-23",
+    "tier": 3,
+    "features": ["F18", "F20"],
+    "title": "IFDS meta/taint emits DiagnosticRelatedInformation in LSP and BarrierGuard edit clears it live",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-23\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"db/sql\", \"path\": \"db/sql.cinch\" },\n    { \"name\": \"security/sqli\", \"path\": \"security/sqli.cinch\" },\n    { \"name\": \"bad-route\", \"path\": \"bad-route.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"security/sqli\", \"allow\": [\"diagnostics\", \"world\"] }\n  ]\n}\n",
+      "db/sql.cinch": "meta attr untrusted-input () on Function\n\n#[untrusted-input]\nread-param: String -> String\nread-param s = s\n\nexec-raw: String -> [IO r] Unit\nexec-raw _ = ()\n\nis-valid-identifier: String -> Bool\nis-valid-identifier s = s /= \"\"\n",
+      "security/sqli.cinch": "import meta/compiler (diag)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport data/option (Some)\nimport db/sql (exec-raw, is-valid-identifier)\n\nnamed instance sql-injection-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'db/sql/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n\n  is-sanitizer _ = False\n\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'db/sql/is-valid-identifier g.cond_expr\n\nuse meta meta/taint (sql-injection-cfg) as sqli\n\nmeta rule report-sql-injection = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span \"untrusted input reaches raw SQL sink\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n  )\n",
+      "bad-route.cinch": "import db/sql (exec-raw, read-param)\nimport security/sqli\n\nroute-bad: String -> [IO r] Unit\nroute-bad raw = exec-raw (read-param raw)\n",
+      "main.cinch": "import db/sql (exec-raw, is-valid-identifier, read-param)\nimport security/sqli\n\nroute-handler: String -> [IO r] Unit\nroute-handler raw = exec-raw (read-param raw)\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/db/sql.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta attr untrusted-input () on Function\n\n#[untrusted-input]\nread-param: String -> String\nread-param s = s\n\nexec-raw: String -> [IO r] Unit\nexec-raw _ = ()\n\nis-valid-identifier: String -> Bool\nis-valid-identifier s = s /= \"\"\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/security/sqli.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/compiler (diag)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport data/option (Some)\nimport db/sql (exec-raw, is-valid-identifier)\n\nnamed instance sql-injection-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'db/sql/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n\n  is-sanitizer _ = False\n\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'db/sql/is-valid-identifier g.cond_expr\n\nuse meta meta/taint (sql-injection-cfg) as sqli\n\nmeta rule report-sql-injection = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span \"untrusted input reaches raw SQL sink\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n  )\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/bad-route.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import db/sql (exec-raw, read-param)\nimport security/sqli\n\nroute-bad: String -> [IO r] Unit\nroute-bad raw = exec-raw (read-param raw)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import db/sql (exec-raw, is-valid-identifier, read-param)\nimport security/sqli\n\nroute-handler: String -> [IO r] Unit\nroute-handler raw = exec-raw (read-param raw)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didChange",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch", "version": 2 },
+          "contentChanges": [
+            {
+              "text": "import db/sql (exec-raw, is-valid-identifier, read-param)\nimport security/sqli\n\nroute-handler: String -> [IO r] Unit\nroute-handler raw =\n  let name = read-param raw\n  in if is-valid-identifier name then exec-raw name else ()\n"
+            }
+          ]
+        },
+        "wait_diagnostics": true
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "diagnostic_codes": ["sql-injection"],
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          {
+            "uri": "{ws_uri}/bad-route.cinch",
+            "min_count": 1,
+            "contains_code": ["sql-injection"],
+            "has_related_info": true
+          },
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T3-PAIR-24",
+    "tier": 3,
+    "features": ["F18", "F20"],
+    "title": "compiler/HideSymbol hides unsafe symbols from LSP completion in #![safe] modules",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-24\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"unsafe-ops\", \"path\": \"unsafe-ops.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"unsafe-ops\", \"allow\": [\"scope\"] }\n  ]\n}\n",
+      "unsafe-ops.cinch": "import data/list as list\nimport data/option (is-some)\n\n#[unsafe]\nraw-ptr: Int -> Int\nraw-ptr x = x\n\nsafe-id: Int -> Int\nsafe-id x = x\n\n#[allow(meta-cartesian)]\nmeta rule enforce-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol hidden in #![safe]\",\n    span = m.span,\n  }\n",
+      "main.cinch": "#![safe]\nimport unsafe-ops\n\ncaller: Int -> Int\ncaller x = unsafe-ops/\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/unsafe-ops.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import data/list as list\nimport data/option (is-some)\n\n#[unsafe]\nraw-ptr: Int -> Int\nraw-ptr x = x\n\nsafe-id: Int -> Int\nsafe-id x = x\n\n#[allow(meta-cartesian)]\nmeta rule enforce-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol hidden in #![safe]\",\n    span = m.span,\n  }\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#![safe]\nimport unsafe-ops\n\ncaller: Int -> Int\ncaller x = unsafe-ops/\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 4, "character": 22 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "safe-id", "not_contains": "raw-ptr" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T3-PAIR-25",
+    "tier": 3,
+    "features": ["F16", "F18", "F21"],
+    "title": "HideSymbol + verified suggest_edit via cinch fix --strict replaces forbidden call with #![no-alloc]-clean helper",
+    "kind": "fix",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-25\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"ops\", \"path\": \"ops.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"ops\", \"allow\": [\"scope\", \"diagnostics\"] }\n  ]\n}\n",
+      "ops.cinch": "import meta/compiler (diag, TextEdit)\nimport data/list as list\nimport data/option (is-some)\n\n#[allocating]\nalloc-step: Int -> Int\nalloc-step x = x + 1\n\nfast-stack-step: Int -> Int\nfast-stack-step x = x + 1\n\n#[allow(meta-cartesian)]\nmeta rule hide-alloc-and-suggest = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"no-alloc\") m.attrs))\n  a <- package/meta/attrs { name = \"allocating\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"allocating call forbidden in #![no-alloc]\",\n    span = m.span,\n  }\n  c <- package/meta/calls { callee = a.target }\n  f <- package/meta/functions { symbol = c.caller, module = m.path }\n  r <- package/meta/core-returns { fn = f.symbol }\n  insert compiler/Diagnostic (\n    diag/error \"no-alloc-fix\" r.span \"replace alloc-step with fast-stack-step\"\n      |> diag/fix (TextEdit { span = r.span, new_text = \"ops/fast-stack-step x\" })\n  )\n",
+      "main.cinch": "#![no-alloc]\nimport ops\n\ncompute: Int -> Int\ncompute x = ops/alloc-step x\n\nmain: Int\nmain = if compute 41 == 42 then 0 else 1\n"
+    },
+    "args": ["--strict"],
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        "main.cinch": {
+          "exists": true,
+          "contains": ["ops/fast-stack-step x"],
+          "not_contains": ["ops/alloc-step"]
+        }
+      }
+    }
+  },
+  {
+    "id": "T3-PAIR-26",
+    "tier": 3,
+    "features": ["F14", "F17", "F21"],
+    "title": "Custom meta lattice Interval with #[widen-after(4)] converges and is explained via cinch meta explain",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-26\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "import meta/lattice (Lattice)\n\ndata Range | Bot | Span Int Int | Top\n\n#[unchecked-lattice]\ninstance Lattice Range\n  bottom = Bot\n  join a b = case (a, b) of\n    (Bot, x) -> x\n    (x, Bot) -> x\n    (Top, _) -> Top\n    (_, Top) -> Top\n    (Span l1 h1, Span l2 h2) -> Span (if l1 < l2 then l1 else l2) (if h1 > h2 then h1 else h2)\n  widen a b = case (a, b) of\n    (Span l1 h1, Span l2 h2) -> if l2 < l1 || h2 > h1 then Top else Span l1 h1\n    (_, x) -> x\n\n#[widen-after(4)]\nmeta lattice Interval (fn: Symbol): Range\n\nloop-fn: Int -> Int\nloop-fn n = if n <= 0 then 0 else loop-fn (n - 1)\n\nmeta rule seed-interval = do\n  f <- package/meta/functions { name = \"loop-fn\" }\n  join-cell Interval f.symbol (Span 0 1)\n\nmeta rule grow-interval = do\n  c <- package/meta/calls { callee = 'main/loop-fn }\n  Span lo hi <- package/Interval[c.callee]\n  join-cell Interval c.caller (Span lo (hi + 1))\n\nmain: Int\nmain = loop-fn 3\n"
+    },
+    "args": ["meta", "explain", "Interval", "main/loop-fn"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["Interval", "loop-fn", "seed-interval", "grow-interval"]
+    }
+  },
+  {
+    "id": "T3-PAIR-27",
+    "tier": 3,
+    "features": ["F17", "F19", "F21"],
+    "title": "cinch meta diff compares Interval lattice widening and added WrapFn across git commits",
+    "kind": "cli",
+    "git_init": true,
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-27\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\nimport meta/lattice (Max)\n\n#[widen-after(4)]\nmeta lattice Bound (fn: Symbol): Max Nat\n\nlog-op: %borrow Nat -> [IO r] Unit\nlog-op _ = ()\n\nwork: Nat -> [IO r] Nat\nwork n = n + 1\n\nfact Bound 'main/work = Max 10\n\nmain: [IO r] Int\nmain = 0\n"
+    },
+    "git_commits": [
+      {
+        "message": "widen bound and add WrapFn observer",
+        "files": {
+          "main.cinch": "import meta/compiler (wrap)\nimport meta/lattice (Max)\n\n#[widen-after(4)]\nmeta lattice Bound (fn: Symbol): Max Nat\n\nlog-op: %borrow Nat -> [IO r] Unit\nlog-op _ = ()\n\nwork: Nat -> [IO r] Nat\nwork n = n + 1\n\nfact Bound 'main/work = Max 100\n\nfact compiler/WrapFn (\n  wrap/observe 'main/work 'main/log-op\n    |> wrap/priority 10\n)\n\nmain: [IO r] Int\nmain = 0\n"
+        }
+      }
+    ],
+    "args": ["meta", "diff", "HEAD~1..HEAD"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["Bound", "WrapFn", "work"]
+    }
+  },
+  {
+    "id": "T3-PAIR-28",
+    "tier": 3,
+    "features": ["F06", "F19", "F20"],
+    "title": "Combined LSP session: optic .user. completion, #[lsp-badge] inlayHint, WrapFn codeLens, and meta rule row-count hover",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-lsp-cli-28\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\"] }\n  ]\n}\n",
+      "main.cinch": "import optic (get, set)\nimport meta/compiler (wrap)\nimport meta/lattice (BoolOr)\n\ndata User = { name: String }\ndata Order = { user: User }\n\n#[lsp-badge(\"AUDITED\")]\nmeta lattice Audited (fn: Symbol): BoolOr\n\nlog-op: %borrow Order -> [IO r] Unit\nlog-op _ = ()\n\nprocess-order: Order -> [IO r] String\nprocess-order o = get .user.name o\n\nedit-order: Order -> Order\nedit-order o = set .user.\n\nmeta rule mark-audited = do\n  f <- package/meta/functions\n  guard (f.name == \"process-order\")\n  join-cell Audited f.symbol True\n\nfact compiler/WrapFn (\n  wrap/observe 'main/process-order 'main/log-op\n    |> wrap/priority 10\n)\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import optic (get, set)\nimport meta/compiler (wrap)\nimport meta/lattice (BoolOr)\n\ndata User = { name: String }\ndata Order = { user: User }\n\n#[lsp-badge(\"AUDITED\")]\nmeta lattice Audited (fn: Symbol): BoolOr\n\nlog-op: %borrow Order -> [IO r] Unit\nlog-op _ = ()\n\nprocess-order: Order -> [IO r] String\nprocess-order o = get .user.name o\n\nedit-order: Order -> Order\nedit-order o = set .user.\n\nmeta rule mark-audited = do\n  f <- package/meta/functions\n  guard (f.name == \"process-order\")\n  join-cell Audited f.symbol True\n\nfact compiler/WrapFn (\n  wrap/observe 'main/process-order 'main/log-op\n    |> wrap/priority 10\n)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 17, "character": 25 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/inlayHint",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 27, "character": 1 }
+          }
+        }
+      },
+      {
+        "id": 4,
+        "method": "textDocument/codeLens",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" }
+        }
+      },
+      {
+        "id": 5,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 21, "character": 3 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "name" },
+          { "id": 3, "path": "$.result..label", "contains": "AUDITED" },
+          { "id": 4, "path": "$.result..title", "contains": "wrapped:" },
+          { "id": 5, "path": "$.result..value", "contains": "row" }
+        ]
+      }
+    }
+  }
+]

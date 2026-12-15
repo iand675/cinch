@@ -40,6 +40,7 @@ fn decision_constructors_check_erasure_metadata_and_source_evidence() {
         ("indexed coverage does not drop a feasible alternative", "data Signal (channels: Nat)\n    | Mono: Int -> Signal 1\n    | Other: Int -> Signal 1\n  observe: Signal 1 -> Int\n  observe signal = case signal of Mono x -> x", false),
         ("indexed coverage does not treat a symbolic mismatch as impossible", "data Signal (channels: Nat)\n    | Mono: Int -> Signal 1\n    | Stereo: Int -> Int -> Signal 2\n  observe: forall (n: Nat). Signal n -> Int\n  observe signal = case signal of {}", false),
         ("indexed coverage respects normalized closed arithmetic", "data Signal (channels: Nat)\n    | Mono: Int -> Signal (1 + 0)\n    | Stereo: Int -> Int -> Signal (1 + 1)\n  observe: Signal 1 -> Int\n  observe signal = case signal of Mono x -> x", true),
+        ("indexed coverage refutes a multiplicative lower bound", "data Signal (channels: Nat)\n    | Mono: Int -> Signal 1\n    | Wide: forall (n: Nat). Int -> Signal ((n + 1) * 2)\n  observe: Signal 1 -> Int\n  observe signal = case signal of Mono x -> x", true),
 
         ("record declared Nat field controls literal carrier", "data User = {\n    age: Nat,\n    name: String,\n  user: User,\n  user = User { name = \"Ada\", age = 36 },\n}", true),
         ("record expected generic result controls literal carrier", "data Box a = {\n    value: a,\n  box: Box Nat,\n  box = Box { value = 36 },\n}", true),

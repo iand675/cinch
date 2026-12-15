@@ -1,0 +1,438 @@
+[
+  {
+    "id": "T2-F20-01",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP emits edit-distance typo diagnostic and target mismatch diagnostic for meta attr",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "meta attr route (path: String) on Function\n\n#[rute \"/health\"]\nok-fn: Int -> Int\nok-fn x = x\n\n#[route \"/bad\"]\ndata BadTarget = { a: Int }\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta attr route (path: String) on Function\n\n#[rute \"/health\"]\nok-fn: Int -> Int\nok-fn x = x\n\n#[route \"/bad\"]\ndata BadTarget = { a: Int }\n"
+          }
+        },
+        "wait_diagnostics": true
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          {
+            "uri": "{ws_uri}/main.cinch",
+            "min_count": 2,
+            "contains_message": ["rute", "route", "Function"]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-02",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP filters compiler/HideSymbol targets from completion and flags usage with E-META-HIDDEN-SYMBOL",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"hide-lsp-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"unsafe-ops\", \"path\": \"unsafe-ops.cinch\" },\n    { \"name\": \"rules\", \"path\": \"rules.cinch\" },\n    { \"name\": \"safe-comp\", \"path\": \"safe-comp.cinch\" },\n    { \"name\": \"safe-use\", \"path\": \"safe-use.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"rules\", \"allow\": [\"scope\"] }\n  ]\n}\n",
+      "unsafe-ops.cinch": "#[unsafe]\nraw-ptr: Int -> Int\nraw-ptr x = x\n\nraw-safe: Int -> Int\nraw-safe x = x\n",
+      "rules.cinch": "import meta/compiler\nimport data/list as list\nimport data/option (is-some)\n\n#[allow(meta-cartesian)]\nmeta rule hide-unsafe-in-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol forbidden in #![safe] module\",\n    span = m.span,\n  }\n",
+      "safe-comp.cinch": "#![safe]\nimport unsafe-ops\n\ntry-it: Int -> Int\ntry-it x = unsafe-ops/raw-\n",
+      "safe-use.cinch": "#![safe]\nimport unsafe-ops (raw-ptr)\n\nbad-use: Int -> Int\nbad-use x = raw-ptr x\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/unsafe-ops.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#[unsafe]\nraw-ptr: Int -> Int\nraw-ptr x = x\n\nraw-safe: Int -> Int\nraw-safe x = x\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/rules.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/compiler\nimport data/list as list\nimport data/option (is-some)\n\n#[allow(meta-cartesian)]\nmeta rule hide-unsafe-in-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol forbidden in #![safe] module\",\n    span = m.span,\n  }\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/safe-comp.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#![safe]\nimport unsafe-ops\n\ntry-it: Int -> Int\ntry-it x = unsafe-ops/raw-\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/safe-comp.cinch" },
+          "position": { "line": 4, "character": 26 }
+        }
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/safe-use.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#![safe]\nimport unsafe-ops (raw-ptr)\n\nbad-use: Int -> Int\nbad-use x = raw-ptr x\n"
+          }
+        },
+        "wait_diagnostics": true
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "raw-safe", "not_contains": "raw-ptr" }
+        ],
+        "diagnostics": [
+          {
+            "uri": "{ws_uri}/safe-use.cinch",
+            "min_count": 1,
+            "contains_code": ["E-META-HIDDEN-SYMBOL"]
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-03",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP codeAction marks typechecked suggest_edit as verified and excludes or unmarks ill-typed edit",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"codeaction-verify\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (diag, TextEdit)\n\ngood-helper: Int -> Int\ngood-helper x = x\n\ngood-fix-target: Int -> Int\ngood-fix-target x = x + 0\n\nbad-fix-target: Int -> Int\nbad-fix-target x = x + 1\n\nmeta lint emit-good-and-bad-fixes = do\n  r1 <- package/meta/core-returns { fn = 'main/good-fix-target }\n  insert compiler/Diagnostic (\n    diag/warning \"good-lint\" r1.span \"replace with good-helper x\"\n      |> diag/fix (TextEdit { span = r1.span, new_text = \"good-helper x\" })\n  )\n  r2 <- package/meta/core-returns { fn = 'main/bad-fix-target }\n  insert compiler/Diagnostic (\n    diag/warning \"bad-lint\" r2.span \"ill-typed suggestion\"\n      |> diag/fix (TextEdit { span = r2.span, new_text = \"\\\"not-an-int\\\"\" })\n  )\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/compiler (diag, TextEdit)\n\ngood-helper: Int -> Int\ngood-helper x = x\n\ngood-fix-target: Int -> Int\ngood-fix-target x = x + 0\n\nbad-fix-target: Int -> Int\nbad-fix-target x = x + 1\n\nmeta lint emit-good-and-bad-fixes = do\n  r1 <- package/meta/core-returns { fn = 'main/good-fix-target }\n  insert compiler/Diagnostic (\n    diag/warning \"good-lint\" r1.span \"replace with good-helper x\"\n      |> diag/fix (TextEdit { span = r1.span, new_text = \"good-helper x\" })\n  )\n  r2 <- package/meta/core-returns { fn = 'main/bad-fix-target }\n  insert compiler/Diagnostic (\n    diag/warning \"bad-lint\" r2.span \"ill-typed suggestion\"\n      |> diag/fix (TextEdit { span = r2.span, new_text = \"\\\"not-an-int\\\"\" })\n  )\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/codeAction",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "range": {
+            "start": { "line": 6, "character": 20 },
+            "end": { "line": 6, "character": 25 }
+          },
+          "context": { "diagnostics": [] }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/codeAction",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "range": {
+            "start": { "line": 9, "character": 19 },
+            "end": { "line": 9, "character": 24 }
+          },
+          "context": { "diagnostics": [] }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result", "type": "list", "min_length": 1 },
+          { "id": 2, "path": "$.result..title", "contains": "verified" },
+          { "id": 3, "path": "$.result", "type": "list" },
+          { "id": 3, "path": "$.result[?(@.isPreferred == true)]", "max_length": 0 }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-04",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP maps cross-module compiler/Diagnostic.code_flow to DiagnosticRelatedInformation",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"flow-lsp-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"src-mod\", \"path\": \"src-mod.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+      "src-mod.cinch": "meta attr untrusted () on Function\n\n#[untrusted]\nread-input: String -> String\nread-input s = s\n",
+      "main.cinch": "import meta/compiler (diag)\nimport src-mod (read-input)\n\nraw-sink: String -> String\nraw-sink s = s\n\nhandler: String -> String\nhandler x = raw-sink (read-input x)\n\nmeta lint cross-mod-flow = do\n  a <- package/meta/attrs { name = \"untrusted\" }\n  c <- package/meta/calls { callee = a.target }\n  s <- package/meta/calls { caller = c.caller }\n  guard (s.callee == 'main/raw-sink)\n  insert compiler/Diagnostic (\n    diag/error \"tainted-flow\" s.span \"untrusted input reaches raw-sink\"\n      |> diag/path [(a.span, \"untrusted source in src-mod\"), (s.span, \"sink call in main\")]\n  )\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/src-mod.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta attr untrusted () on Function\n\n#[untrusted]\nread-input: String -> String\nread-input s = s\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/compiler (diag)\nimport src-mod (read-input)\n\nraw-sink: String -> String\nraw-sink s = s\n\nhandler: String -> String\nhandler x = raw-sink (read-input x)\n\nmeta lint cross-mod-flow = do\n  a <- package/meta/attrs { name = \"untrusted\" }\n  c <- package/meta/calls { callee = a.target }\n  s <- package/meta/calls { caller = c.caller }\n  guard (s.callee == 'main/raw-sink)\n  insert compiler/Diagnostic (\n    diag/error \"tainted-flow\" s.span \"untrusted input reaches raw-sink\"\n      |> diag/path [(a.span, \"untrusted source in src-mod\"), (s.span, \"sink call in main\")]\n  )\n"
+          }
+        },
+        "wait_diagnostics": true
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          {
+            "uri": "{ws_uri}/main.cinch",
+            "min_count": 1,
+            "contains_message": ["untrusted input reaches raw-sink"],
+            "has_related_info": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-05",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP OpticSeg::Incomplete recovers AST, flags dependent field as read-only Getter, and clears on didChange",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "import optic (get)\nimport data/bytes (Bytes, bytes-len)\n\ndata BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\npeek-bytes: BoundedBytes 16 -> Bytes\npeek-bytes b = get .\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import optic (get)\nimport data/bytes (Bytes, bytes-len)\n\ndata BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\npeek-bytes: BoundedBytes 16 -> Bytes\npeek-bytes b = get .\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 9, "character": 20 }
+        }
+      },
+      {
+        "method": "textDocument/didChange",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch", "version": 2 },
+          "contentChanges": [
+            {
+              "text": "import optic (get)\nimport data/bytes (Bytes, bytes-len)\n\ndata BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\npeek-bytes: BoundedBytes 16 -> Bytes\npeek-bytes b = get .bytes b\n"
+            }
+          ]
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 3,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 8, "character": 2 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "bytes" },
+          { "id": 2, "path": "$.result..detail", "contains": "Getter" },
+          { "id": 3, "path": "$.result..value", "contains": "BoundedBytes" }
+        ],
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-06",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP didChange clears meta attr typo diagnostic and preserves hot inlayHint state",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "meta attr route (path: String) on Function\n\n#[rute \"/ok\"]\nok-handler: Int -> Int\nok-handler x = x + 1\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "meta attr route (path: String) on Function\n\n#[rute \"/ok\"]\nok-handler: Int -> Int\nok-handler x = x + 1\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didChange",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch", "version": 2 },
+          "contentChanges": [
+            {
+              "text": "meta attr route (path: String) on Function\n\n#[route \"/ok\"]\nok-handler: Int -> Int\nok-handler x = x + 1\n"
+            }
+          ]
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/inlayHint",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 4, "character": 20 }
+          }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "diagnostic_codes": ["rute"],
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result", "type": "list" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F20-07",
+    "tier": 2,
+    "features": ["F20"],
+    "title": "LSP rejects retired Draft 0.2 syntax in one file without crashing server for valid files",
+    "kind": "lsp_session",
+    "files": {
+      "legacy.cinch": "module Legacy where\n  x :: Int\n  x = 1\n",
+      "main.cinch": "ok: Int\nok = 42\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/legacy.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "module Legacy where\n  x :: Int\n  x = 1\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "ok: Int\nok = 42\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/main.cinch" },
+          "position": { "line": 0, "character": 0 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "diagnostics": [
+          { "uri": "{ws_uri}/legacy.cinch", "min_count": 1 },
+          { "uri": "{ws_uri}/main.cinch", "count": 0 }
+        ],
+        "responses": [
+          { "id": 2, "path": "$.result..value", "contains": "Int" }
+        ]
+      }
+    }
+  }
+]

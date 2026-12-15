@@ -1,0 +1,620 @@
+[
+  {
+    "id": "T4-APP-01",
+    "tier": 4,
+    "features": ["F01", "F02", "F03", "F04", "F05", "F09", "F13", "F18"],
+    "title": "T4-APP-01: Multi-package HTTP/Router app with nested modules, implicit instances, and world-scoped open data routes",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/http-service\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"router-core\", \"source\": \"path\", \"path\": \"./deps/router-core\" },\n    { \"name\": \"users-plugin\", \"source\": \"path\", \"path\": \"./deps/users-plugin\" }\n  ]\n}\n",
+      "deps/router-core/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"router-core\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"http/router.cinch\" }\n  ]\n}\n",
+      "deps/router-core/http/router.cinch": "#![safe]\nimport algebra/semigroup ((<>))\nimport data/hash-map (HashMap, hash-map-empty, hash-map-insert-str, hash-map-lookup-str)\nimport relation/eq ((==))\nexport Request, Response, Route, HealthRoute, dispatch-base, ok-resp, match-header\n\ndata Request = {\n  method: String,\n  path: String,\n  headers: HashMap String String,\n}\n\ndata Response = {\n  status: Int,\n  body: String,\n}\n\nsignature RenderResp a\n  render-resp: a -> Response\n\ninstance RenderResp Response\n  render-resp r = r\n\nopen data Route (scope = world)\n  | HealthRoute\n\nmodule middleware\n  module headers\n    require-tenant: Request -> Option String\n    require-tenant req = hash-map-lookup-str \"x-tenant\" req.headers\n\nok-resp: String -> Response\nok-resp msg = Response { status = 200, body = \"ok:\" <> msg }\n\nmatch-header: Request -> String\nmatch-header req = case middleware/headers/require-tenant req of\n  Some t -> t\n  None -> \"anon\"\n\ndispatch-base: Route -> Request -> [IO r] Response\ndispatch-base rt req = case rt of\n  HealthRoute -> ok-resp (\"health@\" <> match-header req)\n  _ -> Response { status = 404, body = \"unhandled\" }\n",
+      "deps/users-plugin/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"users-plugin\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"users/routes.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"router-core\", \"source\": \"path\", \"path\": \"../router-core\" }\n  ]\n}\n",
+      "deps/users-plugin/users/routes.cinch": "import http/router (Route, Request, Response, ok-resp, match-header)\nimport algebra/semigroup ((<>))\nimport text/show (show)\nexport GetUserRoute, CreateUserRoute, handle-users\n\nextend http/router/Route\n  | GetUserRoute Nat\n  | CreateUserRoute String\n\nhandle-users: Route -> Request -> [IO r] Option Response\nhandle-users rt req = case rt of\n  GetUserRoute uid -> Some (ok-resp (\"user:\" <> show uid <> \":\" <> match-header req))\n  CreateUserRoute name -> Some (ok-resp (\"created:\" <> name))\n  _ -> None\n",
+      "main.cinch": "import http/router (Route, HealthRoute, Request, Response, dispatch-base)\nimport users/routes (GetUserRoute, CreateUserRoute, handle-users)\nimport data/hash-map (hash-map-empty, hash-map-insert-str)\nimport relation/eq ((==))\n\nextend http/router/Route\n  | AdminPing\n\nroute-all: Route -> Request -> [IO r] Response\nroute-all rt req = case rt of\n  AdminPing -> Response { status = 204, body = \"\" }\n  _ -> case handle-users rt req of\n    Some resp -> resp\n    None -> dispatch-base rt req\n\nmain: [IO r] Int\nmain = do\n  let hdrs = hash-map-insert-str \"x-tenant\" \"acme\" hash-map-empty\n      req0 = Request { method = \"GET\", path = \"/users/7\", headers = hdrs }\n      req1 = Request { ..req0, path = \"/health\" }\n  r1 <- route-all (GetUserRoute 7) req0\n  r2 <- route-all HealthRoute req1\n  r3 <- route-all AdminPing req1\n  if r1.status == 200 && r1.body == \"ok:user:7:acme\" && r2.body == \"ok:health@acme\" && r3.status == 204\n  then 0\n  else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP-02",
+    "tier": 4,
+    "features": ["F05", "F06", "F09", "F11", "F13"],
+    "title": "T4-APP-02: Domain modeling with deep Optic/IxOptic, Compose (>>>), %1 linear Tx, <-?, do (Result), and inline handle",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/billing-optics\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"domain/types.cinch\" },\n    { \"path\": \"domain/billing.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "domain/types.cinch": "import data/list (List)\nimport data/hash-map (HashMap)\nexport Contact, Customer, LineItem, Invoice, AccountState, TxHandle, BillingErr, EmptyCart, MissingTenant\n\ndata Contact = { email: String }\ndata Customer = { name: String, contact: Option Contact }\ndata LineItem = { sku: String, cents: Nat, taxable: Bool }\ndata Invoice = { customer: Customer, items: List LineItem, meta_tags: HashMap String String }\ndata AccountState = { active: Bool, invoices: List Invoice }\n\ndata TxHandle = { tx_id: Nat, balance_cents: Nat }\n\ndata BillingErr\n  | EmptyCart\n  | MissingTenant\n",
+      "domain/billing.cinch": "import optic (get, set, over, preview, iover, ito-list, to-list, filtered, (>>>))\nimport data/list (List, foldr, list-length)\nimport data/result (Result, Ok, Err)\nimport data/option (Option, Some, None)\nimport effect/throw (Throw, throw)\nimport domain/types (Invoice, AccountState, TxHandle, BillingErr, EmptyCart, MissingTenant)\nexport taxable-total, apply-tax-bonus, read-customer-email, commit-tx, validate-invoice\n\ntaxable-total: AccountState -> Nat\ntaxable-total st =\n  let tax-optic = .invoices.[] >>> .items.[] >>> filtered .taxable >>> .cents\n      vals = to-list tax-optic st\n  in foldr (+) 0 vals\n\napply-tax-bonus: AccountState -> AccountState\napply-tax-bonus st = iover (.invoices.[].items.[].cents) (\\(_, idx) c -> c + idx) st\n\nread-customer-email: Invoice -> Option String\nread-customer-email inv = preview (.customer.contact.Some.email) inv\n\nvalidate-invoice: Invoice -> Result BillingErr Nat\nvalidate-invoice inv = do\n  _ <-? (case preview (.meta_tags.[\"tenant\"]) inv of\n    Some _ -> Ok ()\n    None -> Err MissingTenant)\n  n <-? (if list-length inv.items == 0 then Err EmptyCart else Ok (list-length inv.items))\n  Ok n\n\ncharge-linear: TxHandle %1 -> Nat -> TxHandle %1\ncharge-linear tx delta = over .balance_cents (\\b -> b + delta) tx\n\nassert-nonzero: Nat -> [Throw BillingErr] Nat\nassert-nonzero n = if n == 0 then throw EmptyCart else n\n\ncommit-tx: TxHandle %1 -> AccountState -> Result BillingErr Nat\ncommit-tx tx st =\n  let total = taxable-total st\n      checked = handle assert-nonzero total with Throw BillingErr\n        return v -> Ok v\n        throw err resume _ -> Err err\n      tx2 = charge-linear tx (case checked of Ok v -> v ; Err _ -> 0)\n      final-bal = case tx2 of TxHandle { balance_cents, .. } -> balance_cents\n  in do (Result)\n    _ <- checked\n    Ok final-bal\n",
+      "main.cinch": "import domain/types (Contact, Customer, LineItem, Invoice, AccountState, TxHandle, BillingErr)\nimport domain/billing (taxable-total, apply-tax-bonus, read-customer-email, commit-tx, validate-invoice)\nimport optic (set, ito-list)\nimport data/hash-map (hash-map-empty, hash-map-insert-str)\nimport data/list (list-length)\n\nmain: Int\nmain =\n  let i0 = Invoice {\n        customer = Customer { name = \"Ada\", contact = Some (Contact { email = \"old@x.io\" }) },\n        items = [LineItem { sku = \"A\", cents = 20, taxable = True }, LineItem { sku = \"B\", cents = 99, taxable = False }, LineItem { sku = \"C\", cents = 22, taxable = True }],\n        meta_tags = hash-map-insert-str \"tenant\" \"t1\" hash-map-empty\n      }\n      i1 = set (.customer.contact.Some.email) \"ada@cinch.dev\" i0\n      st0 = AccountState { active = True, invoices = [i1] }\n      st1 = apply-tax-bonus st0\n      ixs = ito-list (.invoices.[].items.[].cents) st1\n      ok-email = case read-customer-email i1 of Some e -> e == \"ada@cinch.dev\" ; None -> False\n      ok-val = case validate-invoice i1 of Ok n -> n == 3 ; Err _ -> False\n      tx0 = TxHandle { tx_id = 1, balance_cents = 10 }\n      res = commit-tx tx0 st0\n      ok-tx = case res of Ok b -> b == 52 ; Err _ -> False\n  in if ok-email && ok-val && ok-tx && taxable-total st0 == 42 && list-length ixs == 3 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP-03",
+    "tier": 4,
+    "features": ["F02", "F04", "F15", "F16"],
+    "title": "T4-APP-03: Mutually recursive Module SCC (model/account <-> model/ledger) with ParamNeeds relational deriving",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/scc-derive\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"model/account.cinch\" },\n    { \"path\": \"model/ledger.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "model/account.cinch": "import model/ledger (LedgerEntry, sum-entries)\nimport meta/derive\nimport meta/derive/eq\nimport meta/derive/show\nimport text/json (ToJson)\nimport text/json/derive as json\nimport data/list (List)\nexport AccountId, Account, mk-account, account-balance\n\ndata AccountId = { raw: Int } deriving (Eq, Show, ToJson (json/snake-case))\n\ndata Account tag a = {\n  account-id: AccountId,\n  payload: a,\n  entries: List LedgerEntry\n} deriving (Eq, Show, ToJson (json/snake-case))\n\nmk-account: Int -> a -> List LedgerEntry -> Account tag a\nmk-account idVal p es = Account { account-id = AccountId { raw = idVal }, payload = p, entries = es }\n\naccount-balance: Account tag a -> Int\naccount-balance acc = sum-entries acc.entries\n",
+      "model/ledger.cinch": "import model/account (AccountId)\nimport meta/derive\nimport meta/derive/eq\nimport meta/derive/show\nimport text/json (ToJson)\nimport text/json/derive as json\nimport data/list (List, Nil, Cons)\nexport LedgerEntry, sum-entries\n\ndata LedgerEntry = {\n  owner-id: AccountId,\n  delta-cents: Int\n} deriving (Eq, Show, ToJson (json/snake-case))\n\nsum-entries: List LedgerEntry -> Int\nsum-entries xs = case xs of\n  Nil -> 0\n  Cons e rest -> e.delta-cents + sum-entries rest\n",
+      "main.cinch": "import model/account (AccountId, Account, mk-account, account-balance)\nimport model/ledger (LedgerEntry)\nimport relation/eq ((==))\nimport text/json (to-json, canonical-json)\nimport data/string (string-has-substring)\n\ndata NoEqMarker = NoEqMarker\n\nmeta table SccSeen = { acct: AccountId }\nfact SccSeen { acct = AccountId { raw = 1 } }\n\nmain: Int\nmain =\n  let aid = AccountId { raw = 1 }\n      entries = [LedgerEntry { owner-id = aid, delta-cents = 20 }, LedgerEntry { owner-id = aid, delta-cents = 22 }]\n      a1: Account NoEqMarker Int = mk-account 1 99 entries\n      a2: Account NoEqMarker Int = mk-account 1 99 entries\n      js = canonical-json (to-json a1)\n  in if a1 == a2 && account-balance a1 == 42 && string-has-substring \"\\\"account_id\\\"\" js then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP03-02",
+    "tier": 4,
+    "features": ["F02", "F04", "F15", "F16", "F21"],
+    "title": "T4-APP-03 (Part 2): Verify .cpk CINCHPK1 (format version 1, schema 11) scc_hash, meta_schemas, and zero .cinchif emission via cinch iface dump --json",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/scc-derive\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"model/account.cinch\" },\n    { \"path\": \"model/ledger.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "model/account.cinch": "import model/ledger (LedgerEntry, sum-entries)\nimport meta/derive\nimport meta/derive/eq\nimport data/list (List)\nexport AccountId, Account, SccTag\n\nmeta table SccTag = { label: String }\nfact SccTag { label = \"account-scc\" }\n\ndata AccountId = { raw: Int } deriving (Eq)\ndata Account tag a = { account-id: AccountId, payload: a, entries: List LedgerEntry } deriving (Eq)\n",
+      "model/ledger.cinch": "import model/account (AccountId)\nimport meta/derive\nimport meta/derive/eq\nimport data/list (List, Nil, Cons)\nexport LedgerEntry, sum-entries\n\ndata LedgerEntry = { owner-id: AccountId, delta-cents: Int } deriving (Eq)\n\nsum-entries: List LedgerEntry -> Int\nsum-entries xs = case xs of\n  Nil -> 0\n  Cons e rest -> e.delta-cents + sum-entries rest\n",
+      "main.cinch": "import model/account (AccountId)\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["iface", "dump", "model/account", "--json"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["scc_hash", "meta_schemas", "meta_facts", "call_summary", "SccTag"],
+      "file_checks": {
+        "model/account.cinchif": { "exists": false },
+        "build/model/account.cinchif": { "exists": false }
+      }
+    }
+  },
+  {
+    "id": "T4-APP-04",
+    "tier": 4,
+    "features": ["F14", "F16", "F18", "F21"],
+    "title": "T4-APP-04: Multi-module meta/taint IFDS pipeline with BarrierGuard emits SARIF 2.1.0 codeFlows",
+    "kind": "sarif",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/sec-pipeline\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"http/req.cinch\" },\n    { \"path\": \"db/sql.cinch\" },\n    { \"path\": \"security/sqli.cinch\" },\n    { \"path\": \"routes/orders.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"security/sqli\", \"allow\": [\"diagnostics\", \"world\"] }\n  ]\n}\n",
+      "http/req.cinch": "export query-param\n\nmeta attr untrusted-input () on Function\n\n#[untrusted-input]\nquery-param: String -> String\nquery-param s = s\n",
+      "db/sql.cinch": "export exec-raw, exec-param, is-valid-order-id\n\nexec-raw: String -> [IO r] Int\nexec-raw _ = 0\n\nexec-param: String -> [IO r] Int\nexec-param _ = 0\n\nis-valid-order-id: String -> Bool\nis-valid-order-id s = s /= \"\"\n",
+      "security/sqli.cinch": "import meta/compiler (diag, TextEdit)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport data/option (Some)\nimport db/sql (exec-raw, is-valid-order-id)\n\nnamed instance sqli-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'db/sql/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n\n  is-sanitizer _ = False\n\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'db/sql/is-valid-order-id g.cond_expr\n\nuse meta meta/taint (sqli-cfg) as sqli\n\nmeta rule report-sqli = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span\n      \"untrusted query param reaches raw SQL sink `db/sql/exec-raw`\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n      |> diag/fix (TextEdit { span = hit.sink_span, new_text = \"exec-param q\" })\n  )\n",
+      "routes/orders.cinch": "import http/req (query-param)\nimport db/sql (exec-raw, exec-param, is-valid-order-id)\nexport unsafe-search, safe-search\n\nunsafe-search: String -> [IO r] Int\nunsafe-search raw =\n  let q = query-param raw\n  in exec-raw q\n\nsafe-search: String -> [IO r] Int\nsafe-search raw =\n  let q = query-param raw\n  in if is-valid-order-id q then exec-raw q else 1\n",
+      "main.cinch": "import security/sqli\nimport routes/orders (unsafe-search, safe-search)\n\nmain: [IO r] Int\nmain = do\n  _ <- unsafe-search \"123\"\n  safe-search \"123\"\n"
+    },
+    "args": ["--format", "sarif"],
+    "expect": {
+      "exit_code": [0, 1],
+      "sarif_checks": {
+        "min_results": 1,
+        "max_results": 1,
+        "rule_ids": ["sql-injection"],
+        "has_code_flows": true,
+        "code_flow_contains": ["routes/orders.cinch", "unsafe-search"]
+      }
+    }
+  },
+  {
+    "id": "T4-APP04-02",
+    "tier": 4,
+    "features": ["F14", "F16", "F18", "F21"],
+    "title": "T4-APP-04 (Part 2): cinch fix --strict applies verified suggest_edit from meta/taint diagnostic",
+    "kind": "fix",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/sec-fix\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"http/req.cinch\" },\n    { \"path\": \"db/sql.cinch\" },\n    { \"path\": \"security/sqli.cinch\" },\n    { \"path\": \"routes/orders.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"security/sqli\", \"allow\": [\"diagnostics\", \"world\"] }\n  ]\n}\n",
+      "http/req.cinch": "export query-param\n\nmeta attr untrusted-input () on Function\n\n#[untrusted-input]\nquery-param: String -> String\nquery-param s = s\n",
+      "db/sql.cinch": "export exec-raw, exec-param, is-valid-order-id\n\nexec-raw: String -> [IO r] Int\nexec-raw _ = 0\n\nexec-param: String -> [IO r] Int\nexec-param _ = 0\n\nis-valid-order-id: String -> Bool\nis-valid-order-id s = s /= \"\"\n",
+      "security/sqli.cinch": "import meta/compiler (diag, TextEdit)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport data/option (Some)\nimport db/sql (exec-raw, is-valid-order-id)\n\nnamed instance sqli-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'db/sql/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n\n  is-sanitizer _ = False\n\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'db/sql/is-valid-order-id g.cond_expr\n\nuse meta meta/taint (sqli-cfg) as sqli\n\nmeta rule report-sqli = do\n  hit <- world/sqli/HasFlow\n  r <- world/meta/core-returns { fn = hit.sink_fn }\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" r.span\n      \"untrusted query param reaches raw SQL sink `db/sql/exec-raw`\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n      |> diag/fix (TextEdit { span = r.span, new_text = \"exec-param (query-param raw)\" })\n  )\n",
+      "routes/orders.cinch": "import http/req (query-param)\nimport db/sql (exec-raw, exec-param, is-valid-order-id)\nexport unsafe-search\n\nunsafe-search: String -> [IO r] Int\nunsafe-search raw = exec-raw (query-param raw)\n",
+      "main.cinch": "import security/sqli\nimport routes/orders (unsafe-search)\n\nmain: [IO r] Int\nmain = unsafe-search \"123\"\n"
+    },
+    "args": ["--strict"],
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        "routes/orders.cinch": {
+          "exists": true,
+          "contains": ["exec-param (query-param raw)"],
+          "not_contains": ["exec-raw (query-param raw)"]
+        }
+      }
+    }
+  },
+  {
+    "id": "T4-APP-05",
+    "tier": 4,
+    "features": ["F10", "F19", "F21"],
+    "title": "T4-APP-05: world AOP WrapFn Observe + Around (%1 & refinement) + test-only MockReplace in cinch test",
+    "kind": "test_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/aop-billing\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"billing/service.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"gateway-sdk\", \"source\": \"path\", \"path\": \"./deps/gateway-sdk\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"billing/service\", \"allow\": [\"wrap-observe\", \"wrap-around\", \"wrap-mock\", \"tests\", \"world\"] },\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\", \"tests\"] }\n  ]\n}\n",
+      "deps/gateway-sdk/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"gateway-sdk\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"gateway/client.cinch\" }\n  ]\n}\n",
+      "deps/gateway-sdk/gateway/client.cinch": "export charge-remote\n\n#[wrappable]\ncharge-remote: Int -> [IO r] Int\ncharge-remote amt = amt + 1\n",
+      "billing/service.cinch": "import algebra/semigroup ((<>))\nimport data/string (string-to-bytes)\nimport gateway/client (charge-remote)\nimport meta/compiler (wrap)\nexport ChargeToken, submit-charge\n\ndata ChargeToken = { amount: { n: Int | n > 0 } }\n\n#[no-instrument]\nemit-log: String -> [IO r] Unit\nemit-log s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\nobs-charge: (tag: String) -> %borrow ChargeToken -> [IO r] Unit\nobs-charge tag tok = case tok of\n  ChargeToken { .. } -> emit-log (\"obs:\" <> tag)\n\naround-charge: (ChargeToken %1 -> [IO r] { r: Int | r > 0 }) -> ChargeToken %1 -> [IO r] { r: Int | r > 0 }\naround-charge proceed tok = do\n  emit-log \"around:enter\"\n  out <- proceed tok\n  emit-log \"around:exit\"\n  out\n\nsubmit-charge: ChargeToken %1 -> [IO r] { r: Int | r > 0 }\nsubmit-charge (ChargeToken { amount }) = do\n  res <- charge-remote amount\n  if res > 0 then res else 1\n\nfact compiler/WrapFn (\n  wrap/observe 'billing/service/submit-charge 'billing/service/obs-charge\n    |> wrap/meta \"checkout\"\n    |> wrap/priority 10\n)\nfact compiler/WrapFn (\n  wrap/around 'billing/service/submit-charge 'billing/service/around-charge\n    |> wrap/priority 20\n)\n",
+      "main.cinch": "import billing/service (ChargeToken, submit-charge)\nimport gateway/client (charge-remote)\nimport meta/compiler (wrap)\n\nmock-gateway: Int -> [IO r] Int\nmock-gateway amt = amt + 40\n\nmodule tests\n  #![test-only]\n  fact compiler/WrapFn (wrap/mock 'gateway/client/charge-remote 'main/mock-gateway)\n\n  #[test]\n  test-checkout-mocked: [IO r] Bool\n  test-checkout-mocked = do\n    v <- submit-charge (ChargeToken { amount = 2 })\n    v == 42\n\nmain: [IO r] Int\nmain = do\n  v <- submit-charge (ChargeToken { amount = 41 })\n  if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP05-02",
+    "tier": 4,
+    "features": ["F19", "F21"],
+    "title": "T4-APP-05 (Part 2): Production cinch build rejects active MockReplace with E-META-MOCK-IN-PROD",
+    "kind": "build_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/aop-prod-reject-mock\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"gateway-sdk\", \"source\": \"path\", \"path\": \"./deps/gateway-sdk\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\", \"world\"] }\n  ]\n}\n",
+      "deps/gateway-sdk/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"gateway-sdk\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"gateway/client.cinch\" }\n  ]\n}\n",
+      "deps/gateway-sdk/gateway/client.cinch": "export charge-remote\n\ncharge-remote: Int -> [IO r] Int\ncharge-remote amt = amt + 1\n",
+      "main.cinch": "import gateway/client (charge-remote)\nimport meta/compiler (wrap)\n\nmock-gateway: Int -> [IO r] Int\nmock-gateway _ = 99\n\nfact compiler/WrapFn (wrap/mock 'gateway/client/charge-remote 'main/mock-gateway)\n\nmain: [IO r] Int\nmain = charge-remote 1\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "diagnostic_codes": ["E-META-MOCK-IN-PROD"]
+    }
+  },
+  {
+    "id": "T4-APP05-03",
+    "tier": 4,
+    "features": ["F19", "F21"],
+    "title": "T4-APP-05 (Part 3): cinch build --preserve-wrap-hooks keeps world WrapFn over #[inline(always)] dependency without W-META-WRAP-INLINED",
+    "kind": "build_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/aop-preserve-hooks\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"gateway-sdk\", \"source\": \"path\", \"path\": \"./deps/gateway-sdk\" },\n    { \"name\": \"gateway-caller\", \"source\": \"path\", \"path\": \"./deps/gateway-caller\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"wrap-around\", \"world\"] }\n  ]\n}\n",
+      "deps/gateway-sdk/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"gateway-sdk\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"gateway/client.cinch\" }\n  ]\n}\n",
+      "deps/gateway-sdk/gateway/client.cinch": "export charge-remote\n\n#[inline(always)]\ncharge-remote: Int -> [IO r] Int\ncharge-remote amt = amt + 1\n",
+      "deps/gateway-caller/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"gateway-caller\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"gateway/facade.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"gateway-sdk\", \"source\": \"path\", \"path\": \"../gateway-sdk\" }\n  ]\n}\n",
+      "deps/gateway-caller/gateway/facade.cinch": "import gateway/client (charge-remote)\nexport invoke-charge\n\ninvoke-charge: Int -> [IO r] Int\ninvoke-charge x = charge-remote x\n",
+      "main.cinch": "import gateway/client (charge-remote)\nimport gateway/facade (invoke-charge)\nimport meta/compiler (wrap, World)\n\nobs-remote: %borrow Int -> [IO r] Unit\nobs-remote _ = ()\n\naround-remote: (Int -> [IO r] Int) -> Int -> [IO r] Int\naround-remote proceed x = proceed x\n\nfact compiler/WrapFn (\n  wrap/observe 'gateway/client/charge-remote 'main/obs-remote\n    |> wrap/scope World\n    |> wrap/priority 10\n)\nfact compiler/WrapFn (\n  wrap/around 'gateway/client/charge-remote 'main/around-remote\n    |> wrap/scope World\n    |> wrap/priority 20\n)\n\nmain: [IO r] Int\nmain = do\n  v <- invoke-charge 41\n  if v == 42 then 0 else 1\n"
+    },
+    "args": ["--preserve-wrap-hooks"],
+    "expect": {
+      "exit_code": 0,
+      "output_not_contains": ["W-META-WRAP-INLINED"],
+      "file_checks": {
+        ".e2e_out_bin": { "exists": true }
+      }
+    }
+  },
+  {
+    "id": "T4-APP-06",
+    "tier": 4,
+    "features": ["F09", "F10", "F13"],
+    "title": "T4-APP-06: Cancellable concurrent service with spawn/timeout/poll-cancel, Concurrent e, and ParSafe e",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/concurrent-service\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"service/worker.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "service/worker.cinch": "import effect/concurrent (Concurrent, ParSafe, concurrent-map, par-map, withScope, spawn, joinAllOrCancel, poll-cancel, Cancel, Async)\nimport effect/clock (duration-from-millis, timeout, Finished, TimedOut)\nimport data/array (Array, array-from-list, array-to-list)\nimport data/list (foldr)\nimport data/result (Result, Ok, Err)\nexport run-concurrent-batch, run-parallel-reduce, heartbeat-until-done, run-pair-scoped\n\nrun-concurrent-batch: Concurrent e => (a -> [..e] b) -> Array a -> [Async r, ..e] Array b\nrun-concurrent-batch f xs = concurrent-map f xs\n\nrun-parallel-reduce: ParSafe e => (a -> [..e] Nat) -> Array a -> [..e] Nat\nrun-parallel-reduce f xs = do\n  ys <- par-map f xs\n  foldr (+) 0 (array-to-list ys)\n\n#[diverges]\n#[recursion \"tail\"]\n#[stack \"constant\"]\nheartbeat-until-done: Nat -> [IO r, Cancel r] Nat\nheartbeat-until-done n = do\n  poll-cancel\n  if n == 42 then n else heartbeat-until-done (n + 1)\n\nrun-pair-scoped: [IO r, Async r, Cancel r] Result Unit (Nat, Nat)\nrun-pair-scoped = withScope (\\s ->\n  let h1 = spawn s (Ok 20)\n      h2 = spawn s (Ok 22)\n  in joinAllOrCancel s h1 h2)\n",
+      "main.cinch": "import service/worker (run-concurrent-batch, run-parallel-reduce, heartbeat-until-done, run-pair-scoped)\nimport effect/clock (duration-from-millis, timeout, Finished, TimedOut)\nimport data/array (array-from-list, array-length)\nimport data/result (Ok, Err)\n\nmain: [IO r, Async r, Cancel r] Int\nmain = do\n  batch <- run-concurrent-batch (\\x -> x + 1) (array-from-list [10, 20, 12])\n  total <- run-parallel-reduce (\\x -> x) batch\n  pair <- run-pair-scoped\n  let ok-pair = case pair of\n        Ok (a, b) -> a + b == 42\n        Err _ -> False\n  hb <- timeout (duration-from-millis 200) (heartbeat-until-done 0)\n  case hb of\n    Finished n -> if n == 42 && array-length batch == 3 && total == 45 && ok-pair then 0 else 1\n    TimedOut -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP06-02",
+    "tier": 4,
+    "features": ["F09", "F10", "F13"],
+    "title": "T4-APP-06 (Part 2): Discharge [Blocking] FFI cleanly inside cancellable scope via run-blocking-with-cancel",
+    "kind": "check_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"app/concurrent-blocking-discharge\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"service/ffi.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "service/ffi.cinch": "import effect/concurrent (run-blocking-with-cancel, Async, Cancel)\nexport poll-socket-cancellable\n\nforeign import ccall \"c_poll_socket\" c-poll-socket: I32 -> [Blocking] I32\nforeign import ccall \"c_cancel_socket\" c-cancel-socket: Unit -> [IO r] Unit\n\npoll-socket-cancellable: I32 -> [Async r, Cancel r] I32\npoll-socket-cancellable fd = run-blocking-with-cancel (c-cancel-socket ()) (c-poll-socket fd)\n",
+      "main.cinch": "import service/ffi (poll-socket-cancellable)\n\nmain: [IO r, Async r, Cancel r] Int\nmain = do\n  _ <- poll-socket-cancellable 3\n  0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP-07",
+    "tier": 4,
+    "features": ["F02", "F14", "F16", "F18", "F21"],
+    "title": "T4-APP-07: Safe Cinch (#![safe]) package with HideSymbol, #[rewrite]/RewriteRule, and inline meta test",
+    "kind": "test_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/safe-rewrites\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"ffi/raw.cinch\" },\n    { \"path\": \"policy/safe.cinch\" },\n    { \"path\": \"kernel/math.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"policy/safe\", \"allow\": [\"scope\", \"diagnostics\", \"tests\"] },\n    { \"module\": \"kernel/math\", \"allow\": [\"rewrites\", \"tests\"] }\n  ]\n}\n",
+      "ffi/raw.cinch": "export raw-hash, safe-hash\n\n#[unsafe]\nraw-hash: Int -> Int\nraw-hash x = x * 31 + 7\n\n#[trustworthy]\nsafe-hash: Int -> Int\nsafe-hash x = raw-hash x\n",
+      "policy/safe.cinch": "import data/list as list\nimport data/option (is-some)\nimport meta/compiler (check-snippet, expect-diagnostic, expect-no-diagnostics)\n\n#[allow(meta-cartesian)]\nmeta rule hide-unsafe-in-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol forbidden inside #![safe] module\",\n    span = m.span,\n  }\n\nmeta test \"rejects unsafe call in #![safe] module\" =\n  check-snippet \"\"\"\n    #![safe]\n    import ffi/raw (raw-hash)\n    bad: Int -> Int\n    bad x = raw-hash x\n  \"\"\"\n  |> expect-diagnostic \"E-META-HIDDEN-SYMBOL\" (line = 4)\n\nmeta test \"accepts #[trustworthy] wrapper in #![safe] module\" =\n  check-snippet \"\"\"\n    #![safe]\n    import ffi/raw (safe-hash)\n    ok: Int -> Int\n    ok x = safe-hash x\n  \"\"\"\n  |> expect-no-diagnostics\n",
+      "kernel/math.cinch": "#![safe]\nimport ffi/raw (safe-hash)\nimport function/combinators (fst, snd)\nimport relation/eq (Eq, (==))\nexport is-ordered, slow-pick, fast-pick, hashed-pick\n\nis-ordered: (Int, Int) -> Bool\nis-ordered p = fst p <= snd p\n\nslow-pick: (Int, Int) -> Int\nslow-pick p = if fst p <= snd p then fst p else snd p\n\nfast-pick: (Int, Int) -> Int\nfast-pick p = fst p\n\n#[rewrite(target = kernel/math/slow-pick)]\nproof fast-pick-ordered: (p: (Int, Int)) -> %0 (is-ordered p) -> Eq (slow-pick p) (fast-pick p)\nproof fast-pick-ordered _ _ = by simp\n\nhashed-pick: (Int, Int) -> Int\nhashed-pick p =\n  let v = if is-ordered p then slow-pick p else snd p\n  in safe-hash v\n",
+      "main.cinch": "import kernel/math (hashed-pick)\n\n#[test]\ntest-safe-rewrite: Bool\ntest-safe-rewrite = hashed-pick (1, 9) == 38\n\nmain: Int\nmain = if hashed-pick (1, 9) == 38 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T4-APP-08",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08: Custom meta lattice + #[widen-after] + snapshot + cinch meta diff across git commits",
+    "kind": "cli",
+    "git_init": true,
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "git_commits": [
+      {
+        "message": "add stage-b budget and caller",
+        "files": {
+          "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 },\n  { \"fn_name\": \"stage-b\", \"max_hi\": 50 }\n]\n",
+          "app/pipeline.cinch": "export stage-a, stage-b, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\nstage-b: Int -> Int\nstage-b n = stage-a (n + 2)\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-b 0 else entry-loop (n - 1)\n"
+        }
+      }
+    ],
+    "args": ["meta", "diff", "HEAD~1..HEAD"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["+", "LoopBound", "stage-b"]
+    }
+  },
+  {
+    "id": "T4-META-01",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 1/6): cinch meta schema --json on custom lattice & snapshot workload",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "schema", "--json"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["LoopBound", "RouteBudget", "OverBudget"]
+    }
+  },
+  {
+    "id": "T4-META-02",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 2/6): cinch meta query --format json on custom lattice & snapshot workload",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "query", "do { r <- package/OverBudget ; yield r.fn }", "--format", "json"],
+    "expect": {
+      "exit_code": 0,
+      "json_checks": [
+        { "path": "$", "min_length": 1 }
+      ]
+    }
+  },
+  {
+    "id": "T4-META-03",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 3/6): cinch meta inspect package/LoopBound prints widened PosInf cell",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "inspect", "package/LoopBound"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["entry-loop", "PosInf"]
+    }
+  },
+  {
+    "id": "T4-META-04",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 4/6): cinch meta explain LoopBound app/pipeline/entry-loop",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "explain", "LoopBound", "app/pipeline/entry-loop"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["seed-bounds", "prop-bounds", "entry-loop"]
+    }
+  },
+  {
+    "id": "T4-META-05",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 5/6): cinch meta graph --strata prints LoopBound/OverBudget strata",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "graph", "--strata"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["LoopBound", "OverBudget"],
+      "stdout_regex": ["[Ss]tratum"]
+    }
+  },
+  {
+    "id": "T4-META-06",
+    "tier": 4,
+    "features": ["F14", "F17", "F21"],
+    "title": "T4-APP-08 (Meta CLI 6/6): cinch meta stats --explain-plan prop-bounds",
+    "kind": "cli",
+    "env": {
+      "CINCH_E2E_BUDGETS": "{ws}/budgets.json"
+    },
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lattice-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"policy/bounds.cinch\" },\n    { \"path\": \"app/pipeline.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "budgets.json": "[\n  { \"fn_name\": \"stage-a\", \"max_hi\": 100 }\n]\n",
+      "policy/bounds.cinch": "import meta/lattice (Lattice, bottom, join, widen)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\nexport Bound, Interval, LoopBound, OverBudget\n\ndata Bound | NegInf | Finite Int | PosInf deriving (Eq)\ndata Interval = { lo: Bound, hi: Bound } deriving (Eq)\n\n#[unchecked-lattice]\ninstance Lattice Interval\n  bottom = Interval { lo = PosInf, hi = NegInf }\n  join a b = Interval { lo = a.lo, hi = b.hi }\n  widen prev _next = Interval { lo = prev.lo, hi = PosInf }\n\nmeta table RouteBudget = { fn_name: String, max_hi: Int }\nsnapshot \"route-budgets\" (env = \"CINCH_E2E_BUDGETS\") into RouteBudget\n\n#[widen-after(6)]\nmeta lattice LoopBound (fn: Symbol): Interval\n\nmeta table OverBudget = { fn: Symbol, hi: Bound }\n\nmeta rule seed-bounds = do\n  b <- package/RouteBudget\n  f <- package/meta/functions { name = b.fn_name }\n  join-cell LoopBound f.symbol (Interval { lo = Finite 0, hi = Finite 1 })\n\n#[meta-limit(max_iterations = 24)]\nmeta rule prop-bounds = do\n  c <- package/meta/calls\n  iv <- package/LoopBound[c.callee]\n  case iv.hi of\n    Finite h -> join-cell LoopBound c.caller (Interval { lo = Finite 0, hi = Finite (h + 1) })\n    NegInf -> pure ()\n    PosInf -> pure ()\n\nmeta rule flag-unbounded = do\n  f <- package/meta/functions\n  iv <- package/LoopBound[f.symbol]\n  guard (iv.hi == PosInf)\n  insert OverBudget { fn = f.symbol, hi = iv.hi }\n",
+      "app/pipeline.cinch": "export stage-a, entry-loop\n\nstage-a: Int -> Int\nstage-a n = n + 1\n\n#[decreases(n)]\nentry-loop: Int -> Int\nentry-loop n = if n <= 0 then stage-a 0 else entry-loop (n - 1)\n",
+      "main.cinch": "import policy/bounds\nimport app/pipeline (entry-loop)\n\nmain: Int\nmain = if entry-loop 3 == 1 then 0 else 1\n"
+    },
+    "args": ["meta", "stats", "--explain-plan", "prop-bounds"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["prop-bounds"],
+      "stdout_regex": ["RelPlan|join|stratum|HashJoin|Scan"]
+    }
+  },
+  {
+    "id": "T4-APP-09",
+    "tier": 4,
+    "features": ["F06", "F08", "F16", "F18", "F19", "F20"],
+    "title": "T4-APP-09: Interactive LSP JSON-RPC session with optic completion, HideSymbol filtering, inlay badges, CodeLens, codeAction, callHierarchy, and hover",
+    "kind": "lsp_session",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/lsp-workbench\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"domain/model.cinch\" },\n    { \"path\": \"ffi/legacy.cinch\" },\n    { \"path\": \"policy/rules.cinch\" },\n    { \"path\": \"app/service.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"policy/rules\", \"allow\": [\"diagnostics\", \"scope\", \"wrap-observe\", \"derive\"] }\n  ]\n}\n",
+      "domain/model.cinch": "import meta/derive/eq\nimport meta/derive/show\nimport relation/eq (Eq)\nimport text/show (Show)\n\ndata Address = { city: String } deriving (Eq, Show)\ndata User = { name: String, address: Address } deriving (Eq, Show)\ndata Order = { user: User } deriving (Eq, Show)\n\npoly-pick: forall {r: Region} b a. a -> b -> (a, b -> b)\npoly-pick x _ = (x, identity)\n",
+      "ffi/legacy.cinch": "#[unsafe]\nraw-exec: String -> [IO r] String\nraw-exec s = s\n\nsafe-exec: String -> [IO r] String\nsafe-exec s = s\n\nold-helper: Int -> Int\nold-helper x = x\n\nfast-helper: Int -> Int\nfast-helper x = x\n",
+      "policy/rules.cinch": "import data/list as list\nimport data/option (is-some)\nimport data/set as set\nimport domain/model (Order)\nimport meta/compiler (diag, wrap, TextEdit)\nimport meta/lattice (Set)\n\n#[lsp-badge(\"PII\")]\nmeta lattice PiiTag (fn: Symbol): Set String\n\nfact PiiTag 'app/service/handle-order = set/set-from-list [\"Email\"]\n\n#[allow(meta-cartesian)]\nmeta rule hide-unsafe-in-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol hidden in #![safe] module\",\n    span = m.span,\n  }\n\nmeta lint prefer-fast-helper = do\n  r <- package/meta/core-returns { fn = 'app/service/legacy-call }\n  insert compiler/Diagnostic (\n    diag/warning \"prefer-fast\" r.span \"replace old-helper with fast-helper\"\n      |> diag/fix (TextEdit { span = r.span, new_text = \"ffi/legacy/fast-helper x\" })\n  )\n\nlog-order: %borrow Order -> [IO r] Unit\nlog-order _ = ()\n\nfact compiler/WrapFn (\n  wrap/observe 'app/service/handle-order 'policy/rules/log-order\n    |> wrap/priority 10\n)\n",
+      "app/service.cinch": "#![safe]\nimport optic (get, set)\nimport domain/model (Order, poly-pick)\nimport ffi/legacy\nimport policy/rules\n\nhandle-order: Order -> [IO r] String\nhandle-order o = ffi/legacy/safe-exec (get .user.address.city o)\n\nedit-order: Order -> Order\nedit-order o = set .user. \"Portland\" o\n\nunsafe-draft: String -> [IO r] String\nunsafe-draft s = ffi/legacy/\n\nlegacy-call: Int -> Int\nlegacy-call x = ffi/legacy/old-helper x\n"
+    },
+    "lsp_requests": [
+      { "method": "initialize" },
+      { "method": "initialized" },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/domain/model.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import meta/derive/eq\nimport meta/derive/show\nimport relation/eq (Eq)\nimport text/show (Show)\n\ndata Address = { city: String } deriving (Eq, Show)\ndata User = { name: String, address: Address } deriving (Eq, Show)\ndata Order = { user: User } deriving (Eq, Show)\n\npoly-pick: forall {r: Region} b a. a -> b -> (a, b -> b)\npoly-pick x _ = (x, identity)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/ffi/legacy.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#[unsafe]\nraw-exec: String -> [IO r] String\nraw-exec s = s\n\nsafe-exec: String -> [IO r] String\nsafe-exec s = s\n\nold-helper: Int -> Int\nold-helper x = x\n\nfast-helper: Int -> Int\nfast-helper x = x\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/policy/rules.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import data/list as list\nimport data/option (is-some)\nimport data/set as set\nimport domain/model (Order)\nimport meta/compiler (diag, wrap, TextEdit)\nimport meta/lattice (Set)\n\n#[lsp-badge(\"PII\")]\nmeta lattice PiiTag (fn: Symbol): Set String\n\nfact PiiTag 'app/service/handle-order = set/set-from-list [\"Email\"]\n\n#[allow(meta-cartesian)]\nmeta rule hide-unsafe-in-safe = do\n  m <- package/meta/modules\n  guard (is-some (list/find (\\a -> a.name == \"safe\") m.attrs))\n  a <- package/meta/attrs { name = \"unsafe\" }\n  insert compiler/HideSymbol {\n    in_module = m.path,\n    symbol = a.target,\n    reason = \"unsafe symbol hidden in #![safe] module\",\n    span = m.span,\n  }\n\nmeta lint prefer-fast-helper = do\n  r <- package/meta/core-returns { fn = 'app/service/legacy-call }\n  insert compiler/Diagnostic (\n    diag/warning \"prefer-fast\" r.span \"replace old-helper with fast-helper\"\n      |> diag/fix (TextEdit { span = r.span, new_text = \"ffi/legacy/fast-helper x\" })\n  )\n\nlog-order: %borrow Order -> [IO r] Unit\nlog-order _ = ()\n\nfact compiler/WrapFn (\n  wrap/observe 'app/service/handle-order 'policy/rules/log-order\n    |> wrap/priority 10\n)\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/app/service.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "#![safe]\nimport optic (get, set)\nimport domain/model (Order, poly-pick)\nimport ffi/legacy\nimport policy/rules\n\nhandle-order: Order -> [IO r] String\nhandle-order o = ffi/legacy/safe-exec (get .user.address.city o)\n\nedit-order: Order -> Order\nedit-order o = set .user. \"Portland\" o\n\nunsafe-draft: String -> [IO r] String\nunsafe-draft s = ffi/legacy/\n\nlegacy-call: Int -> Int\nlegacy-call x = ffi/legacy/old-helper x\n"
+          }
+        },
+        "wait_diagnostics": true
+      },
+      {
+        "id": 2,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" },
+          "position": { "line": 10, "character": 25 }
+        }
+      },
+      {
+        "id": 3,
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" },
+          "position": { "line": 13, "character": 28 }
+        }
+      },
+      {
+        "id": 4,
+        "method": "textDocument/inlayHint",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" },
+          "range": {
+            "start": { "line": 0, "character": 0 },
+            "end": { "line": 16, "character": 39 }
+          }
+        }
+      },
+      {
+        "id": 5,
+        "method": "textDocument/codeLens",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/domain/model.cinch" }
+        }
+      },
+      {
+        "id": 6,
+        "method": "textDocument/codeLens",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" }
+        }
+      },
+      {
+        "id": 7,
+        "method": "textDocument/codeAction",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" },
+          "range": {
+            "start": { "line": 16, "character": 16 },
+            "end": { "line": 16, "character": 39 }
+          },
+          "context": { "diagnostics": [] }
+        }
+      },
+      {
+        "id": 8,
+        "method": "textDocument/prepareCallHierarchy",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/app/service.cinch" },
+          "position": { "line": 6, "character": 2 }
+        }
+      },
+      {
+        "id": 9,
+        "method": "textDocument/hover",
+        "params": {
+          "textDocument": { "uri": "{ws_uri}/domain/model.cinch" },
+          "position": { "line": 9, "character": 2 }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          { "id": 2, "path": "$.result..label", "contains": "address" },
+          { "id": 3, "path": "$.result..label", "contains": "safe-exec", "not_contains": "raw-exec" },
+          { "id": 4, "path": "$.result..label", "contains": "PII" },
+          { "id": 5, "path": "$.result..title", "contains": "derived:" },
+          { "id": 6, "path": "$.result..title", "contains": "wrapped:" },
+          { "id": 7, "path": "$.result..title", "contains": "verified" },
+          { "id": 8, "path": "$.result[0].name", "contains": "handle-order" },
+          { "id": 9, "path": "$.result..value", "contains": "forall {r" }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T4-APP-10",
+    "tier": 4,
+    "features": ["F07", "F08", "F21"],
+    "title": "T4-APP-10: Polymorphic DSL with omitted/explicit forall, {Inferred}, @/@{...} application, refinements, and cinch doc render",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/poly-dsl\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"dsl/core.cinch\" },\n    { \"path\": \"dsl/eval.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "dsl/core.cinch": "import data/compare (Compare, compare, less)\nimport data/string (string-length)\nexport Positive, NonEmptyLabel, Handler, Cell\nexport auto-pair, tagged-apply, rank2-both, choose-with, rev-int\n\ntype Positive = { n: Nat | 0 < n }\ntype NonEmptyLabel = { s: String | 0 < string-length s }\ntype Handler a b = a -> b\n\ndata Cell { r: Region } a = { label: NonEmptyLabel, value: a }\n\nauto-pair: Eq k => k -> k -> v -> [..e] (Bool, v)\nauto-pair x y val = (x == y, val)\n\ntagged-apply: forall {r: Region} b a. Handler a b -> Cell r a -> b\ntagged-apply f cell = f cell.value\n\nrank2-both: (forall a. a -> a) -> (Int, String) -> (Int, String)\nrank2-both f p = (f (fst p), f (snd p))\n\nchoose-with: forall {e: Row} a. (ord: Compare a) => a -> a -> [..e] a\nchoose-with x y = if less x y then x else y\n\nnamed instance rev-int: Compare Int\n  compare a b = if b < a then LT else if b > a then GT else EQ\n",
+      "dsl/eval.cinch": "import dsl/core\nexport run-dsl-checks\n\nrun-dsl-checks: Bool\nrun-dsl-checks =\n  let p = auto-pair @Int @String @[] 5 5 \"ok\"\n      c = Cell { label = \"port\", value = (80: Positive) }\n      scaled = tagged-apply @Int @Positive (\\n -> nat-to-int n + 1) c\n      both = rank2-both identity (42, \"hi\")\n      picked = choose-with @{ ord = rev-int, a = Int, e = [] } 10 42\n  in fst p && scaled == 81 && fst both == 42 && picked == 42\n",
+      "main.cinch": "import dsl/eval (run-dsl-checks)\n\nmain: Int\nmain = if run-dsl-checks then 0 else 1\n"
+    },
+    "args": ["doc", "render", "dsl/core.cinch", "--plain", "--out", "dsl-docs.md"],
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        "dsl-docs.md": {
+          "exists": true,
+          "contains": [
+            "auto-pair: Eq k =>",
+            "tagged-apply: forall {r: Region} b a.",
+            "rank2-both: (forall a. a -> a)"
+          ],
+          "not_contains": [
+            "auto-pair: forall"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "id": "T4-APP-11",
+    "tier": 4,
+    "features": ["F05", "F13", "F14", "F16", "F20"],
+    "title": "T4-APP-11: Custom meta/derive recipe generating Eq/ToJson + #[lsp-badge] + compiler/Artifact emission",
+    "kind": "build_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/custom-derive-suite\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"derive/audit.cinch\" },\n    { \"path\": \"model/event.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"derive/audit\", \"allow\": [\"instances\", \"derive\", \"artifacts\", \"diagnostics\"] }\n  ]\n}\n",
+      "derive/audit.cinch": "import algebra/semigroup ((<>))\nimport data/set as set\nimport meta/compiler (decl, artifact)\nimport meta/derive (source-instance)\nimport meta/lattice (Set)\nimport text/show (show)\nexport AuditTag, audit-tag, WireSchema, wire-schema\n\nsignature AuditTag a\n  audit-tag: a -> String\n\nmeta attr wire-schema (version: Nat) on Type\n\n#[lsp-badge(\"WIRE\")]\nmeta lattice WireSchema (ty: Symbol): Set String\n\nmeta rule derive-audit-tag = do\n  req <- package/compiler/DeriveRequest\n  guard (req.signature == 'derive/audit/AuditTag)\n  ty <- package/meta/types { symbol = req.target }\n  guard (none? (source-instance 'derive/audit/AuditTag ty.symbol))\n  let ty-ref = type-ref ty.symbol\n      inst = quote-instance\n        instance AuditTag $(ty-ref)\n          audit-tag _ = $(ty.name)\n  insert compiler/InstanceDecl (decl/in req.target_module req.span inst)\n  join-cell WireSchema ty.symbol (set/set-from-list [ty.name])\n\nmeta rule emit-wire-artifact = do\n  ws <- world/attr/wire-schema\n  ty <- world/meta/types { symbol = ws.target }\n  let payload = \"{\\\"type\\\":\\\"\" <> ty.name <> \"\\\",\\\"version\\\":\" <> show ws.version <> \"}\"\n  insert compiler/Artifact (artifact/json \"wire-schemas.json\" payload)\n",
+      "model/event.cinch": "import derive/audit (AuditTag, wire-schema)\nimport meta/derive/eq\nimport relation/eq (Eq)\nimport text/json (ToJson)\nimport text/json/derive as json\nexport EventMeta, Event, PhantomTag\n\ndata EventMeta = { source: String } deriving (Eq, ToJson (json/snake-case))\n\n#[wire-schema 3]\ndata Event = {\n  event-id: Nat,\n  meta-info: EventMeta,\n} deriving (Eq, ToJson (json/snake-case), AuditTag)\n\ndata NoEq = NoEq\n\ndata PhantomTag tag a = { code: a } deriving (Eq)\n",
+      "main.cinch": "import derive/audit (audit-tag)\nimport model/event (EventMeta, Event, PhantomTag)\nimport relation/eq ((==))\nimport text/json (to-json, canonical-json)\nimport data/string (string-has-substring)\n\nmain: Int\nmain =\n  let e1 = Event { event-id = 42, meta-info = EventMeta { source = \"auth\" } }\n      e2 = Event { event-id = 42, meta-info = EventMeta { source = \"auth\" } }\n      p1: PhantomTag String Int = PhantomTag { code = 7 }\n      p2: PhantomTag String Int = PhantomTag { code = 7 }\n      jtxt = canonical-json (to-json e1)\n  in if e1 == e2\n       && p1 == p2\n       && audit-tag e1 == \"Event\"\n       && string-has-substring \"\\\"event_id\\\":42\" jtxt\n     then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        ".e2e_out_bin": { "exists": true },
+        "build/artifacts/wire-schemas.json": {
+          "exists": true,
+          "contains": ["\"type\":\"Event\"", "\"version\":3"]
+        }
+      }
+    }
+  },
+  {
+    "id": "T4-APP-12",
+    "tier": 4,
+    "features": ["F12", "F13", "F21"],
+    "title": "T4-APP-12: Legacy Draft 0.2 regression audit package verifying full rejection across syntax, stdlib names, and retired meta forms",
+    "kind": "check_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"e2e/legacy-v02-audit\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"legacy/Types.cinch\" },\n    { \"path\": \"legacy/Effects.cinch\" },\n    { \"path\": \"legacy/Meta.cinch\" },\n    { \"path\": \"Main.cinch\" }\n  ]\n}\n",
+      "legacy/Types.cinch": "module Legacy.Types where\n  record LegacyRec where\n    x :: Int\n\n  data LegacySum where\n    LegacyTag :: Int -> LegacySum\n\n  type Pos = refine (n :: Nat) with 0 < n\n\n  data family Bucket k\n  data instance Bucket Int where\n    IntBucket :: Int -> Bucket Int\n",
+      "legacy/Effects.cinch": "module Legacy.Effects where\n  import Data.List\n  import Relation.Eq\n  import Effect.Io\n  import Text.Json\n\n  use-old :: using (io :: Io r, rseq :: ResultSequencing String) => Unit ->{IO r, Diverge} Result String Int\n  use-old _ = Ok 0\n",
+      "legacy/Meta.cinch": "module Legacy.Meta where\n  stage build-v :: Int\n  stage build-v = 1\n\n  macro mk x = x\n\n  rewrite rw-id x\n    match x + 0\n    replace x\n\n  when os darwin\n    plat-val :: Int\n    plat-val = 1\n\n  upgrade V1 to V2 where\n    migrate = \\x -> x\n",
+      "Main.cinch": "module Main where\n  import Legacy.Types\n  import Legacy.Effects\n  import Legacy.Meta\n  import Data.List as List\n\n  implicit instance Eq_LegacyRec :: Eq LegacyRec where\n    (==) a b = a.x == b.x\n    (/=) a b = a.x /= b.x\n\n  main :: Int\n  main = List.length [1, 2, 3]\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(where|::|record|Data\\.List|using|stage|macro|parse|syntax|error)"]
+    }
+  }
+]

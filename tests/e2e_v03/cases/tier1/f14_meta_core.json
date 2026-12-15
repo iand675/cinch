@@ -1,0 +1,131 @@
+{
+  "cases": [
+    {
+      "id": "T1-F14-01",
+      "tier": 1,
+      "features": ["F14"],
+      "title": "meta table, top-level fact, pure meta fn over MetaData, and meta rule insert",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-meta-table-rule\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport text/show (show)\n\nmeta table Endpoint = { name: String, port: Nat }\nfact Endpoint { name = \"health\", port = 8080 }\nfact Endpoint { name = \"metrics\", port = 9090 }\n\nmeta format-ep: String -> Nat -> String\nmeta format-ep n p = n <> \":\" <> show p\n\nmeta table Label = { text: String, high_port: Bool }\n\nmeta rule label-endpoints = do\n  ep <- package/Endpoint\n  insert Label { text = format-ep ep.name ep.port, high_port = ep.port >= 8000 }\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F14-02",
+      "tier": 1,
+      "features": ["F14", "F21"],
+      "title": "meta lattice with all 8 certified combinators and join-cell inspected via cinch meta inspect",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-eight-lattices\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/lattice (BoolOr, BoolAnd, Max, Min, Set, Map, Const, Priority, Value, PriorityEntry)\nimport data/set as set\nimport data/map as map\n\nmeta lattice FlagOr (k: Nat): BoolOr\nmeta lattice FlagAnd (k: Nat): BoolAnd\nmeta lattice PeakMax (k: Nat): Max Nat\nmeta lattice PeakMin (k: Nat): Min Nat\nmeta lattice TagSet (k: Nat): Set String\nmeta lattice KvMap (k: Nat): Map String Nat\nmeta lattice OwnerConst (k: Nat): Const String\nmeta lattice PrioMsg (k: Nat): Priority Nat String\n\nfact FlagOr 0 = False\nfact FlagOr 0 = True\nfact FlagAnd 0 = True\nfact FlagAnd 0 = True\nfact PeakMax 0 = 10\nfact PeakMin 0 = 50\nfact TagSet 0 = set/set-from-list [\"alpha\"]\nfact KvMap 0 = map/map-from-pairs [(\"a\", 1)]\nfact OwnerConst 0 = Value \"alice\"\nfact PrioMsg 0 = PriorityEntry 10 \"low\"\n\nmeta rule join-all = do\n  join-cell PeakMax 0 42\n  join-cell PeakMin 0 7\n  join-cell TagSet 0 (set/set-from-list [\"beta\"])\n  join-cell KvMap 0 (map/map-from-pairs [(\"b\", 2)])\n  join-cell OwnerConst 0 (Value \"alice\")\n  join-cell PrioMsg 0 (PriorityEntry 1 \"high\")\n\nmeta table Summary = {\n  or_v: Bool,\n  and_v: Bool,\n  max_v: Nat,\n  min_v: Nat,\n  owner: String,\n  prio: String\n}\n\nmeta rule summarize = do\n  or_v <- package/FlagOr[0]\n  and_v <- package/FlagAnd[0]\n  max_v <- package/PeakMax[0]\n  min_v <- package/PeakMin[0]\n  _ <- package/TagSet[0]\n  _ <- package/KvMap[0]\n  Value owner <- package/OwnerConst[0]\n  PriorityEntry _ prio <- package/PrioMsg[0]\n  insert Summary { or_v, and_v, max_v, min_v, owner, prio }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "inspect", "package/Summary"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["True", "42", "7", "alice", "high"]
+      }
+    },
+    {
+      "id": "T1-F14-03",
+      "tier": 1,
+      "features": ["F14"],
+      "title": "Typed meta attr on Function, Type, and Field populating package/attr/<name>",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-meta-attr\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "data Method | Get | Post\n\nmeta attr route (method: Method, path: String) on Function\nmeta attr entity (table_name: String) on Type\nmeta attr pii (kind: String) on Field\n\nmeta table RouteEntry = { method: Method, path: String, fn_sym: Symbol }\nmeta table PiiCol = { field_sym: Symbol, kind: String }\nmeta table EntityModel = { ty_sym: Symbol, table_name: String }\n\n#[entity \"users\"]\ndata User = {\n  id: Int,\n  #[pii \"email\"]\n  email: String\n}\n\n#[route Get \"/users\"]\nlist-users: Int -> Int\nlist-users n = n\n\nmeta rule collect-attrs = do\n  r <- package/attr/route\n  insert RouteEntry { method = r.method, path = r.path, fn_sym = r.target }\n  e <- package/attr/entity\n  insert EntityModel { ty_sym = e.target, table_name = e.table_name }\n  p <- package/attr/pii\n  insert PiiCol { field_sym = p.target, kind = p.kind }\n\nmain: Int\nmain = list-users 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F14-04",
+      "tier": 1,
+      "features": ["F14", "F21"],
+      "title": "scoped fact and scoped meta rule stay inactive in unimported module and activate on use meta",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-scoped-use-meta\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"rules.cinch\" },\n    { \"path\": \"inactive.cinch\" },\n    { \"path\": \"active.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "rules.cinch": "import meta/compiler (error-at)\nexport PolicyMarker, dangerous-op, safe-op\n\nmeta table PolicyMarker = { mod_name: ModulePath }\n\ndangerous-op: Int -> Int\ndangerous-op x = x\n\nsafe-op: Int -> Int\nsafe-op x = x\n\nscoped meta lint no-dangerous = do\n  c <- local/meta/calls\n  guard (c.callee == 'rules/dangerous-op)\n  error-at c.span \"dangerous-op forbidden when rules meta policy is active\"\n\nscoped meta rule mark-active = do\n  m <- local/meta/modules\n  insert PolicyMarker { mod_name = m.path }\n",
+        "inactive.cinch": "import rules (dangerous-op)\nexport run-legacy\n\nrun-legacy: Int -> Int\nrun-legacy x = dangerous-op x\n",
+        "active.cinch": "import rules (safe-op)\nuse meta rules as pol\nexport run-safe\n\nrun-safe: Int -> Int\nrun-safe x = safe-op x\n",
+        "main.cinch": "import inactive (run-legacy)\nimport active (run-safe)\n\nmain: Int\nmain = if run-legacy 1 + run-safe 2 == 3 then 0 else 1\n"
+      },
+      "args": ["meta", "inspect", "package/PolicyMarker"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["active"],
+        "stdout_not_contains": ["inactive"]
+      }
+    },
+    {
+      "id": "T1-F14-05",
+      "tier": 1,
+      "features": ["F14", "F16"],
+      "title": "meta lint warn-at suppressed by #[allow(...)] and upgraded to error by #[deny(...)]",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-meta-lint-allow-deny\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (warn-at)\n\nmeta attr stub (reason: String) on Function\n\nmeta lint no-todo-fn = do\n  s <- package/attr/stub\n  warn-at s.span (\"stubbed function: \" <> s.reason)\n\n#[allow(no-todo-fn)]\n#[stub \"intentional placeholder\"]\nallowed-fn: Int -> Int\nallowed-fn x = x\n\n#[deny(no-todo-fn)]\n#[stub \"must fail under deny\"]\ndenied-fn: Int -> Int\ndenied-fn x = x\n\nmain: Int\nmain = allowed-fn 0 + denied-fn 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["no-todo-fn", "must fail under deny"],
+        "output_not_contains": ["intentional placeholder"]
+      }
+    },
+    {
+      "id": "T1-F14-06",
+      "tier": 1,
+      "features": ["F14", "F21"],
+      "title": "Inline meta test with check-snippet and expect-diagnostic executed via cinch test",
+      "kind": "test_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-inline-meta-test\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (error-at, check-snippet, expect-diagnostic, expect-no-diagnostics)\n\nmeta attr banned-attr () on Function\n\nscoped meta lint reject-banned = do\n  b <- local/attr/banned-attr\n  error-at b.span \"banned-attr is forbidden\"\n\nmeta test \"flags banned attr on function\" =\n  check-snippet \"\"\"\n    use meta main\n    #[banned-attr]\n    f: Int -> Int\n    f x = x\n  \"\"\" |> expect-diagnostic \"reject-banned\" (line = 2)\n\nmeta test \"clean snippet passes without diagnostics\" =\n  check-snippet \"\"\"\n    use meta main\n    g: Int -> Int\n    g x = x\n  \"\"\" |> expect-no-diagnostics\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F14-07",
+      "tier": 1,
+      "features": ["F14", "F16"],
+      "title": "Multi-slot quote-decls/type/instance/value, splice slots, and definition-site lexical hygiene",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-quotes-hygiene\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"gen.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "gen.cinch": "import meta/compiler (decl)\nimport meta/ast (ast)\nimport relation/eq (Eq, (==))\nexport GenSpec\n\nprivate-offset: Int\nprivate-offset = 10\n\nmeta attr gen-pair (seed: Int) on Type\n\n#[allow(meta-cartesian)]\nmeta rule emit-generated = do\n  g <- package/attr/gen-pair\n  m <- package/meta/modules { package = \"f14-quotes-hygiene\" }\n  guard (m.path /= g.module)\n  let fields = [ast/field \"left\" [| Int |], ast/field \"right\" [| Int |]]\n      ty = quote-type\n        data GenBox = { $(#fields fields) }\n      eq-cs = [ [| Eq Int |] ]\n      inst = quote-instance\n        instance $(#constraints eq-cs) => Eq GenBox\n          (==) a b = a.left == b.left && a.right == b.right\n      stmts = [ast/stmt-let \"tmp\" [| private-offset + $(g.seed) |]]\n      alts = [ast/alt [| True |] [| private-offset + $(g.seed) |], ast/alt [| False |] [| 0 |]]\n      val = quote-value\n        gen-score: Bool -> Int\n        gen-score flag = do\n          $(#stmts stmts)\n          case flag of\n            $(#alts alts)\n      _extra-bundle = quote-decls\n        hyg-check: Int\n        hyg-check = private-offset\n  insert compiler/TypeDecl (decl/in m.path g.span ty)\n  insert compiler/InstanceDecl (decl/in m.path g.span inst)\n  insert compiler/ValueDecl (decl/in m.path g.span val)\n\n#[gen-pair 32]\ndata GenSpec = GenSpec\n",
+        "main.cinch": "import gen (GenSpec)\n\nprivate-offset: Int\nprivate-offset = 999\n\nmain: Int\nmain =\n  let _ = GenSpec\n      a = GenBox { left = 1, right = 2 }\n      b = GenBox { left = 1, right = 2 }\n      score = gen-score True\n  in if a == b && score == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F14-08",
+      "tier": 1,
+      "features": ["F14"],
+      "title": "snapshot leaf fact table loaded from pinned env file feeding downstream meta rule",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-snapshot-table\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "snapshot_cols.json": "[\n  { \"table\": \"users\", \"col\": \"id\" },\n  { \"table\": \"users\", \"col\": \"email\" }\n]\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (error-at)\n\nmeta table SchemaCol = { table: String, col: String }\nsnapshot \"test-schema\" (env = \"CINCH_E2E_SNAPSHOT\") into SchemaCol\n\nmeta table ValidatedCol = { fq_name: String }\n\nmeta rule index-schema = do\n  c <- package/SchemaCol\n  insert ValidatedCol { fq_name = c.table <> \".\" <> c.col }\n\nmeta lint require-users-id = do\n  m <- local/meta/modules\n  guard (none? (package/ValidatedCol { fq_name = \"users.id\" }))\n  error-at m.span \"users.id must be present in snapshot\"\n\nmain: Int\nmain = 0\n"
+      },
+      "env": {
+        "CINCH_E2E_SNAPSHOT": "{ws}/snapshot_cols.json"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    }
+  ]
+}

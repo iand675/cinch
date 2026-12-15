@@ -1,0 +1,80 @@
+[
+  {
+    "id": "T1-F03-01",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "where-less indented signature, instance, and effect blocks",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Box = { n: Int }\n\nsignature Score a\n  score: a -> Int\n\ninstance Score Box\n  score b = b.n\n\neffect Tick\n  step: Int -> [Tick] Int\n\nmain: Int\nmain =\n  let v = handle step (score (Box { n = 40 })) with Tick\n    return x -> x\n    step k resume r -> r (k + 2)\n  in if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F03-02",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "where-less indented module and handler value blocks",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "module ops\n  effect Emit\n    emit: Int -> [Emit] Int\n\n  run-emit: ([Emit] Int) -> Int\n  run-emit act = handle act with Emit\n    return x -> x\n    emit v resume k -> k (v + 1)\n\nmain: Int\nmain =\n  let res = ops/run-emit (ops/emit 41) in\n  if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F03-03",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "Explicit SPJ { ; } braced layout for signature, instance, effect, and module",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "module m {\n  signature Tag a { tag-val: a -> Int ; }\n  data Item = { v: Int }\n  instance Tag Item { tag-val x = x.v }\n  effect Ping { ping: [Ping] Int ; }\n}\n\nmain: Int\nmain =\n  let a = m/tag-val (m/Item { v = 40 }) in\n  let b = handle m/ping with m/Ping { return x -> x ; ping resume k -> k 2 } in\n  if a + b == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F03-04",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "Function-local where clauses in indented and braced forms with guards",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "compute: Int -> Int\ncompute x | x > 0 = helper x + offset\n  where\n    offset: Int\n    offset = 2\n    helper n = n * 2\ncompute _ = 0\n\ncompute-braced: Int -> Int\ncompute-braced x = double x where { double: Int -> Int ; double n = n + n ; }\n\nmain: Int\nmain =\n  if compute 20 == 42 && compute 0 == 0 && compute-braced 21 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F03-05",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "where-less machine declaration in indented and SPJ braced layout",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "data CounterState = { count: U8 }\n\ncounter-init: CounterState\ncounter-init = CounterState { count = 0 }\n\nstep-inc: CounterState -> Option CounterState\nstep-inc s = if lt-u8 s.count 3 then Some (CounterState { count = wrapping-add-u8 s.count 1 }) else None\n\nmachine IndentedMachine\n  state = CounterState\n  init = counter-init\n  actions = [step-inc]\n  max_states = 8\n\nmachine BracedMachine { state = CounterState ; init = counter-init ; actions = [step-inc] ; max_states = 8 }\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F03-06",
+    "tier": 1,
+    "features": ["F03"],
+    "title": "where-less prim raw LLVM IR fragment capture after tight colon",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "prim raw-add-i64: I64 -> I64 -> I64\n  llvm {\n    %r = add i64 %0, %1\n    ret i64 %r\n  }\n\nmain: Int\nmain =\n  let s: I64 = raw-add-i64 20 22 in\n  if eq-i64 s 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

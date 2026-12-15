@@ -1,0 +1,13 @@
+{
+  "id": "T1-CANARY-01",
+  "tier": 1,
+  "features": ["F01", "F02", "F05"],
+  "title": "Cinch implicit module, tight colon, and unified data record smoke",
+  "kind": "run_pass",
+  "files": {
+    "main.cinch": "data Point = { x: Int, y: Int }\n\nadd-point: Point -> Int\nadd-point p = p.x + p.y\n\nmain: Int\nmain =\n  let p = Point { x = 20, y = 22 }\n  in if add-point p == 42 then 0 else 1\n"
+  },
+  "expect": {
+    "exit_code": 0
+  }
+}

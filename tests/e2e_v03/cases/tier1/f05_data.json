@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T1-F05-01",
+    "tier": 1,
+    "features": ["F05"],
+    "title": "Unified data records with implicit and explicit constructors",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Point = { x: Int, y: Int }\ndata Span = MkSpan { line: Nat, col: Nat }\n\nmain: Int\nmain =\n  let p = Point { x = 10, y = 20 } in\n  let s = MkSpan { line = 5, col = 7 } in\n  let sum = case s of\n    MkSpan { line = l, col = c } -> nat-to-int l + nat-to-int c + p.x + p.y\n  in if sum == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-02",
+    "tier": 1,
+    "features": ["F05"],
+    "title": "ADT shorthand and GADT with tight colon constructors",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Shape\n  | Circle Nat\n  | Rect Nat Nat\n\ndata Vec (n: Nat) (a: Type)\n  | VNil: Vec 0 a\n  | VCons: a -> Vec k a -> Vec (k + 1) a\n\narea-proxy: Shape -> Nat\narea-proxy s = case s of\n  Circle r -> r * r\n  Rect w h -> w * h\n\nvhead: Vec (k + 1) a -> a\nvhead v = case v of\n  VCons x _ -> x\n\nmain: Int\nmain =\n  let s = Rect 4 8 in\n  let v = VCons 10 VNil in\n  if area-proxy s + vhead v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-03",
+    "tier": 1,
+    "features": ["F05", "F06"],
+    "title": "Shallow, deep, and traversal functional record updates with ..",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Address = { city: String }\ndata User = { address: Address, score: Int }\ndata Order = { user: User }\ndata Team = { members: List User }\n\nmain: Int\nmain =\n  let o1 = Order { user = User { address = Address { city = \"NYC\" }, score = 10 } } in\n  let o2 = Order { ..o1, user.address.city = \"Portland\", user.score = 42 } in\n  let t1 = Team { members = [o1.user, o2.user] } in\n  let t2 = Team { ..t1, members.[].score = 21 } in\n  let total = sum-list 0 (map .score t2.members) in\n  if o2.user.address.city == \"Portland\" && o2.user.score == 42 && total == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-04",
+    "tier": 1,
+    "features": ["F05"],
+    "title": "Record field punning in construction and .. wildcard patterns",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Triple = { x: Int, y: Int, z: Int }\n\nmain: Int\nmain =\n  let x = 10 in\n  let y = 20 in\n  let z = 12 in\n  let t = Triple { x, y, z } in\n  let v = case t of\n    Triple { x, .. } -> x + t.y + t.z\n  in if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-05",
+    "tier": 1,
+    "features": ["F05", "F04"],
+    "title": "Header and trailing deriving (Eq, Show) on unified data declarations",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import text/show\n\ndata Tag deriving (Eq, Show) = { id: Nat }\n\ndata Flag\n  | On\n  | Off\n  deriving (Eq, Show)\n\nmain: Int\nmain =\n  let t1 = Tag { id = 1 } in\n  let t2 = Tag { id = 1 } in\n  if t1 == t2 && On == On && On /= Off && string-length (show Off) > 0 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-06",
+    "tier": 1,
+    "features": ["F05"],
+    "title": "Coinductive codata stream construction with Later/corec and finite observation",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "codata Stream a = {\n  head: a,\n  tail: Later (Stream a),\n}\n\ncorec nats-from: Int -> Stream Int\ncorec nats-from n = Stream { head = n, tail = delay (\\() -> nats-from (n + 1)) }\n\ncorec map-stream: (a -> b) -> Stream a -> Stream b\ncorec map-stream f xs = Stream { head = f xs.head, tail = delay (\\() -> map-stream f (force xs.tail)) }\n\ntake-sum: Nat -> Stream Int -> Int\ntake-sum k s =\n  if k == 0 then 0\n  else s.head + take-sum (saturating-sub k 1) (force s.tail)\n\nmain: Int\nmain =\n  let s = map-stream (\\x -> x * 10) (nats-from 1) in\n  if take-sum 3 s == 60 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F05-07",
+    "tier": 1,
+    "features": ["F05", "F07"],
+    "title": "Dependent and erased record fields on unified data",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\nmk-bounded: (limit: Nat) -> Bytes -> Option (BoundedBytes limit)\nmk-bounded limit b = case decide (bytes-len b <= limit) of\n  Yes le-proof -> Some (BoundedBytes { bytes = b, bound = le-proof })\n  No _ -> None\n\nmain: Int\nmain =\n  let b = bytes-new 4 in\n  case mk-bounded 8 b of\n    Some bb -> if bytes-len bb.bytes == 4 then 0 else 1\n    None -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

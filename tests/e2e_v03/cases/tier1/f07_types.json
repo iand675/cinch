@@ -1,0 +1,80 @@
+[
+  {
+    "id": "T1-F07-01",
+    "tier": 1,
+    "features": ["F07"],
+    "title": "Bare parameterized type aliases work in signatures and definitions",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "type Pairs a = List (a, a)\ntype Transform a b = a -> b\n\nsum-pairs: Pairs Int -> Int\nsum-pairs xs = foldr (\\p acc -> fst p + snd p + acc) 0 xs\n\napply-t: Transform Int Int -> Int -> Int\napply-t f x = f x\n\nmain: Int\nmain =\n  let ps: Pairs Int = [(10, 11), (10, 11)] in\n  if apply-t sum-pairs ps == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F07-02",
+    "tier": 1,
+    "features": ["F07"],
+    "title": "Unified { x: T | P } refinement type aliases and inline parameter refinements",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/wide\n\ntype Positive = { n: Nat | 0 < n }\n\nraw-div-u128: U128 -> { d: U128 | d /= 0 } -> U128\nraw-div-u128 a b = div-u128 a b\n\ninc-pos: Positive -> Positive\ninc-pos p = p + 1\n\nmain: Int\nmain =\n  let q: U128 = raw-div-u128 84 2 in\n  let p: Positive = inc-pos 41 in\n  if eq-u128 q 42 && p == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F07-03",
+    "tier": 1,
+    "features": ["F07"],
+    "title": "Conjunction range refinement and return postcondition refinement",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "type SmallU32 = { n: U32 | 0 <= n && n <= 128 }\n\nclamp-small: U32 -> SmallU32\nclamp-small x = if le-u32 x 128 then x else 128\n\nmain: Int\nmain =\n  let a: SmallU32 = clamp-small 42 in\n  let b: SmallU32 = clamp-small 500 in\n  if eq-u32 a 42 && eq-u32 b 128 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F07-04",
+    "tier": 1,
+    "features": ["F07"],
+    "title": "Dependent binder combined with { i: Nat | i < bytes-len b } refinement",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "read-at: (b: Bytes) -> { i: Nat | i < bytes-len b } -> Nat\nread-at b i = bytes-get b i\n\nmain: Int\nmain =\n  let b = bytes-new 2 in\n  let _ = bytes-set b 0 42 in\n  if read-at b 0 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F07-05",
+    "tier": 1,
+    "features": ["F07"],
+    "title": "Runtime decide discharge into { n: Nat | 0 < n } refinement type",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "type Positive = { n: Nat | 0 < n }\n\nmk-positive: Nat -> Option Positive\nmk-positive n = case decide (0 < n) of\n  Yes _ -> Some n\n  No _ -> None\n\nmain: Int\nmain =\n  case (mk-positive 0, mk-positive 42) of\n    (None, Some p) -> if p == 42 then 0 else 1\n    _ -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F07-06",
+    "tier": 1,
+    "features": ["F07", "F08"],
+    "title": "{ x: T | P } refinement disambiguates cleanly from { r: Region } implicit binder",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "bounded-id: forall {r: Region}. { n: Nat | n <= 100 } -> Nat\nbounded-id n = n\n\nmain: Int\nmain =\n  if bounded-id 42 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

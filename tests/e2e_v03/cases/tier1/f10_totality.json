@@ -1,0 +1,80 @@
+[
+  {
+    "id": "T1-F10-01",
+    "tier": 1,
+    "features": ["F10"],
+    "title": "Default-total structural and #[decreases] non-structural recursion without Diverge",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "#[decreases(hi - lo)]\ncount-range: Nat -> Nat -> Nat\ncount-range lo hi =\n  if lo >= hi then 0\n  else 1 + count-range (lo + 1) hi\n\nmain: Int\nmain =\n  if count-range 0 42 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F10-02",
+    "tier": 1,
+    "features": ["F10"],
+    "title": "Non-viral #[diverges] function called by ordinary caller without signature infection",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "#[diverges]\nfind-target: Nat -> Nat -> Nat\nfind-target cur target =\n  if cur == target then cur else find-target (cur + 1) target\n\ncaller: Nat -> Nat\ncaller t = find-target 0 t\n\nmain: Int\nmain =\n  if caller 42 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F10-03",
+    "tier": 1,
+    "features": ["F10", "F09"],
+    "title": "Cancellation-guarded #[diverges] task in timeout passes poll-cancel",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/clock\n\n#[diverges]\n#[recursion \"tail\"]\n#[stack \"constant\"]\npoller: Nat -> [IO r, Cancel r] Nat\npoller n = do\n  poll-cancel\n  if n == 42 then n else poller (n + 1)\n\nmain: [Async r, IO r, Cancel r] Int\nmain =\n  let res = timeout (duration-from-millis 200) (poller 0) in\n  case res of\n    Finished v -> if v == 42 then 0 else 1\n    TimedOut -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F10-04",
+    "tier": 1,
+    "features": ["F10"],
+    "title": "JPL profile permits constant-stack tail-recursive run loop calling total bounded callees",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "#![profile \"jpl\"]\n\n#[no-alloc]\nstep-tick: Int -> Int\nstep-tick n = n + 1\n\n#[diverges]\n#[recursion \"tail\"]\n#[stack \"constant\"]\nrun-loop: Int -> Unit\nrun-loop s = run-loop (step-tick s)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F10-05",
+    "tier": 1,
+    "features": ["F10", "F09"],
+    "title": "[Blocking] FFI accepted on main and discharged via run-blocking and run-blocking-with-cancel",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "foreign import ccall \"c_blocking_op\" c-blocking-op: I32 -> [Blocking] I32\nforeign import ccall \"c_cancel_op\" c-cancel-op: Unit -> [IO r] Unit\n\noffloaded: [Async r] I32\noffloaded = run-blocking (c-blocking-op 1)\n\ncancellable: [Async r, Cancel r] I32\ncancellable = run-blocking-with-cancel (c-cancel-op ()) (c-blocking-op 1)\n\nmain: [IO r, Blocking] Int\nmain =\n  let _ = c-blocking-op 0 in\n  0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F10-06",
+    "tier": 1,
+    "features": ["F10"],
+    "title": "run-blocking-or-abandon discharges [Blocking] for Share return values outside JPL",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "foreign import ccall \"c_slow\" c-slow: I32 -> [Blocking] I32\n\ntry-slow: [Async r, Cancel r] Option I32\ntry-slow = run-blocking-or-abandon (c-slow 7)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

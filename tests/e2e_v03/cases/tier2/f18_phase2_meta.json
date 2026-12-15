@@ -1,0 +1,126 @@
+{
+  "cases": [
+    {
+      "id": "T2-F18-01",
+      "tier": 2,
+      "features": ["F18", "F15"],
+      "title": "Edge Case 15: world-scoped meta-count forbidden in public library .cpk interface signature",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-edge15-world-count\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"lib-pkg\", \"source\": \"path\", \"path\": \"./deps/lib-pkg\" }\n  ]\n}\n",
+        "deps/lib-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"lib-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"lib/api.cinch\" }\n  ]\n}\n",
+        "deps/lib-pkg/lib/api.cinch": "export Route, route-idx\n\nmeta table Route = { name: String }\n\nroute-idx: Fin (meta-count world/Route) -> Nat\nroute-idx r = case r of\n  Fin i _ -> i\n",
+        "main.cinch": "import lib/api (Route)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["world"]
+      }
+    },
+    {
+      "id": "T2-F18-02",
+      "tier": 2,
+      "features": ["F18", "F16"],
+      "title": "Edge Case 16: Duplicate extend constructor name on world open data across packages triggers E-META-CONFLICT",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-edge16-open-conflict\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"core-pkg\", \"source\": \"path\", \"path\": \"./deps/core-pkg\" },\n    { \"name\": \"pkg-a\", \"source\": \"path\", \"path\": \"./deps/pkg-a\" },\n    { \"name\": \"pkg-b\", \"source\": \"path\", \"path\": \"./deps/pkg-b\" }\n  ]\n}\n",
+        "deps/core-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"core-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"core/err.cinch\" }\n  ]\n}\n",
+        "deps/core-pkg/core/err.cinch": "export AppErr, Base\nopen data AppErr (scope = world) | Base\n",
+        "deps/pkg-a/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pkg-a\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"pkga/ext.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"core-pkg\", \"source\": \"path\", \"path\": \"../core-pkg\" }\n  ]\n}\n",
+        "deps/pkg-a/pkga/ext.cinch": "import core/err (AppErr)\nexport SameCtor\nextend core/err/AppErr | SameCtor\n",
+        "deps/pkg-b/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pkg-b\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"pkgb/ext.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"core-pkg\", \"source\": \"path\", \"path\": \"../core-pkg\" }\n  ]\n}\n",
+        "deps/pkg-b/pkgb/ext.cinch": "import core/err (AppErr)\nexport SameCtor\nextend core/err/AppErr | SameCtor\n",
+        "main.cinch": "import core/err\nimport pkga/ext\nimport pkgb/ext\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CONFLICT"],
+        "output_contains": ["SameCtor"]
+      }
+    },
+    {
+      "id": "T2-F18-03",
+      "tier": 2,
+      "features": ["F18", "F16"],
+      "title": "E-META-HIDDEN-SYMBOL when #![safe] module transitively references unsafe helper without #[trustworthy]",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-hidden-symbol\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"raw.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "raw.cinch": "export call-unsafe\n\n#[unsafe]\nunsafe-helper: Int -> Int\nunsafe-helper x = x + 1\n\ncall-unsafe: Int -> Int\ncall-unsafe x = unsafe-helper x\n",
+        "main.cinch": "#![safe]\nimport raw (call-unsafe)\n\nmain: Int\nmain = call-unsafe 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-HIDDEN-SYMBOL"]
+      }
+    },
+    {
+      "id": "T2-F18-04",
+      "tier": 2,
+      "features": ["F18"],
+      "title": "machine single-source-of-truth check rejects simulated unwired machine action",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-unwired-machine\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/std\nimport data/machine (lt-u8, wrapping-add-u8)\n\ndata DeadState = { count: U8 }\n\nkernel-step: DeadState -> Option DeadState\nkernel-step s = if lt-u8 s.count 10 then Some (DeadState { count = wrapping-add-u8 s.count 1 }) else None\n\nmachine DeadModel\n  state = DeadState\n  init = DeadState { count = 0 }\n  actions = [kernel-step]\n  max_states = 16\n\n#[invariant(DeadModel)]\ndead-bounded: DeadState -> Bool\ndead-bounded s = not (lt-u8 10 s.count)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["kernel-step"]
+      }
+    },
+    {
+      "id": "T2-F18-05",
+      "tier": 2,
+      "features": ["F18"],
+      "title": "meta/taint non-dominating BarrierGuard still flags flow while field-sensitive AccessPath ignores clean u.id",
+      "kind": "sarif",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-taint-field-sensitive\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (diag)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\nimport text/show (show)\n\ndata User = { name: String, id: Int }\n\nmeta attr untrusted-input () on Function\n\n#[untrusted-input]\ntainted-input: String -> String\ntainted-input s = s\n\nexec-raw: String -> Int\nexec-raw _ = 0\n\nis-valid-ident: String -> Bool\nis-valid-ident s = s /= \"\"\n\nnamed instance sqli-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'main/exec-raw, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n  is-sanitizer _ = False\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'main/is-valid-ident g.cond_expr\n\nuse meta meta/taint (sqli-cfg) as sqli\n\nmeta rule report-sqli = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span\n      \"untrusted input reaches raw SQL sink `main/exec-raw`\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n  )\n\nclean-sibling-field: String -> Int\nclean-sibling-field raw =\n  let u = User { name = tainted-input raw, id = 42 }\n  in exec-raw (show u.id)\n\nnon-dom-sink: String -> Int\nnon-dom-sink raw =\n  let x = tainted-input raw\n      _ = if is-valid-ident x then 1 else 0\n  in exec-raw x\n\nmain: Int\nmain = clean-sibling-field \"x\" + non-dom-sink \"y\"\n"
+      },
+      "expect": {
+        "exit_code": [0, 1],
+        "sarif_checks": {
+          "min_results": 1,
+          "max_results": 1,
+          "has_code_flows": true,
+          "code_flow_contains": ["non-dom-sink"]
+        }
+      }
+    },
+    {
+      "id": "T2-F18-06",
+      "tier": 2,
+      "features": ["F18"],
+      "title": "compiler/RewriteRule backed by unproved or false claim rejected by kernel check",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-bad-rewrite-rule\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import relation/eq (Eq)\n\n#[rewrite]\nproof bogus-rewrite: (x: Int) -> Eq (x + 1) x\nproof bogus-rewrite _ = by omega\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["bogus-rewrite"]
+      }
+    },
+    {
+      "id": "T2-F18-07",
+      "tier": 2,
+      "features": ["F18"],
+      "title": "meta/assumptions transitive audit catches axiom behind #[trustworthy] under #![zero-assumptions]",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-zero-assumptions\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"axioms.cinch\" },\n    { \"path\": \"pure-mod.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "axioms.cinch": "export wrapped-axiom\n\naxiom magic-axiom: Int -> Int\n\n#[trustworthy]\nwrapped-axiom: Int -> Int\nwrapped-axiom x = magic-axiom x\n",
+        "pure-mod.cinch": "#![zero-assumptions]\nimport meta/std\nimport axioms (wrapped-axiom)\nexport pure-entry\n\npure-entry: Int -> Int\npure-entry x = wrapped-axiom x\n",
+        "main.cinch": "import pure-mod (pure-entry)\n\nmain: Int\nmain = pure-entry 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["pure-entry"]
+      }
+    }
+  ]
+}

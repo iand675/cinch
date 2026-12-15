@@ -1,0 +1,80 @@
+[
+  {
+    "id": "T1-F11-01",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Zero-closure <-? short-circuits Result inside plain do without signature leakage",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "checked-step: Int -> Result String Int\nchecked-step n = if n > 0 then Ok (n + 2) else Err \"non-pos\"\n\npipeline: Int -> Result String Int\npipeline x = do\n  a <-? checked-step x\n  b <-? checked-step a\n  Ok (b + 38)\n\nmain: Int\nmain =\n  case (pipeline 0, pipeline 1) of\n    (Ok 43, _) -> 1\n    (Err _, Ok 43) -> 0\n    _ -> 2\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F11-02",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Zero-closure <-? short-circuits Option inside plain do without signature leakage",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "half-even: Nat -> Option Nat\nhalf-even n = if n % 2 == 0 then Some (n / 2) else None\n\nchain-opt: Nat -> Option Nat\nchain-opt n = do\n  a <-? half-even n\n  b <-? half-even a\n  Some (b + 32)\n\nmain: Int\nmain =\n  let ok-hit = case chain-opt 40 of Some v -> v == 42; None -> False in\n  let ok-miss = case chain-opt 10 of None -> True; Some _ -> False in\n  if ok-hit && ok-miss then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F11-03",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Plain do is always direct let-sequencing so Result values can be inspected as data",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "probe: Int -> Result String Int\nprobe n = if n == 0 then Err \"z\" else Ok n\n\ninspect-direct: Int -> Int\ninspect-direct n = do\n  let r = probe n\n  case r of\n    Err _ -> 42\n    Ok v -> v\n\nmain: Int\nmain =\n  if inspect-direct 0 == 42 && inspect-direct 42 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F11-04",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Local provider blocks do (Result), do (Option), and do (Stm) do not leak into signatures",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/stm\n\nres-flow: Int -> Result String Int\nres-flow x = do (Result)\n  a <- if x > 0 then Ok x else Err \"neg\"\n  Ok (a + 40)\n\nopt-flow: Nat -> Option Nat\nopt-flow x = do (Option)\n  a <- if x > 0 then Some x else None\n  Some (a + 40)\n\nstm-flow: [STM] Nat\nstm-flow = do\n  tv <- atomically (tvar-new 20)\n  _ <- atomically (do (Stm)\n    v <- tvar-read tv\n    tvar-write tv (v + 22))\n  atomically (tvar-read tv)\n\nmain: [IO r, STM] Int\nmain =\n  let s = stm-flow in\n  let ok-res = case res-flow 2 of Ok v -> v == 42; Err _ -> False in\n  let ok-opt = case opt-flow 2 of Some v -> v == 42; None -> False in\n  if ok-res && ok-opt && s == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F11-05",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Inline handle body with Eff in indented layout without wrapper",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/throw\n\nrisky: Int -> [Throw String] Int\nrisky x = if x == 0 then throw \"zero\" else x + 40\n\nrun-risky: Int -> Result String Int\nrun-risky x = handle risky x with Throw String\n  return v -> Ok v\n  throw err resume _ -> Err err\n\nmain: Int\nmain =\n  let ok-hit = case run-risky 2 of Ok v -> v == 42; Err _ -> False in\n  if ok-hit && is-err (run-risky 0) then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F11-06",
+    "tier": 1,
+    "features": ["F11"],
+    "title": "Inline handle with SPJ { ; } braced layout",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect AskI\n  ask-i: [AskI] Int\n\nmain: Int\nmain =\n  let a = handle ask-i with AskI { return x -> x ; ask-i resume k -> k 42 } in\n  if a == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

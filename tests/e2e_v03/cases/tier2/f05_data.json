@@ -1,0 +1,84 @@
+[
+  {
+    "id": "T2-F05-01",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Implicit braced type param before = { ... } and unit-like data Marker = {}",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Box { r: Region } = { value: Int }\ndata Marker = {}\n\nuse-marker: Marker -> Int\nuse-marker m = case m of\n  Marker {} -> 42\n\nmain: Int\nmain =\n  let m = Marker {} in\n  if use-marker m == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F05-02",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Zero-constructor data Phantom { r: Region } cannot be constructed",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Phantom { r: Region }\n\nbad: Phantom r\nbad = Phantom {}\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(constructor|Phantom|unknown)"]
+    }
+  },
+  {
+    "id": "T2-F05-03",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Missing = before record fields { ... } in data declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Point { x: Int, y: Int }\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(expected|=|record|parse|syntax|error)"]
+    }
+  },
+  {
+    "id": "T2-F05-04",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Non-exhaustive pattern match on unified data ADT is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Shape\n  | Circle Nat\n  | Rect Nat Nat\n\nonly-circle: Shape -> Nat\nonly-circle s = case s of\n  Circle r -> r\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(non-exhaustive|missing|Rect)"]
+    }
+  },
+  {
+    "id": "T2-F05-05",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Record update referencing unknown field is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Point = { x: Int, y: Int }\n\nbad-update: Point -> Point\nbad-update p = Point { ..p, z = 10 }\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(no field|unknown field|z|Point)"]
+    }
+  },
+  {
+    "id": "T2-F05-06",
+    "tier": 2,
+    "features": ["F05"],
+    "title": "Trailing commas in data fields, construction, patterns, and #[repr] attributes",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "#[repr(C)]\ndata Aligned = {\n  #[repr(align(8))] a: I64,\n  b: I64,\n}\n\nmain: Int\nmain =\n  let v = Aligned { a = 20, b = 22, } in\n  let sum = case v of\n    Aligned { a, .. } -> wrapping-add-i64 a v.b\n  in if eq-i64 sum 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

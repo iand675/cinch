@@ -1,0 +1,106 @@
+[
+  {
+    "id": "T3-PAIR-15",
+    "tier": 3,
+    "features": ["F15", "F16", "F18"],
+    "title": "Mutually recursive Module SCCs, package open data + extend, and Fin (meta-count ...) bridge",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-15\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"pkg/a\", \"path\": \"pkg/a.cinch\" },\n    { \"name\": \"pkg/b\", \"path\": \"pkg/b.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"pkg/a\", \"allow\": [\"open_variants\", \"derive\"] },\n    { \"module\": \"pkg/b\", \"allow\": [\"open_variants\"] }\n  ]\n}\n",
+      "pkg/a.cinch": "import relation/eq (Eq)\nimport pkg/b (tag-b)\n\nopen data Route (scope = package)\n  | RouteRoot\n  deriving (Eq)\n\nextend Route | RouteA Int\n\ntag-a: Int -> Int\ntag-a n = if n <= 0 then 0 else tag-b (n - 1)\n",
+      "pkg/b.cinch": "import pkg/a (Route, tag-a)\n\nextend Route | RouteB String\n\ntag-b: Int -> Int\ntag-b n = if n <= 0 then 1 else tag-a (n - 1)\n",
+      "main.cinch": "import pkg/a (Route, RouteRoot, RouteA, tag-a)\nimport pkg/b (RouteB)\n\nmeta table RouteCtor = { name: String }\n\nmeta rule index-ctors = do\n  c <- package/meta/ctors { owner = 'pkg/a/Route }\n  insert RouteCtor { name = c.name }\n\nroute-slot: Route -> Fin (meta-count package/RouteCtor)\nroute-slot r = case r of\n  RouteRoot -> Fin 0 (by simp)\n  RouteA _ -> Fin 1 (by simp)\n  RouteB _ -> Fin 2 (by simp)\n\nmain: Int\nmain =\n  let _ = route-slot (RouteA 1)\n      _ = route-slot (RouteB \"x\")\n  in if tag-a 2 == 0 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-16",
+    "tier": 3,
+    "features": ["F17", "F18", "F19"],
+    "title": "Around WrapFn preserves tail-recursive loop$inner and coexists with DiscrTree #[rewrite] lemmas",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-16\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-around\", \"rewrites\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\nimport relation/eq ((==))\n\n#[allow-wrap]\n#[decreases(n)]\nsum-loop: Int -> Int -> Int\nsum-loop n acc = if n <= 0 then acc else sum-loop (n - 1) (acc + n)\n\nsum-step-id: Int -> Int -> Int\nsum-step-id n acc = sum-loop n acc\n\n#[rewrite]\nsum-loop-eq: (n: Int) -> (acc: Int) -> sum-step-id n acc == sum-loop n acc\nsum-loop-eq _ _ = refl\n\nwrap-add-one: (Int -> Int -> Int) -> Int -> Int -> Int\nwrap-add-one proceed n acc = proceed n acc + 1\n\nfact compiler/WrapFn (\n  wrap/around 'main/sum-loop 'main/wrap-add-one\n    |> wrap/priority 10\n)\n\nmain: Int\nmain =\n  let res = sum-loop 4 0\n  in if res == 11 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-17",
+    "tier": 3,
+    "features": ["F19", "F21"],
+    "title": "WrapFn MockReplace passes under cinch test for deterministic test double",
+    "kind": "test_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-17\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\", \"tests\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\n\nfetch-price: Int -> Int\nfetch-price sku = sku * 100\n\nstub-price: Int -> Int\nstub-price _ = 42\n\nmodule tests\n  #![test-only]\n  fact compiler/WrapFn (wrap/mock 'main/fetch-price 'main/stub-price)\n\n  #[test]\n  test-mock-price: [IO r] Int\n  test-mock-price = if fetch-price 5 == 42 then 0 else 1\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-18",
+    "tier": 3,
+    "features": ["F16", "F19", "F21"],
+    "title": "Production cinch build rejects MockReplace with E-META-MOCK-IN-PROD even when wrap-mock is granted",
+    "kind": "build_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-18\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\n\nprod-fn: Int -> Int\nprod-fn x = x + 1\n\nmock-fn: Int -> Int\nmock-fn _ = 0\n\nfact compiler/WrapFn (wrap/mock 'main/prod-fn 'main/mock-fn)\n\nmain: Int\nmain = prod-fn 1\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "diagnostic_codes": ["E-META-MOCK-IN-PROD"]
+    }
+  },
+  {
+    "id": "T3-PAIR-19",
+    "tier": 3,
+    "features": ["F14", "F15", "F19"],
+    "title": "Observe [Telemetry] on %1 linear handle consumer with priority ordering and #[no-instrument]",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-19\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe-pure\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\n\ndata Handle = { fd: Int }\n\n#[no-instrument]\nrecord-telemetry: String -> [Telemetry] Unit\nrecord-telemetry _ = ()\n\nobs-outer: %borrow Handle -> [Telemetry] Unit\nobs-outer _ = record-telemetry \"outer\"\n\nobs-inner: %borrow Handle -> [Telemetry] Unit\nobs-inner _ = record-telemetry \"inner\"\n\nconsume-handle: Handle %1 -> Int\nconsume-handle (Handle { fd }) = fd\n\nfact compiler/WrapFn (\n  wrap/observe-pure 'main/consume-handle 'main/obs-outer\n    |> wrap/priority 10\n)\n\nfact compiler/WrapFn (\n  wrap/observe-pure 'main/consume-handle 'main/obs-inner\n    |> wrap/priority 20\n)\n\nmain: Int\nmain =\n  let h = Handle { fd = 42 }\n  in if consume-handle h == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-20",
+    "tier": 3,
+    "features": ["F16", "F18", "F19"],
+    "title": "Around WrapFn targeting machine kernel action without #[allow-wrap] fails with E-META-WRAP-VERIFIED",
+    "kind": "check_fail",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-20\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-around\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (wrap)\nimport data/machine (lt-u8, wrapping-add-u8)\n\ndata State = { count: U8 }\n\ninit-state: State\ninit-state = State { count = 0 }\n\nstep-kernel: State -> State\nstep-kernel s = if lt-u8 s.count 10 then State { count = wrapping-add-u8 s.count 1 } else s\n\nmachine Counter\n  state = State\n  init = init-state\n  actions = [step-kernel]\n  max_states = 16\n\n#[invariant(Counter)]\nnon-negative: State -> Bool\nnon-negative s = not (lt-u8 10 s.count)\n\nbypass-step: (State -> State) -> State -> State\nbypass-step proceed s = proceed s\n\nfact compiler/WrapFn (\n  wrap/around 'main/step-kernel 'main/bypass-step\n    |> wrap/priority 10\n)\n\nmain: Int\nmain = if (step-kernel init-state).count == 1 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "diagnostic_codes": ["E-META-WRAP-VERIFIED"]
+    }
+  },
+  {
+    "id": "T3-PAIR-21",
+    "tier": 3,
+    "features": ["F15", "F17", "F18"],
+    "title": "world-scoped open data extended across modules with #[check-conflicts] lattice and exhaustive match",
+    "kind": "run_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"pair-meta-aop-21\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"core-err\", \"path\": \"core-err.cinch\" },\n    { \"name\": \"ext-err\", \"path\": \"ext-err.cinch\" },\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"core-err\", \"allow\": [\"open_variants\"] },\n    { \"module\": \"ext-err\", \"allow\": [\"open_variants\"] }\n  ]\n}\n",
+      "core-err.cinch": "import meta/lattice (Const)\n\nopen data AppError (scope = world)\n  | NotFound\n\n#[check-conflicts]\nmeta lattice ErrorCode (ctor: Symbol): Const Nat\n\nfact ErrorCode 'core-err/NotFound = Value 404\n",
+      "ext-err.cinch": "import core-err (AppError)\n\nextend AppError | RateLimited Nat\n",
+      "main.cinch": "import core-err (AppError, NotFound)\nimport ext-err (RateLimited)\n\nclassify: AppError -> Int\nclassify err = case err of\n  NotFound -> 404\n  RateLimited _ -> 429\n\nmain: Int\nmain = if classify NotFound == 404 && classify (RateLimited 1) == 429 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

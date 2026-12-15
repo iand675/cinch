@@ -1,0 +1,117 @@
+{
+  "cases": [
+    {
+      "id": "T1-F15-01",
+      "tier": 1,
+      "features": ["F15", "F14"],
+      "title": "4-step pipeline table visibility across Steps 1, 2, 3, and 4",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-four-step-pipeline\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table Step1Mods = { path: ModulePath }\nmeta table Step2Types = { name: Symbol }\nmeta table Step3Calls = { caller: Symbol, callee: Symbol }\nmeta table Step4World = { caller: Symbol }\n\nmeta rule step1-obs = do\n  m <- package/meta/modules\n  t <- package/meta/target\n  guard (t.arch /= \"\")\n  insert Step1Mods { path = m.path }\n\nmeta rule step2-obs = do\n  ty <- package/meta/source-types\n  insert Step2Types { name = ty.name }\n\nmeta rule step3-obs = do\n  c <- package/meta/calls\n  insert Step3Calls { caller = c.caller, callee = c.callee }\n\nmeta rule step4-obs = do\n  wc <- world/meta/calls\n  insert Step4World { caller = wc.caller }\n\ndata Widget = { id: Int }\n\nhelper: Widget -> Int\nhelper w = w.id\n\nmain: Int\nmain = helper (Widget { id = 0 })\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F15-02",
+      "tier": 1,
+      "features": ["F15", "F16"],
+      "title": "Intra-package mutually recursive Module SCC (app/users <-> app/orders) without hs-boot",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-module-scc\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"app/users.cinch\" },\n    { \"path\": \"app/orders.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "app/users.cinch": "import app/orders (Order, total-orders)\nimport data/list (List, Nil, Cons)\nexport UserId, User, mk-user\n\ndata UserId = { raw: Int } deriving (Eq)\ndata User = { id: UserId, orders: List Order } deriving (Eq)\n\nmk-user: Int -> List Order -> User\nmk-user n os = User { id = UserId { raw = n }, orders = os }\n\nuser-order-sum: User -> Int\nuser-order-sum u = total-orders u.orders\n",
+        "app/orders.cinch": "import app/users (UserId)\nimport data/list (List, Nil, Cons)\nexport Order, total-orders\n\ndata Order = { owner: UserId, amount: Int } deriving (Eq)\n\ntotal-orders: List Order -> Int\ntotal-orders xs = case xs of\n  Nil -> 0\n  Cons o rest -> o.amount + total-orders rest\n",
+        "main.cinch": "import app/users (UserId, User, mk-user)\nimport app/orders (Order, total-orders)\nimport relation/eq ((==))\n\nmain: Int\nmain =\n  let uid = UserId { raw = 7 }\n      o1 = Order { owner = uid, amount = 20 }\n      o2 = Order { owner = uid, amount = 22 }\n      u1 = mk-user 7 [o1, o2]\n      u2 = mk-user 7 [o1, o2]\n  in if u1 == u2 && total-orders u1.orders == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F15-03",
+      "tier": 1,
+      "features": ["F15"],
+      "title": ".cinchpkg meta_plugins capability allowlist authorizes dependency plugin across world",
+      "kind": "build_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-plugin-host\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"plugin-pkg\", \"source\": \"path\", \"path\": \"./deps/plugin-pkg\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"plugin/rules\", \"allow\": [\"diagnostics\", \"artifacts\", \"world\"] }\n  ]\n}\n",
+        "deps/plugin-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"plugin-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"plugin/rules.cinch\" }\n  ]\n}\n",
+        "deps/plugin-pkg/plugin/rules.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (artifact)\nimport text/show (show)\n\nmeta rule emit-world-audit = do\n  let n = count world/meta/functions\n      payload = \"{\\\"entry\\\":\\\"world\\\",\\\"count\\\":\" <> show n <> \"}\"\n  insert compiler/Artifact (artifact/json \"plugin-report.json\" payload)\n",
+        "main.cinch": "import plugin/rules\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "file_checks": {
+          "build/artifacts/plugin-report.json": {
+            "exists": true,
+            "contains": ["entry"]
+          }
+        }
+      }
+    },
+    {
+      "id": "T1-F15-04",
+      "tier": 1,
+      "features": ["F15"],
+      "title": "local vs package vs world query scope visibility of private and exported declarations",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-scope-visibility\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"lib-pkg\", \"source\": \"path\", \"path\": \"./deps/lib-pkg\" }\n  ]\n}\n",
+        "deps/lib-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"lib-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"lib/core.cinch\" }\n  ]\n}\n",
+        "deps/lib-pkg/lib/core.cinch": "import meta/compiler (error-at)\nexport pub-fn, LibSawPriv\n\npriv-fn: Int -> Int\npriv-fn x = x + 1\n\npub-fn: Int -> Int\npub-fn x = priv-fn x\n\nmeta table LibSawPriv = { sym: Symbol }\n\nmeta rule pkg-sees-priv = do\n  f <- package/meta/functions { symbol = 'lib/core/priv-fn }\n  insert LibSawPriv { sym = f.symbol }\n\nmeta lint require-pkg-priv = do\n  m <- local/meta/modules\n  guard (none? package/LibSawPriv)\n  error-at m.span \"package rule must see private decls\"\n",
+        "main.cinch": "import lib/core (pub-fn)\nimport meta/compiler (error-at)\n\nmeta lint world-hides-priv = do\n  m <- local/meta/modules\n  f <- world/meta/functions\n  guard (f.symbol == 'lib/core/priv-fn)\n  error-at m.span \"world query must not expose unexported lib decls\"\n\nmain: Int\nmain = if pub-fn 41 == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F15-05",
+      "tier": 1,
+      "features": ["F15", "F21"],
+      "title": "#[private] meta table excluded from downstream .cpk interface while public meta table exports to world",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-private-meta-table\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"lib-pkg\", \"source\": \"path\", \"path\": \"./deps/lib-pkg\" }\n  ]\n}\n",
+        "deps/lib-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"lib-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"lib/tables.cinch\" }\n  ]\n}\n",
+        "deps/lib-pkg/lib/tables.cinch": "export PublicFact\n\n#[private]\nmeta table InternalScratch = { secret: String }\nfact InternalScratch { secret = \"hidden-row\" }\n\nmeta table PublicFact = { label: String }\nfact PublicFact { label = \"exported-row\" }\n",
+        "main.cinch": "import lib/tables (PublicFact)\n\nmeta table Observed = { label: String }\n\nmeta rule read-world = do\n  p <- world/PublicFact\n  insert Observed { label = p.label }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "schema", "--json"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["PublicFact"],
+        "stdout_not_contains": ["InternalScratch"]
+      }
+    },
+    {
+      "id": "T1-F15-06",
+      "tier": 1,
+      "features": ["F15", "F21"],
+      "title": "CINCHPK1 .cpk (format version 1, schema 11) interface persistence with scc_hash, meta_schemas, meta_facts, meta_rules, and call_summary via cinch iface dump --json",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f15-cpk-interface\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"mod-a.cinch\" },\n    { \"path\": \"mod-b.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "mod-a.cinch": "import mod-b (helper-b)\nexport Tag, entry-a\n\nmeta table Tag = { name: String }\nfact Tag { name = \"alpha\" }\n\nmeta table DerivedTag = { tag: String }\nmeta rule copy-tag = do\n  t <- package/Tag\n  insert DerivedTag { tag = t.name }\n\nentry-a: Int -> Int\nentry-a n = if n <= 0 then 0 else helper-b (n - 1)\n",
+        "mod-b.cinch": "import mod-a (entry-a)\nexport helper-b\n\nhelper-b: Int -> Int\nhelper-b n = if n <= 0 then 0 else entry-a (n - 1)\n",
+        "main.cinch": "import mod-a (entry-a)\n\nmain: Int\nmain = entry-a 4\n"
+      },
+      "args": ["iface", "dump", "mod-a", "--json"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["scc_hash", "meta_schemas", "meta_facts", "meta_rules", "call_summary", "copy-tag", "DerivedTag"],
+        "file_checks": {
+          "mod-a.cinchif": {
+            "exists": false
+          },
+          "build/mod-a.cinchif": {
+            "exists": false
+          }
+        }
+      }
+    }
+  ]
+}

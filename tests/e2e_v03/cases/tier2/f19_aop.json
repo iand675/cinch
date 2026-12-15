@@ -1,0 +1,131 @@
+{
+  "cases": [
+    {
+      "id": "T2-F19-01",
+      "tier": 2,
+      "features": ["F19"],
+      "title": "Edge Case 17a: E-META-WRAP-FORBIDDEN on [Telemetry] Observe targeting #[constant-time] function",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-forbidden\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe-pure\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\n\n#[constant-time]\nct-eq: U64 -> U64 -> Bool\nct-eq a b = a == b\n\n#[no-instrument]\nemit-telemetry: String -> [Telemetry] Unit\nemit-telemetry _ = ()\n\n#[no-instrument]\nleak-probe: %borrow U64 -> [Telemetry] Unit\nleak-probe _ = emit-telemetry \"ct\"\n\nfact compiler/WrapFn (wrap/observe-pure 'main/ct-eq 'main/leak-probe)\n\nmain: Int\nmain = if ct-eq 1 1 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-WRAP-FORBIDDEN"]
+      }
+    },
+    {
+      "id": "T2-F19-02",
+      "tier": 2,
+      "features": ["F19", "F18"],
+      "title": "E-META-WRAP-VERIFIED when Around targets machine kernel action without #[allow-wrap]",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-verified\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-around\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\nimport data/machine (lt-u8, wrapping-add-u8)\n\ndata GateState = { count: U8 }\n\nstep-kernel: GateState -> Option GateState\nstep-kernel s = if lt-u8 s.count 5 then Some (GateState { count = wrapping-add-u8 s.count 1 }) else None\n\nmachine GateM\n  state = GateState\n  init = GateState { count = 0 }\n  actions = [step-kernel]\n  max_states = 8\n\n#[invariant(GateM)]\ngate-bounded: GateState -> Bool\ngate-bounded s = not (lt-u8 5 s.count)\n\nwrap-step: (GateState -> Option GateState) -> GateState -> Option GateState\nwrap-step proceed s = proceed s\n\nfact compiler/WrapFn (wrap/around 'main/step-kernel 'main/wrap-step)\n\nmain: Int\nmain = case step-kernel (GateState { count = 0 }) of\n  Some s -> if s.count == 1 then 0 else 1\n  None -> 1\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-WRAP-VERIFIED"]
+      }
+    },
+    {
+      "id": "T2-F19-03",
+      "tier": 2,
+      "features": ["F19"],
+      "title": "E-META-WRAP-TYPE when MockReplace mismatches effect row or refinement postcondition",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-type-mismatch\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\n\npositive-fn: Int -> { x: Int | x > 0 }\npositive-fn n = if n > 0 then n else 1\n\nbad-mock: Int -> [IO r] Int\nbad-mock _ = 0\n\nfact compiler/WrapFn (wrap/mock 'main/positive-fn 'main/bad-mock)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-WRAP-TYPE"]
+      }
+    },
+    {
+      "id": "T2-F19-04",
+      "tier": 2,
+      "features": ["F19", "F21"],
+      "title": "E-META-MOCK-IN-PROD when MockReplace is active in production cinch build",
+      "kind": "build_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-mock-in-prod\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\n\nreal-op: Int -> [IO r] Int\nreal-op x = x\n\nfake-op: Int -> [IO r] Int\nfake-op _ = 99\n\nfact compiler/WrapFn (wrap/mock 'main/real-op 'main/fake-op)\n\nmain: [IO r] Int\nmain = real-op 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-MOCK-IN-PROD"]
+      }
+    },
+    {
+      "id": "T2-F19-05",
+      "tier": 2,
+      "features": ["F19", "F09"],
+      "title": "Edge Case 17b: %1 linear handle via %borrow, self-tail-call $inner (1 span), and anti-reentrancy",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-edge17b-linear-tail-reentry\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\"] }\n  ]\n}\n",
+        "main.cinch": "import algebra/semigroup ((<>))\nimport meta/compiler (wrap)\nimport data/string (string-to-bytes)\nimport text/show (show)\n\n#[no-instrument]\nprintln: String -> [IO r] Unit\nprintln s =\n  let _ = ioWrite (string-to-bytes (s <> \"\\n\"))\n  in ()\n\ndata Token = Token Int\n\nconsume-tok: Token %1 -> [IO r] Int\nconsume-tok t = case t of\n  Token id -> id\n\n#[no-instrument]\nrecord-span: String -> [IO r] Unit\nrecord-span msg = println msg\n\nobs-tok: %borrow Token -> [IO r] Unit\nobs-tok t = case t of\n  Token _ -> record-span \"tok-enter\"\n\ncountdown: Int -> [IO r] Int\ncountdown n = if n <= 0 then 0 else countdown (n - 1)\n\nobs-cd: %borrow Int -> [IO r] Unit\nobs-cd n = record-span (\"cd-enter:\" <> show n)\n\nfact compiler/WrapFn (wrap/observe 'main/consume-tok 'main/obs-tok)\nfact compiler/WrapFn (wrap/observe 'main/countdown 'main/obs-cd)\n\nmain: [IO r] Int\nmain = do\n  a <- consume-tok (Token 7)\n  b <- countdown 50\n  if a == 7 && b == 0 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["tok-enter", "cd-enter:50"],
+        "stdout_not_contains": ["cd-enter:49"]
+      }
+    },
+    {
+      "id": "T2-F19-06",
+      "tier": 2,
+      "features": ["F19", "F15"],
+      "title": "E-META-CAPABILITY when dependency inserts WrapFn without wrap-observe grant in root .cinchpkg",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-wrap-cap-denied\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"agent-pkg\", \"source\": \"path\", \"path\": \"./deps/agent-pkg\" }\n  ]\n}\n",
+        "deps/agent-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"agent-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"agent/hook.cinch\" }\n  ]\n}\n",
+        "deps/agent-pkg/agent/hook.cinch": "import meta/compiler (wrap, World)\nexport hook-fn\n\nhook-fn: %borrow Int -> [IO r] Unit\nhook-fn _ = ()\n\nmeta rule attach-world-hook = do\n  f <- world/meta/functions\n  insert compiler/WrapFn (wrap/observe f.symbol 'agent/hook/hook-fn |> wrap/scope World)\n",
+        "main.cinch": "import agent/hook\n\nwork: Int -> [IO r] Int\nwork x = x\n\nmain: [IO r] Int\nmain = work 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CAPABILITY"]
+      }
+    },
+    {
+      "id": "T2-F19-07",
+      "tier": 2,
+      "features": ["F19", "F15"],
+      "title": "Edge Case 18: W-META-WRAP-INLINED when world wrapper targets precompiled dep fn already inlined",
+      "kind": "build_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-edge18-inlined-warn\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-a\", \"source\": \"path\", \"path\": \"./deps/dep-a\" },\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"./deps/dep-b\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-observe\", \"world\"] }\n  ]\n}\n",
+        "deps/dep-b/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-b\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depb/leaf.cinch\" }\n  ]\n}\n",
+        "deps/dep-b/depb/leaf.cinch": "export fast-leaf\n\n#[inline(always)]\nfast-leaf: Int -> [IO r] Int\nfast-leaf x = x + 1\n",
+        "deps/dep-a/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"dep-a\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"depa/caller.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"dep-b\", \"source\": \"path\", \"path\": \"../dep-b\" }\n  ]\n}\n",
+        "deps/dep-a/depa/caller.cinch": "import depb/leaf (fast-leaf)\nexport call-leaf\n\ncall-leaf: Int -> [IO r] Int\ncall-leaf x = fast-leaf x\n",
+        "main.cinch": "import depa/caller (call-leaf)\nimport depb/leaf (fast-leaf)\nimport meta/compiler (wrap, World)\n\nobs-leaf: %borrow Int -> [IO r] Unit\nobs-leaf _ = ()\n\nfact compiler/WrapFn (wrap/observe 'depb/leaf/fast-leaf 'main/obs-leaf |> wrap/scope World)\n\nmain: [IO r] Int\nmain = do\n  v <- call-leaf 41\n  if v == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "diagnostic_codes": ["W-META-WRAP-INLINED"]
+      }
+    },
+    {
+      "id": "T2-F19-08",
+      "tier": 2,
+      "features": ["F19", "F14"],
+      "title": "E-META-CONFLICT when two MockReplace (exclusive = True) wrappers target same function in cinch test",
+      "kind": "test_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f19-mock-conflict\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"wrap-mock\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (wrap)\n\ndb-read: Int -> [IO r] Int\ndb-read _ = 1\n\nmock-a: Int -> [IO r] Int\nmock-a _ = 10\n\nmock-b: Int -> [IO r] Int\nmock-b _ = 20\n\nfact compiler/WrapFn (wrap/mock 'main/db-read 'main/mock-a)\nfact compiler/WrapFn (wrap/mock 'main/db-read 'main/mock-b)\n\n#[test]\ntest-db: [IO r] Bool\ntest-db = do\n  v <- db-read 0\n  v == 10\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CONFLICT"]
+      }
+    }
+  ]
+}

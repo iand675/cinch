@@ -1,0 +1,180 @@
+[
+  {
+    "id": "T2-F06-01",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Type-changing Lens rejected when type parameter is shared across multiple fields",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata SamePair a = { first: a, second: a }\n\nbad: SamePair String\nbad = set .first \"hi\" (SamePair { first = 1, second = 2 })\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(first|second|SamePair|change)"],
+      "output_not_contains": ["Join", "K_Getter", "K_Setter"]
+    }
+  },
+  {
+    "id": "T2-F06-02",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Single-element index .[0] rejects type-changing set and suggests .[]",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\nbad: List String\nbad = set .[0] \"hi\" [1, 2, 3]\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(\\.\\[0\\]|\\.\\[\\]|change|element)"],
+      "output_not_contains": ["Join", "K_Affine", "K_Setter"]
+    }
+  },
+  {
+    "id": "T2-F06-03",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Dependent-referenced record field degrades to read-only Getter and rejects set",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\nbad: BoundedBytes 8 -> Bytes -> BoundedBytes 8\nbad bb b2 = set .bytes b2 bb\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(bytes|bound|Getter|read-only)"],
+      "output_not_contains": ["Join", "K_Getter"]
+    }
+  },
+  {
+    "id": "T2-F06-04",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Calling get through Affine (.Some) emits domain error recommending preview without leaking Is/Join",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata Contact = { email: String }\ndata User = { contact: Option Contact }\n\nbad: User -> String\nbad u = get .contact.Some.email u\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Affine|preview)"],
+      "output_not_contains": ["Join", "K_Getter", "K_Affine"]
+    }
+  },
+  {
+    "id": "T2-F06-05",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "LSP trailing optic dot recovery (OpticSeg::Incomplete) and bidirectional autocomplete",
+    "kind": "lsp_session",
+    "files": {
+      "main.cinch": "import optic\n\ndata Address = { city: String }\ndata User = { address: Address, age: Int }\ndata Order = { user: User }\n\nedit-left: Order -> Order\nedit-left order = order |> set .user. \"Portland\"\n\nedit-right: Order -> Order\nedit-right order = set .user. (Address { city = \"PDX\" }) order\n"
+    },
+    "lsp_requests": [
+      {
+        "method": "initialize",
+        "params": {
+          "capabilities": {}
+        }
+      },
+      {
+        "method": "initialized",
+        "params": {}
+      },
+      {
+        "method": "textDocument/didOpen",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch",
+            "languageId": "cinch",
+            "version": 1,
+            "text": "import optic\n\ndata Address = { city: String }\ndata User = { address: Address, age: Int }\ndata Order = { user: User }\n\nedit-left: Order -> Order\nedit-left order = order |> set .user. \"Portland\"\n\nedit-right: Order -> Order\nedit-right order = set .user. (Address { city = \"PDX\" }) order\n"
+          }
+        }
+      },
+      {
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch"
+          },
+          "position": {
+            "line": 7,
+            "character": 37
+          }
+        }
+      },
+      {
+        "method": "textDocument/completion",
+        "params": {
+          "textDocument": {
+            "uri": "{ws_uri}/main.cinch"
+          },
+          "position": {
+            "line": 10,
+            "character": 29
+          }
+        }
+      }
+    ],
+    "expect": {
+      "exit_code": 0,
+      "lsp_checks": {
+        "no_errors": true,
+        "responses": [
+          {
+            "step": 3,
+            "path": "$.result..label",
+            "contains": "address"
+          },
+          {
+            "step": 4,
+            "path": "$.result..label",
+            "contains": "address"
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "T2-F06-06",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Segment-by-segment typo suggestion in optic path highlights bad segment",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata Address = { city: String }\ndata User = { address: Address }\n\nbad: User -> String\nbad u = get .addrss.city u\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(addrss|address|no field)"]
+    }
+  },
+  {
+    "id": "T2-F06-07",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Calling set through read-only Fold (Traversal >>> Getter) emits domain error",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata Box = { nums: List Nat }\n\nbad: Box -> Box\nbad b = set (.nums.[] >>> nat-to-string) \"0\" b\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Fold|Getter|read-only|set)"],
+      "output_not_contains": ["Join", "K_Setter"]
+    }
+  },
+  {
+    "id": "T2-F06-08",
+    "tier": 2,
+    "features": ["F06"],
+    "title": "Calling iover on unindexed Lens emits targeted diagnostic recommending over",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic\n\ndata Point = { x: Int, y: Int }\n\nbad: Point -> Point\nbad p = iover .x (\\_ v -> v + 1) p\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(index|over)"]
+    }
+  }
+]

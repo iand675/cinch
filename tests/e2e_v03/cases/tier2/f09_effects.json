@@ -1,0 +1,84 @@
+[
+  {
+    "id": "T2-F09-01",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Partial application does not force [E] T and passing [E] T variable does not double-thunk",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect Log\n  log-add: Int -> [Log] Int\n\nadd-with-log: Int -> Int -> [Log] Int\nadd-with-log x y = do\n  a <- log-add x\n  a + y\n\nrun-act: [Log] Int -> [Log] Int\nrun-act act = act\n\nmain: Int\nmain =\n  let partial: Int -> [Log] Int = add-with-log 20 in\n  let suspended: [Log] Int = partial 22 in\n  let res = handle run-act suspended with Log\n    return x -> x\n    log-add n resume k -> k n\n  in if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F09-02",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Multi-line do block passed to [E] T parameter auto-thunks cleanly",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect Cell\n  get-v: [Cell] Int\n  put-v: Int -> [Cell] Unit\n\nwith-cell: [Cell] Int -> Int\nwith-cell body = handle body with Cell\n  return x -> x\n  get-v resume k -> k 20\n  put-v _ resume k -> k ()\n\nmain: Int\nmain =\n  let out = with-cell do\n    put-v 1\n    v <- get-v\n    v + 22\n  in if out == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F09-03",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Non-Direct aborting effect in foreign export ccall is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/throw\n\nforeign export ccall \"cinch_bad_export\" bad-exp: I32 -> [Throw String] I32\nbad-exp _ = throw \"abort\"\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Direct|Throw|foreign export)"]
+    }
+  },
+  {
+    "id": "T2-F09-04",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Non-ParSafe [IO r] effect rejected in par-both",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/clock\n\nbad-par: [IO r] (U64, U64)\nbad-par = par-both clock-monotonic-ns clock-monotonic-ns\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(ParSafe|IO)"]
+    }
+  },
+  {
+    "id": "T2-F09-05",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Non-Concurrent unhandled [Throw] effect rejected inside concurrent-map",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/throw\nimport data/array\n\nbad-conc: [Async r, Throw String] Array Int\nbad-conc = concurrent-map (\\_ -> throw \"boom\") (array-from-list [1, 2])\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Concurrent|Direct|Throw)"]
+    }
+  },
+  {
+    "id": "T2-F09-06",
+    "tier": 2,
+    "features": ["F09"],
+    "title": "Pure function cannot invoke [IO r] operation without [IO r] in its signature",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/clock\n\npure-lie: U64\npure-lie = clock-monotonic-ns\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(effect|IO)"]
+    }
+  }
+]

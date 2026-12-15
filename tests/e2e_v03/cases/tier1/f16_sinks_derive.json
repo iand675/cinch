@@ -1,0 +1,112 @@
+{
+  "cases": [
+    {
+      "id": "T1-F16-01",
+      "tier": 1,
+      "features": ["F16", "F14"],
+      "title": "compiler/TypeDecl, compiler/InstanceDecl, and compiler/ValueDecl sinks generate usable items",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-decl-sinks\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (decl)\nimport relation/eq (Eq, (==))\n\nmeta attr gen-box () on Type\n\n#[gen-box]\ndata BoxSeed = BoxSeed\n\nmeta rule gen-type = do\n  a <- package/attr/gen-box\n  let ty = quote-type\n        data GeneratedBox = { val: Int }\n  insert compiler/TypeDecl (decl/in a.module a.span ty)\n\nmeta rule gen-inst = do\n  a <- package/attr/gen-box\n  let inst = quote-instance\n        instance Eq GeneratedBox\n          (==) l r = l.val == r.val\n  insert compiler/InstanceDecl (decl/in a.module a.span inst)\n\nmeta rule gen-val = do\n  a <- package/attr/gen-box\n  let fn-decl = quote-value\n        make-box: Int -> GeneratedBox\n        make-box v = GeneratedBox { val = v }\n  insert compiler/ValueDecl (decl/in a.module a.span fn-decl)\n\nmain: Int\nmain =\n  let b1 = make-box 42\n      b2 = GeneratedBox { val = 42 }\n  in if b1 == b2 && b1.val == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F16-02",
+      "tier": 1,
+      "features": ["F16"],
+      "title": "compiler/Diagnostic, compiler/AllowLint, and compiler/DenyLint sink interaction",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-diag-allow-deny\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (diag, allow-lint, deny-lint)\n\nmeta attr flag-fn (msg: String) on Function\n\nmeta rule emit-lints = do\n  f <- package/attr/flag-fn\n  insert compiler/Diagnostic (diag/warning \"custom-lint\" f.span f.msg |> diag/for-symbol f.target)\n\nmeta rule policy-allow = do\n  f <- package/meta/functions { symbol = 'main/suppressed-fn }\n  insert compiler/AllowLint (allow-lint f.symbol \"custom-lint\" \"explicitly allowed\")\n\nmeta rule policy-deny = do\n  f <- package/meta/functions { symbol = 'main/denied-fn }\n  insert compiler/DenyLint (deny-lint f.symbol \"custom-lint\")\n\n#[flag-fn \"should be suppressed\"]\nsuppressed-fn: Int -> Int\nsuppressed-fn x = x\n\n#[flag-fn \"must escalate to error\"]\ndenied-fn: Int -> Int\ndenied-fn x = x\n\nmain: Int\nmain = suppressed-fn 0 + denied-fn 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["custom-lint", "must escalate to error"],
+        "output_not_contains": ["should be suppressed"]
+      }
+    },
+    {
+      "id": "T1-F16-03",
+      "tier": 1,
+      "features": ["F16"],
+      "title": "compiler/Test, compiler/Artifact, compiler/OptHint, and compiler/ProofObligation sinks",
+      "kind": "test_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-test-artifact-opt-proof\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (test, artifact, opt-hint, proof-obligation, Inline)\n\nmeta attr hot-u8 () on Function\n\n#[hot-u8]\nadd-one-u8: U8 -> U8\nadd-one-u8 x = x\n\ncheck-add-one: Bool\ncheck-add-one = add-one-u8 41 == 41\n\nmeta rule emit-sinks = do\n  h <- package/attr/hot-u8\n  insert compiler/OptHint (opt-hint h.target Inline)\n  insert compiler/Test (test/unit \"generated-u8-smoke\" 'main/check-add-one)\n  insert compiler/Artifact (artifact/json \"manifest.json\" \"{\\\"ok\\\":true}\")\n  insert compiler/ProofObligation (proof-obligation h.target \"u8-refl\" \"forall (x: U8). x == x\" \"by bv_decide\")\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0,
+        "file_checks": {
+          "build/artifacts/manifest.json": {
+            "exists": true,
+            "contains": ["\"ok\":true"]
+          }
+        }
+      }
+    },
+    {
+      "id": "T1-F16-04",
+      "tier": 1,
+      "features": ["F16", "F13"],
+      "title": "Relational deriving (Eq, Show, ToJson (json/snake-case)) via meta/derive and text/json/derive",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-relational-deriving\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/derive\nimport meta/derive/eq\nimport meta/derive/show\nimport text/json (ToJson, to-json, canonical-json)\nimport text/json/derive as json\nimport relation/eq ((==))\nimport text/show (show)\nimport data/string (string-has-substring)\n\ndata UserRecord = {\n  user-id: Int,\n  display-name: String\n} deriving (Eq, Show, ToJson (json/snake-case))\n\nmeta table SawDerive = { target: Symbol }\nmeta rule obs-derive = do\n  r <- package/compiler/DeriveRequest\n  insert SawDerive { target = r.target }\n\nmain: Int\nmain =\n  let u1 = UserRecord { user-id = 1, display-name = \"Ada\" }\n      u2 = UserRecord { user-id = 1, display-name = \"Ada\" }\n      rendered = canonical-json (to-json u1)\n      shown = show u1\n  in if u1 == u2 && string-has-substring \"\\\"user_id\\\"\" rendered && string-has-substring \"Ada\" shown then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F16-05",
+      "tier": 1,
+      "features": ["F16"],
+      "title": "ParamNeeds minimal constraint inference omits Eq on phantom parameter and retains Eq on stored elements",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-param-needs\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/derive/eq\nimport relation/eq (Eq, (==))\n\ndata NoEq = NoEq\n\ndata Phantom tag a = { val: a } deriving (Eq)\ndata Tree a | Leaf a | Branch (Tree a) (Tree a) deriving (Eq)\n\nmain: Int\nmain =\n  let p1: Phantom NoEq Int = Phantom { val = 10 }\n      p2: Phantom NoEq Int = Phantom { val = 10 }\n      t1 = Branch (Leaf 1) (Leaf 2)\n      t2 = Branch (Leaf 1) (Leaf 2)\n  in if p1 == p2 && t1 == t2 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F16-06",
+      "tier": 1,
+      "features": ["F16"],
+      "title": "meta/delegate deriving newtype and #[delegate(Sig)] on record field",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-delegate\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/delegate\nimport relation/eq (Eq, (==))\nimport text/show (Show, show)\n\ndata UserId = { raw: Int } deriving newtype (Eq, Show)\n\ndata Wrapper = {\n  #[delegate(Eq)]\n  inner: UserId,\n  tag: String\n}\n\nmain: Int\nmain =\n  let a = UserId { raw = 7 }\n      b = UserId { raw = 7 }\n      w1 = Wrapper { inner = a, tag = \"x\" }\n      w2 = Wrapper { inner = b, tag = \"y\" }\n  in if a == b && show a == \"7\" && w1 == w2 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F16-07",
+      "tier": 1,
+      "features": ["F16"],
+      "title": "Cross-module #[json(flatten)] flat streaming JSON and auto-generated compiler/Test roundtrip check",
+      "kind": "test_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-json-flatten\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"model/audit.cinch\" },\n    { \"path\": \"model/invoice.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "model/audit.cinch": "import meta/derive/eq\nimport text/json (ToJson, FromJson)\nimport text/json/derive\nexport AuditMeta\n\ndata AuditMeta = {\n  created-by: String,\n  revision: Int\n} deriving (Eq, ToJson, FromJson)\n",
+        "model/invoice.cinch": "import model/audit (AuditMeta)\nimport meta/derive/eq\nimport text/json (ToJson, FromJson, to-json, canonical-json)\nimport text/json/derive\nexport Invoice\n\ndata Invoice = {\n  invoice-id: Int,\n  #[json(flatten)]\n  audit: AuditMeta\n} deriving (Eq, ToJson, FromJson)\n",
+        "main.cinch": "import model/audit (AuditMeta)\nimport model/invoice (Invoice)\nimport text/json (to-json, canonical-json)\nimport data/string (string-has-substring)\n\n#[test]\ntest-flat-json: Bool\ntest-flat-json =\n  let inv = Invoice { invoice-id = 9, audit = AuditMeta { created-by = \"ian\", revision = 2 } }\n      txt = canonical-json (to-json inv)\n  in string-has-substring \"\\\"created-by\\\"\" txt && not (string-has-substring \"\\\"audit\\\"\" txt)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    }
+  ]
+}

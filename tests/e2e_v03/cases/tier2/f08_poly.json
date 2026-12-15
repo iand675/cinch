@@ -1,0 +1,85 @@
+[
+  {
+    "id": "T2-F08-01",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Omitted forall resolves in-scope value list-length without generalizing it while generalizing unbound n",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "same-len: (xs: List a) -> Eq (list-length xs) n -> Nat\nsame-len xs _ = list-length xs\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F08-02",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Explicit leading forall disables auto-generalization so unlisted free variable fails",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "bad-poly: forall a. a -> b\nbad-poly x = x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(unbound|unknown|b)"]
+    }
+  },
+  {
+    "id": "T2-F08-03",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Misspelled capitalized type name fails immediately instead of auto-generalizing",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "bad-type: Intt -> Intt\nbad-type x = x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(unknown|Intt)"]
+    }
+  },
+  {
+    "id": "T2-F08-04",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Duplicate or unknown key in @{ ... } named supply is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "id-fn: forall a. a -> a\nid-fn x = x\n\nbad: Int\nbad = id-fn @{ a = Int, missing = Bool } 42\n\nmain: Int\nmain = bad\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(unknown|missing|named)"]
+    }
+  },
+  {
+    "id": "T2-F08-05",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Positional @T fails when target binder is {inferred}",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "inf-id: forall {a}. a -> a\ninf-id x = x\n\nbad: Int\nbad = inf-id @Int 42\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(inferred|type arg|@|too many)"]
+    }
+  },
+  {
+    "id": "T2-F08-06",
+    "tier": 2,
+    "features": ["F08"],
+    "title": "Rank-2 function signature without explicit nested forall fails polymorphic use",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "not-rank2: (a -> a) -> (Int, String) -> (Int, String)\nnot-rank2 f p = (f (fst p), f (snd p))\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(mismatch|Int|String)"]
+    }
+  }
+]

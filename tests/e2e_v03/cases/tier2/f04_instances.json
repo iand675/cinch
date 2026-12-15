@@ -1,0 +1,84 @@
+[
+  {
+    "id": "T2-F04-01",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "Overlapping default-implicit instances trigger coherence conflict",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Tag = { id: Nat }\n\ninstance Eq Tag\n  (==) a b = a.id == b.id\n  (/=) a b = a.id /= b.id\n\ninstance Eq Tag\n  (==) a b = True\n  (/=) a b = False\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(overlap|conflict|duplicate|coherence|Eq)"]
+    }
+  },
+  {
+    "id": "T2-F04-02",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "named instance alone is not resolved implicitly at unconstrained call site",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Marker = { code: Int }\n\nsignature Label a\n  label-of: a -> Int\n\nnamed instance marker-label: Label Marker\n  label-of m = m.code\n\nmain: Int\nmain = label-of (Marker { code = 1 })\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(no instance|missing|Label|Marker)"]
+    }
+  },
+  {
+    "id": "T2-F04-03",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "Duplicate named instance binder name in same module is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import data/compare\n\nnamed instance alt: Compare Int\n  compare a b = compare a b\n\nnamed instance alt: Compare Int\n  compare a b = compare b a\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(duplicate|already defined|alt)"]
+    }
+  },
+  {
+    "id": "T2-F04-04",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "Implicit instance violating orphan rule is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import text/show\n\ninstance Show Ordering\n  show o = case o of\n    LT -> \"lt\"\n    EQ -> \"eq\"\n    GT -> \"gt\"\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(orphan|Show|Ordering)"]
+    }
+  },
+  {
+    "id": "T2-F04-05",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "named instance on foreign type and class is exempt from orphan restriction",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import text/show\n\nnamed instance lower-ord: Show Ordering\n  show o = case o of\n    LT -> \"lt\"\n    EQ -> \"eq\"\n    GT -> \"gt\"\n\nmain: Int\nmain =\n  let s = with (lower-ord) in show LT in\n  if string-length s == 2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F04-06",
+    "tier": 2,
+    "features": ["F04"],
+    "title": "Multi-line constrained default-implicit instance header and indented body",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Couple a b = { first: a, second: b }\n\ninstance (Eq a,\n  Eq b) => Eq (Couple a b)\n  (==) p q = p.first == q.first && p.second == q.second\n  (/=) p q = not (p == q)\n\nmain: Int\nmain =\n  let c1 = Couple { first = 1, second = \"x\" } in\n  let c2 = Couple { first = 1, second = \"x\" } in\n  if c1 == c2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

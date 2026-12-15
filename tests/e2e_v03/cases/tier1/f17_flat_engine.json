@@ -1,0 +1,100 @@
+{
+  "cases": [
+    {
+      "id": "T1-F17-01",
+      "tier": 1,
+      "features": ["F17", "F14"],
+      "title": "Positive Query/Rule combinators (<-, keyed scan, Lattice[k], guard, insert, join-cell, any?)",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-positive-combinators\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/lattice (Max)\n\nmeta table Node = { id: Nat, role: String }\nmeta table Edge = { src: Nat, dst: Nat }\nmeta lattice Depth (id: Nat): Max Nat\nmeta table Out = { id: Nat, depth: Nat }\n\nfact Node { id = 1, role = \"root\" }\nfact Node { id = 2, role = \"leaf\" }\nfact Edge { src = 1, dst = 2 }\nfact Depth 1 = 0\n\nmeta rule propagate = do\n  n <- package/Node { role = \"root\" }\n  guard (any? (package/Edge { src = n.id }))\n  e <- package/Edge { src = n.id }\n  d <- package/Depth[n.id]\n  join-cell Depth e.dst (d + 1)\n\nmeta rule materialize-out = do\n  n <- package/Node\n  depth <- package/Depth[n.id]\n  insert Out { id = n.id, depth }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "inspect", "package/Out"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["2", "1"]
+      }
+    },
+    {
+      "id": "T1-F17-02",
+      "tier": 1,
+      "features": ["F17", "F14"],
+      "title": "Built-in reach+ and reach* semi-naive transitive closure over cyclic edge graph",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-reach-closure\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table Edge = { src: Nat, dst: Nat }\nmeta table ReachPlus = { src: Nat, dst: Nat }\nmeta table ReachStar = { src: Nat, dst: Nat }\n\nfact Edge { src = 1, dst = 2 }\nfact Edge { src = 2, dst = 3 }\nfact Edge { src = 3, dst = 1 }\nfact Edge { src = 3, dst = 4 }\n\nmeta rule compute-closures = do\n  (a, b) <- reach+ (do { e <- package/Edge; pure (e.src, e.dst) })\n  guard (a == 1)\n  insert ReachPlus { src = a, dst = b }\n  (x, c) <- reach* (do { e <- package/Edge; pure (e.src, e.dst) })\n  guard (x == 1)\n  insert ReachStar { src = x, dst = c }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "inspect", "package/ReachPlus"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["1", "4"]
+      }
+    },
+    {
+      "id": "T1-F17-03",
+      "tier": 1,
+      "features": ["F17", "F14"],
+      "title": "Stratified negative and aggregate combinators (none?, group-by, sort-by, count, to-list, shortest-witness)",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-agg-neg-combinators\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import data/list (list-length)\n\nmeta table Item = { group: String, score: Nat }\nmeta table Blocked = { group: String }\nmeta table Edge = { src: Nat, dst: Nat }\nmeta table Reach = { src: Nat, dst: Nat }\nmeta table Summary = { group: String, n: Nat, path_len: Nat }\n\nfact Item { group = \"alpha\", score = 30 }\nfact Item { group = \"alpha\", score = 10 }\nfact Item { group = \"beta\", score = 20 }\nfact Blocked { group = \"beta\" }\nfact Edge { src = 1, dst = 2 }\nfact Edge { src = 2, dst = 3 }\n\nmeta rule build-reach = do\n  (a, b) <- reach+ (do { e <- package/Edge; pure (e.src, e.dst) })\n  insert Reach { src = a, dst = b }\n\nmeta rule summarize = do\n  (grp, _rows) <- group-by (.group) package/Item\n  guard (none? (package/Blocked { group = grp }))\n  sorted <- sort-by (.score) (package/Item { group = grp })\n  as-list <- to-list (package/Item { group = grp })\n  let n = count (package/Item { group = grp })\n      _ = (sorted, as-list)\n  witness <- shortest-witness package/Reach (Reach { src = 1, dst = 3 })\n  insert Summary { group = grp, n, path_len = list-length witness }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "inspect", "package/Summary"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["alpha", "2"],
+        "stdout_not_contains": ["\"beta\""]
+      }
+    },
+    {
+      "id": "T1-F17-04",
+      "tier": 1,
+      "features": ["F17", "F14"],
+      "title": "Table schema constraints (#[key], #[check], #[foreign-key]) and #[materialize] join hint",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-schema-constraints\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "#[key(name)]\nmeta table Service = { name: String, replicas: Nat }\n\n#[key(id)]\n#[check(port > 0, \"port must be positive\")]\n#[foreign-key(svc -> Service.name)]\nmeta table Route = { id: Nat, svc: String, port: Nat }\n\nfact Service { name = \"api\", replicas = 2 }\nfact Route { id = 1, svc = \"api\", port = 8080 }\n\n#[materialize]\nmeta table ActiveSvc = { name: String }\n\nmeta rule mat-svcs = do\n  s <- package/Service\n  guard (s.replicas > 0)\n  insert ActiveSvc { name = s.name }\n\nmeta table CheckedRoute = { id: Nat }\n\nmeta rule join-mat = do\n  r <- package/Route\n  _ <- package/ActiveSvc { name = r.svc }\n  insert CheckedRoute { id = r.id }\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F17-05",
+      "tier": 1,
+      "features": ["F17"],
+      "title": "Canonical deterministic output order independent of source fact insertion order",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-canonical-order\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table Entry = { code: Nat, label: String }\nmeta table SortedView = { code: Nat, label: String }\n\nfact Entry { code = 30, label = \"third\" }\nfact Entry { code = 10, label = \"first\" }\nfact Entry { code = 20, label = \"second\" }\n\nmeta rule collect-canon = do\n  e <- package/Entry\n  insert SortedView { code = e.code, label = e.label }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "inspect", "package/SortedView"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_regex": ["10[\\s\\S]*20[\\s\\S]*30"]
+      }
+    },
+    {
+      "id": "T1-F17-06",
+      "tier": 1,
+      "features": ["F17", "F21"],
+      "title": "Multi-way cyclic triangle join and cinch meta stats --explain-plan",
+      "kind": "cli",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f17-triangle-wcoj\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table Edge = { src: Nat, dst: Nat }\nmeta table Triangle = { a: Nat, b: Nat, c: Nat }\n\nfact Edge { src = 1, dst = 2 }\nfact Edge { src = 2, dst = 3 }\nfact Edge { src = 3, dst = 1 }\n\nmeta rule triangle = do\n  e1 <- package/Edge\n  e2 <- package/Edge { src = e1.dst }\n  e3 <- package/Edge { src = e2.dst, dst = e1.src }\n  insert Triangle { a = e1.src, b = e2.src, c = e3.src }\n\nmain: Int\nmain = 0\n"
+      },
+      "args": ["meta", "stats", "--explain-plan=triangle"],
+      "expect": {
+        "exit_code": 0,
+        "stdout_contains": ["triangle"],
+        "stdout_not_contains": ["W-META-CARTESIAN"]
+      }
+    }
+  ]
+}

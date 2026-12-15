@@ -951,6 +951,8 @@ unify: Span -> UType -> UType -> Store -> Store
 unify sp first second st =
   let checked = validate-type-indices sp second (validate-type-indices sp first st) in
   if store-error-count checked > store-error-count st then checked
+  -- Reflexive fast path (Kovacs, WITS 2024): avoid eagerly unfolding identical types.
+  else if same-shape first second then checked
   else unify-normalized sp (normalize checked first) (normalize checked second) checked
 unify-via-with: Span -> UType -> String -> UType -> Store -> Store
 unify-via-with sp inner inst other st = case normalized-free-metas st other of

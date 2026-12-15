@@ -1,0 +1,156 @@
+[
+  {
+    "id": "T2-F10-01",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "#[diverges] with uninhabited Empty (zero-constructor) return type is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Empty\n\n#[diverges]\nabsurd-empty: Int -> Empty\nabsurd-empty n = absurd-empty (n + 1)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(uninhabited|Nonempty|diverges|Empty)"]
+    }
+  },
+  {
+    "id": "T2-F10-02",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Uncancellable #[diverges] loop inside timeout without Cancel r checkpoint is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/clock\n\n#[diverges]\nspin-forever: Nat -> [IO r] Nat\nspin-forever n = spin-forever (n + 1)\n\nbad-timeout: [Async r, IO r, Cancel r] Timeout Nat\nbad-timeout = timeout (duration-from-millis 50) (spin-forever 0)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(cancel|Cancel|diverges|checkpoint)"]
+    }
+  },
+  {
+    "id": "T2-F10-03",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "#[diverges] function cannot be unfolded in proof / Prop context",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#[diverges]\nspin-nat: Nat -> Nat\nspin-nat n = spin-nat (n + 1)\n\nproof bad-lemma: Eq (spin-nat 0) 0\nproof bad-lemma = refl\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(diverges|opaque|total|proof|mismatch|refl)"]
+    }
+  },
+  {
+    "id": "T2-F10-04",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Non-tail / non-constant-stack #[diverges] is rejected under #![profile \"jpl\"]",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#![profile \"jpl\"]\n\n#[diverges]\nbad-rec: Nat -> Nat\nbad-rec n = 1 + bad-rec (n + 1)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(jpl|diverges|tail|stack)"]
+    }
+  },
+  {
+    "id": "T2-F10-05",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Raw undischarged [Blocking] inside cancellable timeout scope is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/clock\n\nforeign import ccall \"c_wait\" c-wait: Unit -> [Blocking] Unit\n\nbad-scope: [Async r, IO r, Cancel r] Timeout Unit\nbad-scope = timeout (duration-from-millis 50) (c-wait ())\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Blocking|discharge|run-blocking)"]
+    }
+  },
+  {
+    "id": "T2-F10-06",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "run-blocking-or-abandon is rejected under #![profile \"jpl\"]",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#![profile \"jpl\"]\n\nforeign import ccall \"c_slow\" c-slow: I32 -> [Blocking] I32\n\nbad-jpl: [Async r, Cancel r] Option I32\nbad-jpl = run-blocking-or-abandon (c-slow 1)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(jpl|abandon|Blocking)"]
+    }
+  },
+  {
+    "id": "T2-F10-07",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "run-blocking-or-abandon rejects non-Share region borrow capture",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "foreign import ccall \"c_use\" c-use: I32 -> [Blocking] I32\n\nbad-ref: Ref r I32 -> [Async s, Cancel s] Option (Ref r I32)\nbad-ref rf = run-blocking-or-abandon (do\n  let _ = c-use (copyOut rf)\n  rf)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Share|Ref|borrow)"]
+    }
+  },
+  {
+    "id": "T2-F10-08",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Non-structural recursion without #[diverges] or #[decreases] fails default totality",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "unbounded: Nat -> Nat\nunbounded n = unbounded (n + 1)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(terminat|total|diverges|decreases)"]
+    }
+  },
+  {
+    "id": "T2-F10-09",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "#[diverges] with uninhabited False return type is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#[diverges]\nabsurd-false: Int -> False\nabsurd-false n = absurd-false (n + 1)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(uninhabited|Nonempty|diverges|False)"]
+    }
+  },
+  {
+    "id": "T2-F10-10",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Uncancellable #[diverges] loop inside spawn without Cancel r checkpoint is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#[diverges]\nspin-task: Nat -> [IO r] Nat\nspin-task n = spin-task (n + 1)\n\nbad-spawn: Scope r s -> [Async r] Task s ([IO r]) Nat\nbad-spawn s = spawn s (spin-task 0)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(cancel|Cancel|diverges|checkpoint)"]
+    }
+  },
+  {
+    "id": "T2-F10-11",
+    "tier": 2,
+    "features": ["F10"],
+    "title": "Raw [Blocking] FFI is rejected under #![profile \"jpl\"]",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#![profile \"jpl\"]\n\nforeign import ccall \"c_wait\" c-wait: Unit -> [Blocking] Unit\n\nbad-jpl-blocking: [Blocking] Unit\nbad-jpl-blocking = c-wait ()\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(jpl|Blocking|discharge|run-blocking)"]
+    }
+  }
+]

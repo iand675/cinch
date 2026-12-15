@@ -1,0 +1,116 @@
+{
+  "cases": [
+    {
+      "id": "T1-F18-01",
+      "tier": 1,
+      "features": ["F18", "F05"],
+      "title": "open data (scope = package) and extend across sibling modules with exhaustive match",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-open-data-package\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"errors.cinch\" },\n    { \"path\": \"auth.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "errors.cinch": "export AppErr, BaseErr\n\nopen data AppErr (scope = package)\n  | BaseErr\n",
+        "auth.cinch": "import errors (AppErr)\nexport AuthDenied, make-auth-err\n\nextend errors/AppErr\n  | AuthDenied\n\nmake-auth-err: AppErr\nmake-auth-err = AuthDenied\n",
+        "main.cinch": "import errors (AppErr, BaseErr)\nimport auth (AuthDenied, make-auth-err)\n\nmeta table SawOpen = { ctor_name: String }\nmeta rule obs-open = do\n  v <- package/compiler/OpenVariant\n  insert SawOpen { ctor_name = v.ctor_name }\n\nerr-code: AppErr -> Int\nerr-code e = case e of\n  BaseErr -> 1\n  AuthDenied -> 403\n\nmain: Int\nmain = if err-code make-auth-err == 403 && err-code BaseErr == 1 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F18-02",
+      "tier": 1,
+      "features": ["F18", "F15"],
+      "title": "open data (scope = world) and extend across separate packages resolved at Step 4 link",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-open-data-world-root\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"core-pkg\", \"source\": \"path\", \"path\": \"./deps/core-pkg\" },\n    { \"name\": \"ext-pkg\", \"source\": \"path\", \"path\": \"./deps/ext-pkg\" }\n  ]\n}\n",
+        "deps/core-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"core-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"core/events.cinch\" }\n  ]\n}\n",
+        "deps/core-pkg/core/events.cinch": "export PluginEvent, Ping, describe-event\n\nopen data PluginEvent (scope = world)\n  | Ping\n\ndescribe-event: PluginEvent -> Int\ndescribe-event ev = case ev of\n  Ping -> 1\n  _ -> 2\n",
+        "deps/ext-pkg/.cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"ext-pkg\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"ext/custom.cinch\" }\n  ],\n  \"dependencies\": [\n    { \"name\": \"core-pkg\", \"source\": \"path\", \"path\": \"../core-pkg\" }\n  ]\n}\n",
+        "deps/ext-pkg/ext/custom.cinch": "import core/events (PluginEvent)\nexport CustomEvent, emit-custom\n\nextend core/events/PluginEvent\n  | CustomEvent Int\n\nemit-custom: Int -> PluginEvent\nemit-custom n = CustomEvent n\n",
+        "main.cinch": "import core/events (PluginEvent, Ping, describe-event)\nimport ext/custom (CustomEvent, emit-custom)\n\nhandle-all: PluginEvent -> Int\nhandle-all ev = case ev of\n  Ping -> 1\n  CustomEvent n -> n\n\nmain: Int\nmain =\n  let ev = emit-custom 41\n  in if handle-all ev + describe-event Ping == 42 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F18-03",
+      "tier": 1,
+      "features": ["F18", "F07"],
+      "title": "Type-level meta-count (Fin (meta-count ...)) and %0 erased meta-witness (meta-cell) in signatures",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-meta-count-witness\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/lattice (Set)\nimport data/set as set\nimport relation/eq ((==))\n\nmeta table Route = { name: String }\nfact Route { name = \"health\" }\nfact Route { name = \"login\" }\nfact Route { name = \"profile\" }\n\nmeta lattice TouchesPii (sym: Symbol): Set String\n\ntype RouteId = Fin (meta-count package/Route)\n\nmk-route-id: Nat -> Option RouteId\nmk-route-id i = case decide (i < meta-count package/Route) of\n  Yes bound -> Some (Fin i bound)\n  No _ -> None\n\npublic-health: Int -> Int\npublic-health x = x\n\nregister-public: (h: Symbol) -> %0 (meta-cell package/TouchesPii h == set/set-empty) -> RouteId -> Nat\nregister-public _ _ rid = case rid of\n  Fin i _ -> i\n\nmain: Int\nmain = case mk-route-id 2 of\n  Some rid ->\n    let n = register-public 'main/public-health (meta-witness) rid\n    in if n == 2 then 0 else 1\n  None -> 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F18-04",
+      "tier": 1,
+      "features": ["F18", "F15", "F21"],
+      "title": "Parameterized use meta meta/taint with IFDS meta/dataflow, BarrierGuard, and SARIF codeFlows",
+      "kind": "sarif",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-taint-sarif\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (diag)\nimport meta/taint (TaintConfig, Node, ReturnOf, Expr, TrueBranch, is-call-to)\n\nmeta attr untrusted-input () on Function\n\n#[untrusted-input]\nhttp-param: String -> String\nhttp-param s = s\n\nexec-sql: String -> Int\nexec-sql _ = 0\n\nis-valid-ident: String -> Bool\nis-valid-ident s = s /= \"\"\n\nnamed instance sqli-cfg: TaintConfig\n  is-source node = any? do\n    a <- world/meta/attrs { name = \"untrusted-input\" }\n    guard (node == ReturnOf a.target)\n    pure a\n  is-sink node = any? do\n    call <- world/meta/core-call-args { callee = Some 'main/exec-sql, arg_index = 0 }\n    guard (node == Expr call.arg_expr)\n    pure call\n  is-sanitizer _ = False\n  is-barrier-guard g =\n    g.sense == TrueBranch && is-call-to 'main/is-valid-ident g.cond_expr\n\nuse meta meta/taint (sqli-cfg) as sqli\n\nmeta rule report-sqli = do\n  hit <- world/sqli/HasFlow\n  path <- shortest-witness world/sqli/HasFlow hit\n  insert compiler/Diagnostic (\n    diag/error \"sql-injection\" hit.sink_span\n      \"untrusted input reaches raw SQL sink `main/exec-sql`\"\n      |> diag/path path\n      |> diag/for-symbol hit.sink_fn\n  )\n\nunsafe-handler: String -> Int\nunsafe-handler raw =\n  let q = http-param raw\n  in exec-sql q\n\nsafe-handler: String -> Int\nsafe-handler raw =\n  let q = http-param raw\n  in if is-valid-ident q then exec-sql q else 1\n\nmain: Int\nmain = unsafe-handler \"a\" + safe-handler \"b\"\n"
+      },
+      "expect": {
+        "exit_code": [0, 1],
+        "sarif_checks": {
+          "min_results": 1,
+          "has_code_flows": true,
+          "code_flow_contains": ["unsafe-handler"]
+        }
+      }
+    },
+    {
+      "id": "T1-F18-05",
+      "tier": 1,
+      "features": ["F18"],
+      "title": "Conditional #[rewrite] (%0 guard discharged by dominating branch) and signature law harvesting",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-rewrite-law\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import relation/eq (Eq, (==))\nimport function/combinators (fst, snd)\n\nsignature MonoidLaw a\n  combine: a -> a -> a\n  empty-val: a\n  #[rewrite]\n  law left-id: (x: a) -> Eq (combine empty-val x) x\n\nis-sorted-pair: (Int, Int) -> Bool\nis-sorted-pair p = fst p <= snd p\n\nslow-min: (Int, Int) -> Int\nslow-min p = if fst p <= snd p then fst p else snd p\n\nfast-min: (Int, Int) -> Int\nfast-min p = fst p\n\n#[rewrite(target = main/slow-min)]\nproof fast-min-when-sorted: (p: (Int, Int)) -> %0 (is-sorted-pair p) -> Eq (slow-min p) (fast-min p)\nproof fast-min-when-sorted _ _ = by simp\n\nmain: Int\nmain =\n  let p = (3, 9)\n      res = if is-sorted-pair p then slow-min p else 0\n  in if res == 3 then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F18-06",
+      "tier": 1,
+      "features": ["F18", "F02"],
+      "title": "compiler/HideSymbol enforces #![safe] (with #[trustworthy] boundary) and #![no-alloc]",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-hide-symbol-safe\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"ffi/raw.cinch\" },\n    { \"path\": \"safe/app.cinch\" },\n    { \"path\": \"fast/kernel.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "ffi/raw.cinch": "export raw-abs, safe-abs\n\n#[unsafe]\nraw-abs: Int -> Int\nraw-abs x = if x < 0 then 0 - x else x\n\n#[trustworthy]\nsafe-abs: Int -> Int\nsafe-abs x = raw-abs x\n",
+        "safe/app.cinch": "#![safe]\nimport ffi/raw (safe-abs)\nexport compute-safe\n\ncompute-safe: Int -> Int\ncompute-safe x = safe-abs x\n",
+        "fast/kernel.cinch": "#![no-alloc]\nexport step-i64\n\nstep-i64: I64 -> I64\nstep-i64 x = x\n",
+        "main.cinch": "import safe/app (compute-safe)\nimport fast/kernel (step-i64)\n\nmain: Int\nmain =\n  let _ = step-i64 1\n  in compute-safe 0\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T1-F18-07",
+      "tier": 1,
+      "features": ["F18"],
+      "title": "machine single-source-of-truth invariants wired to runtime calls and uncapped #[critical] model",
+      "kind": "check_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f18-machine-ssot\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import data/machine (lt-u8, wrapping-add-u8)\nexport DoorState, kernel-init, kernel-inc, DoorM\n\ndata DoorState = { count: U8 }\n\nkernel-init: DoorState\nkernel-init = DoorState { count = 0 }\n\nkernel-inc: DoorState -> Option DoorState\nkernel-inc s = if lt-u8 s.count 3 then Some (DoorState { count = wrapping-add-u8 s.count 1 }) else None\n\n#[critical]\nmachine DoorM\n  state = DoorState\n  init = kernel-init\n  actions = [kernel-inc]\n  max_states = 8\n\n#[invariant(DoorM)]\ndoor-bounded: DoorState -> Bool\ndoor-bounded s = not (lt-u8 3 s.count)\n\nmain: Int\nmain =\n  let s0 = kernel-init\n  in case kernel-inc s0 of\n    Some s1 -> if s1.count == 1 then 0 else 1\n    None -> 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    }
+  ]
+}

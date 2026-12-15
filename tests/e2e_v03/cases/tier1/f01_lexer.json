@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T1-F01-01",
+    "tier": 1,
+    "features": ["F01"],
+    "title": "Kebab-case identifiers, negative literals, and spaced subtraction coexist",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "add-offset: Int -> Int -> Int\nadd-offset base delta = base + delta - 1\n\nmain: Int\nmain =\n  let x = -42 in\n  let y = add-offset 44 (-1) in\n  let z = x + y - 0 in\n  if z == 0 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-02",
+    "tier": 1,
+    "features": ["F01"],
+    "title": "Tight colon for typing vs spaced colon for list cons",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/wide\n\npair-sum: (Int, Int) -> Int\npair-sum p = case p of\n  (a, b) -> a + b\n\nmain: Int\nmain =\n  let xs: List Int = 10 : 20 : 12 : Nil in\n  let tag: U128 = (0: U128) in\n  if sum-list 0 xs == 42 && tag == (0: U128) && pair-sum (20, 22) == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-03",
+    "tier": 1,
+    "features": ["F01"],
+    "title": "Tight slash module qualification and qualified operator vs spaced division",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/list\nimport data/option\nimport algebra/semigroup\n\nmain: Int\nmain =\n  let xs: data/list/List Nat = data/list/reverse [1, 2, 3] in\n  let first-el: Nat = data/option/from-option 0 (data/list/nth 0 xs) in\n  let q: Nat = 12 / 3 in\n  let combined: String = algebra/semigroup/(<>) \"a\" \"b\" in\n  if first-el == 3 && q == 4 && string-length combined == 2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-04",
+    "tier": 1,
+    "features": ["F01"],
+    "title": "Tight projection dot, chained projections, float literals, and dot-dot range literals",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "data Inner = { val: Int }\ndata Outer = { inner: Inner }\n\nmk-outer: Int -> Outer\nmk-outer n = Outer { inner = Inner { val = n } }\n\nmain: Int\nmain =\n  let o = Outer { inner = Inner { val = 15 } } in\n  let a = o.inner.val in\n  let b = (mk-outer 27).inner.val in\n  let rng: List Int = [1..3] in\n  let half: F64 = 1.5 in\n  if a + b == 42 && list-length rng == 3 && feq-f64 half 1.5 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-05",
+    "tier": 1,
+    "features": ["F01", "F06"],
+    "title": "Leading optic dot vs tight projection dot in expressions and lists",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Point = { x: Int, y: Int }\n\nmain: Int\nmain =\n  let p = Point { x = 19, y = 23 } in\n  let getters = map (\\g -> g p) [.x, .y] in\n  let p2 = over .x (\\n -> n + 1) p in\n  if p.x + p.y == 42 && sum-list 0 getters == 42 && get .x p2 == 20 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-06",
+    "tier": 1,
+    "features": ["F01"],
+    "title": "Multi-character operator runs alongside tight punctuation",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "infixr 5 </>, :=\n\n(</>): Int -> Int -> Int\n(</>) a b = a + b\n\n(:=): Int -> Int -> Bool\n(:=) a b = a /= b\n\nmain: Int\nmain =\n  let sum: Int = 20 </> 22 in\n  let ok: Bool = (sum := 0) && (sum >= 42) && (sum <= 42) in\n  if ok && sum == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F01-07",
+    "tier": 1,
+    "features": ["F01", "F08", "F09"],
+    "title": "Plain spaced dot in forall and dot-dot in open effect rows",
+    "kind": "check_pass",
+    "files": {
+      "main.cinch": "apply-eff: forall a b e. (a -> [..e] b) -> a -> [..e] b\napply-eff f x = f x\n\nmain: Int\nmain = apply-eff (\\n -> n + 1) 41 - 42\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

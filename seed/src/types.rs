@@ -8920,6 +8920,13 @@ impl Unifier {
     pub fn unify(&mut self, a: &Ty, b: &Ty) -> std::result::Result<(), String> {
         let a = self.shallow(a);
         let b = self.shallow(b);
+        // An identical constraint cannot refine the unifier. Keep its
+        // unfoldings intact rather than traversing both sides again; this
+        // follows the controlled-unfolding design in Kovacs, WITS 2024:
+        // https://andraskovacs.github.io/pdfs/wits24abstract.pdf
+        if a == b {
+            return Ok(());
+        }
         match (&a, &b) {
             (Ty::Int, Ty::Int) | (Ty::Nat, Ty::Nat) | (Ty::Bytes, Ty::Bytes) | (Ty::Bool, Ty::Bool)
             | (Ty::Sym, Ty::Sym) | (Ty::Unit, Ty::Unit) => Ok(()),
@@ -9611,6 +9618,20 @@ mod tests {
         let mut u = Unifier::new();
         let m = u.fresh();
         u.unify(&m, &Ty::Tuple(vec![Ty::Int, m.clone()])).unwrap_err();
+    }
+
+    #[test]
+    fn identical_nested_type_does_not_constrain_its_metas() {
+        let mut u = Unifier::new();
+        let m = u.fresh();
+        let ty = Ty::fun(
+            Ty::Adt("Tree".into(), vec![m.clone()]),
+            Ty::Tuple(vec![m.clone(), Ty::Int]),
+        );
+        u.unify(&ty, &ty).unwrap();
+        // The fast path must not accidentally bind the repeated flexible
+        // variable while checking a reflexive constraint.
+        assert_eq!(u.zonk(&m), m);
     }
 
     #[test]

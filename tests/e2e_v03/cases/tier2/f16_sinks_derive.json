@@ -1,0 +1,125 @@
+{
+  "cases": [
+    {
+      "id": "T2-F16-01",
+      "tier": 2,
+      "features": ["F16"],
+      "title": "E-META-ORPHAN when inserting implicit instance into module owning neither signature nor type",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-orphan-instance\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"dep/types.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "dep/types.cinch": "export ForeignRec\n\ndata ForeignRec = { x: Int }\n",
+        "main.cinch": "import dep/types (ForeignRec)\nimport meta/compiler (decl)\nimport relation/eq (Eq, (==))\n\nmeta rule emit-orphan = do\n  m <- local/meta/modules\n  let inst = quote-instance\n        instance Eq ForeignRec\n          (==) a b = a.x == b.x\n  insert compiler/InstanceDecl (decl/in m.path m.span inst)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-ORPHAN"]
+      }
+    },
+    {
+      "id": "T2-F16-02",
+      "tier": 2,
+      "features": ["F16"],
+      "title": "E-META-UNHANDLED-DERIVE when deriving (CustomNoDeriver) has no matching deriver rule at Step 2b end",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-unhandled-derive\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "signature CustomNoDeriver a\n  tag: a -> String\n\ndata Item = { v: Int } deriving (CustomNoDeriver)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-UNHANDLED-DERIVE"]
+      }
+    },
+    {
+      "id": "T2-F16-03",
+      "tier": 2,
+      "features": ["F16"],
+      "title": "E-META-CONFLICT via compiler/InstanceIndex on duplicate source and derived implicit Eq instance",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-instance-index-conflict\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/derive/eq\nimport relation/eq (Eq, (==), (/=))\n\ndata Item = { x: Int } deriving (Eq)\n\ninstance Eq Item\n  (==) a b = a.x == b.x\n  (/=) a b = a.x /= b.x\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CONFLICT"]
+      }
+    },
+    {
+      "id": "T2-F16-04",
+      "tier": 2,
+      "features": ["F16", "F15"],
+      "title": "Edge Case 13: Cyclic ParamNeeds minimization on Box a <-> Wrap a deriving ToJson converges without spurious conflict",
+      "kind": "run_pass",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-edge13-cyclic-param-needs\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import text/json (ToJson, to-json, canonical-json)\nimport text/json/derive\nimport data/string (string-has-substring)\n\ndata NoJson = NoJson\n\ndata Box a = { tag: Int } deriving (ToJson)\ndata Wrap a = { box: Box a } deriving (ToJson)\n\nmain: Int\nmain =\n  let w: Wrap NoJson = Wrap { box = Box { tag = 7 } }\n      txt = canonical-json (to-json w)\n  in if string-has-substring \"7\" txt then 0 else 1\n"
+      },
+      "expect": {
+        "exit_code": 0
+      }
+    },
+    {
+      "id": "T2-F16-05",
+      "tier": 2,
+      "features": ["F16", "F14"],
+      "title": "E-META-GEN-CYCLE when rule inserts compiler/TypeDecl inside recursive SCC reading meta/types",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-gen-cycle\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (decl)\n\nmeta rule self-tower = do\n  t <- package/meta/types\n  let generated = quote-type\n        data TowerMirror = { x: Int }\n  insert compiler/TypeDecl (decl/in t.module t.span generated)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-GEN-CYCLE"]
+      }
+    },
+    {
+      "id": "T2-F16-06",
+      "tier": 2,
+      "features": ["F16"],
+      "title": "compiler/Artifact path traversal (..) and absolute path rejected",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-artifact-traversal\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (artifact)\n\nmeta rule bad-path = do\n  insert compiler/Artifact (artifact/json \"../escape.json\" \"{}\")\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["escape.json"]
+      }
+    },
+    {
+      "id": "T2-F16-07",
+      "tier": 2,
+      "features": ["F16", "F14"],
+      "title": "E-META-CONFLICT on compiler/Artifact Const Bytes key collision for same rel_path",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-artifact-conflict\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/compiler (artifact)\n\nmeta rule write-one = do\n  insert compiler/Artifact (artifact/json \"same.json\" \"{\\\"v\\\":1}\")\n\nmeta rule write-two = do\n  insert compiler/Artifact (artifact/json \"same.json\" \"{\\\"v\\\":2}\")\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CONFLICT"]
+      }
+    },
+    {
+      "id": "T2-F16-08",
+      "tier": 2,
+      "features": ["F16"],
+      "title": "#[json(flatten)] duplicate wire-key collision across modules rejected at compile time",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f16-json-flatten-collision\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"model/inner.cinch\" },\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "model/inner.cinch": "import text/json (ToJson)\nimport text/json/derive\nexport Inner\n\ndata Inner = { id: Int } deriving (ToJson)\n",
+        "main.cinch": "import model/inner (Inner)\nimport text/json (ToJson)\nimport text/json/derive\n\ndata Outer = {\n  id: Int,\n  #[json(flatten)]\n  meta_inner: Inner\n} deriving (ToJson)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["json-duplicate-key"]
+      }
+    }
+  ]
+}

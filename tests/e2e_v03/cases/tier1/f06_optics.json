@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T1-F06-01",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Concrete Lens path get, set, and over on nested records",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Address = { city: String }\ndata User = { address: Address, age: Int }\ndata Order = { user: User }\n\nmain: Int\nmain =\n  let o1 = Order { user = User { address = Address { city = \"NYC\" }, age = 41 } } in\n  let o2 = set .user.address.city \"Portland\" o1 in\n  let o3 = over .user.age (\\n -> n + 1) o2 in\n  if get .user.address.city o3 == \"Portland\" && get .user.age o3 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-02",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Prism and Affine paths with preview, review, and multi-arg constructor prism",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Contact = { email: String }\ndata User = { contact: Option Contact }\ndata Shape | Circle Nat | Rect Nat Nat\n\nmain: Int\nmain =\n  let u = User { contact = Some (Contact { email = \"a@b.com\" }) } in\n  let em = preview .contact.Some.email u in\n  let opt = review .Some 42 in\n  let sh = review .Rect (6, 7) in\n  let dims = preview .Rect sh in\n  let ok-em = case em of Some s -> s == \"a@b.com\"; None -> False in\n  let ok-opt = case opt of Some v -> v == 42; None -> False in\n  let ok-dims = case dims of Some (w, h) -> w * h == 42; None -> False in\n  if ok-em && ok-opt && ok-dims then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-03",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Indexed .[] traversal and .[k] affine on List, Array, and HashMap with nested indices",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\nimport algebra/semigroup\nimport data/array\nimport data/hash-map\n\ndata Item = { label: String, qty: Nat }\ndata Group = { members: List Item }\ndata Org = { groups: HashMap String Group }\ndata Req = { headers: HashMap String String }\n\nmain: Int\nmain =\n  let menu = [Item { label = \"a\", qty = 1 }, Item { label = \"b\", qty = 2 }] in\n  let menu2 = iover .[].label (\\i lbl -> nat-to-string i <> \":\" <> lbl) menu in\n  let arr = array-from-list [10, 20, 30] in\n  let mid = preview .[1] arr in\n  let r1 = Req { headers = hash-map-insert \"host\" \"old\" hash-map-empty } in\n  let r2 = set .headers.[\"host\"] \"new\" r1 in\n  let org = Org { groups = hash-map-insert \"eng\" (Group { members = menu }) hash-map-empty } in\n  let pairs = ito-list .groups.[].members.[].label org in\n  let ok-mid = case mid of Some v -> v == 20; None -> False in\n  let ok-host = case preview .headers.[\"host\"] r2 of Some s -> s == \"new\"; None -> False in\n  if ok-mid\n    && ok-host\n    && list-length menu2 == 2\n    && list-length pairs == 2\n  then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-04",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Type-changing PLens, PPrism, PTraversal, and optic/mapped",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\nimport optic/mapped\n\ndata Box a = { value: a }\n\nmain: Int\nmain =\n  let b: Box String = over .value nat-to-string (Box { value = 42 }) in\n  let o: Option String = over .Some nat-to-string (Some 7) in\n  let xs: List String = over .[] nat-to-string [1, 2, 3] in\n  let bs: List (Box String) = set (optic/mapped >>> .value) \"ok\" [Box { value = 1 }] in\n  let ok-o = case o of Some s -> s == \"7\"; None -> False in\n  if b.value == \"42\" && ok-o && list-length xs == 3 && list-length bs == 1 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-05",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Heterogeneous Compose (>>>) lattice with filtered, promoted plain getter, no-ix, reindexed",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Member = { active: Bool, score: Nat }\ndata Team = { users: List Member }\n\nmain: Int\nmain =\n  let t = Team { users = [Member { active = True, score = 20 }, Member { active = False, score = 99 }, Member { active = True, score = 22 }] } in\n  let active-scores = .users.[] >>> filtered .active >>> .score in\n  let active-strs = active-scores >>> nat-to-string in\n  let vals = to-list (no-ix active-scores) t in\n  let strs = to-list active-strs t in\n  let total = foldr (+) 0 vals in\n  let reidx = ito-list (reindexed (\\i -> i + 1) .users.[].score) t in\n  if total == 42 && list-length strs == 2 && list-length reidx == 3 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-06",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Indexed ifold, iset, ipreview, and zero-cost unindexed fallback",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Box = { items: List Nat }\n\nmain: Int\nmain =\n  let b = Box { items = [10, 20, 30] } in\n  let weighted = ifold .items.[] (\\acc i v -> acc + i * v) 0 b in\n  let b2 = iset .items.[] (\\i -> i + 1) b in\n  let p = ipreview .items.[1] b in\n  let vals = to-list .items.[] b2 in\n  let ok-p = case p of Some (i, v) -> i == 1 && v == 20; None -> False in\n  if weighted == 80 && ok-p && foldr (+) 0 vals == 6 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F06-07",
+    "tier": 1,
+    "features": ["F06"],
+    "title": "Region borrows via borrow-at and mut-at over concrete Lens",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic\n\ndata Counter = { n: Int }\n\ninc-counter: Ref r Counter -> Mut s Counter -> Int\ninc-counter rc mc =\n  let rn: Ref r Int = borrow-at .n rc in\n  let mn: Mut s Int = mut-at .n mc in\n  let _ = refSet mn (copyOut rn + 2) in\n  copyOut mn\n\nmain: Int\nmain =\n  let c = Counter { n = 40 } in\n  let res = inc-counter (borrow c) (mutBorrow c) in\n  if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

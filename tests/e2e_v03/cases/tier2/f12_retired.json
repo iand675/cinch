@@ -1,0 +1,283 @@
+[
+  {
+    "id": "T2-F12-01",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired Io r capability type is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "use-io: Io r => Int -> [IO r] Int\nuse-io x = x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Io|unknown|retired|removed)"]
+    }
+  },
+  {
+    "id": "T2-F12-02",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired newIO builtin is removed and rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "main: Int\nmain =\n  let _ = newIO () in\n  0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(newIO|unknown|unbound|removed)"]
+    }
+  },
+  {
+    "id": "T2-F12-03",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired Diverge effect label is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "spin: Nat -> [Diverge] Nat\nspin n = n\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Diverge|unknown|removed)"]
+    }
+  },
+  {
+    "id": "T2-F12-04",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired ResultSequencing constraint is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/sequencing\n\nold-do: ResultSequencing String => Result String Int\nold-do = Ok 0\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(ResultSequencing|unknown|removed)"]
+    }
+  },
+  {
+    "id": "T2-F12-05",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired (handler ... where ...) wrapper syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import effect/throw\n\nbad: Result String Int\nbad = handle (throw \"err\") with (handler Throw String where\n  return x -> Ok x\n  throw e -> Err e)\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(handler|where|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F12-06",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired implicit instance Name: Class Type syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Tag = { id: Int }\n\nimplicit instance Eq_Tag: Eq Tag\n  (==) a b = a.id == b.id\n  (/=) a b = a.id /= b.id\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(implicit|instance|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F12-07",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired stage declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "stage build-time: Int\nstage build-time = 42\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(stage|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-08",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired macro declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "macro my-macro x = x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(macro|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-09",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired generate and quoteDecls forms are rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "generate quoteDecls\n  helper: Int\n  helper = 1\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(generate|quoteDecls|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F12-10",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired rewrite declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "rewrite add-zero x\n  match x + 0\n  replace x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(rewrite|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-11",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired contract declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data S = { v: Int }\ninit-s: S\ninit-s = S { v = 0 }\n\nmachine M\n  state = S\n  init = init-s\n  actions = []\n\ncontract safety ok-s for M\n  s.v == 0\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(contract|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-12",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired data family declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data family Bucket k\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(family|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-13",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired Draft 0.2 capitalized dotted stdlib module import Data.List is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import Data.List\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(Data\\.List|module|unknown|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F12-14",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired top-level when conditional declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "when os darwin helper: Int\nhelper = 1\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(when|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-15",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired upgrade declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data V1 = { n: Int }\ndata V2 = { n: Int }\n\nupgrade V1 to V2 where\n  migrate = \\x -> V2 { n = x.n }\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(upgrade|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-16",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired refines declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data S = { v: Int }\ninit-s: S\ninit-s = S { v = 0 }\n\nmachine Concrete\n  state = S\n  init = init-s\n  actions = []\n\nmachine Abstract\n  state = S\n  init = init-s\n  actions = []\n\nrefines Concrete Abstract where\n  view = \\s -> s\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(refines|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-17",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired import data declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "fixture.json": "{}\n",
+      "main.cinch": "import data \"fixture.json\" as fixture\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(import data|data|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-18",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired data ... where ADT/GADT syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Shape where\n  Circle: Nat -> Shape\n  Rect: Nat -> Nat -> Shape\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(data|where|error|parse|syntax|unexpected)"]
+    }
+  },
+  {
+    "id": "T2-F12-19",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired refined P T prefix refinement syntax is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "non-zero: refined (n /= 0) Int -> Int\nnon-zero n = n\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(refined|unknown|unbound|error|parse|syntax)"]
+    }
+  },
+  {
+    "id": "T2-F12-20",
+    "tier": 2,
+    "features": ["F12"],
+    "title": "Retired data instance declaration is rejected",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "data Bucket a = { item: a }\n\ndata instance Bucket Int where\n  MkIntBucket: Int -> Bucket Int\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(instance|data|where|error|parse|syntax|unexpected)"]
+    }
+  }
+]

@@ -1,0 +1,12 @@
+[package]
+name = "cinch-migrate"
+version = "0.1.0"
+edition = "2021"
+description = "Mechanical Draft 0.2 -> Draft 0.3 surface-syntax source migrator for Cinch"
+
+[[bin]]
+name = "cinch-migrate"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

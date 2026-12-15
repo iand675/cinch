@@ -88,6 +88,43 @@ count-forward bs at byte total =
     else total
   else count-tail bs at byte total
 
+-- | Sum four blocks' byte counters. Adding the halves gives at most eight
+-- per byte. Multiplication by 0x0101010101010101 collects the sum (at most
+-- 64) in the high byte without carries. The sum is independent of byte order.
+sum-count-lanes: U128 -> I64
+sum-count-lanes lanes =
+  let
+    low = wrapping-u128-to-u64 lanes
+    high = wrapping-u128-to-u64 (wrapping-shr-u128 lanes 64)
+    pairs = wrapping-add-u64 low high
+  in wrapping-u64-to-i64 (wrapping-shr-u64 (wrapping-mul-u64 pairs 72340172838076673) 56)
+
+-- | Accumulate four comparison masks before reducing them to a scalar.
+-- Each matching mask lane is -1 modulo 256, so subtracting the sum
+-- gives an exact per-lane count in 0..4.
+-- https://lemire.me/blog/2017/02/14/how-fast-can-you-count-lines/
+-- https://llogiq.github.io/2016/09/24/newline.html
+#[diverges]
+count-blocks: (limit + 16 <= bytes-len bs) => (bs: Bytes) -> (limit: Nat) -> I64 -> U8 -> U128 -> I64 -> I64
+count-blocks bs limit at byte needle total =
+  let
+    at1 = wrapping-add-i64 at 16
+    at2 = wrapping-add-i64 at 32
+    at3 = wrapping-add-i64 at 48
+  in if 0 <= at && nat-from-i64 at <= limit
+      && 0 <= at1 && nat-from-i64 at1 <= limit
+      && 0 <= at2 && nat-from-i64 at2 <= limit
+      && 0 <= at3 && nat-from-i64 at3 <= limit then
+    let
+      a = simd-u8x16-cmpeq (bytes-load-u128-at bs at) needle
+      b = simd-u8x16-cmpeq (bytes-load-u128-at bs at1) needle
+      c = simd-u8x16-cmpeq (bytes-load-u128-at bs at2) needle
+      d = simd-u8x16-cmpeq (bytes-load-u128-at bs at3) needle
+      masks = simd-u8x16-add (simd-u8x16-add a b) (simd-u8x16-add c d)
+      hits = sum-count-lanes (simd-u8x16-sub 0 masks)
+    in count-blocks bs limit (wrapping-add-i64 at 64) byte needle (wrapping-add-i64 total hits)
+  else count-forward bs at byte total
+
 -- | Count only available scalar-fringe bytes without reading past the buffer end.
 #[diverges]
 count-tail: Bytes -> I64 -> U8 -> I64 -> I64
@@ -113,11 +150,20 @@ bytes-last-index-byte input byte = found-offset (index-backward input byte)
 bytes-contains-byte: Bytes -> U8 -> Bool
 bytes-contains-byte input byte = ge-i64 (index-forward input byte) 0
 
--- | Count every exact matching byte using sixteen-lane SIMD masks and a bounded scalar fringe.
+-- | Count every exact matching byte using 64-byte SIMD block accumulation,
+-- sixteen-lane SIMD masks, and a bounded scalar fringe.
 bytes-count-byte: Bytes -> U8 -> U64
 bytes-count-byte input byte =
-  let count = count-forward input 0 byte 0 in
-  if 0 <= count then wrapping-i64-to-u64 count else 0
+  let
+    n = bytes-len-i64 input
+    count =
+      if 64 <= n then
+        let nn = nat-from-i64 n in
+        if 16 <= nn then
+          count-blocks input (nn - 16) 0 byte (simd-u8x16-splat byte) 0
+        else count-forward input 0 byte 0
+      else count-forward input 0 byte 0
+  in if 0 <= count then wrapping-i64-to-u64 count else 0
 
 -- | High-nibble one-hot selector table covering all 128 ASCII bytes (high nibbles 0..7).
 -- Lanes 8..15 are zero, so any non-ASCII byte (>= 0x80) automatically produces zero.

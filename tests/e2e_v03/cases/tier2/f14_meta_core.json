@@ -1,0 +1,95 @@
+{
+  "cases": [
+    {
+      "id": "T2-F14-01",
+      "tier": 2,
+      "features": ["F14", "F17"],
+      "title": "E-META-STRATIFY on unstratifiable none? negative dependency inside recursive SCC",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-stratify-error\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table A = { id: Nat }\nmeta table B = { id: Nat }\n\nmeta rule r-ab = do\n  guard (none? (package/B { id = 1 }))\n  insert A { id = 1 }\n\nmeta rule r-ba = do\n  a <- package/A\n  insert B { id = a.id }\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-STRATIFY"]
+      }
+    },
+    {
+      "id": "T2-F14-02",
+      "tier": 2,
+      "features": ["F14"],
+      "title": "E-META-CONFLICT on Const lattice receiving two unequal values with DerivationTraces",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-const-conflict\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/lattice (Const, Value)\n\nmeta lattice OwnerOf (id: Nat): Const String\n\nfact OwnerOf 1 = Value \"alice\"\nfact OwnerOf 1 = Value \"bob\"\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "diagnostic_codes": ["E-META-CONFLICT"],
+        "output_contains": ["alice", "bob"]
+      }
+    },
+    {
+      "id": "T2-F14-03",
+      "tier": 2,
+      "features": ["F14"],
+      "title": "Custom recursive Lattice without #[unchecked-lattice] or bv_decide proof rejected",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-uncertified-lattice\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "import meta/lattice (Lattice, bottom, join)\nimport meta/derive/eq\nimport relation/eq (Eq, (==))\n\ndata SymTree | Leaf Int | Node SymTree SymTree deriving (Eq)\n\ninstance Lattice SymTree\n  bottom = Leaf 0\n  join a b = Node a b\n\nmeta lattice TreeLat (k: Nat): SymTree\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["TreeLat"]
+      }
+    },
+    {
+      "id": "T2-F14-04",
+      "tier": 2,
+      "features": ["F14"],
+      "title": "MetaData universe exclusion rejects function type column in meta table",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-metadata-exclusion\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta table Bad = { cb: Int -> Int }\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["cb"]
+      }
+    },
+    {
+      "id": "T2-F14-05",
+      "tier": 2,
+      "features": ["F14"],
+      "title": "meta attr edit-distance typo suggestion (#[rute] -> #[route]) and wrong target kind",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-attr-typo-target\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "meta attr route (path: String) on Function\n\n#[rute \"/users\"]\ndata User = { id: Int }\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["route"]
+      }
+    },
+    {
+      "id": "T2-F14-06",
+      "tier": 2,
+      "features": ["F14", "F10"],
+      "title": "#[diverges] forbidden on meta fn and meta rule (mandatory totality)",
+      "kind": "check_fail",
+      "files": {
+        ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"f14-meta-no-diverges\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"path\": \"main.cinch\" }\n  ]\n}\n",
+        "main.cinch": "#[diverges]\nmeta spin: Int -> Int\nmeta spin x = spin (x + 1)\n\nmain: Int\nmain = 0\n"
+      },
+      "expect": {
+        "exit_code": "nonzero",
+        "output_contains": ["diverges"]
+      }
+    }
+  ]
+}

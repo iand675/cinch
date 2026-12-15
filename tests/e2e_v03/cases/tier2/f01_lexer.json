@@ -1,0 +1,96 @@
+[
+  {
+    "id": "T2-F01-01",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Tight colon on operator signature (:): (a -> Seq a -> Seq a) vs spaced cons",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "module seq\n  data Seq a\n    | Empty\n    | Push a (Seq a)\n\n  infixr 5 :\n\n  (:): (a -> Seq a -> Seq a)\n  (:) x xs = Push x xs\n\n  seq-len: Seq a -> Int\n  seq-len s = case s of\n    Empty -> 0\n    Push _ rest -> 1 + seq-len rest\n\n  build: Int -> Int -> Seq Int\n  build a b = a : b : Empty\n\nmain: Int\nmain =\n  let s = seq/build 1 2 in\n  let xs = 1 : 2 : Nil in\n  if seq/seq-len s == 2 && length xs == 2 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F01-02",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Identifier suffixes ? and ! before tight colon lex as Tok::Colon",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "empty?: List a -> Bool\nempty? xs = case xs of\n  Nil -> True\n  Cons _ _ -> False\n\nbump!: Int -> Int\nbump! n = n + 1\n\nmain: Int\nmain =\n  let a = empty? (Nil: List Int) in\n  let b = bump! 41 in\n  if a && b == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F01-03",
+    "tier": 2,
+    "features": ["F01", "F02"],
+    "title": "Reserved keywords immediately followed by tight slash lex as path segments",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/list\nimport effect/io\n\nmodule type\n  val: Int\n  val = 10\n\nmodule proof\n  val: Int\n  val = 20\n\nmodule instance\n  val: Int\n  val = 12\n\nmain: Int\nmain =\n  let xs = data/list/reverse [1, 2] in\n  let cfg = effect/io/parse-config (bytes-new 0) in\n  let total = type/val + proof/val + instance/val in\n  if total == 42 && length xs == 2 && is-err cfg then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F01-04",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Tight slash before digit, spaced slash, and (/) lex as division operator",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "main: Int\nmain =\n  let n: Nat = 20 in\n  let a: Nat = n/2 in\n  let b: Nat = n / 4 in\n  let c: Nat = (/) 30 5 in\n  if a == 10 && b == 5 && c == 6 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T2-F01-05",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Tight slash on local variable suggests spaced division",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "ratio: Nat -> { s: Nat | 0 < s } -> Nat\nratio bytes stride = bytes/stride\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["bytes\\s*/\\s*stride"]
+    }
+  },
+  {
+    "id": "T2-F01-06",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Bare leading colon on wrapped declaration header triggers tight-colon diagnostic",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "foo\n  : Int -> Int\nfoo x = x\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(colon|tight|:)"]
+    }
+  },
+  {
+    "id": "T2-F01-07",
+    "tier": 2,
+    "features": ["F01"],
+    "title": "Spaced colon in top-level type signature is rejected as non-typing operator",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "answer : Int\nanswer = 42\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_regex": ["(?i)(error|unexpected|colon|:|parse|syntax)"]
+    }
+  }
+]

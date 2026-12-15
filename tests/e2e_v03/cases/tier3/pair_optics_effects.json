@@ -1,0 +1,98 @@
+[
+  {
+    "id": "T3-PAIR-08",
+    "tier": 3,
+    "features": ["F05", "F06", "F11"],
+    "title": "Optics Compose (>>>), %1 linear handle update, and zero-closure <-? without ResultSequencing leakage",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic (get, set, over, (>>>))\nimport data/result (Result, Ok, Err)\nimport data/option (Option, Some, None)\n\ndata Config = { port: Int }\ndata Handle = { fd: Int, cfg: Config }\n\nupdate-port: Handle %1 -> Int -> Handle %1\nupdate-port h p = set (.cfg >>> .port) p h\n\ncompute-port: Option Int -> Result String Int -> Result String Int\ncompute-port opt res = do\n  base <-? res\n  delta <-? (case opt of Some d -> Ok d ; None -> Err \"missing\")\n  Ok (base + delta)\n\nclose-handle: Handle %1 -> Int\nclose-handle (Handle { fd, cfg }) = fd + cfg.port\n\nmain: Int\nmain =\n  let h0 = Handle { fd = 2, cfg = Config { port = 10 } }\n      p  = case compute-port (Some 30) (Ok 10) of Ok n -> n ; Err _ -> 0\n      h1 = update-port h0 p\n  in if close-handle h1 == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-09",
+    "tier": 3,
+    "features": ["F09", "F10", "F11"],
+    "title": "[E] T bidirectional auto-thunking, #[diverges] Cancel r loop, and inline handle ... with",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/concurrent (with-background, poll-cancel, Cancel, Async)\nimport effect/throw (Throw, throw)\n\ndata Cancelled | Cancelled\n\n#[diverges]\n#[recursion \"tail\"]\n#[stack \"constant\"]\nspin-until-cancel: [IO r, Cancel r] Unit\nspin-until-cancel = do\n  poll-cancel\n  spin-until-cancel\n\nchecked-work: Int -> [Throw Cancelled] Int\nchecked-work x = if x == 0 then throw Cancelled else x + 1\n\nmain: [IO r, Async r, Cancel r] Int\nmain = do\n  let v = handle checked-work 41 with Throw Cancelled\n    return x -> x\n    throw _ resume _ -> 0\n  with-background spin-until-cancel (if v == 42 then 0 else 1)\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-10",
+    "tier": 3,
+    "features": ["F09", "F11", "F13"],
+    "title": "Local do (Result), inline handle ... with Throw, Concurrent e row constraint, and renamed effect/process",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/concurrent (Concurrent, concurrent-map, Async)\nimport effect/throw (Throw, throw)\nimport effect/process as process\nimport data/result (Result, Ok, Err)\nimport data/array (Array, array-from-list, array-length)\n\ndata StepErr | BadInput\n\nrun-concurrent: Concurrent e => (a -> [..e] b) -> Array a -> [Async r, ..e] Array b\nrun-concurrent f xs = concurrent-map f xs\n\nparse-positive: Int -> Result StepErr Int\nparse-positive x = do (Result)\n  a <- if x > 0 then Ok x else Err BadInput\n  Ok (a * 2)\n\nfail-if-neg: Int -> [Throw StepErr] Int\nfail-if-neg x = if x < 0 then throw BadInput else x\n\nmain: [IO r, Async r] Int\nmain = do\n  _ <- process/process-args ()\n  ys <- run-concurrent (\\x -> x + 1) (array-from-list [1, 2, 3])\n  let z = handle fail-if-neg 5 with Throw StepErr\n    return v -> v\n    throw _ resume _ -> 0\n  let r = parse-positive z\n  case r of\n    Ok v -> if v == 10 && array-length ys == 3 then 0 else 1\n    Err _ -> 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-11",
+    "tier": 3,
+    "features": ["F06", "F07", "F08"],
+    "title": "Dependent-referenced record field degrades to read-only Getter and rejects set .bytes",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "import optic (set)\nimport data/bytes (Bytes, bytes-len)\n\ndata BoundedBytes (limit: Nat) = {\n  bytes: Bytes,\n  erased bound: bytes-len bytes <= limit,\n}\n\nid-ty: a -> a\nid-ty x = x\n\nunsafe-overwrite: BoundedBytes 8 -> Bytes -> BoundedBytes 8\nunsafe-overwrite b raw = set .bytes (id-ty @Bytes raw) b\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_contains": ["bytes", "Getter"],
+      "output_regex": ["(?i)(bound|read-only)"],
+      "output_not_contains": ["Join", "K_Getter", "K_Setter"]
+    }
+  },
+  {
+    "id": "T3-PAIR-12",
+    "tier": 3,
+    "features": ["F05", "F06", "F09"],
+    "title": "codata Stream, indexed IxOptic iover/ito-list, and ParSafe e parallel reduction",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import optic (iover, ito-list)\nimport effect/concurrent (ParSafe, par-map)\nimport data/list (List, foldr)\nimport data/array (Array, array-from-list, array-to-list)\n\ncodata Stream a = { head: a, tail: Stream a }\n\ndata Member = { score: Nat }\ndata Group = { members: List Member }\ndata Org = { groups: List Group }\n\nnats-from: Int -> Stream Int\nnats-from n = Stream { head = n, tail = nats-from (n + 1) }\n\nbump-par: ParSafe e => (a -> [..e] b) -> Array a -> [..e] Array b\nbump-par f xs = par-map f xs\n\nmain: [IO r] Int\nmain = do\n  let s = nats-from 10\n      org0 = Org { groups = [Group { members = [Member { score = 1 }, Member { score = 2 }] }] }\n      org1 = iover .groups.[].members.[].score (\\(g, i) v -> v + g + i) org0\n      scores = ito-list .groups.[].members.[].score org1\n  vals <- bump-par (\\(_, sc) -> sc) (array-from-list scores)\n  let total = foldr (+) 0 (array-to-list vals)\n  if s.head == 10 && total == 4 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T3-PAIR-13",
+    "tier": 3,
+    "features": ["F04", "F09", "F10"],
+    "title": "#![profile \"jpl\"] rejects unguarded #[diverges] and run-blocking-or-abandon statically",
+    "kind": "check_fail",
+    "files": {
+      "main.cinch": "#![profile \"jpl\"]\nimport effect/concurrent (run-blocking-or-abandon, Async, Cancel)\n\nforeign import ccall \"c_slow\" c-slow: I32 -> [Blocking] I32\n\n#[diverges]\nbad-loop: Int -> Int\nbad-loop n = 1 + bad-loop (n + 1)\n\nbad-abandon: [Async r, Cancel r] Option I32\nbad-abandon = run-blocking-or-abandon (c-slow 1)\n\nmain: [IO r, Async r, Cancel r] Int\nmain =\n  let _ = bad-abandon\n  in 0\n"
+    },
+    "expect": {
+      "exit_code": "nonzero",
+      "output_contains": ["jpl"],
+      "output_regex": ["(?i)(jpl|abandon|Blocking|diverges|tail)"]
+    }
+  },
+  {
+    "id": "T3-PAIR-14",
+    "tier": 3,
+    "features": ["F01", "F08", "F10"],
+    "title": "Tight : on operator signature, explicit forall {r: Region} with @{...}, and #[decreases(n)] termination",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "(<+>): Int -> Int -> Int\n(<+>) a b = a + b\n\ndata Box { r: Region } a = { item: a }\n\nunbox: forall {r: Region} a. Box r a -> a\nunbox b = b.item\n\n#[decreases(n)]\nack-like: Nat -> Nat -> Nat\nack-like n acc = if n == 0 then acc else ack-like (n - 1) (acc + 1)\n\nmain: Int\nmain =\n  let b = Box { item = 20 }\n      x = unbox @{ a = Int } b\n      y = ack-like 22 0\n  in if (x <+> y) == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T1-F09-01",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "Prefix [...] effect rows and nullary [E] T effect operations",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect Counter\n  inc: [Counter] Nat\n  get-c: [Counter] Nat\n\nmap-eff: (a -> [..e] b) -> List a -> [..e] List b\nmap-eff f xs = case xs of\n  Nil -> Nil\n  Cons y ys -> Cons (f y) (map-eff f ys)\n\nmain: Int\nmain =\n  let res = handle (do\n    _ <- map-eff (\\_ -> inc) [1, 2, 3]\n    get-c) with Counter\n    return x -> x\n    inc resume k -> k 1\n    get-c resume k -> k 42\n  in if res == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-02",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "First-class [E] T auto-forcing in value position and auto-thunking in [E] T and [] T positions",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "effect Tick\n  tick: [Tick] Int\n\nrun-twice: [Tick] Int -> [Tick] Int\nrun-twice act = do\n  a <- act\n  b <- act\n  a + b\n\nor-default: Option Int -> [] Int -> Int\nor-default opt fallback = case opt of\n  Some v -> v\n  None -> fallback\n\nmain: Int\nmain =\n  let a = handle run-twice tick with Tick\n    return x -> x\n    tick resume k -> k 21\n  in\n  let b = or-default (Some 42) (100 + 200) in\n  if a == 42 && b == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-03",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "Haskell-style => constraints with optional binder names and unnamed with capability",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/reader\n\nread-doubled: Read Int => Int\nread-doubled = ask * 2\n\nmain: Int\nmain =\n  let v = with (Read 21) in read-doubled in\n  if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-04",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "Evidence-carrying [IO r] without Io r constraint at main host boundary",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/clock\n\nread-ts: [IO r] U64\nread-ts = clock-monotonic-ns\n\nmain: [IO r] Int\nmain =\n  let t0 = read-ts in\n  let t1 = read-ts in\n  if le-u64 t0 t1 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-05",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "Row properties Direct, Concurrent, and ParSafe with structural row lifting",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import effect/reader\nimport effect/throw\n\nrun-par-safe: ParSafe e => [..e] Int -> [..e] Int -> [..e] Int\nrun-par-safe a b = fst (par-both a b) + snd (par-both a b)\n\nsafe-step: Read Int => Int -> Int\nsafe-step x =\n  let res = handle (if x == 0 then throw \"zero\" else x + ask) with Throw String\n    return v -> Ok v\n    throw _ resume _ -> Err 0\n  in from-result 0 res\n\nmain: Int\nmain =\n  let out = with (Read 10) in run-par-safe (safe-step 11) (safe-step 11) in\n  if out == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-06",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "foreign export ccall supplies root host IO r and verifies Direct row",
+    "kind": "build_pass",
+    "files": {
+      "main.cinch": "import effect/clock\n\nforeign export ccall \"cinch_tick_probe\" tick-probe: I32 -> [IO r] I32\ntick-probe n =\n  let _ = clock-monotonic-ns in\n  n\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F09-07",
+    "tier": 1,
+    "features": ["F09"],
+    "title": "#[test] entrypoints run both pure and [IO r] tests via scoped test runtime",
+    "kind": "test_pass",
+    "files": {
+      "main.cinch": "import effect/clock\n\n#[test]\ntest-pure: Bool\ntest-pure = 20 + 22 == 42\n\n#[test]\ntest-io: [IO r] Bool\ntest-io =\n  let t = clock-monotonic-ns in\n  ge-u64 t 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]

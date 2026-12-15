@@ -1,0 +1,222 @@
+[
+  {
+    "id": "T1-F21-01",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta schema --json dumps built-in meta/*, compiler/*, and user table schemas",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"schema-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "#[key(path)]\nmeta table Route = {\n  path: String,\n  hits: Nat,\n}\n\nfact Route { path = \"/health\", hits = 1 }\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["meta", "schema", "--json"],
+    "expect": {
+      "exit_code": 0,
+      "json_checks": [
+        { "path": "$..name", "contains": "meta/functions" },
+        { "path": "$..name", "contains": "compiler/Diagnostic" },
+        { "path": "$..name", "contains": "Route" },
+        { "path": "$..columns..name", "contains": "path" },
+        { "path": "$..columns..name", "contains": "hits" }
+      ]
+    }
+  },
+  {
+    "id": "T1-F21-02",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta query executes ad-hoc read-only do query with --format json",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"query-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Item = {\n  name: String,\n  cost: Nat,\n}\n\nfact Item { name = \"cheap\", cost = 10 }\nfact Item { name = \"pricey\", cost = 50 }\n\nmain: Int\nmain = 0\n"
+    },
+    "args": [
+      "meta",
+      "query",
+      "do { r <- package/Item ; guard (r.cost > 20) ; yield (r.name, r.cost) }",
+      "--format",
+      "json"
+    ],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["pricey", "50"],
+      "stdout_not_contains": ["cheap"],
+      "json_checks": [
+        { "path": "$", "min_length": 1 }
+      ]
+    }
+  },
+  {
+    "id": "T1-F21-03",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta inspect prints converged lattice cells in canonical sorted order",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"inspect-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "import data/set as set\nimport meta/lattice (Set)\n\nmeta attr reads-pii (kind: String) on Function\nmeta lattice Pii (fn: Symbol): Set String\n\n#[reads-pii \"Email\"]\nload-email: String -> String\nload-email s = s\n\nget-user: String -> String\nget-user s = load-email s\n\nmeta rule seed-pii = do\n  a <- package/meta/attrs { name = \"reads-pii\" }\n  join-cell Pii a.target (set/set-from-list [\"Email\"])\n\nmeta rule prop-pii = do\n  c <- package/meta/calls\n  s <- package/Pii[c.callee]\n  join-cell Pii c.caller s\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["meta", "inspect", "package/Pii"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["load-email", "get-user", "Email"]
+    }
+  },
+  {
+    "id": "T1-F21-04",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta explain prints full DerivationTrace proof tree for converged lattice cell",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"explain-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "import data/set as set\nimport meta/lattice (Set)\n\nmeta attr reads-pii (kind: String) on Function\nmeta lattice Pii (fn: Symbol): Set String\n\n#[reads-pii \"Email\"]\nload-email: String -> String\nload-email s = s\n\nget-user: String -> String\nget-user s = load-email s\n\nmeta rule seed-pii = do\n  a <- package/meta/attrs { name = \"reads-pii\" }\n  join-cell Pii a.target (set/set-from-list [\"Email\"])\n\nmeta rule prop-pii = do\n  c <- package/meta/calls\n  s <- package/Pii[c.callee]\n  join-cell Pii c.caller s\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["meta", "explain", "Pii", "main/get-user"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["Email", "seed-pii", "prop-pii", "load-email", "main.cinch"]
+    }
+  },
+  {
+    "id": "T1-F21-05",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta graph --strata prints table-dependency graph and SCC stratum boundaries",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"graph-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Reachable = { fn: Symbol }\nmeta table DeadFn = { fn: Symbol }\n\nentry: Int\nentry = helper 1\n\nhelper: Int -> Int\nhelper x = x + 1\n\nunused: Int -> Int\nunused x = x\n\nmeta rule seed-reach = do\n  f <- package/meta/functions { name = \"entry\" }\n  insert Reachable { fn = f.symbol }\n\nmeta rule step-reach = do\n  r <- package/Reachable\n  c <- package/meta/calls { caller = r.fn }\n  insert Reachable { fn = c.callee }\n\nmeta rule find-dead = do\n  f <- package/meta/functions\n  guard (none? (package/Reachable { fn = f.symbol }))\n  insert DeadFn { fn = f.symbol }\n\nmain: Int\nmain = entry\n"
+    },
+    "args": ["meta", "graph", "--strata"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["Reachable", "DeadFn"],
+      "stdout_regex": ["[Ss]tratum"]
+    }
+  },
+  {
+    "id": "T1-F21-06",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch meta stats prints per-stratum iteration counts and rule telemetry",
+    "kind": "cli",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"stats-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ]\n}\n",
+      "main.cinch": "meta table Reachable = { fn: Symbol }\nmeta table DeadFn = { fn: Symbol }\n\nentry: Int\nentry = helper 1\n\nhelper: Int -> Int\nhelper x = x + 1\n\nmeta rule seed-reach = do\n  f <- package/meta/functions { name = \"entry\" }\n  insert Reachable { fn = f.symbol }\n\nmeta rule find-dead = do\n  f <- package/meta/functions\n  guard (none? (package/Reachable { fn = f.symbol }))\n  insert DeadFn { fn = f.symbol }\n\nmain: Int\nmain = entry\n"
+    },
+    "args": ["meta", "stats"],
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["seed-reach", "find-dead"],
+      "stdout_regex": ["rows|iterations|ms"]
+    }
+  },
+  {
+    "id": "T1-F21-07",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch check --format sarif emits valid SARIF 2.1.0 with codeFlows",
+    "kind": "sarif",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"sarif-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (diag)\n\nmeta attr untrusted-source () on Function\n\n#[untrusted-source]\nread-param: String -> String\nread-param s = s\n\nraw-sink: String -> String\nraw-sink q = q\n\nhandle-query: String -> String\nhandle-query x = raw-sink (read-param x)\n\nmeta lint flag-flow = do\n  a <- package/meta/attrs { name = \"untrusted-source\" }\n  c <- package/meta/calls { callee = a.target }\n  s <- package/meta/calls { caller = c.caller }\n  guard (s.callee == 'main/raw-sink)\n  insert compiler/Diagnostic (\n    diag/warning \"custom-taint\" s.span \"untrusted source flows to raw-sink\"\n      |> diag/path [(a.span, \"taint source\"), (s.span, \"raw-sink call\")]\n      |> diag/for-symbol c.caller\n  )\n\nmain: Int\nmain = 0\n"
+    },
+    "args": ["--format", "sarif"],
+    "expect": {
+      "exit_code": 0,
+      "sarif_checks": {
+        "min_results": 1,
+        "rule_ids": ["custom-taint"],
+        "has_code_flows": true,
+        "code_flow_contains": ["main.cinch", "taint source", "raw-sink"]
+      }
+    }
+  },
+  {
+    "id": "T1-F21-08",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch fix applies verified compiler/Diagnostic suggest_edit to source file",
+    "kind": "fix",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"fix-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (diag, TextEdit, Call)\n\nold-id: Int -> Int\nold-id x = x\n\nfast-id: Int -> Int\nfast-id x = x\n\nuse-old: Int -> Int\nuse-old x = old-id x\n\nmeta lint prefer-fast-id = do\n  r <- package/meta/core-returns { fn = 'main/use-old }\n  e <- package/meta/core-exprs { fn = 'main/use-old, expr = r.expr }\n  guard (e.kind == Call)\n  insert compiler/Diagnostic (\n    diag/warning \"prefer-fast-id\" r.span \"replace old-id with fast-id\"\n      |> diag/fix (TextEdit { span = r.span, new_text = \"fast-id x\" })\n  )\n\nmain: Int\nmain = if use-old 7 == 7 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        "main.cinch": {
+          "exists": true,
+          "contains": ["use-old x = fast-id x"],
+          "not_contains": ["old-id x"]
+        }
+      }
+    }
+  },
+  {
+    "id": "T1-F21-09",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch test executes inline meta test blocks and scoped MockReplace test wrappers",
+    "kind": "test_pass",
+    "files": {
+      ".cinchpkg": "{\n  \"schema\": 2,\n  \"name\": \"test-demo\",\n  \"version\": \"0.1.0\",\n  \"modules\": [\n    { \"name\": \"main\", \"path\": \"main.cinch\" }\n  ],\n  \"meta_plugins\": [\n    { \"module\": \"main\", \"allow\": [\"diagnostics\", \"tests\", \"wrap-mock\"] }\n  ]\n}\n",
+      "main.cinch": "import meta/compiler (diag, wrap, check-snippet, expect-diagnostic)\n\nmeta attr auth-required () on Function\n\nmeta lint require-auth = do\n  f <- package/meta/functions\n  guard (f.name == \"admin-op\")\n  guard (none? (package/meta/attrs { target = f.symbol, name = \"auth-required\" }))\n  insert compiler/Diagnostic (\n    diag/error \"missing-auth\" f.span \"admin-op requires #[auth-required]\"\n  )\n\nmeta test \"require-auth flags unannotated admin-op\" =\n  check-snippet \"\"\"\n    admin-op: Int -> Int\n    admin-op x = x\n  \"\"\"\n  |> expect-diagnostic \"missing-auth\" (line = 1)\n\ncharge: Int -> Int\ncharge amount = amount\n\nfake-charge: Int -> Int\nfake-charge _ = 0\n\nmodule tests\n  #![test-only]\n  fact compiler/WrapFn (wrap/mock 'main/charge 'main/fake-charge)\n\n  #[test]\n  test-mock-charge: [IO r] Int\n  test-mock-charge = if charge 100 == 0 then 0 else 1\n\nmain: Int\nmain = 0\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F21-10",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch run executes single-file implicit module without module header",
+    "kind": "run_pass",
+    "files": {
+      "hello.cinch": "double: Int -> Int\ndouble n = n + n\n\nmain: [IO r] Int\nmain = if double 21 == 42 then 0 else 1\n"
+    },
+    "args": ["hello.cinch"],
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F21-11",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch doc render emits Cinch canonical quantifier order (omitted vs explicit forall)",
+    "kind": "cli",
+    "files": {
+      "main.cinch": "id-auto: a -> a\nid-auto x = x\n\nflip-explicit: forall b a. a -> b -> (b, a)\nflip-explicit x y = (y, x)\n"
+    },
+    "args": ["doc", "render", "main.cinch", "--plain", "--out", "docs.md"],
+    "expect": {
+      "exit_code": 0,
+      "file_checks": {
+        "docs.md": {
+          "exists": true,
+          "contains": ["id-auto: a -> a", "flip-explicit: forall b a."],
+          "not_contains": ["id-auto: forall"]
+        }
+      }
+    }
+  },
+  {
+    "id": "T1-F21-12",
+    "tier": 1,
+    "features": ["F21"],
+    "title": "cinch repl :type displays canonical Cinch Scheme quantifiers",
+    "kind": "cli",
+    "files": {},
+    "args": ["repl"],
+    "stdin": "id-auto: a -> a\nid-auto x = x\n:type id-auto\nflip-exp: forall b a. a -> b -> (b, a)\nflip-exp x y = (y, x)\n:type flip-exp\n:quit\n",
+    "expect": {
+      "exit_code": 0,
+      "stdout_contains": ["a -> a", "forall b a."],
+      "stdout_not_contains": ["forall a. a -> a"]
+    }
+  }
+]

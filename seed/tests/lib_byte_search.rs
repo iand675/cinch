@@ -41,7 +41,9 @@ fn consumer(checks: &[String], width: usize) -> String {
 /// Compile the selected frontend or an explicit Rust O2 ownership probe and check both reclamation modes.
 fn run(checks: Vec<String>, optimized: bool) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("data/bytes/search.cinch"), SEARCH).unwrap();
+    let search_path = directory.path().join("data/bytes/search.cinch");
+    std::fs::create_dir_all(search_path.parent().unwrap()).unwrap();
+    std::fs::write(&search_path, SEARCH).unwrap();
     let input = directory.path().join("Main.cinch");
     let width = if checks.iter().any(|check| check.contains("owners-case")) {
         1
@@ -126,6 +128,24 @@ fn exact_byte_queries_match_independent_offsets_and_counts() {
             .collect(),
         false,
     );
+}
+
+/// Bulk reductions count every lane and hand off correctly at block boundaries.
+#[test]
+fn exact_byte_count_crosses_bulk_boundaries() {
+    let mut cases = Vec::new();
+    for size in [63, 64, 65, 79, 80, 81, 127, 128, 129, 255, 256, 257, 1025] {
+        cases.push(format!("search-case 1 {size} 255 0 ({}) {size}", size - 1));
+        cases.push(format!("search-case 1 {size} 254 (-1) (-1) 0"));
+        let hits: Vec<_> = (0..size).filter(|i| (i * 37 + 11) % 256 == 128).collect();
+        let first = hits.first().copied().unwrap_or(-1);
+        let last = hits.last().copied().unwrap_or(-1);
+        cases.push(format!(
+            "search-case 2 {size} 128 ({first}) ({last}) {}",
+            hits.len()
+        ));
+    }
+    run(cases, false);
 }
 
 /// Temporary inputs remain owned until all complete-word and fringe loads finish.

@@ -1,0 +1,93 @@
+[
+  {
+    "id": "T1-F08-01",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Omitted leading forall auto-generalizes value, signature, and effect signatures",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "my-id: a -> a\nmy-id x = x\n\nsignature Boxed f\n  wrap: a -> f a\n\ninstance Boxed Option\n  wrap x = Some x\n\neffect Store s\n  read-s: [Store s] s\n\nmain: Int\nmain =\n  let a = my-id 42 in\n  let b = wrap 42 in\n  let ok-b = case b of Some v -> v == 42; None -> False in\n  if a == 42 && ok-b then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-02",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Canonical left-to-right first-occurrence @ ordering when forall is omitted",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "-- Order of first occurrence: k (in Eq k), v (in k -> v), e (in [..e])\npair-eq: Eq k => k -> k -> v -> [..e] (Bool, v)\npair-eq x y val = (x == y, val)\n\nmain: Int\nmain =\n  let r = pair-eq @Int @String @[] 5 5 \"ok\" in\n  if fst r && snd r == \"ok\" then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-03",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Explicit forall customizes @ order and skips {inferred} binders",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "-- Custom order: b first, a second; {e} skipped by positional @\ntagged: forall {e: Row} b a. a -> [..e] (a, b -> b)\ntagged x = (x, identity)\n\nmain: Int\nmain =\n  let p = tagged @String @Int 42 in\n  if fst p == 42 && snd p \"ok\" == \"ok\" then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-04",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Wildcard @_ skip, @[...] effect row arg, and explicit @T args",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import category/functor\n\nconst-eff: forall a b e. a -> [..e] b -> [..e] a\nconst-eff x _ = x\n\nmain: Int\nmain =\n  let xs = map @List @_ @Int (\\n -> n + 1) [41] in\n  let y = const-eff @Int @Bool @[] 42 True in\n  if sum-list 0 xs == 42 && y == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-05",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Higher-rank forall with post-argument @T application",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "pick-id: Bool -> (forall a. a -> a)\npick-id _ = \\x -> x\n\napply-both: (forall a. a -> a) -> (Int, String) -> (Int, String)\napply-both f p = (f (fst p), f (snd p))\n\nmain: Int\nmain =\n  let n = pick-id True @Int 42 in\n  let p = apply-both identity (42, \"ok\") in\n  if n == 42 && fst p == 42 && snd p == \"ok\" then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-06",
+    "tier": 1,
+    "features": ["F08"],
+    "title": "Combined @{ ... } named supply for types, rows, and named constraints",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import data/compare\n\nchoose-by: forall {e: Row} a. (ord: Compare a) => a -> a -> [..e] a\nchoose-by x y = if less x y then x else y\n\nnamed instance rev-int: Compare Int\n  compare a b = case compare b a of\n    LT -> LT\n    EQ -> EQ\n    GT -> GT\n\nmain: Int\nmain =\n  let v = choose-by @{ ord = rev-int, a = Int, e = [] } 10 42 in\n  if v == 42 then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  },
+  {
+    "id": "T1-F08-07",
+    "tier": 1,
+    "features": ["F08", "F05"],
+    "title": "Data constructor and signature method canonical quantifier order",
+    "kind": "run_pass",
+    "files": {
+      "main.cinch": "import category/functor\n\ndata Vec (n: Nat) (a: Type)\n  | VNil: Vec 0 a\n  | VCons: a -> Vec k a -> Vec (k + 1) a\n\nvlen: Vec n a -> Nat\nvlen v = case v of\n  VNil -> 0\n  VCons _ rest -> 1 + vlen rest\n\nmain: Int\nmain =\n  let empty = VNil @Int in\n  let one = VCons @Int @0 42 empty in\n  let mapped = map @Option @Int @Int (\\n -> n + 1) (Some 41) in\n  let ok-mapped = case mapped of Some v -> v == 42; None -> False in\n  if vlen one == 1 && ok-mapped then 0 else 1\n"
+    },
+    "expect": {
+      "exit_code": 0
+    }
+  }
+]
