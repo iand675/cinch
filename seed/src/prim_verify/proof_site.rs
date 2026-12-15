@@ -2,7 +2,6 @@
 // strict-let checkpoint in the ONE Core evaluator and its current DmaMem.
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct CoreProofSiteRequest {
     pub owner: crate::core::GlobalId,
     pub original_marker: LocalId,

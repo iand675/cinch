@@ -230,7 +230,6 @@ fn format_state_diff(
 
 /// Summary of one action on an explored state machine (for CLI, REPL, and LSP).
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct MachineActionReport {
     pub name: String,
     pub fn_id: String,
@@ -246,7 +245,6 @@ pub struct MachineActionReport {
 
 /// Summary of one temporal contract evaluated on an explored state machine.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct MachineContractReport {
     pub name: String,
     pub kind: String,
@@ -259,7 +257,6 @@ pub struct MachineContractReport {
 
 /// Summary of one `refines` declaration evaluated on an explored state machine.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct MachineRefinesReport {
     pub concrete: String,
     pub abstract_target: String,
@@ -273,7 +270,6 @@ pub struct MachineRefinesReport {
 /// CLI (`cinch model`), REPL (`:machines`/`:machine`/`:explore`/`:trace`/`:dot`),
 /// and LSP hover/diagnostics.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct MachineReport {
     pub module: String,
     pub name: String,

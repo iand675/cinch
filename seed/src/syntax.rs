@@ -12,7 +12,6 @@ pub(crate) mod declarations;
 pub(crate) mod tokens;
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 struct SyntaxScopeInner {
     module: String,
     values: Vec<ast::Name>,
@@ -25,7 +24,6 @@ struct SyntaxScopeInner {
 /// A module spelling grants no global or private-name authority. Token
 /// captures receive the caller's fixities separately from the template's.
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct SyntaxScope(Arc<SyntaxScopeInner>);
 
 impl SyntaxScope {

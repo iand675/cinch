@@ -20,7 +20,6 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 // ============================================================================
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct Step3Demand {
     pub core_exprs: bool,
     pub core_call_args: bool,
@@ -506,7 +505,6 @@ impl DomTree {
 // ============================================================================
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct ElabInfoRecord {
     pub span: Span,
     pub module: String,

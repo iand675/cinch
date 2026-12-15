@@ -119,7 +119,7 @@ fn count_bucket_entries(name: &str, dir: &Path) -> usize {
                     .count()
             })
             .unwrap_or(0),
-        // The seed's checked base library entries (`seed/src/base_cache.rs`).
+        // Legacy checked base library entries (retired in Slice 8; kept here for GC).
         "base-check" => fs::read_dir(dir)
             .map(|it| {
                 it.flatten()

@@ -398,13 +398,13 @@ impl Encoder<'_> {
         }
         Ok((J::Arr(rows), bound))
     }
-    fn clauses(&self, equations: &[&ast::Equation]) -> R<J> {
+    fn clauses(&self, equations: &[&ast::Equation], outer: &[String]) -> R<J> {
         let mut clauses = Vec::new();
         for eq in equations {
             if !eq.attrs.is_empty() { return Err(err("unsupported clause attributes")); }
             self.at(eq.span);
             self.at(eq.name.span);
-            let mut locals = Vec::new();
+            let mut locals = outer.to_vec();
             let patterns = eq.pats.iter().map(|p| self.pat(p, &mut locals)).collect::<R<Vec<_>>>()?;
             // A guarded equation checks its `where` group once, before
             // choosing the branch. Its names scope over both expressions.
@@ -570,6 +570,7 @@ impl Encoder<'_> {
             index += 1;
         }
         let mut functions: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
+        let mut sig_binders: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         let mut mutators = BTreeSet::new();
         // Modifiers normally appear only on the signature. A clause
         // without a modifier still belongs to the same transparent item.
@@ -595,7 +596,15 @@ impl Encoder<'_> {
                 }
                 _ => {}
             }
-            if let Decl::Equation { eq, modifier: None } = inner { functions.entry(&eq.name.text).or_default().push(eq); }
+            match inner {
+                Decl::Equation { eq, modifier: None } => {
+                    functions.entry(&eq.name.text).or_default().push(eq);
+                }
+                Decl::ValueSig { name, ty, modifier: None, .. } => {
+                    collect_ast_constraint_binders(ty, sig_binders.entry(&name.text).or_default());
+                }
+                _ => {}
+            }
         }
         let declaration_name = |member: &str| self.definition(member);
         let mut clause_counts = BTreeMap::<&str, u64>::new();
@@ -628,7 +637,11 @@ impl Encoder<'_> {
                 attributes_supported &= attrs.iter().all(|a| a.path.len() == 1 && match a.path[0].text.as_str() {
                     "mutator" => a.args.is_none(),
                     "invariant" | "deadlock-free" | "stable" | "liveness" | "recurrence"
-                    | "refines" | "measure" => matches!(&**next, Decl::ValueSig { .. }),
+                    | "refines" | "measure" | "diverges" | "decreases" | "inline"
+                    | "noinline" | "no-alloc" | "no-panic" | "no-escape" | "fip"
+                    | "cold" | "hot" | "allow" | "deprecated" | "must-use" | "unroll"
+                    | "simp" | "simplify" | "rewrite" | "total" | "test" | "safe"
+                    | "when" => matches!(&**next, Decl::ValueSig { .. }),
                     _ => false,
                 });
                 inner = next;
@@ -641,7 +654,8 @@ impl Encoder<'_> {
                 Decl::ValueSig { modifier: None, .. } | Decl::Data(_) | Decl::Codata(_) if attributes_supported => None,
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {
-                        Some(node("DFun", [declaration_name(&eq.name.text), self.clauses(&clauses)?]))
+                        let extra = sig_binders.get(eq.name.text.as_str()).map(Vec::as_slice).unwrap_or(&[]);
+                        Some(node("DFun", [declaration_name(&eq.name.text), self.clauses(&clauses, extra)?]))
                     } else { None }
                 },
                 Decl::Signature(class) if attributes_supported => {
@@ -652,7 +666,7 @@ impl Encoder<'_> {
                     }
                     let mut defaults: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
                     for eq in &class.defaults { defaults.entry(&eq.name.text).or_default().push(eq); }
-                    for (label, clauses) in defaults { members.push(node("DFun", [label.into(), self.clauses(&clauses)?])); }
+                    for (label, clauses) in defaults { members.push(node("DFun", [label.into(), self.clauses(&clauses, &[])?])); }
                     for (law, ty) in &class.laws { members.push(node("DLaw", [local(&law.text)?.into(), self.law(ty, &[])?])); }
                     Some(node("DClass", [self.definition(&class.name.text), self.params(&class.params)?, J::Arr(members)]))
                 },
@@ -667,7 +681,7 @@ impl Encoder<'_> {
                     for (label, ty) in &instance.method_sigs { members.push(node("DSig", [local(&label.text)?.into(), self.ty(ty)?])); }
                     let mut methods: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
                     for eq in &instance.methods { methods.entry(&eq.name.text).or_default().push(eq); }
-                    for (label, clauses) in methods { members.push(node("DFun", [local(label)?.into(), self.clauses(&clauses)?])); }
+                    for (label, clauses) in methods { members.push(node("DFun", [local(label)?.into(), self.clauses(&clauses, &[])?])); }
                     let inst_name = instance.name.as_ref().map(|n| n.text.clone()).unwrap_or_else(|| format!("_inst_{}_{}", instance.span.line(), instance.span.col()));
                     Some(node("DInstance", [(!instance.named).into(), self.definition(&inst_name), self.params(&params)?, target, J::Arr(members)]))
                 },
@@ -692,6 +706,57 @@ impl Encoder<'_> {
         }
         Ok(())
     }
+}
+
+fn collect_ast_constraint_binders(ty: &ast::Type, out: &mut Vec<String>) {
+    let mut cur = ty;
+    loop {
+        match cur {
+            ast::Type::Forall(_, body, _) => cur = body,
+            ast::Type::Constraint(bounds, body, _) => {
+                for bound in bounds {
+                    if let ast::Oblig::Class(c) = bound {
+                        if let Some(name) = &c.name {
+                            out.push(name.text.clone());
+                        }
+                    }
+                }
+                cur = body;
+            }
+            _ => break,
+        }
+    }
+}
+
+fn collect_wire_constraint_binders(row: &J, out: &mut BTreeMap<String, BTreeSet<String>>) -> R<()> {
+    let mut cur = row;
+    while let ("DAttributed", [_, inner]) = parts(cur)? {
+        cur = inner;
+    }
+    let ("DSig", [def, _, ty_node]) = parts(cur)? else {
+        return Ok(());
+    };
+    let identity = raw(text(def)?)?;
+    let mut ty = ty_node;
+    let mut binders = BTreeSet::new();
+    loop {
+        match parts(ty)? {
+            ("TForall", [_, body]) => ty = body,
+            ("TUsing", [bounds, body]) => {
+                for bound in array(bounds)? {
+                    if let ("OClass", [J::Str(label), ..]) = parts(bound)? {
+                        binders.insert(local(label)?.into());
+                    }
+                }
+                ty = body;
+            }
+            _ => break,
+        }
+    }
+    if !binders.is_empty() {
+        out.insert(identity, binders);
+    }
+    Ok(())
 }
 
 /// How a header that could not be encoded is named in `unsupported_headers`.
@@ -1778,12 +1843,12 @@ fn local_group(value: &J, outer: &BTreeSet<String>, recursive: bool) -> R<BTreeS
     if signatures.iter().any(|n| !scope.contains(*n)) { return Err(err("orphan local signature")); }
     Ok(scope)
 }
-fn clauses(value: &J) -> R<()> {
+fn clauses(value: &J, outer: &BTreeSet<String>) -> R<()> {
     let rows = array(value)?;
     if rows.is_empty() { return Err(err("function has no clauses")); }
     for clause in rows {
         let [pats, body] = array(clause)? else { return Err(err("invalid clause arity")) };
-        expression(body, &patterns(pats, &BTreeSet::new())?)?;
+        expression(body, &patterns(pats, outer)?)?;
     }
     Ok(())
 }
@@ -1822,10 +1887,17 @@ struct Declarations {
     names: BTreeSet<(String, String)>,
     functions: BTreeSet<String>,
     markers: BTreeSet<String>,
+    sig_binders: BTreeMap<String, BTreeSet<String>>,
 }
 #[crate::grows_stack]
 fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarations) -> R<()> {
     let nested = scope.is_some();
+    if !nested {
+        for row in array(value)? {
+            collect_wire_constraint_binders(row, &mut state.sig_binders)?;
+        }
+    }
+    let empty_binders = BTreeSet::new();
     for row in array(value)? {
         let (tag, fields) = parts(row)?;
         if !nested && headers::is_header(tag) {
@@ -1856,7 +1928,11 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
         }
         match (tag, fields) {
             ("DSig", [_, annotation]) if nested => type_syntax(annotation)?,
-            ("DFun", [_, body]) => { clauses(body)?; if !nested { state.functions.insert(identity); } },
+            ("DFun", [_, body]) => {
+                let outer = if nested { &empty_binders } else { state.sig_binders.get(&identity).unwrap_or(&empty_binders) };
+                clauses(body, outer)?;
+                if !nested { state.functions.insert(identity); }
+            },
             ("DLaw", [_, proposition]) if nested => law(proposition, &BTreeSet::new())?,
             ("DMutator", [_]) if !nested => { state.markers.insert(identity); },
             ("DMethod", [label, symbol, annotation]) if nested => {
@@ -2331,5 +2407,24 @@ mod tests {
         assert!(expression(&legacy_list, &empty).is_ok());
         assert!(expression(&legacy_case, &empty).is_ok());
         assert!(expression(&legacy_local, &empty).is_ok());
+    }
+
+    #[test]
+    fn named_constraint_binders_encode_into_portable_bodies() {
+        let src = "\
+module Main
+  #[capability]
+  data Site = { line: Nat }
+
+  read-line: (site: Site) => Nat
+  read-line = site.line
+";
+        let ifaces = crate::driver::check_sources_ifaces(src, "<constraint-binder-test>")
+            .expect("named constraint binder must check").1;
+        let main_iface = ifaces.iter().find(|i| i.module == "Main").expect("Main interface");
+        let native = main_iface.exports.extra.get("native_module").expect("native_module table");
+        validate_native_module(native, "Main", &main_iface.source_hash).expect("native_module must validate");
+        let eqs = body_equations(main_iface, "read-line").expect("read-line must carry portable body");
+        assert_eq!(eqs.len(), 1);
     }
 }

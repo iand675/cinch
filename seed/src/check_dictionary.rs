@@ -496,14 +496,6 @@ impl DictionaryResolver<'_> {
             .and_then(|t| crate::driver::query::head_symbol(&t))
             .unwrap_or_else(|| "*".to_string());
         self.checker.record_instance_search(&class, &bucket_head);
-        let mut star_search = None;
-        if self.checker.base_instance_buckets.is_some() {
-            let head = wanted_z.args.first().map(|t| crate::check::base_bucket_head(&self.uni.zonk(t)));
-            match head.as_deref() {
-                None | Some("*") => star_search = self.checker.base_star_search(&class),
-                Some(head) => self.checker.note_base_bucket(&class, head),
-            }
-        }
         if let Some(idxs) = self.checker.resolution_class_indices(&class) {
             for &i in idxs {
                 if !self.checker.resolution_instances()[i].implicit && Some(i) != self.checker.self_instance
@@ -811,7 +803,6 @@ impl DictionaryResolver<'_> {
             if !ground {
                 // A plain instance is the weakest head: it joins a plain
                 // class or loses, so the outcome stays ambiguous.
-                if let Some(search) = star_search.as_mut() { search.only_conditional = true; }
                 self.uni.commit(outer);
                 return Ok(Ambiguous);
             }
@@ -856,10 +847,6 @@ impl DictionaryResolver<'_> {
         let pick = match ambiguous {
             Some(p) => p,
             None => {
-                // Several stated candidates tie; another plain one ties too.
-                if !ground && classes[0].iter().filter(|&&c| !matches[c].generic_head).count() >= 2 {
-                    if let Some(search) = star_search.as_mut() { search.only_conditional = true; }
-                }
                 self.uni.commit(outer);
                 return Ok(Ambiguous);
             }

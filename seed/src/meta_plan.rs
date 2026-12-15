@@ -36,18 +36,15 @@ use crate::types::{Scheme, Ty};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub struct VarId(pub u32);
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub struct FieldPath(pub Vec<String>);
 
 /// The comparisons the planner keeps: equality and disequality between row
 /// fields, binders and literals, which is what join lifting and keyed
 /// probes need. Every other operator is ordinary Cinch code in a closure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum MetaBinOp {
     Eq,
     Ne,
@@ -55,7 +52,6 @@ pub enum MetaBinOp {
 
 /// How a reflection row says whether a dependency's reader may see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-#[derive(crate::Snap)]
 pub enum ExportKey {
     /// The row's `is_exported` column.
     Flag,
@@ -69,7 +65,6 @@ pub enum ExportKey {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum MetaExpr {
     Var(VarId),
     LitBool(bool),
@@ -145,7 +140,6 @@ pub enum MetaExpr {
 /// compiles it once per rule into a closure taking `params`, the rule
 /// binders the subterm reads, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct ClosureSite {
     pub span: Span,
     pub params: Vec<String>,
@@ -193,7 +187,6 @@ pub trait RuleTyping {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub struct WcojAtom {
     pub table: TableId,
     pub scope: MetaScope,
@@ -203,7 +196,6 @@ pub struct WcojAtom {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub enum RelPlan {
     Empty,
     UnitRow,
@@ -314,7 +306,6 @@ pub enum RelPlan {
 }
 
 #[derive(Clone, Debug, Default)]
-#[derive(crate::Snap)]
 pub struct RuleAnnotations {
     pub allow_cartesian: bool,
     pub materialize: bool,
@@ -422,7 +413,6 @@ impl IndexDemand {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct CompiledRulePlan {
     pub id: RuleId,
     pub name: String,

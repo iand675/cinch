@@ -19,15 +19,12 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub struct RuleId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub struct StratumId(pub u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[derive(crate::Snap)]
 pub enum EdgePolarity {
     Positive,
     Negative,
@@ -55,7 +52,6 @@ pub struct RuleSummary {
 }
 
 #[derive(Clone, Debug)]
-#[derive(crate::Snap)]
 pub struct Stratum {
     pub id: StratumId,
     pub tables: Vec<TableId>,

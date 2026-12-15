@@ -494,9 +494,12 @@ fn template_export(f: &FnDef, defined: &HashSet<&str>) -> Result<Option<Template
         }
         return Err(format!("its body names `{name}`, which its program does not define"));
     }
-    if encode_core_with(&f.body, true).is_none() {
+    let Some(encoded) = encode_core_with(&f.body, true) else {
         let node = unencodable_node(&f.body).unwrap_or_else(|| "node".to_string());
         return Err(format!("its body holds a `{node}` node the template codec does not carry"));
+    };
+    if let Err(reason) = decode_core_with(&encoded, true) {
+        return Err(format!("its body does not roundtrip through the template codec ({reason})"));
     }
     Ok(Some(TemplateExport {
         unit: f.id.0.to_string(),

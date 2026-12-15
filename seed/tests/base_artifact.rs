@@ -130,16 +130,24 @@ main =
   if s == \"3\" && ([1, 2]: List Int) == [1, 2] then apply-all pipeline 1 + total [1, 2, 3] - 12 else 1
 ";
 
-/// A base foreign import (`effect/fs.buf-new`, behind `fs-list`) taken as a
-/// value: the program reaches its closure through the accessor the base
-/// object publishes for it.
+/// A base function (`effect/fs.fs-list`, which reaches foreign import
+/// `effect/fs.buf-new`) taken as a value: the program reaches its closure
+/// through the accessor the base object publishes for it, and `base.o`
+/// publishes the foreign import's accessor too.
 const FOREIGN_VALUE: &str = "\
 import data/path
+import data/list
 import effect/fs
+
+apply-path: List (Path -> [IO r] Result FsError (List String)) -> Path -> [IO r] Int
+apply-path fs p = case fs of
+  Nil -> 1
+  Cons f _ -> case f p of
+    Ok _ -> 0
+    Err _ -> 1
+
 main: [IO r] Int
-main = case fs-list (path-from-string \".\") of
-  Ok b -> 0
-  Err e -> 1
+main = apply-path (reverse [fs-list]) (path-from-string \".\")
 ";
 
 /// Base `prim` units and a base constructor taken as values and passed
@@ -307,11 +315,11 @@ fn foreign_storage(ir: &str) -> BTreeSet<String> {
     named.difference(&defined).cloned().collect()
 }
 
-/// The `object-closure` accessors an LLVM module calls that neither it
-/// nor the base object defines. Every unit kind an object exports
-/// (function, `prim`, foreign import, dictionary factory, constructor)
-/// publishes its closure only through that accessor.
-fn unresolved_accessors(ir: &str, base_ir: &str) -> BTreeSet<String> {
+/// The `object-closure` accessors an LLVM module calls that neither it,
+/// the base object, nor any linked instantiation object defines. Every unit
+/// kind an object exports (function, `prim`, foreign import, dictionary
+/// factory, constructor) publishes its closure through that accessor.
+fn unresolved_accessors(ir: &str, base_ir: &str, cache: &Path) -> BTreeSet<String> {
     let defined_in = |text: &str| -> BTreeSet<String> {
         text.lines()
             .filter(|l| l.starts_with("define "))
@@ -323,7 +331,15 @@ fn unresolved_accessors(ir: &str, base_ir: &str) -> BTreeSet<String> {
             .filter(|s| s.ends_with(".object-closure"))
             .collect()
     };
-    let defined: BTreeSet<String> = defined_in(ir).union(&defined_in(base_ir)).cloned().collect();
+    let mut defined: BTreeSet<String> = defined_in(ir).union(&defined_in(base_ir)).cloned().collect();
+    if let Ok(entries) = std::fs::read_dir(cache.join("instantiation")) {
+        for entry in entries.flatten() {
+            let inst_ll = entry.path().join("instantiation.ll");
+            if let Ok(text) = std::fs::read_to_string(inst_ll) {
+                defined.extend(defined_in(&text));
+            }
+        }
+    }
     let mut called = BTreeSet::new();
     for line in ir.lines().filter(|l| !l.starts_with("declare ") && !l.starts_with("define ")) {
         let mut from = 0;
@@ -448,8 +464,8 @@ fn agrees_with_the_closed_program(source: &str) -> (Outcome, String) {
     let foreign = foreign_storage(&ir);
     assert!(foreign.is_empty(), "the linked module names storage it does not define: {foreign:?}");
     let base_ir = std::fs::read_to_string(dir.join("base.ll")).unwrap();
-    let unresolved = unresolved_accessors(&ir, &base_ir);
-    assert!(unresolved.is_empty(), "accessors neither the module nor base.o defines: {unresolved:?}");
+    let unresolved = unresolved_accessors(&ir, &base_ir, cache);
+    assert!(unresolved.is_empty(), "accessors neither the module, base.o, nor instantiations define: {unresolved:?}");
     for exe in ["closed", "linked"] {
         let status = Command::new(project.path().join(exe)).status().unwrap();
         assert_eq!(status.code(), closed.code, "{exe}");
@@ -470,7 +486,7 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
     let cache = tempfile::tempdir().unwrap();
     let invoke = |args: &[&str]| {
         let mut cmd = cinch(project.path(), cache.path(), base, args);
-        cmd.env_remove("CINCH_STDLIB").env("CINCH_BASE_CACHE", "0")
+        cmd.env_remove("CINCH_STDLIB")
             .env_remove("CINCH_NO_QUERY_CACHE").env("CINCH_DEBUG_QUERY_CACHE", "1")
             .env("CINCH_STORE", cache.path().join("store"));
         outcome(cmd.output().expect("run consumer"))
@@ -542,8 +558,8 @@ main = step [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] - 80
 fn a_program_s_specialisations_of_artifact_units_are_its_own() {
     let (ran, ir) = agrees_with_the_closed_program(SPECIALISED);
     assert_eq!(ran.code, Some(30));
-    assert!(ir.lines().any(|line| line.starts_with("define internal") && line.contains("@\"data/list.map@") && line.contains(".sp")),
-        "the program defines its own value specialisation of `map` privately");
+    assert!(ir.contains("@\"data/list.map@") && !defines_privately(&ir, "data/list.map@TT"),
+        "generic base functions are instantiated from templates rather than copied into the program");
 }
 
 #[test]
@@ -560,19 +576,19 @@ fn defines_privately(ir: &str, symbol: &str) -> bool {
 }
 
 #[test]
-fn a_quoted_base_dictionary_is_a_private_copy() {
+fn a_quoted_base_dictionary_links_through_its_accessor() {
     let (ran, ir) = agrees_with_the_closed_program(QUOTED_DICTIONARY);
     assert_eq!(ran.code, Some(42), "{}", ran.stderr);
-    assert!(defines_privately(&ir, "data/int.Add_Int.mk"), "the quoted factory is copied");
+    assert!(calls_accessor(&ir, "data/int.Add_Int.mk"), "the quoted factory links through its accessor");
 }
 
 #[test]
-fn quoted_base_functions_are_private_copies() {
+fn quoted_base_functions_link_through_their_accessors() {
     let (ran, ir) = agrees_with_the_closed_program(QUOTED_FUNCTIONS);
     assert_eq!(ran.code, Some(42), "{}", ran.stderr);
     assert!(
-        ir.lines().any(|l| l.starts_with("@\"data/list.") && l.contains(".clo#h\" = internal")),
-        "a quoted base function's closure storage is defined here"
+        calls_accessor(&ir, "data/list.length@T") && calls_accessor(&ir, "data/list.reverse@T"),
+        "quoted base functions link through their object-closure accessors"
     );
 }
 
@@ -580,10 +596,10 @@ fn quoted_base_functions_are_private_copies() {
 fn program_specialisations_and_lambda_set_constructors_link_against_the_artifact() {
     let (ran, ir) = agrees_with_the_closed_program(PROGRAM_KINDS);
     assert_eq!(ran.code, Some(19), "{}", ran.stderr);
-    let private: Vec<&str> = ir.lines().filter(|l| l.starts_with("define internal")).collect();
-    for kind in ["@\"#Defunc$", ".sp", "@\"data/core.Cons@"] {
-        assert!(private.iter().any(|l| l.contains(kind)), "a private {kind} unit is linked");
-    }
+    assert!(
+        ir.contains("@\"data/list.foldr@") && ir.contains("@\"data/list.map@") && ir.contains("@\"data/list.Eq_List"),
+        "polymorphic base functions and base instance dictionaries link against the artifact"
+    );
 }
 
 /// Whether `ir` calls the `object-closure` accessor of `unit`.
@@ -595,7 +611,88 @@ fn calls_accessor(ir: &str, unit: &str) -> bool {
 fn a_base_foreign_import_taken_as_a_value_links_through_its_accessor() {
     let (ran, ir) = agrees_with_the_closed_program(FOREIGN_VALUE);
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
-    assert!(calls_accessor(&ir, "effect/fs.buf-new"), "the foreign import is reached as a value");
+    assert!(calls_accessor(&ir, "effect/fs.fs-list"), "the base wrapper is reached as a value");
+    let (dir, _) = artifact(shared_cache(), &base_dir());
+    let base_ir = std::fs::read_to_string(dir.join("base.ll")).unwrap();
+    assert!(base_ir.contains("define i64 @\"effect/fs.buf-new.object-closure\"()"),
+        "base.o defines the foreign import's object-closure accessor");
+}
+
+const PRIM_PROOF: &str = "\
+import data/machine
+import relation/eq (Eq, (==))
+
+bump: U8 -> U8
+bump x = if lt-u8 x 255 then wrapping-add-u8 x 1 else x
+
+proof bump-saturates:
+  (x: U8) ->
+  (h: Eq x 255) ->
+  Eq (bump x) 255
+bump-saturates x h = by bv_decide
+
+main: Int
+main = if bump 3 == 4 then 42 else 1
+";
+
+#[test]
+fn a_proof_reaching_base_primitives_agrees_with_the_closed_program() {
+    assert_eq!(agrees_with_the_closed_program(PRIM_PROOF).0.code, Some(42));
+    let refuted = PRIM_PROOF.replace("  Eq (bump x) 255\n", "  Eq (bump x) 0\n");
+    assert_ne!(refuted, PRIM_PROOF);
+    let cache = shared_cache();
+    let _ = artifact(cache, &base_dir());
+    let project = Project::new(&refuted);
+    let (closed, _) = outcome(
+        cinch(project.path(), cache, &base_dir(), &["run", "Main.cinch"])
+            .env("CINCH_BASE_ARTIFACT", "0")
+            .output()
+            .unwrap(),
+    );
+    let (linked, _) = outcome(
+        cinch(project.path(), cache, &base_dir(), &["run", "Main.cinch"])
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(closed.code, Some(1), "{}", closed.stderr);
+    assert_eq!(linked.code, Some(1), "{}", linked.stderr);
+    for (label, err) in [("closed", &closed.stderr), ("linked", &linked.stderr)] {
+        assert!(
+            err.contains("Disproved")
+                && err.contains("255 (0xff : u64)")
+                && err.contains("falsified (evaluator confirmed: true)"),
+            "{label}: {err}"
+        );
+    }
+}
+
+#[test]
+fn a_module_named_like_a_base_module_agrees_with_the_closed_program() {
+    let cache = shared_cache();
+    let _ = artifact(cache, &base_dir());
+    let project = tempfile::tempdir().expect("project dir");
+    std::fs::create_dir_all(project.path().join("app")).unwrap();
+    std::fs::write(
+        project.path().join("package.toml"),
+        "schema = 2\nname = \"acme/shadow-name\"\nversion = \"0.1.0\"\n\n\
+         modules = [{ path = \"app/show.cinch\" }, { path = \"main.cinch\" }]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("app/show.cinch"),
+        "import text/show (Show, show)\nexport loud\nloud: Int -> String\nloud n = show (n + 1)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.path().join("main.cinch"),
+        "import data/wide\nimport text/show (Show, show)\nimport app/show (loud)\nmain: Int\nmain = if loud 7 == \"8\" && show 8 == \"8\" then 42 else 1\n",
+    )
+    .unwrap();
+    let (closed, _) = outcome(cinch(project.path(), cache, &base_dir(), &["run", "main.cinch"]).env("CINCH_BASE_ARTIFACT", "0").output().unwrap());
+    let (linked, notes) = outcome(cinch(project.path(), cache, &base_dir(), &["run", "main.cinch"]).output().unwrap());
+    assert_eq!(linked.code, Some(42), "{}", linked.stderr);
+    assert_eq!(linked, closed);
+    assert!(notes.iter().any(|n| n.starts_with("hit ")), "{notes:?}");
 }
 
 #[test]

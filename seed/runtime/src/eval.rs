@@ -64,6 +64,7 @@
 //! | 21 | `DUP` | `[slot, body]` | add a reference to the binder's counted word, then `body` |
 //! | 22 | `DROP` | `[slot, body]` | release the binder's counted reference, then `body` |
 //! | 23 | `SET` | `[cell-local, counted, value]` | replace the mutable cell's payload and release the old payload if counted; the result is the unit word |
+//! | 24 | `UNIT_HOLE` | `[idx]` | the captured external unit closure word at `hole[idx]` |
 //!
 //! # Value conventions
 //!
@@ -252,6 +253,8 @@ mod op {
     pub const DUP: u64 = 21;
     /// `[slot, body]`: release the counted binder's reference.
     pub const DROP: u64 = 22;
+    /// `[idx]`: the captured external unit closure word at `hole[idx]`.
+    pub const UNIT_HOLE: u64 = 24;
 }
 
 // ------------------------------------------------------------ decoded tree
@@ -268,6 +271,7 @@ enum Node {
     Unit,
     Local(u32),
     Hole(u32),
+    UnitHole(u32),
     Let(u32, Box<Node>, Box<Node>),
     If(Box<Node>, Box<Node>, Box<Node>),
     Case(Box<Node>, Vec<Arm>, Alt),
@@ -543,6 +547,7 @@ impl<'a> Dec<'a> {
             op::LAZY_INIT => self.expr_lazy_init(),
             op::DEMAND => self.expr_demand(),
             op::UNITREF => Ok(Node::UnitRef(self.word()? as i64)),
+            op::UNIT_HOLE => self.hole_index().map(Node::UnitHole),
             op::CONST_BYTES => self.expr_const_bytes(),
             op::SET => self.expr_set(),
             op::DUP | op::DROP => self.expr_rc(),
@@ -563,12 +568,16 @@ impl<'a> Dec<'a> {
         Ok(Node::Local(self.lookup(slot)?))
     }
 
-    fn expr_hole(&mut self) -> Result<Node> {
+    fn hole_index(&mut self) -> Result<u32> {
         let idx = usize::try_from(self.word()?).map_err(|_| Error::CorruptValue)?;
         if idx >= self.holes {
             return Err(Error::CorruptValue);
         }
-        Ok(Node::Hole(idx as u32))
+        Ok(idx as u32)
+    }
+
+    fn expr_hole(&mut self) -> Result<Node> {
+        self.hole_index().map(Node::Hole)
     }
 
     fn expr_let(&mut self) -> Result<Node> {
@@ -828,6 +837,7 @@ fn eval(node: &Node, env: &mut [i64], holes: &[i64]) -> Result<i64> {
         Node::Unit => Ok(0),
         Node::Local(i) => Ok(env[*i as usize]),
         Node::Hole(i) => run(holes[*i as usize]),
+        Node::UnitHole(i) => Ok(holes[*i as usize]),
         Node::Let(i, value, body) => eval_let(*i, value, body, env, holes),
         Node::If(c, t, e) => eval_if(c, t, e, env, holes),
         Node::Case(scrut, arms, alt) => eval_case(scrut, arms, alt, env, holes),

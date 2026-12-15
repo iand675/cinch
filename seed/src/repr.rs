@@ -17,7 +17,6 @@ use crate::types::Ty;
 
 /// One word's representation class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[derive(crate::Snap)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub enum Class {
     /// Never counted: machine scalars, `Bool`, `Char`, `Unit`, `Symbol`,

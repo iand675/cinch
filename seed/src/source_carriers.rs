@@ -17,7 +17,6 @@ use std::sync::Arc;
 include!("source_proof_seal.rs");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(crate::Snap)]
 pub(crate) struct RuntimeParameter {
     original: LocalId,
     slot: usize,
@@ -43,7 +42,6 @@ pub(crate) enum ProjectionError {
 /// None includes proof/type columns and later closure stages. It does not
 /// assert that an arbitrary source arrow is an erased argument of this ABI.
 #[derive(Debug)]
-#[derive(crate::Snap)]
 pub(crate) struct SourceAbiMap {
     runtime_arity: usize,
     parameters: Vec<Option<RuntimeParameter>>,
@@ -115,7 +113,6 @@ impl SourceAbiMap {
     }
 }
 
-#[derive(crate::Snap)]
 pub(crate) struct SourceCapture {
     key: (String, String),
     result_arrows: usize,
@@ -132,7 +129,6 @@ pub(crate) struct SourceCapture {
     bindings: RefCell<Option<HashMap<LocalId, crate::check::Obligation>>>,
 }
 
-#[derive(crate::Snap)]
 enum SourceLocalTypes {
     Original,
     InstantiationPending,
@@ -141,14 +137,12 @@ enum SourceLocalTypes {
 
 /// Identities emitted by the successful original builtin application checker.
 /// Types remain exclusively in that checker's canonical local environment.
-#[derive(crate::Snap)]
 pub(crate) struct SourcePrimitiveCall {
     primitive: Option<SourceBuiltinCall>,
     pub(crate) parameters: Vec<LocalId>,
     pub(crate) ordinary: Option<SourceOrdinaryCall>,
 }
 
-#[derive(crate::Snap)]
 struct SourceBuiltinCall {
     declaration: (String, String),
     registered_operation: crate::core::PrimOp,
@@ -224,14 +218,12 @@ impl SourcePrimitiveCall {
 }
 
 /// Selected by the actual successful expression, never by a scheme spelling.
-#[derive(crate::Snap)]
 pub enum OrdinaryCallTarget {
     Global(GlobalId),
     SelectedMethod { dictionary: LocalId, slot: usize },
     Indirect,
 }
 
-#[derive(crate::Snap)]
 pub(crate) struct SourceOrdinaryCall {
     pub(crate) callee: LocalId,
     pub(crate) target: OrdinaryCallTarget,
@@ -324,7 +316,6 @@ fn checked_ordinary_call<'a>(functions: &'a HashMap<GlobalId, SourceFunction>,
     Ok(CheckedOrdinaryCall { source, originals: locals, result: original, occurrence, call })
 }
 
-#[derive(crate::Snap)]
 enum Projection {
     Pending { values: Vec<LocalId>, positions: Vec<Option<usize>> },
     LiftedPending { parameters: Vec<LocalId> },
